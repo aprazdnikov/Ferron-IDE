@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
       - name: Check repository toolchain
         run: rustc -vV
       - name: Test Java extension reload and JVM cleanup

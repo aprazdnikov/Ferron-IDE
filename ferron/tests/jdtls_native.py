@@ -3,6 +3,7 @@
 import hashlib
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,9 @@ def main():
         unpack(f"https://download.eclipse.org/jdtls/milestones/1.63.0/{JDT}", JDT_SHA, directory)
         unpack(f"https://github.com/zed-extensions/java/releases/download/v6.8.30/java-lsp-proxy-{suffix}",
                digest, directory)
+        # The bundled Python launcher chooses config_mac even on Apple Silicon.
+        if host == ("Darwin", "arm64"):
+            shutil.copyfile(directory / "config_mac_arm/config.ini", directory / "config_mac/config.ini")
         proxy = directory / ("java-lsp-proxy.exe" if os.name == "nt" else "java-lsp-proxy")
         proxy.chmod(0o755)
         test(lsp, "ferron_process::jdtls_native::cleanup_during_initialization",

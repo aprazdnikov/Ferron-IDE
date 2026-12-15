@@ -1,12 +1,37 @@
 use super::*;
 use anyhow::{bail, ensure};
-use futures::AsyncWriteExt as _;
+use futures::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use std::{
     env,
     process::Command,
     thread,
     time::{Duration, Instant},
 };
+
+fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, label: String) {
+    thread::spawn(move || {
+        futures_lite::future::block_on(async {
+            let mut buffer = [0; 4096];
+            let mut remaining = 8192;
+            loop {
+                match pipe.read(&mut buffer).await {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        let count = count.min(remaining);
+                        if count > 0 {
+                            eprintln!("{label}: {}", String::from_utf8_lossy(&buffer[..count]));
+                            remaining -= count;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("{label}: {error}");
+                        break;
+                    }
+                }
+            }
+        });
+    });
+}
 
 fn launch(directory: &Path, marker: &str) -> Result<ServerProcess> {
     let binary = LanguageServerBinary {
@@ -26,6 +51,15 @@ fn launch(directory: &Path, marker: &str) -> Result<ServerProcess> {
     };
     let mut process =
         ServerProcess::spawn(&LanguageServerName("jdtls".into()), &binary, directory)?;
+    let child = process.child_mut();
+    drain(
+        child.stdout.take().context("missing proxy stdout")?,
+        format!("{marker} stdout"),
+    );
+    drain(
+        child.stderr.take().context("missing proxy stderr")?,
+        format!("{marker} stderr"),
+    );
     let request = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":null,"capabilities":{}}}"#;
     let message = format!("Content-Length: {}\r\n\r\n{request}", request.len());
     let stdin = process
@@ -105,11 +139,17 @@ fn cleanup_during_initialization() -> Result<()> {
     let mut old = launch(first.path(), &old_marker)?;
     let old_pid = await_start(&mut old, &old_marker)?;
     thread::sleep(Duration::from_secs(3));
+    let status = old.child_mut().try_status()?;
+    ensure!(
+        status.is_none(),
+        "old proxy exited before replacement: {status:?}"
+    );
     let mut replacement = launch(second.path(), &new_marker)?;
     let new_pid = await_start(&mut replacement, &new_marker)?;
+    let observed = jvm(&old_marker)?;
     ensure!(
-        new_pid != old_pid && jvm(&old_marker)? == Some(old_pid),
-        "expected two live JVMs"
+        new_pid != old_pid && observed == Some(old_pid),
+        "expected old JVM {old_pid} and new JVM {new_pid}, observed old JVM {observed:?}"
     );
     cleanup(old, &old_marker, old_pid)?;
     ensure!(
