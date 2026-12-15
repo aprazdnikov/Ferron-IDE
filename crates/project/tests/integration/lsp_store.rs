@@ -1248,3 +1248,70 @@ fn worktree_entries(project: &Entity<Project>, cx: &TestAppContext) -> Vec<Strin
             .collect()
     })
 }
+
+#[gpui::test]
+async fn test_java_extension_reload_respects_manual_stop(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/root"), json!({"Main.java": "class Main {}"}))
+        .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let (registry, store) = project.read_with(cx, |project, _| {
+        (project.languages().clone(), project.lsp_store())
+    });
+    let java = language::LanguageName::new_static("Java");
+    let name = LanguageServerName("jdtls".into());
+    registry.register_test_language(language::LanguageConfig {
+        name: java.clone(),
+        matcher: Arc::new(language::LanguageMatcher {
+            path_suffixes: vec!["java".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let adapter = || FakeLspAdapter {
+        name: "jdtls",
+        ..Default::default()
+    };
+    let mut servers = registry.register_fake_lsp(java.clone(), adapter());
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/root/Main.java"), cx)
+        })
+        .await
+        .expect("open Java buffer");
+    cx.run_until_parked();
+    let first = servers.try_recv().expect("initial server");
+    for manually_stopped in [false, true] {
+        if manually_stopped {
+            store
+                .update(cx, |store, cx| {
+                    store.stop_language_servers_for_buffers(
+                        vec![buffer.clone()],
+                        HashSet::default(),
+                        cx,
+                    )
+                })
+                .await
+                .expect("manual stop");
+        }
+        registry.remove_lsp_adapter(&java, &name);
+        store
+            .update(cx, |store, cx| {
+                store.stop_extension_language_server(&java, &name, cx)
+            })
+            .await
+            .expect("unload Java");
+        registry.register_fake_lsp_adapter(java.clone(), adapter());
+        cx.run_until_parked();
+        if manually_stopped {
+            assert_eq!(
+                store.read_with(cx, |store, _| store.language_server_statuses().count()),
+                0
+            );
+        } else {
+            let replacement = servers.try_recv().expect("replacement server");
+            assert_ne!(first.server.server_id(), replacement.server.server_id());
+        }
+    }
+}

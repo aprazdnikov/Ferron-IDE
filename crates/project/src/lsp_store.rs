@@ -13256,6 +13256,25 @@ impl LspStore {
         }
     }
 
+    pub fn stop_extension_language_server(
+        &mut self,
+        language: &LanguageName,
+        name: &LanguageServerName,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let servers = HashSet::from_iter([LanguageServerSelector::Name(name.clone())]);
+        // Ferron: unloading Java must not record a user stop. The registry subscription
+        // starts the replacement adapter for open buffers using the existing start policy.
+        if language.as_ref() == "Java" && name.0.as_ref() == "jdtls" && self.as_local().is_some() {
+            let (_, task) = self.stop_local_language_servers_for_buffers(&[], servers, cx);
+            return cx.background_spawn(async move {
+                task.await;
+                Ok(())
+            });
+        }
+        self.stop_language_servers_for_buffers(Vec::new(), servers, cx)
+    }
+
     pub fn stop_language_servers_for_buffers(
         &mut self,
         buffers: Vec<Entity<Buffer>>,
