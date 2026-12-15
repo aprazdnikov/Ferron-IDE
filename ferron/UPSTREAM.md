@@ -138,7 +138,7 @@ Ubuntu 26.04.1 LTS x86-64, Rust и Cargo 1.100.0, Clang 21.1.8, CMake 4.2.3. Н�
 
 #### Нативная проверка JDT LS в CI
 
-[Сценарий Ferron JDT LS](../.github/workflows/ferron-jdtls.yml) запускается для pull request, при отправке в `main` и вручную через GitHub Actions. Два независимых задания выполняются на `windows-2022` и `macos-15`. При переносе ядра сохраните этот файл в `.github/workflows`, а унаследованные задания Zed оставьте в `.github/zed-workflows`.
+[Сценарий Ferron JDT LS](../.github/workflows/ferron-jdtls.yml) запускается для pull request, при отправке в `main` или `ferron/native-jdtls-ci` и вручную через GitHub Actions. Два независимых задания выполняются на `windows-2022` и `macos-15`. При переносе ядра сохраните этот файл в `.github/workflows`, а унаследованные задания Zed оставьте в `.github/zed-workflows`.
 
 Для воспроизведения запустите `python ferron/tests/jdtls_native.py` из корня проекта. Понадобятся инструменты сборки Zed для этой ОС, Rust из `rust-toolchain.toml`, Python 3, JDK 21 или новее с `java` и `jps` в PATH, `curl` и `tar`. В CI выбраны Python 3.13 и Temurin 21. [Скрипт](tests/jdtls_native.py) загружает JDT LS 1.63.0 и Java-прокси 6.8.30 во временный каталог, сверяет SHA-256 перед распаковкой и проверяет наличие каждого теста в Cargo. При смене версии обновите ссылки и контрольные суммы для всех архитектур.
 
