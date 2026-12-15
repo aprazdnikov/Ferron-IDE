@@ -16610,6 +16610,7 @@ dependencies = [
  "settings_json",
  "settings_macros",
  "smallvec",
+ "sys-locale",
  "unindent",
  "util",
  "zlog",

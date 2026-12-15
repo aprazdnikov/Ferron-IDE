@@ -205,10 +205,10 @@ impl ReleaseChannel {
     /// Returns the display name for this [`ReleaseChannel`].
     pub fn display_name(&self) -> &'static str {
         match self {
-            ReleaseChannel::Dev => "Zed Dev",
-            ReleaseChannel::Nightly => "Zed Nightly",
-            ReleaseChannel::Preview => "Zed Preview",
-            ReleaseChannel::Stable => "Zed",
+            ReleaseChannel::Dev => "Ferron IDE Dev",
+            ReleaseChannel::Nightly => "Ferron IDE Nightly",
+            ReleaseChannel::Preview => "Ferron IDE Preview",
+            ReleaseChannel::Stable => "Ferron IDE",
         }
     }
 
@@ -236,10 +236,10 @@ impl ReleaseChannel {
             // Used as the Wayland application ID and X11 WM_CLASS.
             // Must also match the macOS bundle identifier.
             match self {
-                ReleaseChannel::Dev => "dev.zed.Zed-Dev",
-                ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
-                ReleaseChannel::Preview => "dev.zed.Zed-Preview",
-                ReleaseChannel::Stable => "dev.zed.Zed",
+                ReleaseChannel::Dev => "io.github.aprazdnikov.Ferron-Dev",
+                ReleaseChannel::Nightly => "io.github.aprazdnikov.Ferron-Nightly",
+                ReleaseChannel::Preview => "io.github.aprazdnikov.Ferron-Preview",
+                ReleaseChannel::Stable => "io.github.aprazdnikov.Ferron",
             }
         }
     }

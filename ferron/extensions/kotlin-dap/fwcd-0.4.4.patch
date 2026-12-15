@@ -1,0 +1,45 @@
+--- a/org/javacs/ktda/adapter/DAPConverter.kt
++++ b/org/javacs/ktda/adapter/DAPConverter.kt
+@@ -89 +89 @@
+-		line = internalFrame.position?.lineNumber?.let(lineConverter::toExternalLine) ?: 0
++		line = internalFrame.position?.lineNumber?.takeIf { it > 0 }?.let(lineConverter::toExternalLine) ?: 0
+--- a/org/javacs/ktda/adapter/KotlinDebugAdapter.kt
++++ b/org/javacs/ktda/adapter/KotlinDebugAdapter.kt
+@@ -54 +54 @@
+-	private var configurationDoneResponse: CompletableFuture<Void>? = null
++	private val configured = CompletableFuture<Void>()
+@@ -79 +78,0 @@
+-		client.initialized()
+@@ -85,3 +84,2 @@
+-		val response = CompletableFuture<Void>()
+-		configurationDoneResponse = response
+-		return response
++		configured.complete(null)
++		return configured
+@@ -122,8 +120 @@
+-		// Wait for configurationDone response to fully return
+-		// as sketched in https://github.com/Microsoft/vscode/issues/4902#issuecomment-368583522
+-		// TODO: Find a cleaner solution once https://github.com/eclipse/lsp4j/issues/229 is resolved
+-		// (LSP4J does currently not provide a mechanism to hook into the request/response machinery)
+-
+-		LOG.trace("Waiting for configurationDoneResponse")
+-		waitFor("configuration done response") { (configurationDoneResponse?.numberOfDependents ?: 0) != 0 }
+-		LOG.trace("Done waiting for configurationDoneResponse")
++		waitFor("configuration done") { configured.isDone }
+@@ -157,0 +149 @@
++		(eventBus as? org.javacs.ktda.jdi.event.VMEventBus)?.startAsyncPoller()
+--- a/org/javacs/ktda/jdi/event/VMEventBus.kt
++++ b/org/javacs/ktda/jdi/event/VMEventBus.kt
+@@ -45 +44,0 @@
+-		startAsyncPoller()
+@@ -48 +47 @@
+-	private fun startAsyncPoller() {
++	fun startAsyncPoller() {
+@@ -60 +59 @@
+-							resumeThreads = false
++							resumeThreads = true
+--- a/org/javacs/ktda/jdi/JDIDebuggee.kt
++++ b/org/javacs/ktda/jdi/JDIDebuggee.kt
+@@ -109 +109 @@
+-						.apply { addClassFilter(className) }
++						.apply { addClassFilter(name) }

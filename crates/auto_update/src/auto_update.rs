@@ -273,6 +273,11 @@ pub fn init(client: Arc<Client>, cx: &mut App) {
     })
     .detach();
 
+    // An upstream installer would replace Ferron with Zed, even after a manual check.
+    if !client.http_client().zed_services_enabled() {
+        cx.set_global(GlobalAutoUpdate(None));
+        return;
+    }
     let version = release_channel::AppVersion::global(cx);
     let auto_updater = cx.new(|cx| {
         let updater = AutoUpdater::new(version, client, cx);
@@ -1360,7 +1365,7 @@ mod tests {
     use client::Client;
     use clock::FakeSystemClock;
     use futures::channel::oneshot;
-    use gpui::TestAppContext;
+    use gpui::{BorrowAppContext as _, TestAppContext};
     use http_client::{FakeHttpClient, Response};
     use settings::default_settings;
     use std::{
@@ -1383,7 +1388,22 @@ mod tests {
     impl Global for InstallOverride {}
 
     #[gpui::test]
-    fn test_auto_update_defaults_to_true(cx: &mut TestAppContext) {
+    fn ferron_has_no_updater_even_with_imported_settings(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            settings::init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(r#"{"auto_update":true}"#, cx)
+                    .expect("valid imported settings");
+            });
+            let client = Client::production(cx);
+            crate::init(client, cx);
+            assert!(AutoUpdater::get(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn test_auto_update_defaults_to_false(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut store = SettingsStore::new(cx, &settings::default_settings());
             store
@@ -1393,7 +1413,7 @@ mod tests {
                 .set_user_settings("{}", cx)
                 .expect("Unable to set user settings");
             cx.set_global(store);
-            assert!(AutoUpdateSetting::get_global(cx).0);
+            assert!(!AutoUpdateSetting::get_global(cx).0);
         });
     }
 
@@ -1407,6 +1427,10 @@ mod tests {
 
         cx.update(|cx| {
             settings::init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.set_user_settings(r#"{"auto_update":true}"#, cx)
+                    .expect("test updater requires automatic checks");
+            });
 
             let current_version = semver::Version::new(0, 100, 0);
             release_channel::init_test(current_version, ReleaseChannel::Stable, cx);

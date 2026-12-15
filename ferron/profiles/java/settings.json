@@ -1,0 +1,6 @@
+{
+  "lsp": { "jdtls": { "settings": { "lombok_support": false } } },
+  "languages": {
+    "Java": { "language_servers": ["jdtls"] }
+  }
+}

@@ -35,6 +35,7 @@ settings_content.workspace = true
 settings_json = { workspace = true, features = ["editing"] }
 settings_macros.workspace = true
 smallvec.workspace = true
+sys-locale.workspace = true
 util.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 use gpui::{Action, Entity, OwnedMenu, OwnedMenuItem, Subscription, actions};
 use project::DisableAiSettings;
-use settings::{Settings, SettingsStore};
+use settings::{Settings, SettingsStore, UiLanguage};
 use workspace::AccessibleMode;
 
 use schemars::JsonSchema;
@@ -55,11 +55,14 @@ impl ApplicationMenu {
         let menus = cx.get_menus().unwrap_or_default();
 
         let entries = Self::build_entries(menus);
+        let mut language = *UiLanguage::get_global(cx);
         let mut disable_ai = DisableAiSettings::get_global(cx).disable_ai;
         let settings_subscription =
             cx.observe_global::<SettingsStore>(move |application_menu, cx| {
                 let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
-                if new_disable_ai != disable_ai {
+                let new_language = *UiLanguage::get_global(cx);
+                if new_disable_ai != disable_ai || new_language != language {
+                    language = new_language;
                     disable_ai = new_disable_ai;
                     for entry in &application_menu.entries {
                         if entry.handle.is_deployed() {
@@ -131,6 +134,7 @@ impl ApplicationMenu {
         ContextMenu::build(window, cx, |menu, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
             let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
+            let language = *UiLanguage::get_global(cx);
             let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
 
             sanitized_items
@@ -143,7 +147,12 @@ impl ApplicationMenu {
                         checked,
                         disabled,
                         ..
-                    } => menu.action_checked_with_disabled(name, action, checked, disabled),
+                    } => menu.action_checked_with_disabled(
+                        language.menu_label(&name).to_owned(),
+                        action,
+                        checked,
+                        disabled,
+                    ),
                     OwnedMenuItem::Submenu(submenu) => {
                         submenu
                             .items
@@ -156,8 +165,12 @@ impl ApplicationMenu {
                                     checked,
                                     disabled,
                                     ..
-                                } => menu
-                                    .action_checked_with_disabled(name, action, checked, disabled),
+                                } => menu.action_checked_with_disabled(
+                                    language.menu_label(&name).to_owned(),
+                                    action,
+                                    checked,
+                                    disabled,
+                                ),
                                 OwnedMenuItem::Submenu(_) => menu,
                                 OwnedMenuItem::SystemMenu(_) => {
                                     // A system menu doesn't make sense in this context, so ignore it
@@ -173,7 +186,7 @@ impl ApplicationMenu {
         })
     }
 
-    fn render_application_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_application_menu(&self, entry: &MenuEntry, language: UiLanguage) -> impl IntoElement {
         let handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -196,14 +209,16 @@ impl ApplicationMenu {
                         .style(ButtonStyle::Subtle)
                         .icon_size(IconSize::Small)
                         .tab_index(0isize)
-                        .aria_label("Application menu"),
-                        Tooltip::text("Open Application Menu"),
+                        .aria_label(language.text("application-menu", "Application menu")),
+                        Tooltip::text(
+                            language.text("open-application-menu", "Open Application Menu"),
+                        ),
                     )
                     .with_handle(handle),
             )
     }
 
-    fn render_standard_menu(&self, entry: &MenuEntry) -> impl IntoElement {
+    fn render_standard_menu(&self, entry: &MenuEntry, language: UiLanguage) -> impl IntoElement {
         let current_handle = entry.handle.clone();
 
         let menu_name = entry.menu.name.clone();
@@ -226,7 +241,7 @@ impl ApplicationMenu {
                     .trigger(
                         Button::new(
                             SharedString::from(format!("{}-menu-trigger", menu_name)),
-                            menu_name,
+                            language.menu_label(&menu_name).to_owned(),
                         )
                         .style(ButtonStyle::Subtle)
                         .label_size(LabelSize::Small)
@@ -325,6 +340,7 @@ pub(crate) fn open_menus_on_hover(cx: &mut App) -> bool {
 
 impl Render for ApplicationMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = *UiLanguage::get_global(cx);
         let all_menus_shown = self.all_menus_shown(cx);
 
         if let Some(pending_menu_open) = self.pending_menu_open.take()
@@ -361,13 +377,13 @@ impl Render for ApplicationMenu {
             .flex_row()
             .gap_x_1()
             .when(!all_menus_shown && !self.entries.is_empty(), |this| {
-                this.child(self.render_application_menu(&self.entries[0]))
+                this.child(self.render_application_menu(&self.entries[0], language))
             })
             .when(all_menus_shown, |this| {
                 this.children(
                     self.entries
                         .iter()
-                        .map(|entry| self.render_standard_menu(entry)),
+                        .map(|entry| self.render_standard_menu(entry, language)),
                 )
             })
     }

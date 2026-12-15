@@ -1,0 +1,20 @@
+[
+  {
+    "label": "Java: debug app",
+    "adapter": "Java",
+    "request": "launch",
+    "build": { "command": "mvn", "args": ["-B", "-ntp", "-pl", "app", "-am", "compile"], "cwd": "$ZED_WORKTREE_ROOT" },
+    "mainClass": "app.Main",
+    "projectName": "app",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "console": "internalConsole"
+  },
+  {
+    "label": "Java: attach JUnit",
+    "adapter": "Java",
+    "request": "attach",
+    "hostName": "127.0.0.1",
+    "port": 5005,
+    "projectName": "app"
+  }
+]

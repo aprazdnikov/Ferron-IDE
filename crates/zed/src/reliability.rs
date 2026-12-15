@@ -30,9 +30,12 @@ mod hang_detection;
 type ProjectRegistry = Rc<RefCell<Vec<WeakEntity<Project>>>>;
 
 pub fn init(client: Arc<Client>, workspace_store: Entity<WorkspaceStore>, cx: &mut App) {
-    hang_detection::start(client.clone(), cx);
     let projects = ProjectRegistry::default();
     start_memory_usage_logging(workspace_store, projects.clone(), cx);
+    if !client.http_client().zed_services_enabled() {
+        return;
+    }
+    hang_detection::start(client.clone(), cx);
 
     cx.on_flags_ready({
         let client = client.clone();

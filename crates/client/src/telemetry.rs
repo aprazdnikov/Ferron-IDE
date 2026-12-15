@@ -244,6 +244,19 @@ impl Telemetry {
             subscribers: Vec::new(),
         }));
 
+        let this = Arc::new(Self {
+            clock,
+            http_client: client,
+            executor: cx.background_executor().clone(),
+            state: state.clone(),
+        });
+        if !this.http_client.zed_services_enabled() {
+            let mut state = state.lock();
+            state.settings.metrics = false;
+            state.settings.diagnostics = false;
+            return this;
+        }
+
         cx.background_spawn({
             let state = state.clone();
             let os_version = os_version();
@@ -265,13 +278,6 @@ impl Telemetry {
             }
         })
         .detach();
-
-        let this = Arc::new(Self {
-            clock,
-            http_client: client,
-            executor: cx.background_executor().clone(),
-            state,
-        });
 
         let (tx, mut rx) = mpsc::unbounded();
         ::telemetry::init(tx);
@@ -1069,7 +1075,10 @@ mod tests {
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let settings_store = SettingsStore::test(cx);
+            let mut settings_store = SettingsStore::test(cx);
+            settings_store
+                .set_user_settings(r#"{"telemetry":{"metrics":true}}"#, cx)
+                .expect("test telemetry requires metrics");
             cx.set_global(settings_store);
         });
     }

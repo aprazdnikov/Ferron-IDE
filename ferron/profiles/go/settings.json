@@ -1,0 +1,9 @@
+{
+  "languages": {
+    "Go": {
+      "language_servers": ["gopls"],
+      "debuggers": ["Delve"],
+      "format_on_save": "on"
+    }
+  }
+}

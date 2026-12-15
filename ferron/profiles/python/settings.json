@@ -1,0 +1,20 @@
+{
+  "lsp": {
+    "basedpyright": {
+      "binary": {
+        "path": ".venv/bin/basedpyright-langserver",
+        "arguments": ["--stdio"]
+      }
+    }
+  },
+  "dap": {
+    "Debugpy": {
+      "binary": ".venv/lib/python3.14/site-packages/debugpy/adapter"
+    }
+  },
+  "languages": {
+    "Python": {
+      "language_servers": ["basedpyright", "ruff"]
+    }
+  }
+}

@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Ferron IDE
+GenericName=Integrated Development Environment
+GenericName[ru]=Интегрированная среда разработки
+TryExec=ferron
+Exec=ferron %U
+Icon=io.github.aprazdnikov.Ferron
+StartupWMClass=io.github.aprazdnikov.Ferron
+Categories=Development;IDE;
+MimeType=text/plain;application/x-zerosize;x-scheme-handler/ferron;
+Actions=NewWorkspace;
+
+[Desktop Action NewWorkspace]
+Name=Open a new workspace
+Name[ru]=Открыть новое рабочее пространство
+Exec=ferron --new %U

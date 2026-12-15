@@ -577,11 +577,14 @@ impl Client {
 
     pub fn production(cx: &mut App) -> Arc<Self> {
         let clock = Arc::new(clock::RealSystemClock);
-        let http = Arc::new(HttpClientWithUrl::new_url(
-            cx.http_client(),
-            &ClientSettings::get_global(cx).server_url,
-            cx.http_client().proxy().cloned(),
-        ));
+        let http = Arc::new(
+            HttpClientWithUrl::new_url(
+                cx.http_client(),
+                &ClientSettings::get_global(cx).server_url,
+                cx.http_client().proxy().cloned(),
+            )
+            .without_zed_services(),
+        );
         Self::new(clock, http, cx)
     }
 
@@ -858,7 +861,18 @@ impl Client {
         }
     }
 
+    fn require_sign_in_service(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.http.zed_services_enabled(),
+            "Zed account sign-in is disabled in Ferron IDE"
+        );
+        Ok(())
+    }
+
     pub async fn has_credentials(&self, cx: &AsyncApp) -> bool {
+        if !self.http.zed_services_enabled() {
+            return false;
+        }
         self.credentials_provider
             .read_credentials(cx)
             .await
@@ -870,6 +884,7 @@ impl Client {
         try_provider: bool,
         cx: &AsyncApp,
     ) -> Result<Credentials> {
+        self.require_sign_in_service()?;
         let is_reauthenticating = if self.status().borrow().is_signed_out() {
             self.set_status(Status::Authenticating, cx);
             false
@@ -1032,6 +1047,7 @@ impl Client {
         try_provider: bool,
         cx: &AsyncApp,
     ) -> Result<()> {
+        self.require_sign_in_service()?;
         // Don't try to sign in again if we're already connected to Collab, as it will temporarily disconnect us.
         if self.status().borrow().is_connected() {
             return Ok(());
@@ -1416,6 +1432,9 @@ impl Client {
     }
 
     pub fn authenticate_with_browser(self: &Arc<Self>, cx: &AsyncApp) -> Task<Result<Credentials>> {
+        if let Err(error) = self.require_sign_in_service() {
+            return Task::ready(Err(error));
+        }
         let http = self.http.clone();
         let this = self.clone();
         cx.spawn(async move |cx| {
@@ -1981,12 +2000,33 @@ mod tests {
     use crate::test::{FakeServer, parse_authorization_header};
 
     use clock::FakeSystemClock;
-    use gpui::{AppContext as _, BackgroundExecutor, TestAppContext};
+    use gpui::{AppContext as _, BackgroundExecutor, BorrowAppContext as _, TestAppContext};
     use http_client::FakeHttpClient;
     use parking_lot::Mutex;
     use proto::TypedEnvelope;
     use settings::SettingsStore;
     use std::future;
+
+    #[gpui::test]
+    async fn ferron_blocks_auth_and_metrics_after_settings_reload(cx: &mut TestAppContext) {
+        init_test(cx);
+        let client = cx.update(Client::production);
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store
+                    .set_user_settings(r#"{"telemetry":{"metrics":true,"diagnostics":true}}"#, cx)
+                    .expect("valid imported settings");
+            });
+        });
+        let http = client.http_client();
+        http.set_base_url("https://zed.dev");
+        assert_eq!(http.base_url(), "https://ferron.invalid");
+        assert!(!client.telemetry().metrics_enabled());
+        assert!(!client.telemetry().diagnostics_enabled());
+        assert!(!client.has_credentials(&cx.to_async()).await);
+        assert!(client.sign_in(true, &cx.to_async()).await.is_err());
+        assert!(client.status().borrow().is_signed_out());
+    }
 
     #[test]
     fn test_proxy_settings_trims_and_ignores_empty_proxy() {

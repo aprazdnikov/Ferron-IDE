@@ -15,6 +15,32 @@ mod tests {
     use std::path::Path;
 
     #[gpui::test]
+    async fn first_profile_uses_jetbrains_without_overwriting_existing_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let path = paths::settings_file().clone();
+        let (mut initial, _watcher) =
+            watch_config_file(&cx.background_executor, fs.clone(), path.clone());
+        let contents = initial.next().await.expect("initial settings");
+        let settings = crate::parse_json_with_comments::<SettingsContent>(&contents)
+            .expect("valid initial settings");
+        assert!(matches!(
+            settings.base_keymap,
+            Some(crate::BaseKeymapContent::JetBrains)
+        ));
+        assert!(!fs.is_file(&path).await);
+
+        fs.create_dir(path.parent().expect("settings directory"))
+            .await
+            .expect("create test profile");
+        let existing = r#"{"base_keymap":"Zed"}"#;
+        fs.insert_file(&path, existing.as_bytes().to_vec()).await;
+        let (mut saved, _watcher) = watch_config_file(&cx.background_executor, fs, path);
+        assert_eq!(saved.next().await.as_deref(), Some(existing));
+    }
+
+    #[gpui::test]
     async fn test_watch_config_dir_reloads_tracked_file_on_rescan(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
 
@@ -175,11 +201,21 @@ pub fn watch_config_file(
 ) -> (mpsc::UnboundedReceiver<String>, gpui::Task<()>) {
     let (tx, rx) = mpsc::unbounded();
     let task = executor.spawn(async move {
+        let user_settings = &path == paths::settings_file();
         let path = fs.canonicalize(&path).await.unwrap_or_else(|_| path);
         let (events, _) = fs.watch(&path, Duration::from_millis(100)).await;
         futures::pin_mut!(events);
 
-        let contents = fs.load(&path).await.unwrap_or_default();
+        let contents = if user_settings {
+            SettingsStore::load_settings(&fs)
+                .await
+                .unwrap_or_else(|error| {
+                    log::error!("Failed to load user settings: {error:#}");
+                    String::new()
+                })
+        } else {
+            fs.load(&path).await.unwrap_or_default()
+        };
         if tx.unbounded_send(contents).is_err() {
             return;
         }

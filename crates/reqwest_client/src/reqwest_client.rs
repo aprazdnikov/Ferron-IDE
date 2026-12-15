@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
+
 use std::error::Error;
 use std::sync::{LazyLock, OnceLock};
 use std::{borrow::Cow, mem, pin::Pin, task::Poll, time::Duration};
@@ -256,6 +258,13 @@ fn redact_error(mut error: reqwest::Error) -> reqwest::Error {
     error
 }
 
+fn is_zed_service(url: &Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        let host = host.trim_end_matches('.');
+        host == "ferron.invalid" || host == "zed.dev" || host.ends_with(".zed.dev")
+    })
+}
+
 impl http_client::HttpClient for ReqwestClient {
     fn proxy(&self) -> Option<&Url> {
         self.proxy.as_ref()
@@ -274,15 +283,29 @@ impl http_client::HttpClient for ReqwestClient {
     > {
         let (parts, body) = req.into_parts();
 
-        let mut request_builder = self.client.request(parts.method, parts.uri.to_string());
-        request_builder = request_builder.headers(parts.headers);
-        if let Some(redirect_policy) = parts.extensions.get::<RedirectPolicy>() {
-            request_builder = request_builder.redirect_policy(match redirect_policy {
-                RedirectPolicy::NoFollow => redirect::Policy::none(),
-                RedirectPolicy::FollowLimit(limit) => redirect::Policy::limited(*limit as usize),
-                RedirectPolicy::FollowAll => redirect::Policy::limited(100),
-            });
+        let url = match Url::parse(&parts.uri.to_string()) {
+            Ok(url) => url,
+            Err(error) => return futures::future::ready(Err(error.into())).boxed(),
+        };
+        if is_zed_service(&url) {
+            return futures::future::ready(Err(anyhow!("Zed services are disabled in Ferron IDE")))
+                .boxed();
         }
+        let mut request_builder = self.client.request(parts.method, url);
+        request_builder = request_builder.headers(parts.headers);
+        let policy = match parts.extensions.get::<RedirectPolicy>() {
+            Some(RedirectPolicy::NoFollow) => redirect::Policy::none(),
+            Some(RedirectPolicy::FollowLimit(limit)) => redirect::Policy::limited(*limit as usize),
+            Some(RedirectPolicy::FollowAll) => redirect::Policy::limited(100),
+            None => redirect::Policy::default(),
+        };
+        request_builder =
+            request_builder.redirect_policy(redirect::Policy::custom(move |attempt| {
+                if is_zed_service(attempt.url()) {
+                    return attempt.error("Zed services are disabled in Ferron IDE");
+                }
+                policy.redirect(attempt)
+            }));
         if let Some(timeout) = parts.extensions.get::<RequestTimeout>() {
             request_builder = request_builder.timeout(timeout.0);
         }
@@ -332,6 +355,51 @@ mod tests {
     };
 
     use crate::ReqwestClient;
+
+    #[test]
+    fn ferron_rejects_redirects_to_upstream() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        let server = std::thread::spawn(move || -> std::io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line)? > 0 && line != "\r\n" {
+                line.clear();
+            }
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://api.zed.dev/\r\nContent-Length: 0\r\n\r\n")
+        });
+        let request = HttpRequest::get(format!("http://{address}/")).body(AsyncBody::default())?;
+        let result = futures::executor::block_on(ReqwestClient::new().send(request));
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("redirect server failed"))??;
+        let error = result
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("unexpected redirect"))?;
+        assert!(format!("{error:#}").contains("Zed services are disabled"));
+        Ok(())
+    }
+
+    #[test]
+    fn ferron_service_domains() -> anyhow::Result<()> {
+        for host in [
+            "zed.dev",
+            "API.ZED.DEV.",
+            "cloud.zed.dev:443",
+            "ferron.invalid",
+        ] {
+            assert!(super::is_zed_service(&Url::parse(&format!(
+                "https://{host}/"
+            ))?));
+        }
+        for host in ["localhost", "notzed.dev", "zed.dev.example.org"] {
+            assert!(!super::is_zed_service(&Url::parse(&format!(
+                "https://{host}/"
+            ))?));
+        }
+        Ok(())
+    }
 
     /// Regression test: `StreamReader::poll_next` used to drop the reader it
     /// `take()`s whenever the reader returned `Poll::Pending`, so the next

@@ -35,6 +35,8 @@ use theme::Theme;
 
 use util::{maybe, post_inc};
 
+mod ferron_junit;
+
 pub struct LanguageRegistry {
     state: RwLock<LanguageRegistryState>,
     language_server_download_dir: Option<Arc<Path>>,
@@ -786,6 +788,7 @@ impl LanguageRegistry {
             return rx;
         };
 
+        let origin = available_language.origin;
         let (language_name, language_load) = (
             available_language.name.clone(),
             available_language.load.clone(),
@@ -803,11 +806,18 @@ impl LanguageRegistry {
                 self.executor
                     .spawn(async move {
                         let language = async {
-                            let loaded_language = (language_load)().await?;
+                            let mut loaded_language = (language_load)().await?;
                             if let Some(grammar) = loaded_language.config.grammar.clone() {
-                                let grammar = Some(this.get_or_load_grammar(grammar).await?);
+                                let grammar = this.get_or_load_grammar(grammar).await?;
+                                if origin == LanguageOrigin::Extension {
+                                    ferron_junit::extend(
+                                        language_name.as_ref(),
+                                        &grammar,
+                                        &mut loaded_language.queries.runnables,
+                                    );
+                                }
 
-                                Language::new_with_id(language_id, loaded_language.config, grammar)
+                                Language::new_with_id(language_id, loaded_language.config, Some(grammar))
                                     .with_context_provider(loaded_language.context_provider)
                                     .with_toolchain_lister(loaded_language.toolchain_provider)
                                     .with_manifest(loaded_language.manifest_name)

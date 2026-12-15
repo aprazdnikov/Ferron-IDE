@@ -5,6 +5,7 @@ mod granted_write_path;
 mod keymap_file;
 mod settings_file;
 mod settings_store;
+mod ui_language;
 mod vscode_import;
 
 pub use settings_macros::RegisterSetting;
@@ -49,6 +50,7 @@ pub use settings_store::{
     SettingsJsonSchemaParams, SettingsLocation, SettingsParseResult, SettingsStore,
 };
 
+pub use ui_language::UiLanguage;
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 
 pub use keymap_file::ActionSequence;

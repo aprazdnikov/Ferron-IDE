@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
+
 use std::{
     cell::RefCell,
     env,
@@ -54,7 +56,12 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
 pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
-pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
+pub(crate) const KEYRING_LABEL: &str = "ferron-credentials";
+
+// Secret Service replaces items by attributes, even when their labels differ.
+fn credential_key(url: &str) -> String {
+    format!("ferron:{url}")
+}
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
@@ -1084,7 +1091,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
-        let url = url.to_string();
+        let url = credential_key(url);
         let username = username.to_string();
         let password = password.to_vec();
         self.background_executor().spawn(async move {
@@ -1103,7 +1110,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        let url = url.to_string();
+        let url = credential_key(url);
         self.background_executor().spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
@@ -1131,7 +1138,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
-        let url = url.to_string();
+        let url = credential_key(url);
         self.background_executor().spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;

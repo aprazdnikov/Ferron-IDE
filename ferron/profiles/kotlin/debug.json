@@ -1,0 +1,11 @@
+[
+  {
+    "label": "Kotlin: attach app or JUnit",
+    "adapter": "KotlinJvm",
+    "request": "attach",
+    "projectRoot": "$ZED_WORKTREE_ROOT",
+    "hostName": "127.0.0.1",
+    "port": 5005,
+    "timeout": 5000
+  }
+]

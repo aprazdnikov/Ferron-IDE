@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "request": { "enum": ["launch", "attach"] },
+    "projectRoot": { "type": "string" },
+    "mainClass": { "type": "string" },
+    "hostName": { "type": "string" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "timeout": { "type": "integer", "minimum": 1 }
+  },
+  "required": ["request", "projectRoot"],
+  "oneOf": [
+    { "properties": { "request": { "const": "launch" } }, "required": ["mainClass"] },
+    { "properties": { "request": { "const": "attach" } }, "required": ["hostName", "port", "timeout"] }
+  ]
+}

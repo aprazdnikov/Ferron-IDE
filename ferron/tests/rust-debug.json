@@ -1,0 +1,18 @@
+[
+  {
+    "label": "Rust: app (GDB)",
+    "adapter": "GDB",
+    "build": {
+      "command": "cargo",
+      "args": ["build", "-p", "app", "--bin", "app"]
+    }
+  },
+  {
+    "label": "Rust: math / doubles_input (GDB)",
+    "adapter": "GDB",
+    "build": {
+      "command": "cargo",
+      "args": ["test", "-p", "math", "--lib", "--no-run", "--", "doubles_input"]
+    }
+  }
+]

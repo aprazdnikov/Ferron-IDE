@@ -1,4 +1,5 @@
 mod command_palette_settings;
+mod localization;
 mod persistence;
 
 use std::{
@@ -119,6 +120,10 @@ impl CommandPalette {
     ) -> Self {
         let filter = CommandPaletteFilter::try_global(cx);
 
+        let menu = localization::MenuIndex::new(
+            cx.get_menus().unwrap_or_default(),
+            *settings::UiLanguage::get_global(cx),
+        );
         let commands = window
             .available_actions(cx)
             .into_iter()
@@ -128,6 +133,7 @@ impl CommandPalette {
                 }
 
                 Some(Command {
+                    labels: menu.labels(&*action),
                     name: SharedString::from(humanize_action_name(action.name())),
                     action,
                     usage: None,
@@ -210,6 +216,7 @@ pub struct CommandPaletteDelegate {
 }
 
 struct Command {
+    labels: Option<localization::Labels>,
     name: SharedString,
     action: Box<dyn Action>,
     usage: Option<CommandUsage>,
@@ -309,6 +316,7 @@ impl QueryHistory {
 impl Clone for Command {
     fn clone(&self) -> Self {
         Self {
+            labels: self.labels.clone(),
             name: self.name.clone(),
             action: self.action.boxed_clone(),
             usage: self.usage,
@@ -364,6 +372,7 @@ impl CommandPaletteDelegate {
             }
             let string = SharedString::from(string);
             commands.push(Command {
+                labels: None,
                 name: string.clone(),
                 action,
                 usage: None,
@@ -444,6 +453,8 @@ impl CommandPaletteDelegate {
         command_name: SharedString,
         cx: &mut Context<Picker<Self>>,
     ) -> impl IntoElement {
+        let remove_label = settings::UiLanguage::get_global(cx)
+            .text("palette-remove", "Remove from Command History");
         h_flex()
             .id(("command-history", ix))
             .debug_selector(move || format!("command-history-{ix}"))
@@ -458,11 +469,8 @@ impl CommandPaletteDelegate {
             })
             .child(
                 ButtonLike::new(("remove-command-history", ix))
-                    .aria_label("Remove from Command History")
-                    .tooltip(Tooltip::for_action_title(
-                        "Remove from Command History",
-                        &RemoveSelected,
-                    ))
+                    .aria_label(remove_label)
+                    .tooltip(Tooltip::for_action_title(remove_label, &RemoveSelected))
                     .child(
                         h_flex()
                             .relative()
@@ -520,8 +528,18 @@ impl PickerDelegate for CommandPaletteDelegate {
         "command palette"
     }
 
-    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
-        "Execute a command...".into()
+    fn placeholder_text(&self, _window: &mut Window, cx: &mut App) -> Arc<str> {
+        settings::UiLanguage::get_global(cx)
+            .text("palette-placeholder", "Execute a command...")
+            .into()
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, cx: &mut App) -> Option<SharedString> {
+        Some(
+            settings::UiLanguage::get_global(cx)
+                .text("palette-empty", "No matches")
+                .into(),
+        )
     }
 
     fn select_history(
@@ -609,11 +627,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 }
                 commands.sort_by_key(|command| (Reverse(command.usage), command.name.clone()));
 
-                let candidates = commands
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, command)| StringMatchCandidate::new(ix, &command.name))
-                    .collect::<Vec<_>>();
+                let candidates = localization::candidates(&commands, !query.is_empty());
 
                 let mut matches = fuzzy_nucleo::match_strings_async(
                     &candidates,
@@ -626,6 +640,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 )
                 .await;
 
+                localization::localize_matches(&commands, &mut matches);
                 let used_commands = commands
                     .iter()
                     .take_while(|command| command.usage.is_some())
@@ -781,7 +796,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                         .gap_2()
                         .child(
                             HighlightedLabel::new(
-                                command.name.clone(),
+                                matching_command.string.clone(),
                                 matching_command.positions.clone(),
                             )
                             .truncate(),
@@ -813,21 +828,25 @@ impl PickerDelegate for CommandPaletteDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         let selected_command = self.selected_command()?;
+        let language = *settings::UiLanguage::get_global(cx);
         let keybind =
             KeyBinding::for_action_in(&*selected_command.action, &self.previous_focus_handle, cx);
 
         let focus_handle = &self.previous_focus_handle;
         let keybinding_buttons = if keybind.has_binding(window) {
-            Button::new("change", "Change Keybinding…")
-                .key_binding(
-                    KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
-                        .map(|kb| kb.size(rems_from_px(12_f32))),
-                )
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
+            Button::new(
+                "change",
+                language.text("palette-change", "Change Keybinding…"),
+            )
+            .key_binding(
+                KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
+                    .map(|kb| kb.size(rems_from_px(12_f32))),
+            )
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
+            })
         } else {
-            Button::new("add", "Add Keybinding…")
+            Button::new("add", language.text("palette-add", "Add Keybinding…"))
                 .key_binding(
                     KeyBinding::for_action_in(&menu::SecondaryConfirm, focus_handle, cx)
                         .map(|kb| kb.size(rems_from_px(12_f32))),
@@ -847,7 +866,7 @@ impl PickerDelegate for CommandPaletteDelegate {
                 .border_color(cx.theme().colors().border_variant)
                 .child(keybinding_buttons)
                 .child(
-                    Button::new("run-action", "Run")
+                    Button::new("run-action", language.text("palette-run", "Run"))
                         .key_binding(
                             KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx)
                                 .map(|kb| kb.size(rems_from_px(12_f32))),
@@ -1374,6 +1393,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, (name, action))| Command {
+                    labels: None,
                     name: SharedString::from(name),
                     action,
                     usage: (index < 2).then_some(CommandUsage {

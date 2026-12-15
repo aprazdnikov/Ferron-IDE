@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
+
 mod async_body;
 
 use anyhow::Result;
@@ -225,6 +227,7 @@ impl HttpClient for HttpClientWithProxy {
 /// An [`HttpClient`] that has a base URL.
 pub struct HttpClientWithUrl {
     base_url: Mutex<String>,
+    zed_services_enabled: bool,
     client: HttpClientWithProxy,
 }
 
@@ -239,6 +242,7 @@ impl HttpClientWithUrl {
 
         Self {
             base_url: Mutex::new(base_url.into()),
+            zed_services_enabled: true,
             client,
         }
     }
@@ -252,8 +256,20 @@ impl HttpClientWithUrl {
 
         Self {
             base_url: Mutex::new(base_url.into()),
+            zed_services_enabled: true,
             client,
         }
+    }
+
+    /// Keep URL construction usable for local UI without resolving an upstream endpoint.
+    pub fn without_zed_services(mut self) -> Self {
+        self.zed_services_enabled = false;
+        *self.base_url.lock() = "https://ferron.invalid".into();
+        self
+    }
+
+    pub fn zed_services_enabled(&self) -> bool {
+        self.zed_services_enabled
     }
 
     /// Returns the base URL.
@@ -263,6 +279,9 @@ impl HttpClientWithUrl {
 
     /// Sets the base URL.
     pub fn set_base_url(&self, base_url: impl Into<String>) {
+        if !self.zed_services_enabled {
+            return;
+        }
         let base_url = base_url.into();
         *self.base_url.lock() = base_url;
     }
@@ -443,6 +462,7 @@ impl FakeHttpClient {
     {
         Arc::new(HttpClientWithUrl {
             base_url: Mutex::new("http://test.example".into()),
+            zed_services_enabled: true,
             client: HttpClientWithProxy {
                 client: Arc::new(Self {
                     handler: Mutex::new(Some(Arc::new(move |req| Box::pin(handler(req))))),

@@ -1,0 +1,10 @@
+id = "ferron-kotlin-dap"
+name = "Ferron Kotlin DAP"
+description = "Kotlin JVM debugging and Java and Kotlin JUnit gutter actions."
+version = "0.3.0"
+schema_version = 1
+authors = ["Ferron"]
+
+[debug_adapters.KotlinJvm]
+
+[debug_locators.ferron-junit]

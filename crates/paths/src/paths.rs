@@ -15,7 +15,12 @@ pub const EDITORCONFIG_NAME: &str = ".editorconfig";
 /// and state directory paths.
 ///
 /// Forks should change this to avoid colliding with Zed's user data.
-pub const APP_NAME: &str = "Zed";
+pub const APP_NAME: &str = "Ferron";
+
+/// Socket shared by the Linux CLI and the editor for this profile and channel.
+pub fn cli_socket(data_dir: &std::path::Path, channel: &str) -> std::path::PathBuf {
+    data_dir.join(format!("{APP_NAME_LOWERCASE}-{channel}.sock"))
+}
 
 /// Lowercased form of [`APP_NAME`], for use in XDG-style paths on
 /// Linux/FreeBSD and the macOS `~/.config` fallback.

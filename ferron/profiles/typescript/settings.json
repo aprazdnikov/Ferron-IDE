@@ -1,0 +1,41 @@
+{
+  "lsp": {
+    "typescript-language-server": {
+      "binary": {
+        "path": "node_modules/.bin/typescript-language-server",
+        "arguments": ["--stdio"]
+      }
+    },
+    "eslint": {
+      "settings": { "experimental": { "useFlatConfig": false }, "useFlatConfig": true },
+      "binary": {
+        "path": "node_modules/.bin/vscode-eslint-language-server",
+        "arguments": ["--stdio"]
+      }
+    }
+  },
+  "languages": {
+    "TypeScript": {
+      "language_servers": ["typescript-language-server", "eslint"],
+      "prettier": { "allowed": false },
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "node",
+          "arguments": ["node_modules/prettier/bin/prettier.cjs", "--stdin-filepath", "{buffer_path}"]
+        }
+      }
+    },
+    "JavaScript": {
+      "language_servers": ["typescript-language-server", "eslint"],
+      "prettier": { "allowed": false },
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "node",
+          "arguments": ["node_modules/prettier/bin/prettier.cjs", "--stdin-filepath", "{buffer_path}"]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+allprojects {
+    def agent = providers.gradleProperty('ferronAgent').orNull
+    def owner = providers.gradleProperty('ferronOwner').orNull
+    def invocation = providers.gradleProperty('ferronInvocation').orNull
+    tasks.withType(Test).configureEach {
+        if (agent) {
+            maxParallelForks = 1
+            forkEvery = 0
+            jvmArgs agent
+        }
+        if (owner) {
+            systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+            systemProperty 'ferron.junit.owner', owner
+        }
+        if (invocation) {
+            systemProperty 'ferron.junit.invocation', invocation
+        }
+    }
+}

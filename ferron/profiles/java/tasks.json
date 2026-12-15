@@ -1,0 +1,62 @@
+[
+  {
+    "label": "Java: test",
+    "command": "mvn",
+    "args": ["-B", "-ntp", "-pl", "app", "-am", "test"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Java: package",
+    "command": "mvn",
+    "args": ["-B", "-ntp", "package"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Java: wait for JUnit calculatesTotal",
+    "command": "mvn",
+    "args": ["-B", "-ntp", "-pl", "app", "-am", "-Dtest=app.PriceTest#calculatesTotal", "-Dmaven.surefire.debug", "test"],
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "JUnit $ZED_CUSTOM_java_class_name.$ZED_CUSTOM_java_method_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "method"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-method"]
+  },
+  {
+    "label": "JUnit [#] $ZED_CUSTOM_java_class_name.$ZED_CUSTOM_java_method_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "invocation"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-method"]
+  },
+  {
+    "label": "JUnit $ZED_CUSTOM_java_class_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "class"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-class"]
+  },
+  {
+    "label": "JUnit $ZED_CUSTOM_java_outer_class_name.$ZED_CUSTOM_java_class_name.$ZED_CUSTOM_java_method_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "method"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-method-nested"]
+  },
+  {
+    "label": "JUnit [#] $ZED_CUSTOM_java_outer_class_name.$ZED_CUSTOM_java_class_name.$ZED_CUSTOM_java_method_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "invocation"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-method-nested"]
+  },
+  {
+    "label": "JUnit $ZED_CUSTOM_java_outer_class_name.$ZED_CUSTOM_java_class_name",
+    "command": "python3",
+    "args": [".zed/ferron-junit.py", "java", "class"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "tags": ["java-test-class-nested"]
+  }
+]

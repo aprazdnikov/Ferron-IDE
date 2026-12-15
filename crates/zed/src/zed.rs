@@ -742,7 +742,7 @@ fn show_software_emulation_warning_if_needed(
         };
         let message = format!(
             db::indoc! {r#"
-            Zed uses {} for rendering and requires a compatible GPU.
+            Ferron IDE uses {} for rendering and requires a compatible GPU.
 
             Currently you are using a software emulated GPU ({}) which
             will result in awful performance.
@@ -1728,7 +1728,7 @@ fn open_about_window(cx: &mut App) {
     cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
-                title: Some("About Zed".into()),
+                title: Some("About Ferron IDE".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(12.), px(12.))),
             }),
@@ -1785,11 +1785,15 @@ fn quit(_: &Quit, cx: &mut App) {
         if should_confirm && let Some(multi_workspace) = workspace_windows.first() {
             let answer = multi_workspace
                 .update(cx, |_, window, cx| {
+                    let language = *settings::UiLanguage::get_global(cx);
                     window.prompt(
                         PromptLevel::Info,
-                        "Are you sure you want to quit?",
+                        language.text("quit-message", "Are you sure you want to quit?"),
                         None,
-                        &["Quit", "Cancel"],
+                        &[
+                            gpui::PromptButton::new(language.text("quit-confirm", "Quit")),
+                            gpui::PromptButton::cancel(language.text("cancel", "Cancel")),
+                        ],
                         cx,
                     )
                 })

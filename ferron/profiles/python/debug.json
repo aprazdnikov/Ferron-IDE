@@ -1,0 +1,13 @@
+[
+  {
+    "label": "Python: debug pytest",
+    "adapter": "Debugpy",
+    "request": "launch",
+    "module": "pytest",
+    "args": ["-q", "-s"],
+    "python": "$ZED_WORKTREE_ROOT/.venv/bin/python",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "console": "internalConsole",
+    "justMyCode": true
+  }
+]

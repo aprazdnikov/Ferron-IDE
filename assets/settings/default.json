@@ -25,6 +25,8 @@
   // 8. "Cursor"
   // 9. "None"
   "base_keymap": "Zed",
+  // Interface language. Choose system, ru-RU or en-US.
+  "ui_language": "system",
   // The name of a font to use for rendering text in the editor
   // ".ZedMono" currently aliases to Lilex
   // but this may change in the future.
@@ -635,7 +637,7 @@
     // Whether to show the user menu in the titlebar.
     "show_user_menu": true,
     // Whether to show the sign in button in the titlebar.
-    "show_sign_in": true,
+    "show_sign_in": false,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
@@ -1730,23 +1732,20 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Control what info is collected by Zed.
+  // Ferron ignores upstream metrics and diagnostics even in imported profiles.
   "telemetry": {
     // Send debug info like crash reports.
-    "diagnostics": true,
+    "diagnostics": false,
     // Send anonymized usage data like what languages you're using Zed with.
-    "metrics": true,
+    "metrics": false,
     // Allow sending requests to Anthropic models that cannot be offered with
     // Zero Data Retention
     "anthropic_retention": false,
   },
-  // Whether to disable all AI features in Zed.
-  //
-  // Default: false
-  "disable_ai": false,
-  // Automatically update Zed. This setting may be ignored on Linux if
-  // installed through a package manager.
-  "auto_update": true,
+  // Leave AI providers and the external agent registry idle until explicitly enabled.
+  "disable_ai": true,
+  // Ferron has no distribution channel yet. Upstream updates are disabled.
+  "auto_update": false,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -2397,15 +2396,10 @@
     "path": null,
     "npm_path": null,
   },
-  // The extensions that Zed should automatically install on startup.
-  //
-  // If you don't want any of these extensions, add this field to your settings
-  // and change the value to `false`.
-  "auto_install_extensions": {
-    "html": true,
-  },
+  // The upstream extension registry is disabled in Ferron.
+  "auto_install_extensions": {},
   // Whether to suggest installing extensions based on the files you open.
-  "suggest_extensions": true,
+  "suggest_extensions": false,
   // The capabilities granted to extensions.
   //
   // This list can be customized to restrict what extensions are able to do.
