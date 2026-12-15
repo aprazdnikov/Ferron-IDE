@@ -1,0 +1,166 @@
+[
+  {
+    "published_at": "2026-12-15T00:00:00Z",
+    "manifest": {
+      "id": "ferron-rust-snippets",
+      "name": "Ferron Rust Snippets",
+      "description": "Unit test template (ftest).",
+      "version": "1.0.0",
+      "schema_version": 1,
+      "authors": [
+        "Ferron"
+      ],
+      "repository": "https://github.com/aprazdnikov/Ferron-IDE",
+      "snippets": [
+        "snippets/rust.json"
+      ]
+    },
+    "files": {
+      "snippets/rust.json": {
+        "Unit test": {
+          "prefix": "ftest",
+          "body": [
+            "#[test]",
+            "fn ${1:test_name}() {",
+            "    ${0:assert!(true);}",
+            "}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "published_at": "2026-12-15T00:00:00Z",
+    "manifest": {
+      "id": "ferron-rust-snippets",
+      "name": "Ferron Rust Snippets",
+      "description": "Unit tests and fallible functions (ftest, fresult).",
+      "version": "1.1.0",
+      "schema_version": 1,
+      "authors": [
+        "Ferron"
+      ],
+      "repository": "https://github.com/aprazdnikov/Ferron-IDE",
+      "snippets": [
+        "snippets/rust.json"
+      ]
+    },
+    "files": {
+      "snippets/rust.json": {
+        "Unit test": {
+          "prefix": "ftest",
+          "body": [
+            "#[test]",
+            "fn ${1:test_name}() {",
+            "    ${0:assert!(true);}",
+            "}"
+          ]
+        },
+        "Result function": {
+          "prefix": "fresult",
+          "body": [
+            "fn ${1:run}() -> Result<${2:()}, ${3:std::io::Error}> {",
+            "    ${0:Ok(())}",
+            "}"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "published_at": "2026-12-15T00:00:00Z",
+    "manifest": {
+      "id": "ferron-python-snippets",
+      "name": "Ferron Python Snippets",
+      "description": "pytest functions and a script entry point (fpytest, fmain).",
+      "version": "1.0.0",
+      "schema_version": 1,
+      "authors": [
+        "Ferron"
+      ],
+      "repository": "https://github.com/aprazdnikov/Ferron-IDE",
+      "snippets": [
+        "snippets/python.json"
+      ]
+    },
+    "files": {
+      "snippets/python.json": {
+        "pytest function": {
+          "prefix": "fpytest",
+          "body": [
+            "def test_${1:name}():",
+            "    ${0:assert True}"
+          ]
+        },
+        "Script entry point": {
+          "prefix": "fmain",
+          "body": [
+            "def main():",
+            "    ${0:pass}",
+            "",
+            "",
+            "if __name__ == \"__main__\":",
+            "    main()"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "published_at": "2026-12-15T00:00:00Z",
+    "manifest": {
+      "id": "ferron-contrast",
+      "name": "Ferron Contrast",
+      "description": "Dark theme with bright text, borders and focus indicators.",
+      "version": "1.0.0",
+      "schema_version": 1,
+      "authors": [
+        "Ferron"
+      ],
+      "repository": "https://github.com/aprazdnikov/Ferron-IDE",
+      "themes": [
+        "themes/contrast.json"
+      ]
+    },
+    "files": {
+      "themes/contrast.json": {
+        "name": "Ferron Contrast",
+        "author": "Ferron",
+        "themes": [
+          {
+            "name": "Ferron Contrast",
+            "appearance": "dark",
+            "style": {
+              "background": "#141720",
+              "editor.background": "#0C0E14",
+              "editor.gutter.background": "#0C0E14",
+              "editor.foreground": "#F9FAFF",
+              "editor.line_number": "#AFB9CF",
+              "editor.active_line.background": "#223252",
+              "panel.background": "#141720",
+              "border": "#61718F",
+              "border.focused": "#FFCF64",
+              "text": "#F9FAFF",
+              "text.accent": "#82D6FF",
+              "text.muted": "#CAD3E0",
+              "syntax": {
+                "keyword": {
+                  "color": "#FFC876"
+                },
+                "string": {
+                  "color": "#91F5B7"
+                },
+                "comment": {
+                  "color": "#B4BDD2"
+                },
+                "function": {
+                  "color": "#85CCFF"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+]

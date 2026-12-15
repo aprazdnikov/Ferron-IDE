@@ -85,15 +85,18 @@ pub(crate) fn render_add_llm_provider_popover(
 
     PopoverMenu::new("add-llm-provider-popover")
         .trigger(
-            Button::new("add-llm-provider", "Add Provider")
-                .style(ButtonStyle::Outlined)
-                .track_focus(&focus_handle)
-                .label_size(LabelSize::Small)
-                .start_icon(
-                    Icon::new(IconName::Plus)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                ),
+            Button::new(
+                "add-llm-provider",
+                settings::UiLanguage::label(cx, "Add Provider"),
+            )
+            .style(ButtonStyle::Outlined)
+            .track_focus(&focus_handle)
+            .label_size(LabelSize::Small)
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            ),
         )
         .anchor(gpui::Anchor::TopRight)
         .offset(gpui::Point {
@@ -102,8 +105,8 @@ pub(crate) fn render_add_llm_provider_popover(
         })
         .menu(move |window, cx| {
             let settings_window = settings_window.clone();
-            Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                menu.header("Compatible APIs")
+            Some(ContextMenu::build(window, cx, move |menu, _window, cx| {
+                menu.header(settings::UiLanguage::label(cx, "Compatible APIs"))
                     .entry("OpenAI", None, {
                         let settings_window = settings_window.clone();
                         move |window, cx| {
@@ -165,6 +168,7 @@ fn render_provider_section(
                 settings.title,
                 settings.description,
                 view,
+                cx,
             )
         }
         Some(ProviderSettingsView::SubPage(settings)) => {
@@ -213,7 +217,7 @@ fn render_api_key_providers_item(
     provider: &Arc<dyn LanguageModelProvider>,
     provider_name: SharedString,
     config: ApiKeyConfiguration,
-    _cx: &mut Context<SettingsWindow>,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let provider_id = provider.id();
     let has_key = config.has_key;
@@ -229,22 +233,23 @@ fn render_api_key_providers_item(
         };
         let button_id = format!("reset-api-key-{}", provider_id.0);
 
-        let card = ConfiguredApiCard::new(button_id, configured_label)
-            .button_label("Reset Key")
-            .button_tab_index(0)
-            .disabled(is_from_env_var)
-            .when(is_from_env_var, |this| {
-                this.tooltip_label(format!(
-                    "To reset your API key, unset the {env_var_name} environment variable."
-                ))
-            })
-            .on_click({
-                let provider = provider.clone();
-                move |_, _, cx| {
-                    provider.set_api_key(None, cx).detach_and_log_err(cx);
-                }
-            })
-            .into_any_element();
+        let card =
+            ConfiguredApiCard::new(button_id, settings::UiLanguage::label(cx, configured_label))
+                .button_label(settings::UiLanguage::label(cx, "Reset Key"))
+                .button_tab_index(0)
+                .disabled(is_from_env_var)
+                .when(is_from_env_var, |this| {
+                    this.tooltip_label(format!(
+                        "To reset your API key, unset the {env_var_name} environment variable."
+                    ))
+                })
+                .on_click({
+                    let provider = provider.clone();
+                    move |_, _, cx| {
+                        provider.set_api_key(None, cx).detach_and_log_err(cx);
+                    }
+                })
+                .into_any_element();
 
         return v_flex().gap_2().child(card).into_any_element();
     }
@@ -267,7 +272,7 @@ fn render_api_key_providers_item(
                         .min_w_0()
                         .max_w_1_2()
                         .gap_0p5()
-                        .child(Label::new("API Key"))
+                        .child(Label::new(settings::UiLanguage::label(cx,"API Key")))
                         .child(
                             h_flex()
                                 .w_full()
@@ -275,13 +280,13 @@ fn render_api_key_providers_item(
                                 .flex_wrap()
                                 .gap_0p5()
                                 .child(
-                                    Label::new("Visit the")
+                                    Label::new(settings::UiLanguage::label(cx,"Visit the"))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 )
                                 .child(
                                     ButtonLink::new(
-                                        format!("{provider_name} dashboard"),
+                                        settings::UiLanguage::label(cx,"{provider} dashboard").replace("{provider}",&provider_name),
                                         api_key_url,
                                     )
                                     .no_icon(true)
@@ -289,7 +294,7 @@ fn render_api_key_providers_item(
                                     .label_color(Color::Muted),
                                 )
                                 .child(
-                                    Label::new("to generate an API key.")
+                                    Label::new(settings::UiLanguage::label(cx,"to generate an API key."))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
                                 ),
@@ -325,6 +330,7 @@ fn render_inline_body(
     title: Option<SharedString>,
     description: Option<InlineDescription>,
     view: impl IntoElement,
+    cx: &App,
 ) -> AnyElement {
     let view = view.into_any_element();
 
@@ -349,9 +355,15 @@ fn render_inline_body(
                 .min_w_0()
                 .max_w_1_2()
                 .debug_selector(|| "inline-provider-description".into())
-                .when_some(title, |this, title| this.child(Label::new(title)))
+                .when_some(title, |this, title| {
+                    this.child(Label::new(
+                        settings::UiLanguage::current(cx)
+                            .translate(&title)
+                            .to_owned(),
+                    ))
+                })
                 .when_some(description, |this, description| {
-                    this.child(render_inline_description(provider_name, description))
+                    this.child(render_inline_description(provider_name, description, cx))
                 }),
         )
         .child(
@@ -385,9 +397,12 @@ fn render_subpage_item(
                 .min_w_0()
                 .max_w_1_2()
                 .gap_0p5()
-                .child(Label::new("Configure Provider"))
+                .child(Label::new(settings::UiLanguage::label(
+                    cx,
+                    "Configure Provider",
+                )))
                 .when_some(description, |this, description| {
-                    this.child(render_inline_description(provider_name, description))
+                    this.child(render_inline_description(provider_name, description, cx))
                 }),
         )
         .child(
@@ -410,24 +425,37 @@ fn render_subpage_item(
 fn render_inline_description(
     provider_name: SharedString,
     description: InlineDescription,
+    cx: &App,
 ) -> AnyElement {
     match description {
         InlineDescription::ApiKeyUrl(url) => h_flex()
             .gap_0p5()
             .child(
-                Label::new("To find an API key, visit the")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                Label::new(settings::UiLanguage::label(
+                    cx,
+                    "To find an API key, visit the",
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
             )
             .child(
-                ButtonLink::new(format!("{provider_name} dashboard."), url)
-                    .label_size(LabelSize::Small),
+                ButtonLink::new(
+                    settings::UiLanguage::label(cx, "{provider} dashboard")
+                        .replace("{provider}", &provider_name)
+                        + ".",
+                    url,
+                )
+                .label_size(LabelSize::Small),
             )
             .into_any_element(),
-        InlineDescription::Text(text) => Label::new(text)
-            .size(LabelSize::Small)
-            .color(Color::Muted)
-            .into_any_element(),
+        InlineDescription::Text(text) => Label::new(
+            settings::UiLanguage::current(cx)
+                .translate(&text)
+                .to_owned(),
+        )
+        .size(LabelSize::Small)
+        .color(Color::Muted)
+        .into_any_element(),
     }
 }
 
@@ -701,7 +729,7 @@ fn render_llm_provider_form_page(
                 .border_t_1()
                 .border_color(cx.theme().colors().border_variant)
                 .when_some(form.error.clone(), |this, error| {
-                    this.child(render_form_error(error))
+                    this.child(render_form_error(error, cx))
                 })
                 .child(render_form_actions(cx)),
         )
@@ -723,15 +751,18 @@ fn render_form_field(
             v_flex()
                 .gap_0p5()
                 .child(
-                    h_flex().gap_0p5().child(Label::new(title)).child(
-                        Label::new("*")
-                            .size(LabelSize::Small)
-                            .color(Color::Error)
-                            .mb_2(),
-                    ),
+                    h_flex()
+                        .gap_0p5()
+                        .child(Label::new(settings::UiLanguage::label(cx, title)))
+                        .child(
+                            Label::new("*")
+                                .size(LabelSize::Small)
+                                .color(Color::Error)
+                                .mb_2(),
+                        ),
                 )
                 .child(
-                    Label::new(description)
+                    Label::new(settings::UiLanguage::label(cx, description))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
@@ -764,9 +795,9 @@ fn render_models_section(
         .child(
             h_flex()
                 .justify_between()
-                .child(Label::new("Models"))
+                .child(Label::new(settings::UiLanguage::label(cx, "Models")))
                 .child(
-                    Button::new("add-model", "Add Model")
+                    Button::new("add-model", settings::UiLanguage::label(cx, "Add Model"))
                         .start_icon(
                             Icon::new(IconName::Plus)
                                 .size(IconSize::XSmall)
@@ -952,7 +983,7 @@ fn render_capability_checkbox(
     cx: &mut Context<SettingsWindow>,
 ) -> impl IntoElement {
     Checkbox::new((id, index), state)
-        .label(label)
+        .label(settings::UiLanguage::label(cx, label))
         .on_click(cx.listener(move |this, checked, _window, cx| {
             if let Some(form) = this.llm_provider_form.as_mut()
                 && let Some(model) = form.models.get_mut(index)
@@ -996,7 +1027,10 @@ fn render_reasoning_effort_selector(
 
     v_flex()
         .gap_1()
-        .child(Label::new("Default reasoning effort").size(LabelSize::Small))
+        .child(
+            Label::new(settings::UiLanguage::label(cx, "Default reasoning effort"))
+                .size(LabelSize::Small),
+        )
         .child(
             DropdownMenu::new(
                 ElementId::Name(format!("reasoning-effort-selector-{index}").into()),
@@ -1006,11 +1040,11 @@ fn render_reasoning_effort_selector(
             .style(DropdownStyle::Outlined)
             .trigger_size(ButtonSize::Compact)
             .full_width(true)
-            .aria_label("Default reasoning effort"),
+            .aria_label(settings::UiLanguage::label(cx, "Default reasoning effort")),
         )
 }
 
-fn render_form_error(error: SharedString) -> impl IntoElement {
+fn render_form_error(error: SharedString, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
         .gap_2()
@@ -1019,7 +1053,15 @@ fn render_form_error(error: SharedString) -> impl IntoElement {
                 .size(IconSize::Small)
                 .color(Color::Error),
         )
-        .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+        .child(
+            Label::new(
+                settings::UiLanguage::current(cx)
+                    .translate(&error)
+                    .to_owned(),
+            )
+            .size(LabelSize::Small)
+            .color(Color::Error),
+        )
 }
 
 fn render_form_actions(cx: &mut Context<SettingsWindow>) -> impl IntoElement {
@@ -1028,19 +1070,24 @@ fn render_form_actions(cx: &mut Context<SettingsWindow>) -> impl IntoElement {
         .gap_1()
         .justify_end()
         .child(
-            Button::new("llm-provider-form-cancel", "Cancel").on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.llm_provider_form = None;
-                    this.pop_sub_page(window, cx);
-                },
-            )),
+            Button::new(
+                "llm-provider-form-cancel",
+                settings::UiLanguage::label(cx, "Cancel"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.llm_provider_form = None;
+                this.pop_sub_page(window, cx);
+            })),
         )
         .child(
-            Button::new("llm-provider-form-save", "Save Provider")
-                .style(ButtonStyle::Filled)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    save_llm_provider_form(this, window, cx);
-                })),
+            Button::new(
+                "llm-provider-form-save",
+                settings::UiLanguage::label(cx, "Save Provider"),
+            )
+            .style(ButtonStyle::Filled)
+            .on_click(cx.listener(|this, _, window, cx| {
+                save_llm_provider_form(this, window, cx);
+            })),
         )
 }
 
@@ -1349,6 +1396,7 @@ mod tests {
                                 .into(),
                         )),
                         cloud::test_support::young_account_configuration(),
+                        _cx,
                     )),
             )
         }

@@ -18,6 +18,7 @@ use zed_actions::debug_panel::{Toggle, ToggleFocus};
 pub mod attach_modal;
 pub mod debugger_panel;
 mod dropdown_menus;
+mod ferron_run;
 mod new_process_modal;
 mod persistence;
 pub(crate) mod session;
@@ -109,6 +110,7 @@ actions!(
 );
 
 pub fn init(cx: &mut App) {
+    ferron_run::init(cx);
     workspace::FollowableViewRegistry::register::<DebugSession>(cx);
 
     cx.observe_new(|workspace: &mut Workspace, _, _| {

@@ -48,7 +48,72 @@ fn is_menu_key(key: &str) -> bool {
         .any(|prefix| key.starts_with(prefix))
 }
 
+static UI_KEYS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+    ENGLISH
+        .iter()
+        .filter(|(key, _)| key.starts_with("ui-"))
+        .map(|(key, value)| (value.as_str(), key.as_str()))
+        .collect()
+});
+
 impl UiLanguage {
+    pub fn current(cx: &gpui::App) -> Self {
+        Self::try_get(cx).copied().unwrap_or(Self::English)
+    }
+
+    pub fn label(cx: &gpui::App, original: &'static str) -> &'static str {
+        Self::current(cx).translate(original)
+    }
+
+    pub fn translate<'a>(self, original: &'a str) -> &'a str {
+        if self == Self::English {
+            return original;
+        }
+        UI_KEYS
+            .get(original)
+            .and_then(|key| self.lookup(key))
+            .unwrap_or_else(|| self.menu_label(original))
+    }
+
+    fn plural(
+        self,
+        count: usize,
+        one: &str,
+        few: &str,
+        many: &str,
+        fallback: &'static str,
+    ) -> String {
+        let key = match self {
+            Self::Russian if (11..=14).contains(&(count % 100)) => many,
+            Self::Russian if (2..=4).contains(&(count % 10)) => few,
+            Self::Russian if count % 10 == 1 => one,
+            _ if count == 1 => one,
+            _ => many,
+        };
+        self.text(key, fallback)
+            .replace("{count}", &count.to_string())
+    }
+
+    pub fn warning_count(self, count: usize) -> String {
+        self.plural(
+            count,
+            "count-warnings-one",
+            "count-warnings-few",
+            "count-warnings-many",
+            "Show {count} warnings",
+        )
+    }
+
+    pub fn remaining_files(self, count: usize) -> String {
+        self.plural(
+            count,
+            "count-files-one",
+            "count-files-few",
+            "count-files-many",
+            ".. and {count} more",
+        )
+    }
+
     pub fn menu_label<'a>(self, original: &'a str) -> &'a str {
         if original == "Zed" {
             return "Ferron IDE";
@@ -131,6 +196,62 @@ mod tests {
         assert_eq!(
             UiLanguage::Russian.text("missing-key", "Original"),
             "Original"
+        );
+    }
+
+    #[test]
+    fn russian_file_forms() {
+        for (number, ending) in [
+            (0, "файлов"),
+            (1, "файл"),
+            (2, "файла"),
+            (5, "файлов"),
+            (11, "файлов"),
+            (21, "файл"),
+            (22, "файла"),
+            (25, "файлов"),
+            (114, "файлов"),
+        ] {
+            assert_eq!(
+                UiLanguage::Russian.remaining_files(number),
+                format!("… и ещё {number} {ending}")
+            );
+        }
+    }
+
+    #[test]
+    fn russian_warning_forms() {
+        for (number, ending) in [
+            (0, "предупреждений"),
+            (1, "предупреждение"),
+            (2, "предупреждения"),
+            (5, "предупреждений"),
+            (11, "предупреждений"),
+            (14, "предупреждений"),
+            (21, "предупреждение"),
+            (102, "предупреждения"),
+            (111, "предупреждений"),
+        ] {
+            assert_eq!(
+                UiLanguage::Russian.warning_count(number),
+                format!("Показать {number} {ending}")
+            );
+        }
+        assert_eq!(UiLanguage::English.warning_count(21), "Show 21 warnings");
+        assert_eq!(UiLanguage::English.warning_count(1), "Show 1 warning");
+    }
+
+    #[test]
+    fn labels_preserve_unknown_text_and_english() {
+        assert_eq!(UiLanguage::Russian.translate("Problems"), "Проблемы");
+        assert_eq!(UiLanguage::English.translate("Problems"), "Problems");
+        assert_eq!(
+            UiLanguage::Russian.translate("Run файл.txt"),
+            "Run файл.txt"
+        );
+        assert_eq!(
+            UI_KEYS.len(),
+            ENGLISH.keys().filter(|key| key.starts_with("ui-")).count()
         );
     }
 

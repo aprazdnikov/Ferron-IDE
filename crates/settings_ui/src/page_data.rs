@@ -11865,6 +11865,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn computed_settings_text_has_russian_translations() {
+        use heck::ToTitleCase as _;
+        let description = SemanticTokens::VARIANTS
+            .iter()
+            .filter_map(|variant| {
+                variant
+                    .get_documentation()
+                    .map(|doc| format!("{variant:?}: {doc}"))
+            })
+            .join("\n");
+        let language = settings::UiLanguage::Russian;
+        assert_ne!(language.translate(&description), description);
+        for label in <settings::ThemeSelectionDiscriminants as strum::VariantNames>::VARIANTS
+            .iter()
+            .chain(<settings::AutosaveSettingDiscriminants as strum::VariantNames>::VARIANTS)
+            .chain(<settings::WorkingDirectoryDiscriminants as strum::VariantNames>::VARIANTS)
+        {
+            let title = label.to_title_case();
+            assert_ne!(language.translate(&title), title);
+        }
+    }
+
+    #[test]
     fn test_write_vim_helix_mode() {
         // Enabling vim mode while `vim_mode` and `helix_mode` are not yet set
         // should only update the `vim_mode` setting.

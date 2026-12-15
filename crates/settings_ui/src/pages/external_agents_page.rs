@@ -48,11 +48,17 @@ pub(crate) fn render_external_agents_page(
         .pb_16()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
-        .child(Label::new("External Agents"))
+        .child(Label::new(settings::UiLanguage::label(
+            cx,
+            "External Agents",
+        )))
         .child(
-            Label::new("Agents connected through the Agent Client Protocol.")
-                .size(LabelSize::Small)
-                .color(Color::Muted),
+            Label::new(settings::UiLanguage::label(
+                cx,
+                "Agents connected through the Agent Client Protocol.",
+            ))
+            .size(LabelSize::Small)
+            .color(Color::Muted),
         )
         .child(agent_list)
         .into_any_element()
@@ -115,9 +121,12 @@ fn render_empty_state(cx: &App) -> AnyElement {
         .border_color(cx.theme().colors().border.opacity(0.6))
         .rounded_sm()
         .child(
-            Label::new("No external agents added yet. Click \"Add Agent\" to get started.")
-                .color(Color::Muted)
-                .size(LabelSize::Small),
+            Label::new(settings::UiLanguage::label(
+                cx,
+                "No external agents added yet. Click \"Add Agent\" to get started.",
+            ))
+            .color(Color::Muted)
+            .size(LabelSize::Small),
         )
         .into_any_element()
 }
@@ -131,9 +140,12 @@ fn render_no_project_state(cx: &App) -> AnyElement {
         .border_color(cx.theme().colors().border.opacity(0.6))
         .rounded_sm()
         .child(
-            Label::new("No active project found. Open a workspace to manage external agents.")
-                .color(Color::Muted)
-                .size(LabelSize::Small),
+            Label::new(settings::UiLanguage::label(
+                cx,
+                "No active project found. Open a workspace to manage external agents.",
+            ))
+            .color(Color::Muted)
+            .size(LabelSize::Small),
         )
         .into_any_element()
 }
@@ -180,7 +192,10 @@ fn render_agent(
             .icon_size(IconSize::Small)
             .size(ButtonSize::Medium)
             .tab_index(0isize)
-            .tooltip(Tooltip::text("Configure Agent"))
+            .tooltip(Tooltip::text(settings::UiLanguage::label(
+                cx,
+                "Configure Agent",
+            )))
             .on_click(cx.listener({
                 let id = id.clone();
                 move |this, _event, window, cx| {
@@ -265,7 +280,7 @@ pub(crate) fn render_add_agent_popover(
 
     let popover = PopoverMenu::new("add-agent-server-popover")
         .trigger(
-            Button::new("add-agent", "Add Agent")
+            Button::new("add-agent", settings::UiLanguage::label(cx, "Add Agent"))
                 .style(ButtonStyle::Outlined)
                 .track_focus(&focus_handle)
                 .start_icon(
@@ -278,27 +293,35 @@ pub(crate) fn render_add_agent_popover(
         .anchor(gpui::Anchor::TopRight)
         .menu(move |window, cx| {
             let settings_window = settings_window.clone();
-            Some(ContextMenu::build(window, cx, move |menu, _window, _cx| {
-                menu.entry("Install from Registry", None, move |_window, cx| {
-                    if let Some(original_window) = original_window {
-                        cx.activate(true);
-                        original_window
-                            .update(cx, |_, window, cx| {
-                                window.activate_window();
-                                window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+            Some(ContextMenu::build(window, cx, move |menu, _window, cx| {
+                menu.entry(
+                    settings::UiLanguage::label(cx, "Install from Registry"),
+                    None,
+                    move |_window, cx| {
+                        if let Some(original_window) = original_window {
+                            cx.activate(true);
+                            original_window
+                                .update(cx, |_, window, cx| {
+                                    window.activate_window();
+                                    window.dispatch_action(Box::new(zed_actions::AcpRegistry), cx);
+                                })
+                                .log_err();
+                        }
+                    },
+                )
+                .entry(
+                    settings::UiLanguage::label(cx, "Add Custom Agent"),
+                    None,
+                    move |window, cx| {
+                        settings_window
+                            .update(cx, |this, cx| {
+                                open_custom_agent_form(this, None, window, cx);
                             })
                             .log_err();
-                    }
-                })
-                .entry("Add Custom Agent", None, move |window, cx| {
-                    settings_window
-                        .update(cx, |this, cx| {
-                            open_custom_agent_form(this, None, window, cx);
-                        })
-                        .log_err();
-                })
+                    },
+                )
                 .separator()
-                .header("Learn More")
+                .header(settings::UiLanguage::label(cx, "Learn More"))
                 .item(
                     ContextMenuEntry::new("ACP Docs")
                         .icon(IconName::ArrowUpRight)
@@ -538,7 +561,9 @@ fn render_custom_agent_form_page(
             .into_any_element(),
         )
         .child(render_env_section(settings_window, &form.env, cx))
-        .when_some(error, |this, error| this.child(render_form_error(error)))
+        .when_some(error, |this, error| {
+            this.child(render_form_error(error, cx))
+        })
         .child(render_form_actions(form, window, cx));
 
     v_flex()
@@ -595,7 +620,7 @@ fn render_env_section(
                             .icon_size(IconSize::Small)
                             .icon_color(Color::Muted)
                             .tab_index(0isize)
-                            .tooltip(Tooltip::text("Remove"))
+                            .tooltip(Tooltip::text(settings::UiLanguage::label(cx, "Remove")))
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 if let Some(form) = this.custom_agent_form.as_mut()
                                     && ix < form.env.len()
@@ -608,26 +633,29 @@ fn render_env_section(
             )
         }))
         .child(
-            Button::new("custom-agent-env-add", "Add")
-                .style(ButtonStyle::Outlined)
-                .label_size(LabelSize::Small)
-                .tab_index(0isize)
-                .start_icon(
-                    Icon::new(IconName::Plus)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let row = new_kv_row(None, None, window, cx);
-                    // Focus the new key so the user can type immediately and tab
-                    // through the new row (key -> value -> ... -> Add button).
-                    let key_handle = row.key.focus_handle(cx);
-                    if let Some(form) = this.custom_agent_form.as_mut() {
-                        form.env.push(row);
-                    }
-                    key_handle.focus(window, cx);
-                    cx.notify();
-                })),
+            Button::new(
+                "custom-agent-env-add",
+                settings::UiLanguage::label(cx, "Add"),
+            )
+            .style(ButtonStyle::Outlined)
+            .label_size(LabelSize::Small)
+            .tab_index(0isize)
+            .start_icon(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let row = new_kv_row(None, None, window, cx);
+                // Focus the new key so the user can type immediately and tab
+                // through the new row (key -> value -> ... -> Add button).
+                let key_handle = row.key.focus_handle(cx);
+                if let Some(form) = this.custom_agent_form.as_mut() {
+                    form.env.push(row);
+                }
+                key_handle.focus(window, cx);
+                cx.notify();
+            })),
         )
         .into_any_element();
 
@@ -645,7 +673,7 @@ fn render_env_section(
     .into_any_element()
 }
 
-fn render_form_error(error: SharedString) -> impl IntoElement {
+fn render_form_error(error: SharedString, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
         .gap_2()
@@ -655,7 +683,15 @@ fn render_form_error(error: SharedString) -> impl IntoElement {
                 .size(IconSize::Small)
                 .color(Color::Error),
         )
-        .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+        .child(
+            Label::new(
+                settings::UiLanguage::current(cx)
+                    .translate(&error)
+                    .to_owned(),
+            )
+            .size(LabelSize::Small)
+            .color(Color::Error),
+        )
 }
 
 fn render_form_actions(
@@ -679,13 +715,16 @@ fn render_form_actions(
                 .border_1()
                 .border_color(cancel_border)
                 .child(
-                    Button::new("custom-agent-form-cancel", "Cancel")
-                        .style(ButtonStyle::Subtle)
-                        .track_focus(&cancel_handle)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.custom_agent_form = None;
-                            this.pop_sub_page(window, cx);
-                        })),
+                    Button::new(
+                        "custom-agent-form-cancel",
+                        settings::UiLanguage::label(cx, "Cancel"),
+                    )
+                    .style(ButtonStyle::Subtle)
+                    .track_focus(&cancel_handle)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.custom_agent_form = None;
+                        this.pop_sub_page(window, cx);
+                    })),
                 ),
         )
         .child(
@@ -694,12 +733,15 @@ fn render_form_actions(
                 .border_1()
                 .border_color(save_border)
                 .child(
-                    Button::new("custom-agent-form-save", "Save")
-                        .style(ButtonStyle::Filled)
-                        .track_focus(&save_handle)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            save_custom_agent_form(this, window, cx);
-                        })),
+                    Button::new(
+                        "custom-agent-form-save",
+                        settings::UiLanguage::label(cx, "Save"),
+                    )
+                    .style(ButtonStyle::Filled)
+                    .track_focus(&save_handle)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        save_custom_agent_form(this, window, cx);
+                    })),
                 ),
         )
 }

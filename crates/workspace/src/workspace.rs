@@ -1,5 +1,6 @@
 pub mod active_file_name;
 pub mod dock;
+pub mod ferron;
 pub mod history_manager;
 pub mod invalid_item_view;
 pub mod item;
@@ -1666,6 +1667,7 @@ pub struct Workspace {
     active_pane: Entity<Pane>,
     last_active_center_pane: Option<WeakEntity<Pane>>,
     last_active_view_id: Option<proto::ViewId>,
+    studio: ferron::Studio,
     status_bar: Entity<StatusBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
@@ -2046,13 +2048,13 @@ impl Workspace {
             .root::<MultiWorkspace>()
             .flatten()
             .map(|mw| mw.downgrade());
-        let status_bar = cx.new(|cx| {
-            let mut status_bar = StatusBar::new(&center_pane, multi_workspace.clone(), window, cx);
-            status_bar.add_left_item(left_dock_buttons, window, cx);
-            status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
-            status_bar
-        });
+        let studio = ferron::Studio {
+            left: left_dock_buttons,
+            bottom: bottom_dock_buttons,
+            right: right_dock_buttons,
+        };
+        let status_bar =
+            cx.new(|cx| StatusBar::new(&center_pane, multi_workspace.clone(), window, cx));
 
         let session_id = app_state.session.read(cx).id().to_owned();
 
@@ -2163,6 +2165,7 @@ impl Workspace {
             active_pane: center_pane.clone(),
             last_active_center_pane: Some(center_pane.downgrade()),
             last_active_view_id: None,
+            studio,
             status_bar,
             modal_layer,
             toast_layer,
@@ -3560,8 +3563,12 @@ impl Workspace {
             if path_prompt_options.prompt.is_none() {
                 path_prompt_options.prompt = match mode {
                     OpenPathPromptMode::SelectPath => None,
-                    OpenPathPromptMode::CurrentWindow => Some("Open in This Window"),
-                    OpenPathPromptMode::NewWindow => Some("Open in New Window"),
+                    OpenPathPromptMode::CurrentWindow => {
+                        Some(settings::UiLanguage::label(cx, "Open in This Window"))
+                    }
+                    OpenPathPromptMode::NewWindow => {
+                        Some(settings::UiLanguage::label(cx, "Open in New Window"))
+                    }
                 }
                 .map(SharedString::from);
             }
@@ -4105,9 +4112,13 @@ impl Workspace {
                         );
                         window.prompt(
                             PromptLevel::Warning,
-                            "Do you want to save all changes in the following files?",
+                            settings::UiLanguage::label(
+                                cx,
+                                "Do you want to save all changes in the following files?",
+                            ),
                             Some(&detail),
-                            &["Save all", "Discard all", "Cancel"],
+                            &["Save all", "Discard all", "Cancel"]
+                                .map(|label| settings::UiLanguage::label(cx, label)),
                             cx,
                         )
                     })?;
@@ -10612,7 +10623,8 @@ impl Render for Workspace {
                                     }
                                 })
                             }))
-                            .children(self.render_notifications(window, cx)),
+                            .children(self.render_notifications(window, cx))
+                            .map(|content| self.studio.frame(content, cx)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
@@ -13806,7 +13818,11 @@ mod tests {
             });
         });
         cx.executor().run_until_parked();
-        assert_eq!(cx.window_title().as_deref(), Some("Zed — root1, root2"));
+        let app_name = ReleaseChannel::Stable.display_name();
+        assert_eq!(
+            cx.window_title(),
+            Some(format!("{app_name} — root1, root2"))
+        );
 
         let item = cx.new(|cx| {
             TestItem::new(cx).with_project_items(&[TestProjectItem::new_in_worktree(
@@ -13823,7 +13839,7 @@ mod tests {
         let expected_file_path = path!("/root1/src/one.txt");
         assert_eq!(
             cx.window_title().as_deref(),
-            Some(format!("Zed — root1, root2 — one — {expected_file_path}").as_str())
+            Some(format!("{app_name} — root1, root2 — one — {expected_file_path}").as_str())
         );
     }
 
@@ -13979,6 +13995,7 @@ mod tests {
     #[gpui::test]
     async fn test_multi_workspace_close_window_multiple_workspaces_cancel(cx: &mut TestAppContext) {
         init_test(cx);
+        crate::multi_workspace_tests::enable_multi_workspace(cx);
 
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/root", json!({ "one": "" })).await;
@@ -16683,7 +16700,10 @@ mod tests {
             assert_eq!(center_column_count, 2);
 
             let dock = workspace.right_dock().read(cx);
-            assert_eq!(workspace.dock_size(&dock, window, cx).unwrap(), px(640.));
+            assert_eq!(
+                workspace.dock_size(&dock, window, cx).unwrap(),
+                workspace.bounds.size.width / 3.
+            );
 
             workspace.bounds.size.width = px(2400.);
 
@@ -20049,6 +20069,7 @@ mod tests {
     #[gpui::test]
     async fn test_panel_zoom_preserved_across_workspace_switch(cx: &mut TestAppContext) {
         init_test(cx);
+        crate::multi_workspace_tests::enable_multi_workspace(cx);
         let fs = FakeFs::new(cx.executor());
 
         let project_a = Project::test(fs.clone(), [], cx).await;
@@ -21521,7 +21542,7 @@ mod tests {
 
         let sibling_button = cx
             .debug_bounds("ICON-Terminal")
-            .expect("sibling panel button should be rendered in the status bar");
+            .expect("sibling panel button should be rendered in the tool stripe");
         cx.simulate_click(sibling_button.center(), Modifiers::none());
         cx.run_until_parked();
         workspace.update_in(cx, |workspace, window, cx| {

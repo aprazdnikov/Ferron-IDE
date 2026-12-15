@@ -1,6 +1,7 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ferron_search;
 mod reliability;
 mod watcher_debug;
 mod zed;
@@ -757,6 +758,7 @@ fn main() {
         call_hierarchy::init(cx);
         project_bookmarks::init(cx);
         project_symbols::init(cx);
+        ferron_search::init(cx);
         project_panel::init(cx);
         outline_panel::init(cx);
         tasks_ui::init(cx);

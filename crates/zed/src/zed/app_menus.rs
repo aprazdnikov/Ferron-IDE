@@ -7,6 +7,11 @@ use terminal_view::terminal_panel;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
+    #[cfg(target_os = "macos")]
+    gpui_platform::MacPlatform::set_menu_translator(match settings::UiLanguage::current(cx) {
+        settings::UiLanguage::English => |name| settings::UiLanguage::English.menu_label(name),
+        settings::UiLanguage::Russian => |name| settings::UiLanguage::Russian.menu_label(name),
+    });
     let mut view_items = vec![
         MenuItem::action(
             "Zoom In",

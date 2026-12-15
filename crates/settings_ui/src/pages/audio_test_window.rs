@@ -137,6 +137,7 @@ impl Render for AudioTestWindow {
         } else {
             "Start Testing"
         };
+        let button_text = settings::UiLanguage::label(cx, button_text);
 
         let button_style = if is_testing {
             ButtonStyle::Tinted(ui::TintColor::Error)
@@ -219,13 +220,13 @@ impl Render for AudioTestWindow {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Label::new("Output Device"))
+                    .child(Label::new(settings::UiLanguage::label(cx, "Output Device")))
                     .child(output_dropdown),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Label::new("Input Device"))
+                    .child(Label::new(settings::UiLanguage::label(cx, "Input Device")))
                     .child(input_dropdown),
             )
             .child(

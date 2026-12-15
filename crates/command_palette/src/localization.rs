@@ -9,14 +9,17 @@ pub(super) struct Labels {
     alternate: SharedString,
 }
 
-#[derive(Default)]
 pub(super) struct MenuIndex {
+    language: UiLanguage,
     entries: HashMap<&'static str, Vec<(Box<dyn Action>, Labels)>>,
 }
 
 impl MenuIndex {
     pub(super) fn new(mut menus: Vec<OwnedMenu>, language: UiLanguage) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            language,
+            entries: HashMap::default(),
+        };
         while let Some(menu) = menus.pop() {
             for item in menu.items {
                 match item {
@@ -49,10 +52,44 @@ impl MenuIndex {
     }
 
     pub(super) fn labels(&self, action: &dyn Action) -> Option<Labels> {
-        self.entries
-            .get(action.name())?
-            .iter()
-            .find_map(|(candidate, labels)| candidate.partial_eq(action).then(|| labels.clone()))
+        let original =
+            match action.name() {
+                "ferron::ToggleRun" => "Run",
+                "ferron::ToggleProblems" => "Problems",
+                "ferron::SearchEverywhere" => "Search Everywhere",
+                "editor::Rename" => "Rename",
+                "task::Rerun" => "Rerun task",
+                "debugger::Stop" => "Stop debugging",
+                _ => {
+                    return self.entries.get(action.name())?.iter().find_map(
+                        |(candidate, labels)| candidate.partial_eq(action).then(|| labels.clone()),
+                    );
+                }
+            };
+        let russian = UiLanguage::Russian.translate(original);
+        let (display, alternate) = match self.language {
+            UiLanguage::English => (original, russian),
+            UiLanguage::Russian => (russian, original),
+        };
+        Some(Labels {
+            display: display.into(),
+            alternate: alternate.into(),
+        })
+    }
+}
+
+pub fn command_labels(cx: &gpui::App) -> impl Fn(&dyn Action) -> (String, String) + use<> {
+    let index = MenuIndex::new(cx.get_menus().unwrap_or_default(), UiLanguage::current(cx));
+    move |action| {
+        let name = crate::humanize_action_name(action.name());
+        if let Some(labels) = index.labels(action) {
+            (
+                labels.display.to_string(),
+                format!("{} {} {name}", labels.display, labels.alternate).to_lowercase(),
+            )
+        } else {
+            (name.to_string(), name.to_lowercase())
+        }
     }
 }
 

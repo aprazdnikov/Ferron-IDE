@@ -215,7 +215,20 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
     }
 }
 
+thread_local! {
+    static MENU_TRANSLATOR: std::cell::Cell<fn(&str) -> &str> = const { std::cell::Cell::new(|name| name) };
+}
+
+fn menu_title(name: &str) -> Retained<NSString> {
+    NSString::from_str(MENU_TRANSLATOR.get()(name))
+}
+
 impl MacPlatform {
+    /// Translate AppKit titles without changing menu identity or action lookup.
+    pub fn set_menu_translator(translate: fn(&str) -> &str) {
+        MENU_TRANSLATOR.set(translate);
+    }
+
     pub fn new(headless: bool) -> Self {
         let marker = main_thread_marker().expect("Mac platform not created on main thread");
         let dispatcher = Arc::new(AppleDispatcher::new());
@@ -283,7 +296,7 @@ impl MacPlatform {
 
             for menu_config in menus {
                 let menu = NSMenu::new(self.1);
-                let menu_title = NSString::from_str(&menu_config.name);
+                let menu_title = menu_title(&menu_config.name);
                 menu.setTitle(&menu_title);
                 let _: () = msg_send![&menu, setDelegate: delegate];
 
@@ -402,7 +415,7 @@ impl MacPlatform {
 
                             item = NSMenuItem::initWithTitle_action_keyEquivalent(
                                 NSMenuItem::alloc(self.1),
-                                &NSString::from_str(name),
+                                &menu_title(name),
                                 Some(selector),
                                 &NSString::from_str(
                                     key_to_menu_equivalent(keystroke.key()).as_ref(),
@@ -415,7 +428,7 @@ impl MacPlatform {
                         } else {
                             item = NSMenuItem::initWithTitle_action_keyEquivalent(
                                 NSMenuItem::alloc(self.1),
-                                &NSString::from_str(name),
+                                &menu_title(name),
                                 Some(selector),
                                 &NSString::from_str(""),
                             );
@@ -423,7 +436,7 @@ impl MacPlatform {
                     } else {
                         item = NSMenuItem::initWithTitle_action_keyEquivalent(
                             NSMenuItem::alloc(self.1),
-                            &NSString::from_str(name),
+                            &menu_title(name),
                             Some(selector),
                             &NSString::from_str(""),
                         );
@@ -452,7 +465,7 @@ impl MacPlatform {
                     }
                     item.setSubmenu(Some(&submenu));
                     item.setEnabled(!disabled);
-                    item.setTitle(&NSString::from_str(name));
+                    item.setTitle(&menu_title(name));
                     item
                 }
                 MenuItem::SystemMenu(OsMenu { name, menu_type }) => {
@@ -460,7 +473,7 @@ impl MacPlatform {
                     let submenu = NSMenu::new(self.1);
                     let _: () = msg_send![&submenu, setDelegate: delegate];
                     item.setSubmenu(Some(&submenu));
-                    item.setTitle(&NSString::from_str(name));
+                    item.setTitle(&menu_title(name));
 
                     match menu_type {
                         SystemMenuType::Services => {

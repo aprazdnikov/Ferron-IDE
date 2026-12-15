@@ -1189,131 +1189,201 @@ impl ProjectPanel {
             };
 
             let has_pasteable_content = self.has_pasteable_content(cx);
-            let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
+            let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
                         menu.when(is_markdown, |menu| {
-                            menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Open Markdown Preview"),
+                                Box::new(OpenMarkdownPreview),
+                            )
                         })
                         .when(is_svg, |menu| {
-                            menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Open SVG Preview"),
+                                Box::new(OpenSvgPreview),
+                            )
                         })
                         .when(is_dir, |menu| {
-                            menu.action("Search Inside", Box::new(NewSearchInDirectory))
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Search Inside"),
+                                Box::new(NewSearchInDirectory),
+                            )
                         })
                     } else {
-                        menu.action("New File", Box::new(NewFile))
-                            .action("New Folder", Box::new(NewDirectory))
-                            .separator()
-                            .when(is_local, |menu| {
-                                menu.action(
-                                    ui::utils::reveal_in_file_manager_label(is_remote),
-                                    Box::new(RevealInFileManager),
-                                )
-                            })
-                            .when(is_local, |menu| {
-                                menu.action("Open in Default App", Box::new(OpenWithSystem))
-                            })
-                            .action("Open in Terminal", Box::new(OpenInTerminal))
-                            .when(is_markdown, |menu| {
-                                menu.action("Open Markdown Preview", Box::new(OpenMarkdownPreview))
-                            })
-                            .when(is_svg, |menu| {
-                                menu.action("Open SVG Preview", Box::new(OpenSvgPreview))
-                            })
-                            .when(is_dir, |menu| {
-                                menu.separator()
-                                    .action("Find in Folder…", Box::new(NewSearchInDirectory))
-                            })
-                            .when(is_unfoldable, |menu| {
-                                menu.action("Unfold Directory", Box::new(UnfoldDirectory))
-                            })
-                            .when(is_foldable, |menu| {
-                                menu.action("Fold Directory", Box::new(FoldDirectory))
-                            })
-                            .when(should_show_compare, |menu| {
-                                menu.separator()
-                                    .action("Compare Marked Files", Box::new(CompareMarkedFiles))
-                            })
-                            .separator()
-                            .action("Cut", Box::new(Cut))
-                            .action("Copy", Box::new(Copy))
-                            .action("Duplicate", Box::new(Duplicate))
-                            .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
-                            .when(!is_collab, |menu| {
-                                let can_undo = self.undo_manager.can_undo();
-                                let can_redo = self.undo_manager.can_redo();
-
-                                menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
-                                    .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
-                            })
-                            .when(is_remote, |menu| {
-                                menu.separator()
-                                    .action("Download...", Box::new(DownloadFromRemote))
-                            })
-                            .separator()
-                            .action("Copy Path", Box::new(zed_actions::workspace::CopyPath))
-                            .action(
-                                "Copy Relative Path",
-                                Box::new(zed_actions::workspace::CopyRelativePath),
+                        menu.action(
+                            settings::UiLanguage::label(cx, "New File"),
+                            Box::new(NewFile),
+                        )
+                        .action(
+                            settings::UiLanguage::label(cx, "New Folder"),
+                            Box::new(NewDirectory),
+                        )
+                        .separator()
+                        .when(is_local, |menu| {
+                            menu.action(
+                                ui::utils::reveal_in_file_manager_label(is_remote),
+                                Box::new(RevealInFileManager),
                             )
-                            .when(has_git_repo, |menu| {
-                                menu.separator()
-                                    .when(!is_dir && self.has_git_changes(entry_id), |menu| {
-                                        menu.action(
-                                            "Restore File",
-                                            Box::new(git::RestoreFile { skip_prompt: false }),
-                                        )
-                                    })
-                                    .action("Add to .gitignore", Box::new(git::AddToGitignore))
-                                    .action(
-                                        "Add to .git/info/exclude",
-                                        Box::new(git::AddToGitInfoExclude),
+                        })
+                        .when(is_local, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Open in Default App"),
+                                Box::new(OpenWithSystem),
+                            )
+                        })
+                        .action(
+                            settings::UiLanguage::label(cx, "Open in Terminal"),
+                            Box::new(OpenInTerminal),
+                        )
+                        .when(is_markdown, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Open Markdown Preview"),
+                                Box::new(OpenMarkdownPreview),
+                            )
+                        })
+                        .when(is_svg, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Open SVG Preview"),
+                                Box::new(OpenSvgPreview),
+                            )
+                        })
+                        .when(is_dir, |menu| {
+                            menu.separator().action(
+                                settings::UiLanguage::label(cx, "Find in Folder…"),
+                                Box::new(NewSearchInDirectory),
+                            )
+                        })
+                        .when(is_unfoldable, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Unfold Directory"),
+                                Box::new(UnfoldDirectory),
+                            )
+                        })
+                        .when(is_foldable, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Fold Directory"),
+                                Box::new(FoldDirectory),
+                            )
+                        })
+                        .when(should_show_compare, |menu| {
+                            menu.separator().action(
+                                settings::UiLanguage::label(cx, "Compare Marked Files"),
+                                Box::new(CompareMarkedFiles),
+                            )
+                        })
+                        .separator()
+                        .action(settings::UiLanguage::label(cx, "Cut"), Box::new(Cut))
+                        .action(settings::UiLanguage::label(cx, "Copy"), Box::new(Copy))
+                        .action(
+                            settings::UiLanguage::label(cx, "Duplicate"),
+                            Box::new(Duplicate),
+                        )
+                        .action_disabled_when(!has_pasteable_content, "Paste", Box::new(Paste))
+                        .when(!is_collab, |menu| {
+                            let can_undo = self.undo_manager.can_undo();
+                            let can_redo = self.undo_manager.can_redo();
+
+                            menu.action_disabled_when(!can_undo, "Undo", Box::new(Undo))
+                                .action_disabled_when(!can_redo, "Redo", Box::new(Redo))
+                        })
+                        .when(is_remote, |menu| {
+                            menu.separator().action(
+                                settings::UiLanguage::label(cx, "Download..."),
+                                Box::new(DownloadFromRemote),
+                            )
+                        })
+                        .separator()
+                        .action(
+                            settings::UiLanguage::label(cx, "Copy Path"),
+                            Box::new(zed_actions::workspace::CopyPath),
+                        )
+                        .action(
+                            settings::UiLanguage::label(cx, "Copy Relative Path"),
+                            Box::new(zed_actions::workspace::CopyRelativePath),
+                        )
+                        .when(has_git_repo, |menu| {
+                            menu.separator()
+                                .when(!is_dir && self.has_git_changes(entry_id), |menu| {
+                                    menu.action(
+                                        settings::UiLanguage::label(cx, "Restore File"),
+                                        Box::new(git::RestoreFile { skip_prompt: false }),
                                     )
-                                    .when(has_history, |menu| {
-                                        menu.action("View History", Box::new(git::FileHistory))
-                                    })
-                                    .when(!is_dir, |menu| {
-                                        menu.action(
-                                            "Open File Permalink",
-                                            git::OpenFilePermalink.boxed_clone(),
-                                        )
-                                        .action(
-                                            "Copy File Permalink",
-                                            git::CopyFilePermalink.boxed_clone(),
-                                        )
-                                    })
-                            })
-                            .when(!should_hide_rename, |menu| {
-                                menu.separator().action("Rename", Box::new(Rename))
-                            })
-                            .when(!is_root && !is_collab, |menu| {
-                                menu.action("Trash", Box::new(Trash { skip_prompt: false }))
-                            })
-                            .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
-                            })
-                            .when(!is_collab && is_root, |menu| {
-                                menu.separator()
-                                    .action(
-                                        "Add Folders to Project…",
-                                        Box::new(workspace::AddFolderToProject),
+                                })
+                                .action(
+                                    settings::UiLanguage::label(cx, "Add to .gitignore"),
+                                    Box::new(git::AddToGitignore),
+                                )
+                                .action(
+                                    settings::UiLanguage::label(cx, "Add to .git/info/exclude"),
+                                    Box::new(git::AddToGitInfoExclude),
+                                )
+                                .when(has_history, |menu| {
+                                    menu.action(
+                                        settings::UiLanguage::label(cx, "View History"),
+                                        Box::new(git::FileHistory),
                                     )
-                                    .action("Remove from Project", Box::new(RemoveFromProject))
-                            })
-                            .when(is_dir && !is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandSelectedEntryAndChildren))
-                                    .action(
-                                        "Collapse All",
-                                        Box::new(CollapseSelectedEntryAndChildren),
+                                })
+                                .when(!is_dir, |menu| {
+                                    menu.action(
+                                        settings::UiLanguage::label(cx, "Open File Permalink"),
+                                        git::OpenFilePermalink.boxed_clone(),
                                     )
-                            })
-                            .when(is_dir && is_root, |menu| {
-                                menu.separator()
-                                    .action("Expand All", Box::new(ExpandAllEntries))
-                                    .action("Collapse All", Box::new(CollapseAllEntries))
-                            })
+                                    .action(
+                                        settings::UiLanguage::label(cx, "Copy File Permalink"),
+                                        git::CopyFilePermalink.boxed_clone(),
+                                    )
+                                })
+                        })
+                        .when(!should_hide_rename, |menu| {
+                            menu.separator()
+                                .action(settings::UiLanguage::label(cx, "Rename"), Box::new(Rename))
+                        })
+                        .when(!is_root && !is_collab, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Trash"),
+                                Box::new(Trash { skip_prompt: false }),
+                            )
+                        })
+                        .when(!is_root, |menu| {
+                            menu.action(
+                                settings::UiLanguage::label(cx, "Delete"),
+                                Box::new(Delete { skip_prompt: false }),
+                            )
+                        })
+                        .when(!is_collab && is_root, |menu| {
+                            menu.separator()
+                                .action(
+                                    settings::UiLanguage::label(cx, "Add Folders to Project…"),
+                                    Box::new(workspace::AddFolderToProject),
+                                )
+                                .action(
+                                    settings::UiLanguage::label(cx, "Remove from Project"),
+                                    Box::new(RemoveFromProject),
+                                )
+                        })
+                        .when(is_dir && !is_root, |menu| {
+                            menu.separator()
+                                .action(
+                                    settings::UiLanguage::label(cx, "Expand All"),
+                                    Box::new(ExpandSelectedEntryAndChildren),
+                                )
+                                .action(
+                                    settings::UiLanguage::label(cx, "Collapse All"),
+                                    Box::new(CollapseSelectedEntryAndChildren),
+                                )
+                        })
+                        .when(is_dir && is_root, |menu| {
+                            menu.separator()
+                                .action(
+                                    settings::UiLanguage::label(cx, "Expand All"),
+                                    Box::new(ExpandAllEntries),
+                                )
+                                .action(
+                                    settings::UiLanguage::label(cx, "Collapse All"),
+                                    Box::new(CollapseAllEntries),
+                                )
+                        })
                     }
                 })
             });

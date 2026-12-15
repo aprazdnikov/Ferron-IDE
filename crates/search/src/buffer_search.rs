@@ -177,12 +177,20 @@ impl Render for BufferSearchBar {
 
         self.query_editor.update(cx, |query_editor, cx| {
             if query_editor.placeholder_text(cx).is_none() {
-                query_editor.set_placeholder_text("Search…", window, cx);
+                query_editor.set_placeholder_text(
+                    settings::UiLanguage::label(cx, "Search…"),
+                    window,
+                    cx,
+                );
             }
         });
 
         self.replacement_editor.update(cx, |editor, cx| {
-            editor.set_placeholder_text("Replace with…", window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, "Replace with…"),
+                window,
+                cx,
+            );
         });
 
         let mut color_override = None;
@@ -270,7 +278,7 @@ impl Render for BufferSearchBar {
                     "buffer-search-bar-toggle",
                     IconName::Replace,
                     self.replace_enabled.then_some(ActionButtonState::Toggled),
-                    "Toggle Replace",
+                    settings::UiLanguage::label(cx, "Toggle Replace"),
                     &ToggleReplace,
                     focus_handle.clone(),
                     cx,
@@ -296,7 +304,7 @@ impl Render for BufferSearchBar {
                         let focus_handle = focus_handle.clone();
                         move |_window, cx| {
                             Tooltip::for_action_in(
-                                "Toggle Search Selection",
+                                settings::UiLanguage::label(cx, "Toggle Search Selection"),
                                 &ToggleSelection,
                                 &focus_handle,
                                 cx,
@@ -318,7 +326,7 @@ impl Render for BufferSearchBar {
                         self.active_match_index
                             .is_none()
                             .then_some(ActionButtonState::Disabled),
-                        "Select Previous Match",
+                        settings::UiLanguage::label(cx, "Select Previous Match"),
                         &SelectPreviousMatch,
                         query_focus.clone(),
                         cx,
@@ -330,7 +338,7 @@ impl Render for BufferSearchBar {
                         self.active_match_index
                             .is_none()
                             .then_some(ActionButtonState::Disabled),
-                        "Select Next Match",
+                        settings::UiLanguage::label(cx, "Select Next Match"),
                         &SelectNextMatch,
                         query_focus.clone(),
                         cx,
@@ -353,7 +361,7 @@ impl Render for BufferSearchBar {
                         "buffer-search-nav-button",
                         IconName::SelectAll,
                         Default::default(),
-                        "Select All Matches",
+                        settings::UiLanguage::label(cx, "Select All Matches"),
                         &SelectAllMatches,
                         query_focus.clone(),
                         cx,
@@ -367,7 +375,7 @@ impl Render for BufferSearchBar {
                     "buffer-search",
                     IconName::Close,
                     Default::default(),
-                    "Close Search Bar",
+                    settings::UiLanguage::label(cx, "Close Search Bar"),
                     &Dismiss,
                     focus_handle.clone(),
                     cx,
@@ -403,7 +411,7 @@ impl Render for BufferSearchBar {
                     "buffer-search-replace-button",
                     IconName::ReplaceNext,
                     Default::default(),
-                    "Replace Next Match",
+                    settings::UiLanguage::label(cx, "Replace Next Match"),
                     &ReplaceNext,
                     focus_handle.clone(),
                     cx,
@@ -413,7 +421,7 @@ impl Render for BufferSearchBar {
                     "buffer-search-replace-button",
                     IconName::ReplaceAll,
                     Default::default(),
-                    "Replace All Matches",
+                    settings::UiLanguage::label(cx, "Replace All Matches"),
                     &ReplaceAll,
                     focus_handle,
                     cx,
@@ -460,7 +468,7 @@ impl Render for BufferSearchBar {
                                 "buffer-search",
                                 IconName::Close,
                                 Default::default(),
-                                "Close Search Bar",
+                                settings::UiLanguage::label(cx, "Close Search Bar"),
                                 &Dismiss,
                                 focus_handle.clone(),
                                 cx,
@@ -3211,7 +3219,7 @@ mod tests {
         });
 
         // Focus on the editor instead of the search bar, as we want to ensure
-        // that pressing the "Replace Next Match" button will work, even if the
+        // that pressing the settings::UiLanguage::label(cx,"Replace Next Match") button will work, even if the
         // search bar is not focused.
         cx.focus(&editor);
 

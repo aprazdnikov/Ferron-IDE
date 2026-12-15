@@ -59,7 +59,7 @@ fn render_flag_row(
                     ))
                     .when(forced_on, |this| {
                         this.child(
-                            Label::new("enabled for all")
+                            Label::new(settings::UiLanguage::label(cx, "enabled for all"))
                                 .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )

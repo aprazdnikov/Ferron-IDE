@@ -4112,7 +4112,37 @@ fn advance_through_sync_backoff(cx: &mut TestAppContext) {
     }
 }
 
-fn create_extension_store_with(
+#[gpui::test]
+async fn test_stale_extension_index_is_not_registered_before_rebuild(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    let mut stale = ExtensionIndex::default();
+    stale
+        .extensions
+        .insert("removed".into(), remote_sync_entry("removed", ""));
+    fs.insert_tree(
+        "/extensions",
+        json!({
+            "index.json": serde_json::to_string(&stale).expect("serialize stale index")
+        }),
+    )
+    .await;
+    insert_language_extension(&fs, "replacement", "Replacement", "repl").await;
+
+    let store = start_extension_store_with(fs, Arc::new(ExtensionHostProxy::new()), cx);
+    store.read_with(cx, |store, _| {
+        assert!(!store.extension_index.extensions.contains_key("removed"));
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| {
+        assert!(store.extension_index.extensions.contains_key("replacement"));
+        assert!(!store.extension_index.extensions.contains_key("removed"));
+    });
+}
+
+fn start_extension_store_with(
     fs: Arc<FakeFs>,
     proxy: Arc<ExtensionHostProxy>,
     cx: &mut TestAppContext,
@@ -4120,7 +4150,7 @@ fn create_extension_store_with(
     let http_client = FakeHttpClient::with_200_response();
     let node_runtime = NodeRuntime::unavailable();
 
-    let store = cx.new(|cx| {
+    cx.new(|cx| {
         ExtensionStore::new(
             PathBuf::from("/extensions"),
             None,
@@ -4132,7 +4162,15 @@ fn create_extension_store_with(
             node_runtime,
             cx,
         )
-    });
+    })
+}
+
+fn create_extension_store_with(
+    fs: Arc<FakeFs>,
+    proxy: Arc<ExtensionHostProxy>,
+    cx: &mut TestAppContext,
+) -> Entity<ExtensionStore> {
+    let store = start_extension_store_with(fs, proxy, cx);
     cx.run_until_parked();
     cx.executor().advance_clock(RELOAD_DEBOUNCE_DURATION);
     cx.run_until_parked();

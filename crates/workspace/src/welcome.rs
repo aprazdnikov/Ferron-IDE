@@ -57,10 +57,14 @@ impl RenderOnce for SectionHeader {
             .mb_2()
             .gap_2()
             .child(
-                Label::new(self.title.to_ascii_uppercase())
-                    .buffer_font(cx)
-                    .color(Color::Muted)
-                    .size(LabelSize::XSmall),
+                Label::new(
+                    settings::UiLanguage::current(cx)
+                        .translate(&self.title)
+                        .to_uppercase(),
+                )
+                .buffer_font(cx)
+                .color(Color::Muted)
+                .size(LabelSize::XSmall),
             )
             .child(Divider::horizontal().color(DividerColor::BorderVariant))
     }
@@ -117,7 +121,14 @@ impl RenderOnce for SectionButton {
                                     .color(Color::Muted)
                                     .size(IconSize::Small),
                             )
-                            .child(Label::new(self.label).truncate()),
+                            .child(
+                                Label::new(
+                                    settings::UiLanguage::current(cx)
+                                        .translate(&self.label)
+                                        .to_owned(),
+                                )
+                                .truncate(),
+                            ),
                     )
                     .child(
                         KeyBinding::for_action_in(action_ref, &self.focus_handle, cx)
@@ -354,10 +365,13 @@ impl WelcomePage {
                             .color(Color::Muted)
                             .size(IconSize::Small),
                     )
-                    .child(Label::new("Collaborate with Agents")),
+                    .child(Label::new(settings::UiLanguage::label(
+                        cx,
+                        "Collaborate with Agents",
+                    ))),
             )
             .child(
-                Label::new(description)
+                Label::new(settings::UiLanguage::label(cx, description))
                     .size(LabelSize::Small)
                     .color(Color::Muted)
                     .mb_2(),
@@ -482,12 +496,20 @@ impl Render for WelcomePage {
                             .gap_4()
                             .child(Vector::square(VectorName::ZedLogo, rems_from_px(45_f32)))
                             .child(
-                                v_flex().child(Headline::new(welcome_label)).child(
-                                    Label::new("The editor for what's next")
+                                v_flex()
+                                    .child(Headline::new(settings::UiLanguage::label(
+                                        cx,
+                                        welcome_label,
+                                    )))
+                                    .child(
+                                        Label::new(settings::UiLanguage::label(
+                                            cx,
+                                            "The editor for what's next",
+                                        ))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .italic(),
-                                ),
+                                    ),
                             ),
                     )
                     .child(first_section.render(Default::default(), &self.focus_handle))
@@ -526,7 +548,7 @@ impl Item for WelcomePage {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Welcome".into()
+        settings::UiLanguage::label(_cx, "Welcome").into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

@@ -7396,6 +7396,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         crate::tests::init_test(cx);
+        crate::multi_workspace_tests::enable_multi_workspace(cx);
 
         let fs = fs::FakeFs::new(cx.executor());
 
@@ -7576,6 +7577,7 @@ mod tests {
     #[gpui::test]
     async fn test_remove_project_group_falls_back_to_neighbor(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
+        crate::multi_workspace_tests::enable_multi_workspace(cx);
 
         let fs = fs::FakeFs::new(cx.executor());
         let dir_a = unique_test_dir(&fs, "group-a").await;
@@ -7687,6 +7689,7 @@ mod tests {
     #[gpui::test]
     async fn test_remove_fallback_skips_excluded_workspaces(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
+        crate::multi_workspace_tests::enable_multi_workspace(cx);
 
         let fs = fs::FakeFs::new(cx.executor());
         let dir = unique_test_dir(&fs, "shared").await;

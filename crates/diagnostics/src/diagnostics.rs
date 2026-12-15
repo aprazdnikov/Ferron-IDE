@@ -101,44 +101,41 @@ impl Render for ProjectDiagnosticsEditor {
             0
         };
 
-        let child =
-            if warning_count + self.summary.error_count == 0 && self.editor.read(cx).is_empty(cx) {
-                let label = if self.summary.warning_count == 0 {
-                    SharedString::new_static("No problems in workspace")
-                } else {
-                    SharedString::new_static("No errors in workspace")
-                };
-                v_flex()
-                    .key_context("EmptyPane")
-                    .size_full()
-                    .gap_1()
-                    .justify_center()
-                    .items_center()
-                    .text_center()
-                    .bg(cx.theme().colors().editor_background)
-                    .child(Label::new(label).color(Color::Muted))
-                    .when(self.summary.warning_count > 0, |this| {
-                        let plural_suffix = if self.summary.warning_count > 1 {
-                            "s"
-                        } else {
-                            ""
-                        };
-                        let label = format!(
-                            "Show {} warning{}",
-                            self.summary.warning_count, plural_suffix
-                        );
-                        this.child(
-                            Button::new("diagnostics-show-warning-label", label).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_warnings(&Default::default(), window, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
+        let child = if warning_count + self.summary.error_count == 0
+            && self.editor.read(cx).is_empty(cx)
+        {
+            let label = if self.summary.warning_count == 0 {
+                SharedString::new_static(settings::UiLanguage::label(
+                    cx,
+                    "No problems in workspace",
+                ))
             } else {
-                div().size_full().child(self.editor.clone())
+                SharedString::new_static(settings::UiLanguage::label(cx, "No errors in workspace"))
             };
+            v_flex()
+                .key_context("EmptyPane")
+                .size_full()
+                .gap_1()
+                .justify_center()
+                .items_center()
+                .text_center()
+                .bg(cx.theme().colors().editor_background)
+                .child(Label::new(label).color(Color::Muted))
+                .when(self.summary.warning_count > 0, |this| {
+                    let label =
+                        settings::UiLanguage::current(cx).warning_count(self.summary.warning_count);
+                    this.child(
+                        Button::new("diagnostics-show-warning-label", label).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.toggle_warnings(&Default::default(), window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                })
+        } else {
+            div().size_full().child(self.editor.clone())
+        };
 
         div()
             .key_context("Diagnostics")
@@ -759,7 +756,7 @@ impl Item for ProjectDiagnosticsEditor {
         "Diagnostics".into()
     }
 
-    fn tab_content(&self, params: TabContentParams, _window: &Window, _: &App) -> AnyElement {
+    fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         h_flex()
             .gap_1()
             .when(
@@ -769,7 +766,10 @@ impl Item for ProjectDiagnosticsEditor {
                         h_flex()
                             .gap_1()
                             .child(Icon::new(IconName::Check).color(Color::Success))
-                            .child(Label::new("No problems").color(params.text_color())),
+                            .child(
+                                Label::new(settings::UiLanguage::label(cx, "No problems"))
+                                    .color(params.text_color()),
+                            ),
                     )
                 },
             )
@@ -1155,3 +1155,6 @@ fn is_line_blank_or_indented_less(
     let line_indent = snapshot.line_indent_for_row(row);
     line_indent.is_line_blank() || line_indent.len(tab_size) < indent_level
 }
+
+mod ferron_problems;
+pub use ferron_problems::install as install_problems;

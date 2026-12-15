@@ -1,5 +1,6 @@
 mod command_palette_settings;
 mod localization;
+pub use localization::command_labels;
 mod persistence;
 
 use std::{
@@ -11,9 +12,9 @@ use std::{
 
 use anyhow::Context as _;
 use client::parse_zed_link;
+pub use command_palette_hooks::CommandPaletteFilter;
 use command_palette_hooks::{
-    CommandInterceptItem, CommandInterceptResult, CommandPaletteFilter,
-    GlobalCommandPaletteInterceptor,
+    CommandInterceptItem, CommandInterceptResult, GlobalCommandPaletteInterceptor,
 };
 use command_palette_settings::CommandPaletteSettings;
 

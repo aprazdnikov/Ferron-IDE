@@ -1,4 +1,5 @@
 mod app_menus;
+mod ferron_database;
 pub mod edit_prediction_registry;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
@@ -662,6 +663,9 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[allow(unused)]
 fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Workspace>) {
+    if std::env::var("ZED_FILE_WATCHER_MODE").as_deref() == Ok("poll") {
+        return;
+    }
     if let Err(e) = fs.start_native_watcher() {
         let message = format!(
             db::indoc! {r#"
@@ -773,6 +777,8 @@ fn show_software_emulation_warning_if_needed(
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
     cx.spawn_in(window, async move |workspace_handle, cx| {
+        workspace_handle.update_in(cx, ferron_database::install)?;
+        workspace_handle.update_in(cx, diagnostics::install_problems)?;
         let project_panel = ProjectPanel::load(workspace_handle.clone(), cx.clone());
         let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
         let terminal_panel = TerminalPanel::load(workspace_handle.clone(), cx.clone());
@@ -2154,6 +2160,7 @@ pub fn handle_keymap_file_changes(
     let mut old_base_keymap = *BaseKeymap::get_global(cx);
     let mut old_vim_enabled = VimModeSetting::get_global(cx).0;
     let mut old_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
+    let mut menu_language = settings::UiLanguage::current(cx);
     let mut old_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
     cx.observe_global::<SettingsStore>(move |cx| {
@@ -2162,7 +2169,9 @@ pub fn handle_keymap_file_changes(
         let new_helix_enabled = vim_mode_setting::HelixModeSetting::get_global(cx).0;
         let new_disable_ai = DisableAiSettings::get_global(cx).disable_ai;
 
-        if new_disable_ai != old_disable_ai {
+        let language = settings::UiLanguage::current(cx);
+        if new_disable_ai != old_disable_ai || language != menu_language {
+            menu_language = language;
             reload_menus(cx);
         }
 
@@ -2339,6 +2348,12 @@ fn show_markdown_app_notification<F>(
 fn reload_menus(cx: &mut App) {
     let menus = app_menus(cx);
     cx.set_menus(menus);
+    // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
+    #[cfg(not(target_os = "windows"))]
+    cx.set_dock_menu(vec![gpui::MenuItem::action(
+        settings::UiLanguage::label(cx, "New Window"),
+        workspace::NewWindow,
+    )]);
 }
 
 fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
@@ -2350,12 +2365,6 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     }
     cx.bind_keys(filter_disabled_ai_bindings(user_key_bindings, cx));
     reload_menus(cx);
-    // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
-    #[cfg(not(target_os = "windows"))]
-    cx.set_dock_menu(vec![gpui::MenuItem::action(
-        "New Window",
-        workspace::NewWindow,
-    )]);
     // todo: nicer api here?
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
 }

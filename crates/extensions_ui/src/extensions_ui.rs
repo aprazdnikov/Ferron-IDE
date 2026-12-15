@@ -444,7 +444,11 @@ impl ExtensionsPage {
 
             let query_editor = cx.new(|cx| {
                 let mut input = Editor::single_line(window, cx);
-                input.set_placeholder_text("Search extensions...", window, cx);
+                input.set_placeholder_text(
+                    settings::UiLanguage::label(cx, "Search extensions..."),
+                    window,
+                    cx,
+                );
                 if let Some(id) = focus_extension_id {
                     input.set_text(format!("id:{id}"), window, cx);
                 }
@@ -799,10 +803,10 @@ impl ExtensionsPage {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<ContextMenu> {
-        ContextMenu::build(window, cx, |context_menu, window, _| {
+        ContextMenu::build(window, cx, |context_menu, window, cx| {
             context_menu
                 .entry(
-                    "Install Another Version...",
+                    settings::UiLanguage::label(cx, "Install Another Version..."),
                     None,
                     window.handler_for(this, {
                         let extension_id = extension_id.clone();
@@ -811,15 +815,25 @@ impl ExtensionsPage {
                         }
                     }),
                 )
-                .entry("Copy Extension ID", None, {
-                    let extension_id = extension_id.clone();
+                .entry(
+                    settings::UiLanguage::label(cx, "Copy Extension ID"),
+                    None,
+                    {
+                        let extension_id = extension_id.clone();
+                        move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                extension_id.to_string(),
+                            ));
+                        }
+                    },
+                )
+                .entry(
+                    settings::UiLanguage::label(cx, "Copy Author Info"),
+                    None,
                     move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(extension_id.to_string()));
-                    }
-                })
-                .entry("Copy Author Info", None, move |_, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(authors.to_string()));
-                })
+                        cx.write_to_clipboard(ClipboardItem::new_string(authors.to_string()));
+                    },
+                )
         })
     }
 
@@ -898,11 +912,14 @@ impl ExtensionsPage {
     }
 
     fn retry_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("retry-fetch-extensions", "Retry")
-            .style(ButtonStyle::Outlined)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.fetch_extensions(FetchDebounce::Immediate, None, cx);
-            }))
+        Button::new(
+            "retry-fetch-extensions",
+            settings::UiLanguage::label(cx, "Retry"),
+        )
+        .style(ButtonStyle::Outlined)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.fetch_extensions(FetchDebounce::Immediate, None, cx);
+        }))
     }
 
     fn render_text_input(
@@ -1124,18 +1141,21 @@ impl ExtensionsPage {
         vim: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let docs_url_button = Button::new("open_docs", "View Documentation")
-            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
-            .on_click({
-                move |_event, _window, cx| {
-                    telemetry::event!(
-                        "Documentation Viewed",
-                        source = "Feature Upsell",
-                        url = docs_url,
-                    );
-                    cx.open_url(docs_url)
-                }
-            });
+        let docs_url_button = Button::new(
+            "open_docs",
+            settings::UiLanguage::label(cx, "View Documentation"),
+        )
+        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small))
+        .on_click({
+            move |_event, _window, cx| {
+                telemetry::event!(
+                    "Documentation Viewed",
+                    source = "Feature Upsell",
+                    url = docs_url,
+                );
+                cx.open_url(docs_url)
+            }
+        });
 
         div()
             .pt_4()
@@ -1155,7 +1175,10 @@ impl ExtensionsPage {
                                         h_flex()
                                             .pl_1()
                                             .gap_1()
-                                            .child(Label::new("Enable Vim mode"))
+                                            .child(Label::new(settings::UiLanguage::label(
+                                                cx,
+                                                "Enable Vim mode",
+                                            )))
                                             .child(
                                                 Switch::new(
                                                     "enable-vim",
@@ -1486,9 +1509,9 @@ impl Render for ExtensionsPage {
                             .w_full()
                             .gap_1p5()
                             .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                            .child(Headline::new(settings::UiLanguage::label(cx,"Extensions")).size(HeadlineSize::Large))
                             .child(
-                                Button::new("install-dev-extension", "Install Dev Extension")
+                                Button::new("install-dev-extension", settings::UiLanguage::label(cx, "Install Dev Extension"))
                                     .style(ButtonStyle::Outlined)
                                     .size(ButtonSize::Medium)
                                     .on_click(|_event, window, cx| {
@@ -1508,7 +1531,7 @@ impl Render for ExtensionsPage {
                                         "filter-buttons",
                                         [
                                             ToggleButtonSimple::new(
-                                                "All",
+                                                settings::UiLanguage::label(cx,"All"),
                                                 cx.listener(|this, _event, _, cx| {
                                                     this.filter = ExtensionFilter::All;
                                                     this.rebuild_displayed_extensions(cx);
@@ -1516,7 +1539,7 @@ impl Render for ExtensionsPage {
                                                 }),
                                             ),
                                             ToggleButtonSimple::new(
-                                                "Installed",
+                                                settings::UiLanguage::label(cx,"Installed"),
                                                 cx.listener(|this, _event, _, cx| {
                                                     this.filter = ExtensionFilter::Installed;
                                                     this.rebuild_displayed_extensions(cx);
@@ -1524,7 +1547,7 @@ impl Render for ExtensionsPage {
                                                 }),
                                             ),
                                             ToggleButtonSimple::new(
-                                                "Not Installed",
+                                                settings::UiLanguage::label(cx,"Not Installed"),
                                                 cx.listener(|this, _event, _, cx| {
                                                     this.filter = ExtensionFilter::NotInstalled;
                                                     this.rebuild_displayed_extensions(cx);
@@ -1557,7 +1580,7 @@ impl Render for ExtensionsPage {
                     .border_color(cx.theme().colors().border_variant)
                     .overflow_x_scroll()
                     .child(
-                        Button::new("filter-all-categories", "All")
+                        Button::new("filter-all-categories", settings::UiLanguage::label(cx, "All"))
                             .when(self.provides_filter.is_none(), |button| {
                                 button.style(ButtonStyle::Filled)
                             })
@@ -1616,7 +1639,7 @@ impl Render for ExtensionsPage {
                                         .severity(Severity::Warning)
                                         .child(
                                             Label::new(
-                                                "Failed to load extensions. Showing installed extensions only.",
+                                                settings::UiLanguage::label(cx, "Failed to load extensions. Showing installed extensions only."),
                                             )
                                             .mt_0p5(),
                                         )
@@ -1650,7 +1673,7 @@ impl Item for ExtensionsPage {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Extensions".into()
+        settings::UiLanguage::label(_cx, "Extensions").into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {

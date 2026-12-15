@@ -183,18 +183,24 @@ impl OpenPathDelegate {
                     .border_t_1()
                     .border_color(cx.theme().colors().border_variant)
                     .child(
-                        Button::new("open_secondary", secondary_label)
-                            .key_binding(KeyBinding::for_action(&menu::SecondaryConfirm, cx))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
-                            }),
+                        Button::new(
+                            "open_secondary",
+                            settings::UiLanguage::label(cx, secondary_label),
+                        )
+                        .key_binding(KeyBinding::for_action(&menu::SecondaryConfirm, cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
+                        }),
                     )
                     .child(
-                        Button::new("open_primary", primary_label)
-                            .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                            }),
+                        Button::new(
+                            "open_primary",
+                            settings::UiLanguage::label(cx, primary_label),
+                        )
+                        .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                        }),
                     )
                     .into_any_element(),
             )
@@ -927,11 +933,11 @@ impl PickerDelegate for OpenPathDelegate {
                         self.should_dismiss = false;
                         let answer = window.prompt(
                             gpui::PromptLevel::Critical,
-                            &format!("{prompted_path:?} already exists. Do you want to replace it?"),
+                            &settings::UiLanguage::label(cx,"{path} already exists. Do you want to replace it?").replace("{path}",&format!("{prompted_path:?}")),
                             Some(
-                                "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
+                                settings::UiLanguage::label(cx,"A file or folder with the same name already exists. Replacing it will overwrite its current contents."),
                             ),
-                            &["Replace", "Cancel"],
+                            &["Replace", "Cancel"].map(|label|settings::UiLanguage::label(cx,label)),
                             cx
                         );
                         self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
@@ -1138,13 +1144,15 @@ impl PickerDelegate for OpenPathDelegate {
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match &self.directory_state {
-            DirectoryState::Create { .. } => SharedString::from("Type a path…"),
+            DirectoryState::Create { .. } => {
+                SharedString::from(settings::UiLanguage::label(_cx, "Type a path…"))
+            }
             DirectoryState::List {
                 error: Some(error), ..
             } => error.clone(),
-            DirectoryState::List { .. } | DirectoryState::None { .. } => {
-                SharedString::from("No such file or directory")
-            }
+            DirectoryState::List { .. } | DirectoryState::None { .. } => SharedString::from(
+                settings::UiLanguage::label(_cx, "No such file or directory"),
+            ),
         })
     }
 

@@ -128,12 +128,13 @@
       "ctrl-alt-n": "file_finder::Toggle",
       "ctrl-n": "project_symbols::Toggle",
       "ctrl-shift-a": "command_palette::Toggle",
-      "shift shift": "command_palette::Toggle",
+      "shift shift": "ferron::SearchEverywhere",
       "ctrl-alt-shift-n": "project_symbols::Toggle",
       "alt-0": "git_panel::ToggleFocus",
       "alt-1": "project_panel::ToggleFocus",
+      "alt-4": "ferron::ToggleRun",
       "alt-5": "debug_panel::ToggleFocus",
-      "alt-6": "diagnostics::Deploy",
+      "alt-6": "ferron::ToggleProblems",
       "alt-7": "outline_panel::ToggleFocus",
     },
   },
@@ -143,9 +144,9 @@
       "alt-1": "project_panel::ToggleFocus",
       "alt-2": null, // Bookmarks (left dock)
       "alt-3": null, // Find Panel (bottom dock)
-      "alt-4": null, // Run Panel (bottom dock)
+      "alt-4": "ferron::ToggleRun",
       "alt-5": "debug_panel::ToggleFocus",
-      "alt-6": "diagnostics::Deploy",
+      "alt-6": "ferron::ToggleProblems",
       "alt-7": "outline_panel::ToggleFocus",
       "alt-8": null, // Services (bottom dock)
       "alt-9": null, // Git History (bottom dock)
@@ -193,7 +194,7 @@
   { "context": "GitPanel", "bindings": { "alt-0": "workspace::CloseActiveDock" } },
   { "context": "ProjectPanel", "bindings": { "alt-1": "workspace::CloseActiveDock" } },
   { "context": "DebugPanel", "bindings": { "alt-5": "workspace::CloseActiveDock" } },
-  { "context": "Diagnostics > Editor", "bindings": { "alt-6": "pane::CloseActiveItem" } },
+  { "context": "Diagnostics > Editor", "bindings": { "alt-6": "ferron::ToggleProblems" } },
   { "context": "OutlinePanel", "bindings": { "alt-7": "workspace::CloseActiveDock" } },
   {
     // `ctrl-alt-l` is bound to `editor::Format` (jetbrains "Reformat Code") in

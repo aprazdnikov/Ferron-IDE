@@ -153,6 +153,7 @@ pub struct SettingsStore {
 
     language_semantic_token_rules: HashMap<SharedString, SemanticTokenRules>,
 
+    disable_ai_before_local: Option<crate::SaturatingBool>,
     merged_settings: Rc<SettingsContent>,
 
     last_user_settings_content: Option<String>,
@@ -317,6 +318,7 @@ impl SettingsStore {
             extension_settings: None,
             language_semantic_token_rules: HashMap::default(),
 
+            disable_ai_before_local: default_settings.project.disable_ai,
             merged_settings: default_settings,
             last_user_settings_content: None,
             last_global_settings_content: None,
@@ -1377,8 +1379,18 @@ impl SettingsStore {
         let mut project_settings_stack = Vec::<SettingsContent>::new();
         let mut paths_stack = Vec::<Option<(WorktreeId, &RelPath)>>::new();
 
-        if changed_local_path.is_none() {
+        let mut merged = if changed_local_path.is_none() {
             let mut merged = self.default_settings.as_ref().clone();
+            // Ferron defaults to disabled. Only an explicit user opt-in may clear
+            // that default before SaturatingBool combines all policy restrictions.
+            if let Some(user) = &self.user_settings
+                && user
+                    .for_profile(cx)
+                    .is_none_or(|profile| profile.base == ProfileBase::User)
+                && user.content.project.disable_ai == Some(crate::SaturatingBool(false))
+            {
+                merged.project.disable_ai = user.content.project.disable_ai;
+            }
             merged.merge_from_option(self.extension_settings.as_deref());
             merged.merge_from_option(self.global_settings.as_deref());
             if let Some(user_settings) = self.user_settings.as_ref() {
@@ -1398,59 +1410,26 @@ impl SettingsStore {
             }
             merged.merge_from_option(self.server_settings.as_deref());
 
-            // Merge `disable_ai` from all project/local settings into the global value.
-            // Since `SaturatingBool` uses OR logic, if any project has `disable_ai: true`,
-            // the global value will be true. This allows project-level `disable_ai` to
-            // affect the global setting used by UI elements without file context.
-            for local_settings in self.local_settings.values() {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&local_settings.project.disable_ai);
-            }
-
-            self.merged_settings = Rc::new(merged);
-
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&self.merged_settings);
-                setting_value.set_global_value(value);
-            }
+            self.disable_ai_before_local = merged.project.disable_ai;
+            merged
         } else {
-            // When only a local path changed, we still need to recompute the global
-            // `disable_ai` value since it depends on all local settings.
+            // Reuse the complete policy, including profile and platform restrictions.
             let mut merged = (*self.merged_settings).clone();
-            // Reset disable_ai to compute fresh from base settings
-            merged.project.disable_ai = self.default_settings.project.disable_ai;
-            if let Some(global) = &self.global_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&global.project.disable_ai);
-            }
-            if let Some(user) = &self.user_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&user.content.project.disable_ai);
-            }
-            if let Some(server) = &self.server_settings {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&server.project.disable_ai);
-            }
-            for local_settings in self.local_settings.values() {
-                merged
-                    .project
-                    .disable_ai
-                    .merge_from(&local_settings.project.disable_ai);
-            }
-            self.merged_settings = Rc::new(merged);
+            merged.project.disable_ai = self.disable_ai_before_local;
+            merged
+        };
 
-            for setting_value in self.setting_values.values_mut() {
-                let value = setting_value.from_settings(&self.merged_settings);
-                setting_value.set_global_value(value);
-            }
+        // A restriction in any project also applies to UI without a file context.
+        for local_settings in self.local_settings.values() {
+            merged
+                .project
+                .disable_ai
+                .merge_from(&local_settings.project.disable_ai);
+        }
+        self.merged_settings = Rc::new(merged);
+        for setting_value in self.setting_values.values_mut() {
+            let value = setting_value.from_settings(&self.merged_settings);
+            setting_value.set_global_value(value);
         }
 
         for ((root_id, directory_path), local_settings) in &self.local_settings {
@@ -1882,6 +1861,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_ai_opt_in_respects_project_restrictions(cx: &mut App) {
+        let mut store = SettingsStore::test(cx);
+        let disabled = |store: &SettingsStore| store.merged_settings().project.disable_ai;
+        let root = WorktreeId::from_usize(1);
+        let local = |store: &mut SettingsStore, content, cx: &mut App| {
+            store
+                .set_local_settings(
+                    root,
+                    LocalSettingsPath::InWorktree(rel_path("project").into()),
+                    LocalSettingsKind::Settings,
+                    content,
+                    cx,
+                )
+                .expect("valid project settings");
+        };
+        let enabled = r#"{"disable_ai":false}"#;
+        let blocked = r#"{"disable_ai":true}"#;
+        assert_eq!(disabled(&store), Some(true.into()));
+        local(&mut store, Some(enabled), cx);
+        assert_eq!(disabled(&store), Some(true.into()));
+        store
+            .set_user_settings(enabled, cx)
+            .expect("valid user settings");
+        assert_eq!(disabled(&store), Some(false.into()));
+        local(&mut store, Some(blocked), cx);
+        assert_eq!(disabled(&store), Some(true.into()));
+        local(&mut store, None, cx);
+        assert_eq!(disabled(&store), Some(false.into()));
+        store
+            .set_global_settings(blocked, cx)
+            .expect("valid global settings");
+        assert_eq!(disabled(&store), Some(true.into()));
+        local(&mut store, Some(enabled), cx);
+        assert_eq!(disabled(&store), Some(true.into()));
+    }
+
+    #[gpui::test]
     fn test_settings_store_basic(cx: &mut App) {
         let mut store = SettingsStore::new(cx, &default_settings());
         store.register_setting::<AutoUpdateSetting>();
@@ -1890,7 +1906,7 @@ mod tests {
 
         assert_eq!(
             store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: true }
+            &AutoUpdateSetting { auto_update: false }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1900,7 +1916,7 @@ mod tests {
         store
             .set_user_settings(
                 r#"{
-                    "auto_update": false,
+                    "auto_update": true,
                     "tabs": {
                       "close_position": "left"
                     }
@@ -1911,7 +1927,7 @@ mod tests {
 
         assert_eq!(
             store.get::<AutoUpdateSetting>(None),
-            &AutoUpdateSetting { auto_update: false }
+            &AutoUpdateSetting { auto_update: true }
         );
         assert_eq!(
             store.get::<ItemSettings>(None).close_position,
@@ -1942,7 +1958,7 @@ mod tests {
                 WorktreeId::from_usize(1),
                 LocalSettingsPath::InWorktree(rel_path("root2").into()),
                 LocalSettingsKind::Settings,
-                Some(r#"{ "tab_size": 9, "auto_update": true}"#),
+                Some(r#"{ "tab_size": 9, "auto_update": false}"#),
                 cx,
             )
             .unwrap();
@@ -1982,7 +1998,7 @@ mod tests {
                 worktree_id: WorktreeId::from_usize(1),
                 path: rel_path("root2/something")
             })),
-            &AutoUpdateSetting { auto_update: false }
+            &AutoUpdateSetting { auto_update: true }
         );
     }
 

@@ -8,11 +8,14 @@
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
   "base_keymap": "JetBrains",
+  "tabs": { "file_icons": true, "git_status": true, "show_close_button": "always" },
+  "project_panel": { "dock": "left" },
+  "agent": { "dock": "right" },
   "ui_font_size": 16,
   "buffer_font_size": 15,
   "theme": {
     "mode": "system",
-    "light": "One Light",
-    "dark": "One Dark",
+    "light": "Ferron Studio Light",
+    "dark": "Ferron Studio Dark",
   },
 }

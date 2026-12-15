@@ -83,6 +83,7 @@ pub struct TerminalPanel {
     pending_serialization: Task<Option<()>>,
     pending_terminals_to_add: usize,
     restoring: bool,
+    is_run: bool,
     _restoration: Task<()>,
     deferred_tasks: HashMap<TaskId, Task<()>>,
     assistant_enabled: bool,
@@ -103,6 +104,7 @@ impl TerminalPanel {
             pending_serialization: Task::ready(None),
             pending_terminals_to_add: 0,
             restoring: false,
+            is_run: false,
             _restoration: Task::ready(()),
             deferred_tasks: HashMap::default(),
             assistant_enabled: false,
@@ -148,23 +150,23 @@ impl TerminalPanel {
                         PopoverMenu::new("terminal-tab-bar-popover-menu")
                             .trigger_with_tooltip(
                                 IconButton::new("plus", IconName::Plus).icon_size(IconSize::Small),
-                                Tooltip::text("New…"),
+                                Tooltip::text(settings::UiLanguage::label(cx, "New…")),
                             )
                             .anchor(Anchor::TopRight)
                             .with_handle(pane.new_item_context_menu_handle.clone())
                             .menu(move |window, cx| {
                                 let focus_handle = focus_handle.clone();
-                                let menu = ContextMenu::build(window, cx, |menu, _, _| {
+                                let menu = ContextMenu::build(window, cx, |menu, _, cx| {
                                     menu.context(focus_handle.clone())
                                         .action(
-                                            "New Terminal",
+                                            settings::UiLanguage::label(cx, "New Terminal"),
                                             workspace::NewTerminal::default().boxed_clone(),
                                         )
                                         // We want the focus to go back to terminal panel once task modal is dismissed,
                                         // hence we focus that first. Otherwise, we'd end up without a focused element, as
                                         // context menu will be gone the moment we spawn the modal.
                                         .action(
-                                            "Spawn Task",
+                                            settings::UiLanguage::label(cx, "Spawn Task"),
                                             zed_actions::Spawn::modal().boxed_clone(),
                                         )
                                 });
@@ -182,21 +184,33 @@ impl TerminalPanel {
                             .trigger_with_tooltip(
                                 IconButton::new("terminal-pane-split", IconName::Split)
                                     .icon_size(IconSize::Small),
-                                Tooltip::text("Split Pane"),
+                                Tooltip::text(settings::UiLanguage::label(cx, "Split Pane")),
                             )
                             .anchor(Anchor::TopRight)
                             .with_handle(pane.split_item_context_menu_handle.clone())
                             .menu({
                                 move |window, cx| {
-                                    ContextMenu::build(window, cx, |menu, _, _| {
+                                    ContextMenu::build(window, cx, |menu, _, cx| {
                                         menu.when_some(
                                             split_context.clone(),
                                             |menu, split_context| menu.context(split_context),
                                         )
-                                        .action("Split Right", SplitRight::default().boxed_clone())
-                                        .action("Split Left", SplitLeft::default().boxed_clone())
-                                        .action("Split Up", SplitUp::default().boxed_clone())
-                                        .action("Split Down", SplitDown::default().boxed_clone())
+                                        .action(
+                                            settings::UiLanguage::label(cx, "Split Right"),
+                                            SplitRight::default().boxed_clone(),
+                                        )
+                                        .action(
+                                            settings::UiLanguage::label(cx, "Split Left"),
+                                            SplitLeft::default().boxed_clone(),
+                                        )
+                                        .action(
+                                            settings::UiLanguage::label(cx, "Split Up"),
+                                            SplitUp::default().boxed_clone(),
+                                        )
+                                        .action(
+                                            settings::UiLanguage::label(cx, "Split Down"),
+                                            SplitDown::default().boxed_clone(),
+                                        )
                                     })
                                     .into()
                                 }
@@ -242,11 +256,13 @@ impl TerminalPanel {
             cx.new(|cx| TerminalPanel::new(workspace, window, cx))
         })?;
 
-        workspace
-            .update(&mut cx, |workspace, _| {
-                workspace.set_terminal_provider(TerminalProvider(terminal_panel.clone()))
-            })
-            .ok();
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            let run = ferron_run::install(workspace, window, cx);
+            workspace.set_terminal_provider(TerminalProvider {
+                terminal: terminal_panel.clone(),
+                run,
+            });
+        })?;
 
         terminal_panel.update_in(&mut cx, |panel, window, cx| {
             panel.restoring = true;
@@ -827,6 +843,7 @@ impl TerminalPanel {
                     .read(cx)
                     .panes()
                     .iter()
+                    .filter(|_| !self.is_run)
                     .cloned()
                     .flat_map(pane_terminal_views),
             )
@@ -900,6 +917,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<WeakEntity<Terminal>>> {
+        let is_run = self.is_run;
         let workspace = self.workspace.clone();
         self.spawn_pending_terminal(window, cx, async move |terminal_panel, cx| {
             if workspace.update(cx, |workspace, cx| !is_enabled_in_workspace(workspace, cx))? {
@@ -927,10 +945,10 @@ impl TerminalPanel {
                     && !workspace.has_active_modal(window, cx);
                 match reveal_strategy {
                     RevealStrategy::Always if take_focus => {
-                        workspace.focus_panel::<Self>(window, cx);
+                        ferron_run::reveal(is_run, true, workspace, window, cx);
                     }
                     RevealStrategy::Always | RevealStrategy::NoFocus => {
-                        workspace.open_panel::<Self>(window, cx);
+                        ferron_run::reveal(is_run, false, workspace, window, cx);
                     }
                     RevealStrategy::Never => {}
                 }
@@ -1063,7 +1081,7 @@ impl TerminalPanel {
     }
 
     fn serialize(&mut self, cx: &mut Context<Self>) {
-        if self.restoring {
+        if self.restoring || self.is_run {
             return;
         }
         let Some(serialization_key) = self
@@ -1117,6 +1135,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<WeakEntity<Terminal>>> {
+        let is_run = self.is_run;
         let reveal = spawn_task.reveal;
         let task_workspace = self.workspace.clone();
         cx.spawn_in(window, async move |terminal_panel, cx| {
@@ -1172,7 +1191,7 @@ impl TerminalPanel {
                         cx.spawn(async move |cx| {
                             task_workspace
                                 .update_in(cx, |workspace, window, cx| {
-                                    workspace.focus_panel::<Self>(window, cx)
+                                    ferron_run::reveal(is_run, true, workspace, window, cx)
                                 })
                                 .ok()
                         })
@@ -1199,7 +1218,7 @@ impl TerminalPanel {
                         cx.spawn(async move |cx| {
                             task_workspace
                                 .update_in(cx, |workspace, window, cx| {
-                                    workspace.open_panel::<Self>(window, cx)
+                                    ferron_run::reveal(is_run, false, workspace, window, cx)
                                 })
                                 .ok()
                         })
@@ -1425,11 +1444,14 @@ impl Render for FailedToSpawnTerminal {
                     .icon_size(IconSize::XSmall),
             )
             .menu(move |window, cx| {
-                Some(ContextMenu::build(window, cx, |context_menu, _, _| {
+                Some(ContextMenu::build(window, cx, |context_menu, _, cx| {
                     context_menu
-                        .action("Open Settings", zed_actions::OpenSettings.boxed_clone())
                         .action(
-                            "Edit settings.json",
+                            settings::UiLanguage::label(cx, "Open Settings"),
+                            zed_actions::OpenSettings.boxed_clone(),
+                        )
+                        .action(
+                            settings::UiLanguage::label(cx, "Edit settings.json"),
                             zed_actions::OpenSettingsFile.boxed_clone(),
                         )
                 }))
@@ -1453,7 +1475,10 @@ impl Render for FailedToSpawnTerminal {
                     .items_center()
                     .justify_center()
                     .text_center()
-                    .child(Label::new("Failed to spawn terminal"))
+                    .child(Label::new(settings::UiLanguage::label(
+                        cx,
+                        "Failed to spawn terminal",
+                    )))
                     .child(
                         Label::new(self.error.to_string())
                             .size(LabelSize::Small)
@@ -1462,7 +1487,10 @@ impl Render for FailedToSpawnTerminal {
                     )
                     .child(SplitButton::new(
                         ButtonLike::new("open-settings-ui")
-                            .child(Label::new("Edit Settings").size(LabelSize::Small))
+                            .child(
+                                Label::new(settings::UiLanguage::label(cx, "Edit Settings"))
+                                    .size(LabelSize::Small),
+                            )
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(zed_actions::OpenSettings.boxed_clone(), cx);
                             }),
@@ -1832,7 +1860,11 @@ impl Panel for TerminalPanel {
     }
 }
 
-struct TerminalProvider(Entity<TerminalPanel>);
+mod ferron_run;
+struct TerminalProvider {
+    terminal: Entity<TerminalPanel>,
+    run: Entity<ferron_run::RunPanel>,
+}
 
 impl workspace::TerminalProvider for TerminalProvider {
     fn spawn(
@@ -1841,7 +1873,11 @@ impl workspace::TerminalProvider for TerminalProvider {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Option<Result<ExitStatus>>> {
-        let terminal_panel = self.0.clone();
+        let run = (task.reveal_target == RevealTarget::Dock).then(|| self.run.clone());
+        let terminal_panel = run
+            .as_ref()
+            .map(|run| run.read(cx).panel.clone())
+            .unwrap_or_else(|| self.terminal.clone());
         window.spawn(cx, async move |cx| {
             let terminal = terminal_panel
                 .update_in(cx, |terminal_panel, window, cx| {
@@ -1851,11 +1887,19 @@ impl workspace::TerminalProvider for TerminalProvider {
                 .await;
             match terminal {
                 Ok(terminal) => {
+                    if let Some(run) = &run {
+                        run.update(cx, |run, cx| run.started(terminal.entity_id(), &task, cx));
+                    }
                     let exit_status = terminal
                         .read_with(cx, |terminal, cx| terminal.wait_for_completed_task(cx))
                         .ok()?
-                        .await?;
-                    Some(Ok(exit_status))
+                        .await;
+                    if let Some(run) = run {
+                        run.update(cx, |run, cx| {
+                            run.finished(terminal.entity_id(), exit_status, cx)
+                        });
+                    }
+                    Some(Ok(exit_status?))
                 }
                 Err(e) => Some(Err(e)),
             }

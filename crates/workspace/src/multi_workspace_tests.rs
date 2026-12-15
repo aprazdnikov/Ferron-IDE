@@ -16,7 +16,19 @@ fn init_test(cx: &mut TestAppContext) {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    enable_multi_workspace(cx);
+}
+
+// Zed gates workspace retention on the agent, which Ferron disables by default.
+pub(super) fn enable_multi_workspace(cx: &mut TestAppContext) {
+    cx.update(|cx| {
         DisableAiSettings::register(cx);
+        DisableAiSettings::override_global(DisableAiSettings { disable_ai: false }, cx);
+        AgentSettings::register(cx);
+        let mut settings = AgentSettings::get_global(cx).clone();
+        settings.enabled = true;
+        AgentSettings::override_global(settings, cx);
     });
 }
 

@@ -61,9 +61,9 @@ pub(crate) fn render_sandbox_settings_page(
         .child(
             SwitchField::new(
                 "sandbox-enabled",
-                Some("Enable Sandbox"),
+                Some(settings::UiLanguage::label(cx,"Enable Sandbox")),
                 Some(
-                    "Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Zed's own permissions."
+                    settings::UiLanguage::label(cx,"Wrap agent-run terminal commands in an OS-level sandbox. When off, commands run with Zed's own permissions.")
                         .into(),
                 ),
                 sandbox_enabled,
@@ -80,7 +80,7 @@ pub(crate) fn render_sandbox_settings_page(
             // Wrap in a row so the button shrinks to its content width instead
             // of stretching across the settings page.
             h_flex().child(
-                Button::new("sandbox-docs-link", "Learn more about sandboxing")
+                Button::new("sandbox-docs-link", settings::UiLanguage::label(cx,"Learn more about sandboxing"))
                     .label_size(LabelSize::Small)
                     .color(Color::Muted)
                     .end_icon(
@@ -99,7 +99,7 @@ pub(crate) fn render_sandbox_settings_page(
                     .severity(Severity::Warning)
                     .child(Label::new(error).size(LabelSize::Small))
                     .action_slot(
-                        Button::new("dismiss-sandbox-host-error", "Dismiss")
+                        Button::new("dismiss-sandbox-host-error", settings::UiLanguage::label(cx,"Dismiss"))
                             .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sandbox_host_validation_error = None;
@@ -115,9 +115,9 @@ pub(crate) fn render_sandbox_settings_page(
                 .child(
                     SwitchField::new(
                         "sandbox-allow-all-hosts",
-                        Some("Allow All Domains"),
+                        Some(settings::UiLanguage::label(cx,"Allow All Domains")),
                         Some(
-                            "Let sandboxed commands reach any domain over the network without prompting."
+                            settings::UiLanguage::label(cx,"Let sandboxed commands reach any domain over the network without prompting.")
                                 .into(),
                         ),
                         permissions.allow_all_hosts,
@@ -132,7 +132,7 @@ pub(crate) fn render_sandbox_settings_page(
                     DOMAINS_DESCRIPTION,
                     host_rows,
                     add_host_input,
-                    empty_border,
+                    empty_border,cx,
                 )),
         )
 
@@ -144,9 +144,9 @@ pub(crate) fn render_sandbox_settings_page(
                 .child(
                     SwitchField::new(
                         "sandbox-allow-fs-write-all",
-                        Some("Allow All File System Writes"),
+                        Some(settings::UiLanguage::label(cx,"Allow All File System Writes")),
                         Some(
-                            "Let sandboxed commands write anywhere except protected Git metadata without prompting."
+                            settings::UiLanguage::label(cx,"Let sandboxed commands write anywhere except protected Git metadata without prompting.")
                                 .into(),
                         ),
                         permissions.allow_fs_write_all,
@@ -161,7 +161,7 @@ pub(crate) fn render_sandbox_settings_page(
                     WRITE_PATHS_DESCRIPTION,
                     path_rows,
                     add_path_input,
-                    empty_border,
+                    empty_border,cx,
                 )),
         )
         .child(Divider::horizontal())
@@ -172,9 +172,9 @@ pub(crate) fn render_sandbox_settings_page(
                 .child(
                     SwitchField::new(
                         "sandbox-warn-confusable-unicode",
-                        Some("Warn About Confusable Unicode"),
+                        Some(settings::UiLanguage::label(cx,"Warn About Confusable Unicode")),
                         Some(
-                            "Warn when an approval prompt requests a domain or write path that contains potentially confusable Unicode characters, such as homoglyphs (i.e. two symbols that look similar, such as a Cyrillic `а`)"
+                            settings::UiLanguage::label(cx,"Warn when an approval prompt requests a domain or write path that contains potentially confusable Unicode characters, such as homoglyphs (i.e. two symbols that look similar, such as a Cyrillic `а`)")
                                 .into(),
                         ),
                         permissions.warn_confusable_unicode,
@@ -195,14 +195,15 @@ fn render_list_section(
     rows: Vec<AnyElement>,
     add_input: AnyElement,
     empty_border: gpui::Hsla,
+    cx: &App,
 ) -> impl IntoElement {
     let is_empty = rows.is_empty();
 
     v_flex()
         .gap_0p5()
-        .child(Label::new(title))
+        .child(Label::new(settings::UiLanguage::label(cx, title)))
         .child(
-            Label::new(description)
+            Label::new(settings::UiLanguage::label(cx, description))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
@@ -212,7 +213,7 @@ fn render_list_section(
                 .w_full()
                 .gap_1p5()
                 .when(is_empty, |this| {
-                    this.child(render_empty_state(empty_border))
+                    this.child(render_empty_state(empty_border, cx))
                 })
                 .when(!is_empty, |this| {
                     this.child(v_flex().gap_1p5().children(rows))
@@ -221,7 +222,7 @@ fn render_list_section(
         )
 }
 
-fn render_empty_state(border_color: gpui::Hsla) -> AnyElement {
+fn render_empty_state(border_color: gpui::Hsla, cx: &App) -> AnyElement {
     h_flex()
         .p_2()
         .rounded_md()
@@ -229,7 +230,7 @@ fn render_empty_state(border_color: gpui::Hsla) -> AnyElement {
         .border_dashed()
         .border_color(border_color)
         .child(
-            Label::new("Nothing configured")
+            Label::new(settings::UiLanguage::label(cx, "Nothing configured"))
                 .size(LabelSize::Small)
                 .color(Color::Disabled),
         )
@@ -250,7 +251,10 @@ fn render_host_row(index: usize, host: String, cx: &mut Context<SettingsWindow>)
             IconButton::new(format!("sandbox-host-delete-{}", index), IconName::Trash)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Remove Domain"))
+                .tooltip(Tooltip::text(settings::UiLanguage::label(
+                    cx,
+                    "Remove Domain",
+                )))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     remove_network_host(host_for_delete.clone(), cx);
                 })),
@@ -286,7 +290,10 @@ fn render_add_host_input(cx: &mut Context<SettingsWindow>) -> AnyElement {
     let settings_window = cx.entity().downgrade();
 
     SettingsInputField::new("sandbox-host-new")
-        .with_placeholder("Add domain (e.g. github.com or *.npmjs.org)…")
+        .with_placeholder(settings::UiLanguage::label(
+            cx,
+            "Add domain (e.g. github.com or *.npmjs.org)…",
+        ))
         .tab_index(0)
         .with_buffer_font()
         .display_clear_button()
@@ -333,7 +340,10 @@ fn render_path_row(index: usize, path: PathBuf, cx: &mut Context<SettingsWindow>
             IconButton::new(format!("sandbox-path-delete-{}", index), IconName::Trash)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Remove Path"))
+                .tooltip(Tooltip::text(settings::UiLanguage::label(
+                    cx,
+                    "Remove Path",
+                )))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     remove_write_path(path_for_delete.clone(), cx);
                 })),
@@ -360,7 +370,10 @@ fn render_add_path_input(cx: &mut Context<SettingsWindow>) -> AnyElement {
     let settings_window = cx.entity().downgrade();
 
     SettingsInputField::new("sandbox-path-new")
-        .with_placeholder("Add an absolute path (e.g. /path/to/directory)…")
+        .with_placeholder(settings::UiLanguage::label(
+            cx,
+            "Add an absolute path (e.g. /path/to/directory)…",
+        ))
         .tab_index(0)
         .with_buffer_font()
         .display_clear_button()

@@ -1036,7 +1036,7 @@ fn render_landing_action_button<A: Action>(
     cx: &Context<ProjectSearchView>,
     handler: fn(&mut ProjectSearchView, &A, &mut Window, &mut Context<ProjectSearchView>),
 ) -> impl IntoElement {
-    Button::new(id, label)
+    Button::new(id, settings::UiLanguage::label(cx, label))
         .start_icon(Icon::new(icon).size(IconSize::Small))
         .key_binding(KeyBinding::for_action_in(action, &focus_handle, cx))
         .on_click({
@@ -1080,16 +1080,19 @@ impl Render for ProjectSearchView {
                 _ => "Search All Files",
             };
 
-            let heading_text = div()
-                .justify_center()
-                .child(Label::new(heading_text).size(LabelSize::Large));
+            let heading_text = div().justify_center().child(
+                Label::new(settings::UiLanguage::label(cx, heading_text)).size(LabelSize::Large),
+            );
 
             let page_content: Option<AnyElement> = match model.search_state {
                 SearchState::Idle => Some(self.landing_text_minor(cx).into_any_element()),
                 _ if model.search_state.no_results_so_far() => Some(
-                    Label::new("No results found in this project for the provided query")
-                        .size(LabelSize::Small)
-                        .into_any_element(),
+                    Label::new(settings::UiLanguage::label(
+                        cx,
+                        "No results found in this project for the provided query",
+                    ))
+                    .size(LabelSize::Small)
+                    .into_any_element(),
                 ),
                 _ => None,
             };
@@ -1541,7 +1544,11 @@ impl ProjectSearchView {
             let mut editor = Editor::auto_height(1, 4, window, cx);
             // Align the query text with the single-line include/exclude inputs.
             editor.set_offset_content(false, cx);
-            editor.set_placeholder_text("Search all files…", window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, "Search all files…"),
+                window,
+                cx,
+            );
             editor.set_use_autoclose(false);
             editor.set_use_selection_highlight(false);
             editor.set_text(query_text, window, cx);
@@ -1603,7 +1610,11 @@ impl ProjectSearchView {
         let replacement_editor = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 4, window, cx);
             editor.set_offset_content(false, cx);
-            editor.set_placeholder_text(REPLACE_PLACEHOLDER, window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, REPLACE_PLACEHOLDER),
+                window,
+                cx,
+            );
             if let Some(text) = replacement_text {
                 editor.set_text(text, window, cx);
             }
@@ -1638,7 +1649,11 @@ impl ProjectSearchView {
 
         let included_files_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text(INCLUDE_PLACEHOLDER, window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, INCLUDE_PLACEHOLDER),
+                window,
+                cx,
+            );
 
             editor
         });
@@ -1653,7 +1668,11 @@ impl ProjectSearchView {
 
         let excluded_files_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text(EXCLUDE_PLACEHOLDER, window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, EXCLUDE_PLACEHOLDER),
+                window,
+                cx,
+            );
 
             editor
         });
@@ -2519,9 +2538,9 @@ impl ProjectSearchView {
             .gap_1()
             .child(
                 Label::new(if EditorSettings::get_global(cx).search.search_on_type {
-                    "Start typing to search. For more options:"
+                    settings::UiLanguage::label(cx, "Start typing to search. For more options:")
                 } else {
-                    "Hit enter to search. For more options:"
+                    settings::UiLanguage::label(cx, "Hit enter to search. For more options:")
                 })
                 .color(Color::Muted)
                 .mb_2(),
@@ -3135,7 +3154,7 @@ impl Render for ProjectSearchBar {
                     .active_match_index
                     .is_none()
                     .then_some(ActionButtonState::Disabled),
-                "Select Previous Match",
+                settings::UiLanguage::label(cx, "Select Previous Match"),
                 &SelectPreviousMatch,
                 query_focus.clone(),
                 cx,
@@ -3148,7 +3167,7 @@ impl Render for ProjectSearchBar {
                     .active_match_index
                     .is_none()
                     .then_some(ActionButtonState::Disabled),
-                "Select Next Match",
+                settings::UiLanguage::label(cx, "Select Next Match"),
                 &SelectNextMatch,
                 query_focus.clone(),
                 cx,
@@ -3193,7 +3212,11 @@ impl Render for ProjectSearchBar {
                 IconButton::new("project-search-filter-button", IconName::Filter)
                     .shape(IconButtonShape::Square)
                     .tooltip(|_window, cx| {
-                        Tooltip::for_action("Toggle Filters", &ToggleFilters, cx)
+                        Tooltip::for_action(
+                            settings::UiLanguage::label(cx, "Toggle Filters"),
+                            &ToggleFilters,
+                            cx,
+                        )
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_filters(window, cx);
@@ -3208,7 +3231,7 @@ impl Render for ProjectSearchBar {
                         let focus_handle = focus_handle.clone();
                         move |_window, cx| {
                             Tooltip::for_action_in(
-                                "Toggle Filters",
+                                settings::UiLanguage::label(cx, "Toggle Filters"),
                                 &ToggleFilters,
                                 &focus_handle,
                                 cx,
@@ -3223,7 +3246,7 @@ impl Render for ProjectSearchBar {
                     .as_ref()
                     .map(|search| search.read(cx).replace_enabled)
                     .and_then(|enabled| enabled.then_some(ActionButtonState::Toggled)),
-                "Toggle Replace",
+                settings::UiLanguage::label(cx, "Toggle Replace"),
                 &ToggleReplace,
                 focus_handle.clone(),
                 cx,
@@ -3277,7 +3300,7 @@ impl Render for ProjectSearchBar {
                     "project-search-replace-button",
                     IconName::ReplaceNext,
                     is_search_underway.then_some(ActionButtonState::Disabled),
-                    "Replace Next Match",
+                    settings::UiLanguage::label(cx, "Replace Next Match"),
                     &ReplaceNext,
                     focus_handle.clone(),
                     cx,
@@ -3287,7 +3310,7 @@ impl Render for ProjectSearchBar {
                     "project-search-replace-button",
                     IconName::ReplaceAll,
                     Default::default(),
-                    "Replace All Matches",
+                    settings::UiLanguage::label(cx, "Replace All Matches"),
                     &ReplaceAll,
                     focus_handle,
                     cx,
@@ -3326,7 +3349,10 @@ impl Render for ProjectSearchBar {
                     IconButton::new("project-search-opened-only", IconName::FolderSearch)
                         .shape(IconButtonShape::Square)
                         .toggle_state(self.is_opened_only_enabled(cx))
-                        .tooltip(Tooltip::text("Only Search Open Files"))
+                        .tooltip(Tooltip::text(settings::UiLanguage::label(
+                            cx,
+                            "Only Search Open Files",
+                        )))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_opened_only(window, cx);
                         })),

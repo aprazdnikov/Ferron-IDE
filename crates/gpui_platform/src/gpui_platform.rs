@@ -3,6 +3,9 @@
 
 pub use gpui::Platform;
 
+#[cfg(target_os = "macos")]
+pub use gpui_macos::MacPlatform;
+
 #[cfg(target_family = "wasm")]
 pub use gpui_web::WebBackendPreference;
 

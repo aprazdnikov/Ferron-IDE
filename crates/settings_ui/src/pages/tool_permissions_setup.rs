@@ -203,7 +203,7 @@ pub(crate) fn render_tool_permissions_setup_page(
         )
         .child(
             v_flex()
-                .child(render_global_default_mode_section(global_default))
+                .child(render_global_default_mode_section(global_default, cx))
                 .child(Divider::horizontal())
                 .children(tool_items.into_iter().enumerate().flat_map(|(i, item)| {
                     let mut elements: Vec<AnyElement> = vec![item];
@@ -256,18 +256,20 @@ fn render_tool_list_item(
             v_flex()
                 .w_full()
                 .min_w_0()
-                .child(h_flex().gap_1().child(Label::new(tool.name)).when_some(
-                    rule_summary,
-                    |this, summary| {
-                        this.child(
-                            Label::new(summary)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                    },
-                ))
                 .child(
-                    Label::new(tool.description)
+                    h_flex()
+                        .gap_1()
+                        .child(Label::new(settings::UiLanguage::label(cx, tool.name)))
+                        .when_some(rule_summary, |this, summary| {
+                            this.child(
+                                Label::new(summary)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            )
+                        }),
+                )
+                .child(
+                    Label::new(settings::UiLanguage::label(cx, tool.description))
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 ),
@@ -375,7 +377,7 @@ pub(crate) fn render_tool_config_page(
                         .severity(Severity::Warning)
                         .child(Label::new(error).size(LabelSize::Small))
                         .action_slot(
-                            Button::new("dismiss-regex-error", "Dismiss")
+                            Button::new("dismiss-regex-error", settings::UiLanguage::label(cx,"Dismiss"))
                                 .style(ButtonStyle::Tinted(ui::TintColor::Warning))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.regex_validation_error = None;
@@ -461,7 +463,11 @@ fn render_verification_section(
 
     let editor = window.use_keyed_state(input_id, cx, |window, cx| {
         let mut editor = editor::Editor::single_line(window, cx);
-        editor.set_placeholder_text("Enter a tool input to test your rules…", window, cx);
+        editor.set_placeholder_text(
+            settings::UiLanguage::label(cx, "Enter a tool input to test your rules…"),
+            window,
+            cx,
+        );
 
         let global_settings = ThemeSettings::get_global(cx);
         editor.set_text_style_refinement(TextStyleRefinement {
@@ -536,7 +542,7 @@ fn render_verification_section(
                 .border_color(color.border_variant)
                 .rounded_sm()
                 .child(
-                    Label::new("Test Your Rules")
+                    Label::new(settings::UiLanguage::label(cx,"Test Your Rules"))
                         .color(Color::Muted)
                         .size(LabelSize::Small),
                 )
@@ -556,7 +562,7 @@ fn render_verification_section(
                     this.when(patterns_agree, |this| {
                         if matched_patterns.is_empty() {
                             this.child(
-                                Label::new("No regex matches, using the default action.")
+                                Label::new(settings::UiLanguage::label(cx,"No regex matches, using the default action."))
                                     .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
@@ -576,7 +582,7 @@ fn render_verification_section(
                         } else {
                             this.child(
                                 Label::new(
-                                    "Pattern preview differs from engine — showing authoritative result.",
+                                    settings::UiLanguage::label(cx,"Pattern preview differs from engine — showing authoritative result."),
                                 )
                                 .size(LabelSize::XSmall)
                                 .color(Color::Warning),
@@ -586,7 +592,7 @@ fn render_verification_section(
                     .when(is_hardcoded_denial && patterns_agree, |this| {
                         this.child(render_hardcoded_rules(true, cx))
                     })
-                    .child(render_verdict_label(mode))
+                    .child(render_verdict_label(mode,cx))
                     .when_some(
                         denial_reason.filter(|_| patterns_agree && !is_hardcoded_denial),
                         |this, reason| {
@@ -711,7 +717,7 @@ fn render_matched_patterns(patterns: &[MatchedPattern], cx: &App) -> AnyElement 
                         .color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.4))),
                 )
                 .child(
-                    Label::new(type_label)
+                    Label::new(settings::UiLanguage::label(cx, type_label))
                         .size(LabelSize::XSmall)
                         .color(type_color)
                         .when(pattern.is_overridden, |this| {
@@ -784,16 +790,16 @@ fn verdict_color(mode: ToolPermissionMode) -> Color {
     }
 }
 
-fn render_verdict_label(mode: ToolPermissionMode) -> AnyElement {
+fn render_verdict_label(mode: ToolPermissionMode, cx: &App) -> AnyElement {
     h_flex()
         .gap_1()
         .child(
-            Label::new("Result:")
+            Label::new(settings::UiLanguage::label(cx, "Result:"))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
         .child(
-            Label::new(mode_display_label(mode))
+            Label::new(settings::UiLanguage::label(cx, mode_display_label(mode)))
                 .size(LabelSize::Small)
                 .color(verdict_color(mode)),
         )
@@ -818,7 +824,10 @@ fn render_invalid_patterns_section(
                         .size(IconSize::Small)
                         .color(Color::Error),
                 )
-                .child(Label::new("Invalid Patterns").color(Color::Error)),
+                .child(
+                    Label::new(settings::UiLanguage::label(cx, "Invalid Patterns"))
+                        .color(Color::Error),
+                ),
         )
         .child(
             Label::new(
@@ -872,16 +881,23 @@ fn render_invalid_patterns_section(
                                                 .buffer_font(cx),
                                         )
                                         .child(
-                                            Label::new(format!("({})", rule_type_label))
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
+                                            Label::new(format!(
+                                                "({})",
+                                                settings::UiLanguage::current(cx)
+                                                    .translate(rule_type_label)
+                                            ))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted),
                                         ),
                                 )
                                 .child(
                                     IconButton::new(delete_id, IconName::Trash)
                                         .icon_size(IconSize::Small)
                                         .icon_color(Color::Muted)
-                                        .tooltip(Tooltip::text("Delete Invalid Pattern"))
+                                        .tooltip(Tooltip::text(settings::UiLanguage::label(
+                                            cx,
+                                            "Delete Invalid Pattern",
+                                        )))
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             delete_pattern(
                                                 &tool_id_for_delete,
@@ -916,9 +932,9 @@ fn render_rule_section(
 
     v_flex()
         .id(section_id)
-        .child(Label::new(title))
+        .child(Label::new(settings::UiLanguage::label(cx, title)))
         .child(
-            Label::new(description)
+            Label::new(settings::UiLanguage::label(cx, description))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
         )
@@ -956,7 +972,7 @@ fn render_pattern_empty_state(cx: &mut Context<SettingsWindow>) -> AnyElement {
         .border_dashed()
         .border_color(cx.theme().colors().border_variant)
         .child(
-            Label::new("No patterns configured")
+            Label::new(settings::UiLanguage::label(cx, "No patterns configured"))
                 .size(LabelSize::Small)
                 .color(Color::Disabled),
         )
@@ -987,7 +1003,7 @@ fn render_user_pattern_row(
             IconButton::new(delete_id, IconName::Trash)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Delete Pattern"))
+                .tooltip(Tooltip::text(settings::UiLanguage::label(cx,"Delete Pattern")))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     delete_pattern(&tool_id_for_delete, rule_type, &pattern_for_delete, cx);
                 })),
@@ -1039,7 +1055,7 @@ fn render_add_pattern_input(
     let settings_window = cx.entity().downgrade();
 
     SettingsInputField::new(input_id)
-        .with_placeholder("Add regex pattern…")
+        .with_placeholder(settings::UiLanguage::label(cx,"Add regex pattern…"))
         .tab_index(0)
         .with_buffer_font()
         .display_clear_button()
@@ -1069,8 +1085,10 @@ fn render_add_pattern_input(
         .into_any_element()
 }
 
-fn render_global_default_mode_section(current_mode: ToolPermissionMode) -> AnyElement {
-    let mode_label = current_mode.to_string();
+fn render_global_default_mode_section(current_mode: ToolPermissionMode, cx: &App) -> AnyElement {
+    let mode_label = settings::UiLanguage::current(cx)
+        .translate(&current_mode.to_string())
+        .to_owned();
 
     h_flex()
         .my_4()
@@ -1080,10 +1098,10 @@ fn render_global_default_mode_section(current_mode: ToolPermissionMode) -> AnyEl
             v_flex()
                 .w_full()
                 .min_w_0()
-                .child(Label::new("Default Permission"))
+                .child(Label::new(settings::UiLanguage::label(cx,"Default Permission")))
                 .child(
                     Label::new(
-                        "Controls the default behavior for all tool actions. Per-tool rules and patterns can override this.",
+                        settings::UiLanguage::label(cx,"Controls the default behavior for all tool actions. Per-tool rules and patterns can override this."),
                     )
                     .size(LabelSize::Small)
                     .color(Color::Muted),
@@ -1099,14 +1117,14 @@ fn render_global_default_mode_section(current_mode: ToolPermissionMode) -> AnyEl
                         .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::Small)),
                 )
                 .menu(move |window, cx| {
-                    Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                        menu.entry("Confirm", None, move |_, cx| {
+                    Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                        menu.entry(settings::UiLanguage::label(cx,"Confirm"), None, move |_, cx| {
                             set_global_default_permission(ToolPermissionMode::Confirm, cx);
                         })
-                        .entry("Allow", None, move |_, cx| {
+                        .entry(settings::UiLanguage::label(cx,"Allow"), None, move |_, cx| {
                             set_global_default_permission(ToolPermissionMode::Allow, cx);
                         })
-                        .entry("Deny", None, move |_, cx| {
+                        .entry(settings::UiLanguage::label(cx,"Deny"), None, move |_, cx| {
                             set_global_default_permission(ToolPermissionMode::Deny, cx);
                         })
                     }))
@@ -1119,7 +1137,7 @@ fn render_global_default_mode_section(current_mode: ToolPermissionMode) -> AnyEl
 fn render_default_mode_section(
     tool_id: &'static str,
     current_mode: ToolPermissionMode,
-    _cx: &mut Context<SettingsWindow>,
+    cx: &mut Context<SettingsWindow>,
 ) -> AnyElement {
     let mode_label = match current_mode {
         ToolPermissionMode::Allow => "Allow",
@@ -1136,38 +1154,59 @@ fn render_default_mode_section(
             v_flex()
                 .w_full()
                 .min_w_0()
-                .child(Label::new("Default Action"))
+                .child(Label::new(settings::UiLanguage::label(
+                    cx,
+                    "Default Action",
+                )))
                 .child(
-                    Label::new("Action to take when no patterns match.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    Label::new(settings::UiLanguage::label(
+                        cx,
+                        "Action to take when no patterns match.",
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
                 ),
         )
         .child(
             PopoverMenu::new(format!("default-mode-{}", tool_id))
                 .trigger(
-                    Button::new(format!("mode-trigger-{}", tool_id), mode_label)
-                        .tab_index(0_isize)
-                        .style(ButtonStyle::Outlined)
-                        .size(ButtonSize::Medium)
-                        .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::Small)),
+                    Button::new(
+                        format!("mode-trigger-{}", tool_id),
+                        settings::UiLanguage::label(cx, mode_label),
+                    )
+                    .tab_index(0_isize)
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Medium)
+                    .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::Small)),
                 )
                 .menu(move |window, cx| {
                     let tool_id = tool_id_owned.clone();
-                    Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    Some(ContextMenu::build(window, cx, move |menu, _, cx| {
                         let tool_id_confirm = tool_id.clone();
                         let tool_id_allow = tool_id.clone();
                         let tool_id_deny = tool_id;
 
-                        menu.entry("Confirm", None, move |_, cx| {
-                            set_default_mode(&tool_id_confirm, ToolPermissionMode::Confirm, cx);
-                        })
-                        .entry("Allow", None, move |_, cx| {
-                            set_default_mode(&tool_id_allow, ToolPermissionMode::Allow, cx);
-                        })
-                        .entry("Deny", None, move |_, cx| {
-                            set_default_mode(&tool_id_deny, ToolPermissionMode::Deny, cx);
-                        })
+                        menu.entry(
+                            settings::UiLanguage::label(cx, "Confirm"),
+                            None,
+                            move |_, cx| {
+                                set_default_mode(&tool_id_confirm, ToolPermissionMode::Confirm, cx);
+                            },
+                        )
+                        .entry(
+                            settings::UiLanguage::label(cx, "Allow"),
+                            None,
+                            move |_, cx| {
+                                set_default_mode(&tool_id_allow, ToolPermissionMode::Allow, cx);
+                            },
+                        )
+                        .entry(
+                            settings::UiLanguage::label(cx, "Deny"),
+                            None,
+                            move |_, cx| {
+                                set_default_mode(&tool_id_deny, ToolPermissionMode::Deny, cx);
+                            },
+                        )
                     }))
                 })
                 .anchor(gpui::Anchor::TopRight),

@@ -359,7 +359,7 @@ fn git_panel_context_menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
-    ContextMenu::build(window, cx, |context_menu, _, _| {
+    ContextMenu::build(window, cx, |context_menu, _, cx| {
         context_menu
             .context(focus_handle.clone())
             .action_disabled_when(!has_unstaged_changes, "Stage All", StageAll.boxed_clone())
@@ -392,12 +392,21 @@ fn git_panel_context_menu(
                 )
             })
             .action_disabled_when(!has_stash_items, "Stash Pop", StashPop.boxed_clone())
-            .action("View Stash", zed_actions::git::ViewStash.boxed_clone())
+            .action(
+                settings::UiLanguage::label(cx, "View Stash"),
+                zed_actions::git::ViewStash.boxed_clone(),
+            )
             .when(include_copy_paths, |context_menu| {
                 context_menu
                     .separator()
-                    .action("Copy Path", CopyPath.boxed_clone())
-                    .action("Copy Relative Path", CopyRelativePath.boxed_clone())
+                    .action(
+                        settings::UiLanguage::label(cx, "Copy Path"),
+                        CopyPath.boxed_clone(),
+                    )
+                    .action(
+                        settings::UiLanguage::label(cx, "Copy Relative Path"),
+                        CopyRelativePath.boxed_clone(),
+                    )
             })
             .separator()
             .action_disabled_when(
@@ -425,12 +434,12 @@ fn git_panel_view_options_menu(
         tree_view: GitPanelSettings::get_global(cx).tree_view,
     }));
 
-    ContextMenu::build_persistent(window, cx, move |context_menu, _, _| {
+    ContextMenu::build_persistent(window, cx, move |context_menu, _, cx| {
         let state = view_options_menu_state.get();
 
         context_menu
             .context(focus_handle.clone())
-            .header("View")
+            .header(settings::UiLanguage::label(cx, "View"))
             .item({
                 let view_options_menu_state = view_options_menu_state.clone();
                 ContextMenuEntry::new("List")
@@ -461,7 +470,7 @@ fn git_panel_view_options_menu(
             })
             .when(!state.tree_view, |this| {
                 this.separator()
-                    .header("Sort By")
+                    .header(settings::UiLanguage::label(cx, "Sort By"))
                     .item({
                         let view_options_menu_state = view_options_menu_state.clone();
                         ContextMenuEntry::new("Path")
@@ -493,7 +502,7 @@ fn git_panel_view_options_menu(
             })
             .when(show_group_by, |this| {
                 this.separator()
-                    .header("Group By")
+                    .header(settings::UiLanguage::label(cx, "Group By"))
                     .item({
                         let view_options_menu_state = view_options_menu_state.clone();
                         ContextMenuEntry::new("None")
@@ -1470,11 +1479,14 @@ pub(crate) fn commit_message_editor(
         let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
         let focus_handle = editor.focus_handle(cx);
 
-        Some(ContextMenu::build(window, cx, |menu, _, _| {
+        Some(ContextMenu::build(window, cx, |menu, _, cx| {
             menu.context(focus_handle)
                 .action_disabled_when(!has_selection, "Cut", Box::new(editor::actions::Cut))
                 .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
-                .action("Paste", Box::new(editor::actions::Paste))
+                .action(
+                    settings::UiLanguage::label(cx, "Paste"),
+                    Box::new(editor::actions::Paste),
+                )
         }))
     });
     commit_editor
@@ -6803,7 +6815,7 @@ impl GitPanel {
             let workspace_weak = cx.weak_entity();
             let operation = action.name();
 
-            let status_toast = StatusToast::new(message, cx, move |this, _cx| {
+            let status_toast = StatusToast::new(message, cx, move |this, cx| {
                 use remote_output::SuccessStyle::*;
                 let this = this.icon(
                     Icon::new(IconName::GitBranch)
@@ -6835,14 +6847,20 @@ impl GitPanel {
                         // output of a push command, we'll simply dispatch the
                         // generic `CreatePullRequest` action when the toast
                         // button is pressed.
-                        this.action("Create Pull Request", move |window, cx| {
-                            window
-                                .dispatch_action(Box::new(zed_actions::git::CreatePullRequest), cx);
-                        })
+                        this.action(
+                            settings::UiLanguage::label(cx, "Create Pull Request"),
+                            move |window, cx| {
+                                window.dispatch_action(
+                                    Box::new(zed_actions::git::CreatePullRequest),
+                                    cx,
+                                );
+                            },
+                        )
                     }
                     (Toast, false) => this,
-                    (ToastWithLog { output }, false) => {
-                        this.action("View Log", move |window, cx| {
+                    (ToastWithLog { output }, false) => this.action(
+                        settings::UiLanguage::label(cx, "View Log"),
+                        move |window, cx| {
                             let output = output.clone();
                             let output =
                                 format!("stdout:\n{}\nstderr:\n{}", output.stdout, output.stderr);
@@ -6851,8 +6869,8 @@ impl GitPanel {
                                     open_output(operation, workspace, &output, window, cx)
                                 })
                                 .ok();
-                        })
-                    }
+                        },
+                    ),
                 }
                 .dismiss_button(true)
             });
@@ -6934,7 +6952,7 @@ impl GitPanel {
         path + file_name + depth * 2
     }
 
-    fn render_view_options_menu(&self, id: impl Into<ElementId>) -> impl IntoElement {
+    fn render_view_options_menu(&self, id: impl Into<ElementId>, cx: &App) -> impl IntoElement {
         let focus_handle = self.focus_handle.clone();
         // The branch list has a single section, so grouping doesn't apply.
         let show_group_by = !self.is_branch_mode();
@@ -6943,7 +6961,7 @@ impl GitPanel {
             .trigger_with_tooltip(
                 IconButton::new("view-options-menu-trigger", IconName::Filter)
                     .icon_size(IconSize::Small),
-                Tooltip::text("View Options"),
+                Tooltip::text(settings::UiLanguage::label(cx, "View Options")),
             )
             .menu(move |window, cx| {
                 Some(git_panel_view_options_menu(
@@ -6974,14 +6992,17 @@ impl GitPanel {
                             .icon_color(Color::Error)
                             .icon_size(IconSize::Small)
                             .style(ButtonStyle::Tinted(TintColor::Error))
-                            .tooltip(Tooltip::text("Cancel Commit Message Generation"))
+                            .tooltip(Tooltip::text(settings::UiLanguage::label(
+                                cx,
+                                "Cancel Commit Message Generation",
+                            )))
                             .on_click(cx.listener(|this, _event, _window, cx| {
                                 this.generate_commit_message_task.take();
                                 cx.notify();
                             })),
                     )
                     .child(
-                        Label::new("Generating Commit…")
+                        Label::new(settings::UiLanguage::label(cx, "Generating Commit…"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
@@ -7385,9 +7406,12 @@ impl GitPanel {
                                                 .color(Color::Muted),
                                         )
                                         .child(
-                                            Label::new("View Diff")
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
+                                            Label::new(settings::UiLanguage::label(
+                                                cx,
+                                                "View Diff",
+                                            ))
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
                                         )
                                         .when(show_diff_stat, |this| {
                                             this.child(ui::DiffStat::new(
@@ -7423,7 +7447,7 @@ impl GitPanel {
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(self.render_view_options_menu("view_options_menu"))
+                        .child(self.render_view_options_menu("view_options_menu", cx))
                         .when(!is_branch_mode, |this| {
                             this.child(self.render_git_changes_actions_button(cx))
                         }),
@@ -7752,13 +7776,16 @@ impl GitPanel {
                     .overflow_hidden()
                     .max_w(relative(0.85))
                     .child(
-                        Label::new("This will update your most recent commit.")
-                            .size(LabelSize::Small)
-                            .truncate(),
+                        Label::new(settings::UiLanguage::label(
+                            cx,
+                            "This will update your most recent commit.",
+                        ))
+                        .size(LabelSize::Small)
+                        .truncate(),
                     ),
             )
             .child(
-                Button::new("cancel", "Cancel")
+                Button::new("cancel", settings::UiLanguage::label(cx, "Cancel"))
                     .label_size(LabelSize::Small)
                     .layer(ElevationIndex::ModalSurface)
                     .on_click(cx.listener(|this, _, _, cx| this.set_amend_pending(false, cx))),
@@ -8589,7 +8616,7 @@ impl GitPanel {
             (Some(Ok(GitAccess::No)), Some(repository)) => {
                 self.render_unsafe_repo_ui(repository, cx)
             }
-            (Some(Err(error)), Some(_)) => Self::render_repository_error_ui(error),
+            (Some(Err(error)), Some(_)) => Self::render_repository_error_ui(error, cx),
             (_, None) => self.render_uninitialized_ui(cx),
             (_, Some(_)) if self.is_branch_mode() => self.render_no_branch_changes_ui(cx),
             (_, Some(_)) => self.render_no_changes_ui(cx),
@@ -8609,25 +8636,37 @@ impl GitPanel {
         v_flex()
             .gap_1()
             .items_center()
-            .child(Label::new("No changes to commit").color(Color::Muted))
+            .child(
+                Label::new(settings::UiLanguage::label(cx, "No changes to commit"))
+                    .color(Color::Muted),
+            )
             .when(show_branch_diff, |this| {
                 this.child(
-                    Button::new("view_branch_diff", "View Branch Diff")
-                        .label_size(LabelSize::Small)
-                        .style(ButtonStyle::Outlined)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_branch_changes_and_open_diff(window, cx);
-                        })),
+                    Button::new(
+                        "view_branch_diff",
+                        settings::UiLanguage::label(cx, "View Branch Diff"),
+                    )
+                    .label_size(LabelSize::Small)
+                    .style(ButtonStyle::Outlined)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_branch_changes_and_open_diff(window, cx);
+                    })),
                 )
             })
             .into_any_element()
     }
 
-    fn render_repository_error_ui(error: &SharedString) -> AnyElement {
+    fn render_repository_error_ui(error: &SharedString, cx: &App) -> AnyElement {
         v_flex()
             .px_4()
             .gap_1()
-            .child(Label::new("Failed to open the repository").color(Color::Muted))
+            .child(
+                Label::new(settings::UiLanguage::label(
+                    cx,
+                    "Failed to open the repository",
+                ))
+                .color(Color::Muted),
+            )
             .child(
                 Label::new(error.clone())
                     .size(LabelSize::Small)
@@ -8661,7 +8700,7 @@ impl GitPanel {
                         .flex_wrap()
                         .gap_1()
                         .child(
-                            Button::new("trust_directory", "Trust Directory")
+                            Button::new("trust_directory", settings::UiLanguage::label(cx, "Trust Directory"))
                             .label_size(LabelSize::Small)
                             .layer(ElevationIndex::ModalSurface)
                             .style(ButtonStyle::Filled)
@@ -8675,7 +8714,7 @@ impl GitPanel {
                             )
                     )
                     .child(
-                        Button::new("learn_more", "Learn More")
+                        Button::new("learn_more", settings::UiLanguage::label(cx, "Learn More"))
                             .label_size(LabelSize::Small)
                             .style(ButtonStyle::Outlined)
                             .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small).color(Color::Muted))
@@ -8696,22 +8735,28 @@ impl GitPanel {
             v_flex()
                 .gap_1()
                 .items_center()
-                .child(Label::new("No Git Repositories").color(Color::Muted))
+                .child(
+                    Label::new(settings::UiLanguage::label(cx, "No Git Repositories"))
+                        .color(Color::Muted),
+                )
                 .when(has_directory_worktree, |this| {
                     this.child(
-                        Button::new("initialize_repository", "Initialize Repository")
-                            .label_size(LabelSize::Small)
-                            .style(ButtonStyle::Outlined)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "git init",
-                                &git::Init,
-                                &self.focus_handle,
-                            ))
-                            .on_click(move |_, _, cx| {
-                                cx.defer(move |cx| {
-                                    cx.dispatch_action(&git::Init);
-                                })
-                            }),
+                        Button::new(
+                            "initialize_repository",
+                            settings::UiLanguage::label(cx, "Initialize Repository"),
+                        )
+                        .label_size(LabelSize::Small)
+                        .style(ButtonStyle::Outlined)
+                        .tooltip(Tooltip::for_action_title_in(
+                            "git init",
+                            &git::Init,
+                            &self.focus_handle,
+                        ))
+                        .on_click(move |_, _, cx| {
+                            cx.defer(move |cx| {
+                                cx.dispatch_action(&git::Init);
+                            })
+                        }),
                     )
                 })
                 .into_any_element()
@@ -9147,14 +9192,20 @@ impl GitPanel {
         let has_tracked = !all_created;
         let plural = file_count > 1;
         let titles = EntryMenuTitles::new(file_count);
-        ContextMenu::build(window, cx, |context_menu, _, _| {
+        ContextMenu::build(window, cx, |context_menu, _, cx| {
             context_menu
                 .context(self.focus_handle.clone())
                 .action(stage_title, ToggleStaged.boxed_clone())
                 .action(restore_title, RestoreFile::default().boxed_clone())
                 .separator()
-                .action("Unstaged Changes", ViewUnstagedChanges.boxed_clone())
-                .action("Staged Changes", ViewStagedChanges.boxed_clone())
+                .action(
+                    settings::UiLanguage::label(cx, "Unstaged Changes"),
+                    ViewUnstagedChanges.boxed_clone(),
+                )
+                .action(
+                    settings::UiLanguage::label(cx, "Staged Changes"),
+                    ViewStagedChanges.boxed_clone(),
+                )
                 .separator()
                 .action(titles.copy_path, CopyPath.boxed_clone())
                 .action(titles.copy_relative_path, CopyRelativePath.boxed_clone())
@@ -10088,38 +10139,42 @@ impl Render for GenerateCommitMessageConfigurationTooltip {
                 "Your saved model is unavailable. Choose another model in the Agent panel."
             }
         };
-        ui::tooltip_container(cx, move |container, _cx| {
+        ui::tooltip_container(cx, move |container, cx| {
             container.gap_1p5().child(Label::new(description)).child(
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("configure-commit-message-provider", "Configure Provider")
-                            .style(ButtonStyle::Filled)
-                            .layer(ElevationIndex::ModalSurface)
-                            .label_size(LabelSize::Small)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(
-                                    zed_actions::OpenSettingsAt {
-                                        path: "llm_providers".to_string(),
-                                        target: None,
-                                    }
-                                    .boxed_clone(),
-                                    cx,
-                                );
-                            }),
+                        Button::new(
+                            "configure-commit-message-provider",
+                            settings::UiLanguage::label(cx, "Configure Provider"),
+                        )
+                        .style(ButtonStyle::Filled)
+                        .layer(ElevationIndex::ModalSurface)
+                        .label_size(LabelSize::Small)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(
+                                zed_actions::OpenSettingsAt {
+                                    path: "llm_providers".to_string(),
+                                    target: None,
+                                }
+                                .boxed_clone(),
+                                cx,
+                            );
+                        }),
                     )
                     .child(
-                        Button::new("llm-provider-docs", "See Docs")
-                            .style(ButtonStyle::OutlinedGhost)
-                            .end_icon(
-                                Icon::new(IconName::ArrowUpRight)
-                                    .color(Color::Muted)
-                                    .size(IconSize::Small),
-                            )
-                            .label_size(LabelSize::Small)
-                            .on_click(move |_, _, cx| {
-                                cx.open_url(&zed_urls::llm_provider_docs(cx))
-                            }),
+                        Button::new(
+                            "llm-provider-docs",
+                            settings::UiLanguage::label(cx, "See Docs"),
+                        )
+                        .style(ButtonStyle::OutlinedGhost)
+                        .end_icon(
+                            Icon::new(IconName::ArrowUpRight)
+                                .color(Color::Muted)
+                                .size(IconSize::Small),
+                        )
+                        .label_size(LabelSize::Small)
+                        .on_click(move |_, _, cx| cx.open_url(&zed_urls::llm_provider_docs(cx))),
                     ),
             )
         })
@@ -10633,7 +10688,10 @@ impl RenderOnce for PanelRepoFooter {
             })
             .trigger_with_tooltip(
                 branch_selector_button,
-                Tooltip::for_action_title("Switch Branch", &zed_actions::git::Switch),
+                Tooltip::for_action_title(
+                    settings::UiLanguage::label(cx, "Switch Branch"),
+                    &zed_actions::git::Switch,
+                ),
             )
             .anchor(Anchor::BottomLeft)
             .offset(gpui::Point {

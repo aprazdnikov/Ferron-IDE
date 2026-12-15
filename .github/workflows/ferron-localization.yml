@@ -1,0 +1,52 @@
+name: Ferron localization
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ferron/f2-localization, main]
+    paths:
+      - ".github/workflows/ferron-localization.yml"
+      - "crates/**"
+      - "ferron/locales/**"
+      - "ferron/tests/check_localization.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferron-localization-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Localization on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      PYTHONUTF8: "1"
+      ZED_HEADLESS: "1"
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - name: Audit localized labels and settings
+        run: python ferron/tests/check_localization.py
+      - name: Check language selection and Russian plural forms
+        run: cargo test --locked -p settings --lib ui_language::tests
+      - name: Check native UI integration
+        run: cargo check --locked -p zed --bin ferron
+      - name: Check translated prompts, search and settings
+        run: >-
+          cargo test --locked -p workspace -p command_palette -p settings_ui -p debugger_ui --lib --
+          russian_save_prompt bilingual_search search_uses_both_languages
+          computed_settings_text configuration_errors_preserve_variable_names

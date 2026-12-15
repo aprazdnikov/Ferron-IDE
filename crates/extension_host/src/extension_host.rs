@@ -1,5 +1,6 @@
 mod capability_granter;
 pub mod extension_settings;
+mod ferron_catalog;
 pub mod headless_host;
 pub mod wasm_host;
 
@@ -34,7 +35,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, Context, Entity, EntityId, EventEmitter, Global, Subscription,
     Task, TaskExt, UpdateGlobal as _, WeakEntity, actions,
 };
-use http_client::{AsyncBody, HttpClient, HttpClientWithUrl};
+use http_client::{HttpClient, HttpClientWithUrl};
 use language::{
     LanguageConfig, LanguageMatcher, LanguageName, LanguageQueries, LoadedLanguage, QueryFile,
     QueryFileContents, QueryFiles, Rope,
@@ -430,22 +431,20 @@ impl ExtensionStore {
         // it must be asynchronously rebuilt.
         let mut extension_index = ExtensionIndex::default();
         let mut extension_index_needs_rebuild = true;
-        if let Ok(index_content) = index_content
+        // A stale manifest can register an LSP adapter that is immediately unloaded
+        // during the rebuild, leaving already opened buffers without a server.
+        if let (Ok(Some(index_metadata)), Ok(Some(extensions_metadata))) =
+            (index_metadata, extensions_metadata)
+            && index_metadata
+                .mtime
+                .bad_is_greater_than(extensions_metadata.mtime)
+            && let Ok(index_content) = index_content
             && let Some(index) = serde_json::from_str(&index_content).log_err()
         {
             extension_index = index;
-            if let (Ok(Some(index_metadata)), Ok(Some(extensions_metadata))) =
-                (index_metadata, extensions_metadata)
-                && index_metadata
-                    .mtime
-                    .bad_is_greater_than(extensions_metadata.mtime)
-            {
-                extension_index_needs_rebuild = false;
-            }
+            extension_index_needs_rebuild = false;
         }
 
-        // Immediately load all of the extensions in the initial manifest. If the
-        // index needs to be rebuild, then enqueue
         let load_initial_extensions = this.extensions_updated(extension_index, cx);
         let mut reload_future = None;
         if extension_index_needs_rebuild {
@@ -821,9 +820,7 @@ impl ExtensionStore {
         let url = self.http_client.build_zed_api_url(path, query);
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
-            let mut response = http_client
-                .get(url?.as_ref(), AsyncBody::empty(), true)
-                .await?;
+            let mut response = ferron_catalog::get(&http_client, url?).await?;
 
             let mut body = Vec::new();
             response
@@ -888,8 +885,7 @@ impl ExtensionStore {
             });
 
             cx.background_spawn(async move {
-                let mut response = http_client
-                    .get(url.as_ref(), Default::default(), true)
+                let mut response = ferron_catalog::get(&http_client, url)
                     .await
                     .context("downloading extension")?;
 

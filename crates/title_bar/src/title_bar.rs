@@ -216,6 +216,7 @@ fn set_window_layout(layout: WindowLayout, cx: &App) {
 }
 
 pub struct TitleBar {
+    run_controls: Option<AnyView>,
     platform_titlebar: Entity<PlatformTitleBar>,
     project: Entity<Project>,
     user_store: Entity<UserStore>,
@@ -399,6 +400,7 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(workspace::ferron::toolbar(self.run_controls.clone(), cx))
                 .child(self.render_call_controls(window, cx))
                 .children(self.render_connection_status(status, cx))
                 .child(self.update_version.clone())
@@ -410,7 +412,7 @@ impl Render for TitleBar {
                 )
                 .when(is_signing_in, |this| {
                     this.child(
-                        Label::new("Signing in…")
+                        Label::new(settings::UiLanguage::label(cx, "Signing in…"))
                             .size(LabelSize::Small)
                             .color(Color::Muted)
                             .with_animation(
@@ -540,7 +542,12 @@ impl TitleBar {
 
         let banner = None;
 
+        let run_controls = cx
+            .try_global::<workspace::ferron::RunControls>()
+            .map(|controls| controls.0)
+            .map(|build| build(workspace, cx));
         let mut this = Self {
+            run_controls,
             platform_titlebar,
             application_menu,
             workspace: workspace.weak_handle(),
@@ -726,32 +733,35 @@ impl TitleBar {
             return None;
         }
 
-        let button = Button::new("restricted_mode_trigger", "Restricted Mode")
-            .style(ButtonStyle::Tinted(TintColor::Warning))
-            .label_size(LabelSize::Small)
-            .color(Color::Warning)
-            .start_icon(
-                Icon::new(IconName::Warning)
-                    .size(IconSize::Small)
-                    .color(Color::Warning),
+        let button = Button::new(
+            "restricted_mode_trigger",
+            settings::UiLanguage::label(cx, "Restricted Mode"),
+        )
+        .style(ButtonStyle::Tinted(TintColor::Warning))
+        .label_size(LabelSize::Small)
+        .color(Color::Warning)
+        .start_icon(
+            Icon::new(IconName::Warning)
+                .size(IconSize::Small)
+                .color(Color::Warning),
+        )
+        .tooltip(|_, cx| {
+            Tooltip::with_meta(
+                "You're in Restricted Mode",
+                Some(&ToggleWorktreeSecurity),
+                "Mark this project as trusted and unlock all features",
+                cx,
             )
-            .tooltip(|_, cx| {
-                Tooltip::with_meta(
-                    "You're in Restricted Mode",
-                    Some(&ToggleWorktreeSecurity),
-                    "Mark this project as trusted and unlock all features",
-                    cx,
-                )
+        })
+        .on_click({
+            cx.listener(move |this, _, window, cx| {
+                this.workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.show_worktree_trust_security_modal(true, window, cx)
+                    })
+                    .log_err();
             })
-            .on_click({
-                cx.listener(move |this, _, window, cx| {
-                    this.workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.show_worktree_trust_security_modal(true, window, cx)
-                        })
-                        .log_err();
-                })
-            });
+        });
 
         if ui::utils::MACOS_SDK_26_OR_LATER {
             // Make up for Tahoe's traffic light buttons having less spacing around them
@@ -768,11 +778,14 @@ impl TitleBar {
 
         if self.project.read(cx).is_disconnected(cx) {
             return Some(
-                Button::new("disconnected", "Disconnected")
-                    .disabled(true)
-                    .color(Color::Disabled)
-                    .label_size(LabelSize::Small)
-                    .into_any_element(),
+                Button::new(
+                    "disconnected",
+                    settings::UiLanguage::label(cx, "Disconnected"),
+                )
+                .disabled(true)
+                .color(Color::Disabled)
+                .label_size(LabelSize::Small)
+                .into_any_element(),
             );
         }
 
@@ -1059,15 +1072,18 @@ impl TitleBar {
                 };
 
                 let trigger = if is_detached_head {
-                    Button::new("project_branch_trigger", "Create Branch")
-                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .label_size(LabelSize::Small)
-                        .tab_index(0isize)
-                        .start_icon(
-                            Icon::new(IconName::GitBranchPlus)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
+                    Button::new(
+                        "project_branch_trigger",
+                        settings::UiLanguage::label(cx, "Create Branch"),
+                    )
+                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
+                    .label_size(LabelSize::Small)
+                    .tab_index(0isize)
+                    .start_icon(
+                        Icon::new(IconName::GitBranchPlus)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
                 } else {
                     Button::new("project_branch_trigger", branch_name)
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
@@ -1178,7 +1194,10 @@ impl TitleBar {
                 div()
                     .id("disconnected")
                     .child(Icon::new(IconName::Disconnected).size(IconSize::Small))
-                    .tooltip(Tooltip::text("Disconnected"))
+                    .tooltip(Tooltip::text(settings::UiLanguage::label(
+                        cx,
+                        "Disconnected",
+                    )))
                     .into_any_element(),
             ),
             client::Status::UpgradeRequired => {
@@ -1212,10 +1231,10 @@ impl TitleBar {
         }
     }
 
-    pub fn render_sign_in_button(&mut self, _: &mut Context<Self>) -> Button {
+    pub fn render_sign_in_button(&mut self, cx: &mut Context<Self>) -> Button {
         let client = self.client.clone();
         let workspace = self.workspace.clone();
-        Button::new("sign_in", "Sign In")
+        Button::new("sign_in", settings::UiLanguage::label(cx, "Sign In"))
             .label_size(LabelSize::Small)
             .tab_index(0isize)
             .on_click(move |_, window, cx| {
@@ -1276,7 +1295,7 @@ impl TitleBar {
             });
 
             ButtonLike::new("user-menu")
-                .aria_label("User menu")
+                .aria_label(settings::UiLanguage::label(cx, "User menu"))
                 .tab_index(0isize)
                 .child(
                     h_flex()
@@ -1288,7 +1307,7 @@ impl TitleBar {
                 )
         } else {
             ButtonLike::new("user-menu")
-                .aria_label("User menu")
+                .aria_label(settings::UiLanguage::label(cx, "User menu"))
                 .tab_index(0isize)
                 .child(Icon::new(IconName::ChevronDown).size(IconSize::Small))
         };
@@ -1308,7 +1327,7 @@ impl TitleBar {
                 let is_agent = matches!(current_layout, WindowLayout::Agent(_));
                 let is_custom = matches!(current_layout, WindowLayout::Custom(_));
 
-                ContextMenu::build(window, cx, |menu, _, _cx| {
+                ContextMenu::build(window, cx, |menu, _, cx| {
                     menu.when(is_signed_in, |this| {
                         let username = username.clone();
                         this.custom_entry(
@@ -1329,12 +1348,18 @@ impl TitleBar {
                     })
                     .when(show_update_button, |this| {
                         this.custom_entry(
-                            move |_window, _cx| {
+                            move |_window, cx| {
                                 h_flex()
                                     .w_full()
                                     .gap_1()
                                     .justify_between()
-                                    .child(Label::new("Restart to update Zed").color(Color::Accent))
+                                    .child(
+                                        Label::new(settings::UiLanguage::label(
+                                            cx,
+                                            "Restart to update Zed",
+                                        ))
+                                        .color(Color::Accent),
+                                    )
                                     .child(
                                         Icon::new(IconName::Download)
                                             .size(IconSize::Small)
@@ -1349,7 +1374,7 @@ impl TitleBar {
                         .separator()
                     })
                     .when(is_signed_in, |this| {
-                        let mut this = this.header("Organization");
+                        let mut this = this.header(settings::UiLanguage::label(cx, "Organization"));
 
                         for (organization, plan) in &organizations {
                             let organization = organization.clone();
@@ -1401,18 +1426,24 @@ impl TitleBar {
 
                         this.separator()
                     })
-                    .action("Settings", zed_actions::OpenSettings.boxed_clone())
-                    .action("Keymap", Box::new(zed_actions::OpenKeymap))
                     .action(
-                        "Themes…",
+                        settings::UiLanguage::label(cx, "Settings"),
+                        zed_actions::OpenSettings.boxed_clone(),
+                    )
+                    .action(
+                        settings::UiLanguage::label(cx, "Keymap"),
+                        Box::new(zed_actions::OpenKeymap),
+                    )
+                    .action(
+                        settings::UiLanguage::label(cx, "Themes…"),
                         zed_actions::theme_selector::Toggle::default().boxed_clone(),
                     )
                     .action(
-                        "Icon Themes…",
+                        settings::UiLanguage::label(cx, "Icon Themes…"),
                         zed_actions::icon_theme_selector::Toggle::default().boxed_clone(),
                     )
                     .action(
-                        "Extensions",
+                        settings::UiLanguage::label(cx, "Extensions"),
                         zed_actions::Extensions::default().boxed_clone(),
                     )
                     .when(ai_enabled, |menu| {
@@ -1446,8 +1477,10 @@ impl TitleBar {
                             })
                     })
                     .when(is_signed_in, |this| {
-                        this.separator()
-                            .action("Sign Out", client::SignOut.boxed_clone())
+                        this.separator().action(
+                            settings::UiLanguage::label(cx, "Sign Out"),
+                            client::SignOut.boxed_clone(),
+                        )
                     })
                 })
                 .into()

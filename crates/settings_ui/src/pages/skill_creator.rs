@@ -159,7 +159,7 @@ impl SkillCreatorPage {
 
         let name_editor = cx.new(|cx| {
             InputField::new(window, cx, "my-new-skill")
-                .label("Name")
+                .label(settings::UiLanguage::label(cx, "Name"))
                 .tab_index(NAME_FIELD_TAB_INDEX)
                 .tab_stop(true)
         });
@@ -172,7 +172,7 @@ impl SkillCreatorPage {
                 cx,
                 "e.g., Fill the PR description following this template.",
             )
-            .label("Description")
+            .label(settings::UiLanguage::label(cx, "Description"))
             .tab_index(DESCRIPTION_FIELD_TAB_INDEX)
             .tab_stop(true)
         });
@@ -184,7 +184,11 @@ impl SkillCreatorPage {
                 buffer
             });
             let mut editor = Editor::for_buffer(buffer, None, window, cx);
-            editor.set_placeholder_text("Add skill content…", window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, "Add skill content…"),
+                window,
+                cx,
+            );
             editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
             editor.set_show_gutter(false, cx);
             editor.set_show_wrap_guides(false, cx);
@@ -695,15 +699,21 @@ impl SkillCreatorPage {
         cx.notify();
     }
 
-    fn render_url_import(&self) -> impl IntoElement {
+    fn render_url_import(&self, cx: &App) -> impl IntoElement {
         v_flex()
             .flex_shrink_0()
             .gap_2()
             .child(
                 h_flex()
                     .gap_1()
-                    .child(Label::new("Import from URL"))
-                    .child(Label::new("(optional)").color(Color::Muted)),
+                    .child(Label::new(settings::UiLanguage::label(
+                        cx,
+                        "Import from URL",
+                    )))
+                    .child(
+                        Label::new(settings::UiLanguage::label(cx, "(optional)"))
+                            .color(Color::Muted),
+                    ),
             )
             .child(self.url_editor.clone())
             .child(match &self.url_import_status {
@@ -715,7 +725,8 @@ impl SkillCreatorPage {
                 .color(Color::Muted)
                 .into_any_element(),
                 UrlImportStatus::Fetching => {
-                    LoadingLabel::new("Fetching and parsing…").into_any_element()
+                    LoadingLabel::new(settings::UiLanguage::label(cx, "Fetching and parsing…"))
+                        .into_any_element()
                 }
                 UrlImportStatus::Error(error) => h_flex()
                     .gap_1()
@@ -742,7 +753,7 @@ impl SkillCreatorPage {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(Label::new("Front-matter"))
+                    .child(Label::new(settings::UiLanguage::label(cx, "Front-matter")))
                     .child(self.name_editor.clone())
                     .child(self.description_editor.clone()),
             )
@@ -753,10 +764,18 @@ impl SkillCreatorPage {
                     .flex_grow_1()
                     .flex_shrink_0()
                     .gap_2()
-                    .child(Label::new("Skill Content"))
+                    .child(Label::new(settings::UiLanguage::label(cx, "Skill Content")))
                     .child(self.render_body_field(window, cx))
                     .when_some(self.body_error, |this, error| {
-                        this.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                        this.child(
+                            Label::new(
+                                settings::UiLanguage::current(cx)
+                                    .translate(&error)
+                                    .to_owned(),
+                            )
+                            .size(LabelSize::Small)
+                            .color(Color::Error),
+                        )
                     }),
             )
     }
@@ -945,7 +964,7 @@ impl Render for SkillCreatorPage {
                             .gap_4()
                             .px_8()
                             .py_4()
-                            .child(self.render_url_import())
+                            .child(self.render_url_import(cx))
                             .child(Divider::horizontal().flex_shrink_0().flex_grow_1())
                             .child(self.render_form_fields(window, cx)),
                     ),
