@@ -39,16 +39,38 @@ def audit():
         source = page.read_text()
         titles.update(literals(r"(?:title:\s*|SectionHeader\(\s*)", source))
         descriptions.update(literals(r"description:\s*(?:Some\(\s*)?", source))
-    missing = (titles | descriptions) - labels
+    menu_labels = {
+        label
+        for key, label in english.items()
+        if key.startswith(("menu-", "view-", "project-", "editor-"))
+    }
+    menus = literals(
+        r"(?:name:|MenuItem::(?:os_action|action|os_submenu)\(|Menu::new\()\s*",
+        (ROOT / "crates/zed/src/zed/app_menus.rs").read_text(),
+    )
+    missing = (menus - menu_labels) | ((titles | descriptions) - labels)
     for path in (ROOT / "crates").glob("*/src/**/*.rs"):
         source = path.read_text()
         if "UiLanguage::label" in source:
             references = literals(r"UiLanguage::label\(\s*_?cx,\s*", source)
-            missing.update(set(references) - labels)
+            missing.update(references - labels)
+        if (
+            path.stem.startswith("ferron")
+            or "ferron_run" in path.parts
+            or "ferron_database" in path.parts
+        ):
+            production = source.split("#[cfg(test)]")[0]
+            references = literals(
+                r'(?:language\.translate\(|Label::new\(|Headline::new\(|Tooltip::text\(|Button::new\(\s*"[^"]+",)\s*',
+                production,
+            )
+            missing.update(
+                label for label in references - labels if re.search("[A-Za-z]", label)
+            )
     if missing:
         raise ValueError(f"Missing labels: {sorted(missing)}")
     print(
-        f"{len(english)} translation keys, {len(titles)} distinct settings titles, {len(descriptions)} descriptions"
+        f"{len(english)} translation keys, {len(menus)} menu labels, {len(titles)} distinct settings titles, {len(descriptions)} descriptions"
     )
 
 
