@@ -196,3 +196,7 @@ git fetch --no-tags --depth=1 upstream refs/tags/v1.32.0:refs/tags/zed-source/v1
 git rev-parse 'zed-source/v1.32.0^{commit}'
 git diff --exit-code b536124449cdbd92b431d0b1e5979033f24d8eef 'zed-source/v1.32.0^{commit}'
 ```
+
+### Локализация Ferron
+
+При переносе [локализации](LOCALIZATION.md#обновление-zed) сохраните подключение проверки каталогов в `crates/settings/Cargo.toml`, модуль `ui_language`, сопоставление действий в `command_palette` и индекс поиска в `settings_ui`. Точки отображения в модулях Zed можно найти по `UiLanguage::label`. После разрешения конфликтов выполните `python3 ferron/tests/check_localization.py` и тест `computed_settings_text_has_russian_translations` из `settings_ui`. Сверьте изменённые заголовки, описания и варианты списков с обоими каталогами. Проверьте новые меню и экраны вручную. Сохраните вызов `MacPlatform::set_menu_translator` в `app_menus.rs`, экспорт в `gpui_platform`, формирование заголовков AppKit в `gpui_macos` и обновление меню при изменении языка в `zed.rs`. В Windows проверьте подпись в списке переходов `HistoryManager`. После переноса запустите [нативные проверки](../.github/workflows/ferron-localization.yml).
