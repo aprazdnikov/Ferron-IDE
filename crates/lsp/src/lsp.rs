@@ -1,3 +1,4 @@
+mod ferron_process;
 mod input_handler;
 
 pub use lsp_types::request::*;
@@ -5,6 +6,7 @@ pub use lsp_types::*;
 
 use anyhow::{Context as _, Result, anyhow};
 use collections::{BTreeMap, HashMap};
+use ferron_process::ServerProcess;
 use futures::{
     AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, Future, FutureExt, StreamExt,
     channel::oneshot::{self, Canceled},
@@ -19,7 +21,6 @@ use postage::{barrier, prelude::Stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json, value::RawValue};
-use util::command::{Child, Stdio};
 
 use gpui_util::{ResultExt, TryFutureExt};
 use std::path::Path;
@@ -138,7 +139,7 @@ pub struct LanguageServer {
     executor: BackgroundExecutor,
     io_tasks: Mutex<Option<(Task<Option<()>>, Task<Option<()>>)>>,
     output_done_rx: Mutex<Option<barrier::Receiver>>,
-    server: Arc<Mutex<Option<Child>>>,
+    server: Arc<Mutex<Option<ServerProcess>>>,
     workspace_folders: Option<Arc<Mutex<BTreeSet<Uri>>>>,
     root_uri: Uri,
 }
@@ -536,20 +537,8 @@ impl LanguageServer {
             working_dir,
             binary.arguments
         );
-        let mut command = util::command::new_command(&binary.path);
-        command
-            .current_dir(working_dir)
-            .args(&binary.arguments)
-            .envs(binary.env.clone().unwrap_or_default())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut server = command
-            .spawn()
-            .with_context(|| format!("failed to spawn command {command:?}",))?;
-
+        let mut process = ServerProcess::spawn(&server_name, &binary, working_dir)?;
+        let server = process.child_mut();
         let stdin = server.stdin.take().unwrap();
         let stdout = server.stdout.take().unwrap();
         let stderr = server.stderr.take().unwrap();
@@ -560,7 +549,7 @@ impl LanguageServer {
             stdout,
             Some(stderr),
             stderr_capture,
-            Some(server),
+            Some(process),
             code_action_kinds,
             binary,
             root_uri,
@@ -587,7 +576,7 @@ impl LanguageServer {
         stdout: Stdout,
         stderr: Option<Stderr>,
         stderr_capture: Arc<Mutex<Option<String>>>,
-        server: Option<Child>,
+        server: Option<ServerProcess>,
         code_action_kinds: Option<Vec<CodeActionKind>>,
         binary: LanguageServerBinary,
         root_uri: Uri,
@@ -1260,8 +1249,9 @@ impl LanguageServer {
                 }
             }
             drop(tasks);
-            if let Some(mut child) = server.lock().take()
-                && let Err(error) = child.kill()
+            let child = server.lock().take();
+            if let Some(child) = child
+                && let Err(error) = child.terminate(&executor).await
             {
                 log::warn!("failed to kill language server {name} (id {server_id}): {error}");
             }

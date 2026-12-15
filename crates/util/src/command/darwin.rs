@@ -169,6 +169,10 @@ impl Command {
     }
 
     pub fn spawn(&mut self) -> io::Result<Child> {
+        self.spawn_with_process_group(false)
+    }
+
+    pub fn spawn_with_process_group(&mut self, new_group: bool) -> io::Result<Child> {
         let current_dir = self
             .current_dir
             .as_deref()
@@ -205,6 +209,7 @@ impl Command {
             self.stdout_cfg.unwrap_or_default(),
             self.stderr_cfg.unwrap_or_default(),
             self.kill_on_drop,
+            new_group,
         )
     }
 
@@ -230,6 +235,7 @@ impl Command {
 #[derive(Debug)]
 pub struct Child {
     inner: smol::process::Child,
+    owns_group: bool,
     pub stdin: Option<Async<std::fs::File>>,
     pub stdout: Option<Async<std::fs::File>>,
     pub stderr: Option<Async<std::fs::File>>,
@@ -241,7 +247,17 @@ impl Child {
     }
 
     pub fn kill(&mut self) -> io::Result<()> {
-        self.inner.kill()
+        if !self.owns_group {
+            return self.inner.kill();
+        }
+        // Only a group created by POSIX_SPAWN_SETPGROUP belongs to this child.
+        if unsafe { libc::killpg(self.id() as libc::pid_t, libc::SIGKILL) } == -1 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     pub fn try_status(&mut self) -> io::Result<Option<ExitStatus>> {
@@ -299,6 +315,7 @@ fn spawn_posix_spawn(
     stdout_cfg: Stdio,
     stderr_cfg: Stdio,
     kill_on_drop: bool,
+    new_group: bool,
 ) -> io::Result<Child> {
     // posix_spawnp resolves programs against the parent's cwd/PATH, not the child's.
     let resolved_program = if program.as_bytes().contains(&b'/') {
@@ -410,9 +427,14 @@ fn spawn_posix_spawn(
         }
         cvt_nz(libc::posix_spawnattr_setsigdefault(&mut attr, &default_set))?;
 
+        let mut flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF;
+        if new_group {
+            cvt_nz(libc::posix_spawnattr_setpgroup(&mut attr, 0))?;
+            flags |= libc::POSIX_SPAWN_SETPGROUP;
+        }
         cvt_nz(libc::posix_spawnattr_setflags(
             &mut attr,
-            (libc::POSIX_SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short,
+            flags as libc::c_short,
         ))?;
 
         cvt_nz(posix_spawnattr_setexceptionports_np(
@@ -498,6 +520,7 @@ fn spawn_posix_spawn(
 
         Ok(Child {
             inner,
+            owns_group: new_group,
             stdin: stdin_write.map(Async::new).transpose()?,
             stdout: stdout_read.map(Async::new).transpose()?,
             stderr: stderr_read.map(Async::new).transpose()?,
