@@ -15,6 +15,7 @@ function Sign-Ferron([string]$File) {
     }
 }
 
+python "$PSScriptRoot\notices.py" $bin "$bin\NOTICE.md"
 $conptyUrl = 'https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg'
 $checksum = '05fe9b571ea4fb198f5012405cb39a132cf23eee50feaa496524c149b2502692'
 if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -Quiet)) {
@@ -53,7 +54,7 @@ foreach ($attempt in 1,2) {
     if ($result.ExitCode -ne 0) { throw "Setup failed on attempt $attempt" }
     $reported = & "$root\bin\ferron.exe" --version
     if ($reported -notlike "*$version*") { throw "Wrong version $reported" }
-    foreach ($installed in 'bin\ferron-update.exe','conpty.dll','OpenConsole.exe') {
+    foreach ($installed in 'bin\ferron-update.exe','NOTICE.md','conpty.dll','OpenConsole.exe') {
         if (!(Test-Path -LiteralPath (Join-Path $root $installed) -PathType Leaf)) { throw "Missing installed file $installed" }
     }
 }

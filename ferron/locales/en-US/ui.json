@@ -1943,5 +1943,9 @@
   "ui-startup-return-to-setup": "Return to Setup",
   "ui-startup-debug-build": " (debug build)",
   "ui-startup-ferron-commit": "Ferron commit",
-  "ui-startup-zed-core-version": "Zed core version"
+  "ui-startup-zed-core-version": "Zed core version",
+  "menu-ferron-releases": "Ferron Releases",
+  "menu-ferron-repo": "Ferron Repository",
+  "menu-ferron-licenses": "Licenses and Notices",
+  "ui-notices-missing": "Dependency notices are missing from this build. Run script/generate-licenses and rebuild."
 }

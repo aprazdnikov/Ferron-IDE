@@ -1,0 +1,9 @@
+name: Предложить функцию
+description: Предложение для Ferron IDE
+body:
+  - type: textarea
+    attributes:
+      label: Какую задачу вы хотите решить?
+      description: Опишите сценарий работы и ожидаемый результат. Удалите личные данные и секреты.
+    validations:
+      required: true

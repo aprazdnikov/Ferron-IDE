@@ -86,6 +86,10 @@ jobs:
           python3 ferron/release/macos.py "$RELEASE_VERSION" target/release dist
           sudo installer -pkg dist/*.pkg -target /
           /Applications/Ferron.app/Contents/MacOS/cli --version | grep Ferron
+      - name: Include source with native test installers
+        if: runner.os != 'Linux'
+        shell: bash
+        run: git archive --format=tar.gz -o "dist/ferron-$RELEASE_VERSION-${{ matrix.os }}-source.tar.gz" HEAD
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ferron-${{ matrix.os }}

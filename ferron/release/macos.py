@@ -27,6 +27,12 @@ def stage(root, binaries, version):
     executables.mkdir()
     for executable in ("ferron", "cli", "ferron-update"):
         shutil.copy2(binaries / executable, executables / executable)
+    run(
+        sys.executable,
+        ROOT / "ferron/release/notices.py",
+        binaries,
+        resources / "NOTICE.md",
+    )
     templates = ROOT / "crates/zed/resources"
     for path in (
         templates / "Document.icns",

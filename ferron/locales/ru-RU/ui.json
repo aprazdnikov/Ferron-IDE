@@ -1943,5 +1943,9 @@
   "ui-startup-return-to-setup": "Вернуться к начальной настройке",
   "ui-startup-debug-build": " (отладочная сборка)",
   "ui-startup-ferron-commit": "Коммит Ferron",
-  "ui-startup-zed-core-version": "Версия ядра Zed"
+  "ui-startup-zed-core-version": "Версия ядра Zed",
+  "menu-ferron-releases": "Выпуски Ferron",
+  "menu-ferron-repo": "Репозиторий Ferron",
+  "menu-ferron-licenses": "Лицензии и уведомления",
+  "ui-notices-missing": "В этой сборке нет списка лицензий зависимостей. Выполните script/generate-licenses и пересоберите приложение."
 }

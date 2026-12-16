@@ -6339,7 +6339,6 @@ dependencies = [
  "extension_host",
  "gpui",
  "system_specs",
- "urlencoding",
  "util",
  "workspace",
  "zed_actions",

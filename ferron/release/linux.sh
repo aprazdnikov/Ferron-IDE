@@ -62,7 +62,7 @@ install -Dm644 "ferron/$id.desktop" "$prefix/share/applications/$id.desktop"
 install -Dm644 "ferron/$id.svg" "$prefix/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 ferron/ferron.png "$prefix/share/icons/hicolor/256x256/apps/$id.png"
 cp LICENSE-APACHE LICENSE-GPL assets/licenses.md ferron/{UPSTREAM,RELEASE,DISTRIBUTION}.md ferron/release/AppImage-LICENSE "$doc/"
-if [[ -n ${LK_CUSTOM_WEBRTC:-} ]]; then cp "$LK_CUSTOM_WEBRTC/LICENSE.md" "$doc/WebRTC-LICENSE.md"; fi
+python3 ferron/release/notices.py "$CARGO_TARGET_DIR/release" "$doc/NOTICE.md"
 cp LICENSE-GPL "$doc/copyright"
 cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs >"$doc/updater-licenses.md"
 cp ferron/release/updater/public.der "$doc/update-key.der"

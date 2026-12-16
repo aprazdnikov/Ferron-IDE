@@ -37,6 +37,14 @@ openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in ferron-
 После локальной подписи Linux запустите в корне проекта следующие команды. В тесте используется клиент с предыдущим номером версии. Подменяется только загрузка через curl. Тест проверяет адреса, подпись, отказ при изменении манифеста и архива, а также совпадение сохранённых байтов.
 
 ```sh
-RELEASE_VERSION=1.32.0-4 cargo build --locked --manifest-path ferron/release/updater/Cargo.toml --target-dir target/update-test
+RELEASE_VERSION=1.32.0-5 cargo build --locked --manifest-path ferron/release/updater/Cargo.toml --target-dir target/update-test
 python3 ferron/release/test_update.py candidate target/update-test/debug/ferron-update
 ```
+
+## Уведомления и соответствующие исходники
+
+Перед публикацией сопоставьте все бинарные пакеты с одной ревизией исходников. Предоставляйте исходники одновременно, на тех же условиях доступа и без доплаты. Сохраните сценарии сборки, применённые изменения, тексты лицензий и уведомления авторов. Проверьте доступность исходников зависимостей именно тех версий, которые вошли в выпуск, включая изменённые или статически связанные компоненты. Одной ссылки на текущую ветку недостаточно. В CI к нативным установщикам приложен экспорт их коммита, Linux также включает исходный архив в набор для публикации.
+
+Обновляйте дату и описание изменений в NOTICE.md. Перед выпуском проверьте лицензионные условия новых компонентов, отдельные требования к модифицированным файлам Apache-2.0, марки, ресурсы и условия внешних сервисов. В приложении откройте «Справка → Лицензии и уведомления». Проверьте также файлы пакета LICENSE-GPL, LICENSE-APACHE, NOTICE.md, licenses.md и updater-licenses.md. На Linux это usr/share/doc/ferron, на macOS — Contents/Resources, на Windows — каталог установки. При смене Microsoft ConPTY сверяйте ConPTY-LICENSE с лицензией пакета. Для WebRTC при нестандартной сборке задайте LK_CUSTOM_WEBRTC с точным SDK и LICENSE.md.
+
+См. [условия Zed](https://zed.dev/software-overview), [GPLv3](https://opensource.org/license/gpl-3-0), [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).

@@ -94,7 +94,7 @@ use theme_settings::{ThemeSettings, load_user_theme};
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
 use util::markdown::MarkdownString;
 use util::rel_path::RelPath;
-use util::{ResultExt, asset_str, maybe};
+use util::{ResultExt, maybe};
 use uuid::Uuid;
 use vim_mode_setting::VimModeSetting;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
@@ -111,7 +111,7 @@ use zed_actions::{
     OpenServerSettings, OpenSettingsFile, OpenStatusPage, OpenZedUrl, Quit,
 };
 
-const DOCS_URL: &str = "https://zed.dev/docs/";
+const DOCS_URL: &str = "https://github.com/aprazdnikov/Ferron-IDE/tree/main/ferron";
 const STATUS_URL: &str = "https://status.zed.dev";
 const MERCH_URL: &str = "https://merch.zed.dev/";
 
@@ -236,8 +236,8 @@ pub fn init(cx: &mut App) {
         with_active_or_new_workspace(cx, |workspace, window, cx| {
             open_bundled_file(
                 workspace,
-                asset_str::<Assets>("licenses.md"),
-                "Open Source License Attribution",
+                ferron_licenses(cx).into(),
+                settings::UiLanguage::label(cx, "Licenses and Notices"),
                 "Markdown",
                 window,
                 cx,
@@ -1526,6 +1526,25 @@ fn initialize_pane(
             toolbar.add_item(image_view_toolbar, window, cx);
         })
     });
+}
+
+fn ferron_licenses(cx: &App) -> String {
+    let mut text = String::from(include_str!("../../../ferron/NOTICE.md"));
+    for notice in [
+        include_str!("../../../LICENSE-GPL"),
+        include_str!("../../../LICENSE-APACHE"),
+        include_str!("../../../assets/fonts/ibm-plex-sans/license.txt"),
+        include_str!("../../../assets/fonts/lilex/OFL.txt"),
+    ] {
+        text.push_str("\n\n");
+        text.push_str(notice);
+    }
+    text.push_str("\n\n");
+    match gpui::AssetSource::load(&Assets, "licenses.md").log_err().flatten() {
+        Some(bytes) => text.push_str(&String::from_utf8_lossy(&bytes)),
+        None => text.push_str(settings::UiLanguage::label(cx, "Dependency notices are missing from this build. Run script/generate-licenses and rebuild.")),
+    }
+    text
 }
 
 fn open_about_window(cx: &mut App) {

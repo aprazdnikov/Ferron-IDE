@@ -44,9 +44,16 @@ def audit():
         for key, label in english.items()
         if key.startswith(("menu-", "view-", "project-", "editor-"))
     }
+    menu_source = (ROOT / "crates/zed/src/zed/app_menus.rs").read_text()
+    help_menu = menu_source.partition('name: "Help"')[2].partition("],")[0]
+    if "zed_actions::OpenLicenses" not in help_menu:
+        raise ValueError("Missing Ferron license action in Help")
+    for stale in ("EmailZed", "OpenZedRepo", "zed.dev", "zeddotdev", "OpenTelemetryLog"):
+        if stale in help_menu:
+            raise ValueError(f"Unexpected upstream Help link: {stale}")
     menus = literals(
         r"(?:name:|MenuItem::(?:os_action|action|os_submenu)\(|Menu::new\()\s*",
-        (ROOT / "crates/zed/src/zed/app_menus.rs").read_text(),
+        menu_source,
     )
     menus.update(
         literals(
