@@ -15,6 +15,25 @@ function Sign-Ferron([string]$File) {
     }
 }
 
+$conptyUrl = 'https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg'
+$checksum = '05fe9b571ea4fb198f5012405cb39a132cf23eee50feaa496524c149b2502692'
+if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -Quiet)) {
+    throw 'Zed changed ConPTY. Review the package URL, checksum and x64 paths in windows.ps1.'
+}
+$staging = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+try {
+    $archive = Join-Path $staging.FullName 'conpty.zip'
+    Invoke-WebRequest -Uri $conptyUrl -OutFile $archive -MaximumRetryCount 3
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+        throw 'Unexpected Microsoft ConPTY package checksum'
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath $staging.FullName
+    Copy-Item -LiteralPath (Join-Path $staging.FullName 'runtimes/win-x64/native/conpty.dll') -Destination $bin -Force
+    Copy-Item -LiteralPath (Join-Path $staging.FullName 'build/native/runtimes/x64/OpenConsole.exe') -Destination $bin -Force
+} finally {
+    Remove-Item -LiteralPath $staging.FullName -Recurse -Force
+}
+
 foreach ($required in 'ferron.exe','cli.exe','ferron-update.exe','conpty.dll','OpenConsole.exe') {
     $path = Join-Path $bin $required
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing release file $path" }
@@ -34,7 +53,9 @@ foreach ($attempt in 1,2) {
     if ($result.ExitCode -ne 0) { throw "Setup failed on attempt $attempt" }
     $reported = & "$root\bin\ferron.exe" --version
     if ($reported -notlike "*$version*") { throw "Wrong version $reported" }
-    if (!(Test-Path "$root\bin\ferron-update.exe")) { throw 'Missing updater' }
+    foreach ($installed in 'bin\ferron-update.exe','conpty.dll','OpenConsole.exe') {
+        if (!(Test-Path -LiteralPath (Join-Path $root $installed) -PathType Leaf)) { throw "Missing installed file $installed" }
+    }
 }
 $result = Start-Process -FilePath "$root\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
 if ($result.ExitCode -ne 0 -or (Test-Path "$root\Ferron.exe")) { throw 'Removal failed' }

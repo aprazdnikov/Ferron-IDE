@@ -388,3 +388,5 @@ git diff --exit-code b536124449cdbd92b431d0b1e5979033f24d8eef 'zed-source/v1.32.
 ## F7 · Поставка после обновления Zed
 
 Сборочные сценарии, формат манифеста и отдельный Cargo workspace обновлятора находятся в ferron/release. Сохраняйте открытый ключ и адрес канала при переносе изменений. Сверьте пути запуска в crates/cli/src/main.rs, поиск приложения в crates/util/src/util.rs, идентификатор экземпляра в crates/release_channel/src/lib.rs и ресурсы Windows в crates/windows_resources/src/windows_resources.rs. Проверьте, что штатный канал обновлений Zed остаётся отключён для Ferron. Повторите cargo test --locked --manifest-path ferron/release/updater/Cargo.toml, затем [матрицу установки и обновления](DISTRIBUTION.md).
+
+При смене ConPTY в crates/zed/build.rs сверить выпуск Microsoft Terminal, SHA-256 пакета и расположение x64-файлов в ferron/release/windows.ps1. Сценарий установки проверяет наличие conpty.dll и OpenConsole.exe после каждого запуска установщика.
