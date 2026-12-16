@@ -1,6 +1,6 @@
 mod app_menus;
-mod ferron_database;
 pub mod edit_prediction_registry;
+mod ferron_database;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_only_instance;
 mod migrate;
@@ -667,19 +667,14 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
         return;
     }
     if let Err(e) = fs.start_native_watcher() {
-        let message = format!(
-            db::indoc! {r#"
-            inotify_init returned {}
-
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux
-            "#},
-            e
-        );
+        let language = settings::UiLanguage::current(cx);
+        let hint = language.translate("Close unused applications and restart Ferron. Check the open file limit and the inotify instance limit. To use polling, run ZED_FILE_WATCHER_MODE=poll ferron.");
+        let message = format!("{hint}\n\n{e}");
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Could not start inotify",
+            language.translate("Ferron could not start file monitoring"),
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &[language.translate("Help and Quit")],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -698,19 +693,14 @@ fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Wo
 #[allow(unused)]
 fn initialize_file_watcher(fs: &dyn Fs, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Err(e) = fs.start_native_watcher() {
-        let message = format!(
-            db::indoc! {r#"
-            ReadDirectoryChangesW initialization failed: {}
-
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows
-            "#},
-            e
-        );
+        let language = settings::UiLanguage::current(cx);
+        let hint = language.translate("Check access to the project folder. Network drives and WSL paths may not support ReadDirectoryChangesW.");
+        let message = format!("{hint}\n\n{e}");
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Could not start ReadDirectoryChangesW",
+            language.translate("Ferron could not start file monitoring"),
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &[language.translate("Help and Quit")],
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -744,23 +734,20 @@ fn show_software_emulation_warning_if_needed(
                 "https://zed.dev/docs/linux#zed-fails-to-open-windows",
             )
         };
+        let language = settings::UiLanguage::current(cx);
+        let hint = language.translate("Ferron is using software rendering. Performance may be reduced. Check your graphics driver.");
         let message = format!(
-            db::indoc! {r#"
-            Ferron IDE uses {} for rendering and requires a compatible GPU.
-
-            Currently you are using a software emulated GPU ({}) which
-            will result in awful performance.
-
-            For troubleshooting see: {}
-            Set ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.
-            "#},
-            graphics_api, specs.device_name, docs_url
+            "{hint}\n\n{graphics_api} · {}\n{docs_url}",
+            specs.device_name
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
-            "Unsupported GPU",
+            language.translate("Hardware acceleration unavailable"),
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &[
+                language.translate("Continue"),
+                language.translate("Help and Quit"),
+            ],
             cx,
         );
         cx.spawn(async move |_, cx| {

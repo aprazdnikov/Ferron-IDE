@@ -508,6 +508,8 @@ impl TrashId {
 }
 
 pub struct RealFs {
+    #[cfg(target_os = "linux")]
+    polling_fallback: std::sync::OnceLock<bool>,
     this: std::sync::Weak<Self>,
     bundled_git_binary_path: Option<PathBuf>,
     executor: BackgroundExecutor,
@@ -619,10 +621,28 @@ const FILE_LOCK_INITIAL_RETRY_DELAY: Duration = Duration::from_millis(5);
 const FILE_LOCK_MAX_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 impl RealFs {
+    #[cfg(target_os = "linux")]
+    fn use_polling_fallback(&self) -> bool {
+        // Config files are watched before the first window. Keep all registrations
+        // on the same backend even if another application later releases inotify.
+        *self.polling_fallback.get_or_init(|| {
+            if std::env::var("ZED_FILE_WATCHER_MODE").as_deref() == Ok("native") {
+                return false;
+            }
+            if let Err(error) = self.native_watcher.ensure_backend() {
+                log::warn!("Cannot initialize inotify ({error}). Using polling for this session.");
+                return true;
+            }
+            false
+        })
+    }
+
     pub fn new(git_binary_path: Option<PathBuf>, executor: BackgroundExecutor) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             this: this.clone(),
             bundled_git_binary_path: git_binary_path,
+            #[cfg(target_os = "linux")]
+            polling_fallback: Default::default(),
             native_watcher: fs_watcher::OsWatcher::new(
                 fs_watcher::OsWatcherKind::Native,
                 executor.clone(),
@@ -1314,6 +1334,10 @@ impl Fs for RealFs {
     }
 
     fn start_native_watcher(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.use_polling_fallback() {
+            return self.poll_watcher.ensure_backend();
+        }
         self.native_watcher.ensure_backend()
     }
 
@@ -1333,7 +1357,13 @@ impl Fs for RealFs {
     }
 
     fn requires_poll_watcher(&self, path: &Path) -> bool {
-        fs_watcher::requires_poll_watcher(path)
+        if fs_watcher::requires_poll_watcher(path) {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        return self.use_polling_fallback();
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     async fn watch(

@@ -15,8 +15,8 @@ use serde::Deserialize;
 use settings::{SettingsStore, VsCodeSettingsSource};
 use std::sync::Arc;
 use ui::{
-    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, Vector, VectorName,
-    WithScrollbar as _, prelude::*, rems_from_px,
+    Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, WithScrollbar as _,
+    prelude::*, rems_from_px,
 };
 
 pub use workspace::welcome::ShowWelcome;
@@ -348,34 +348,43 @@ impl Render for Onboarding {
                             .child(
                                 h_flex()
                                     .gap_4()
-                                    .child(Vector::square(VectorName::ZedLogo, rems(2.5)))
+                                    .child(gpui::img("images/ferron.png").size(rems(2.5)))
                                     .child(
                                         v_flex()
                                             .child(
-                                                Headline::new("Welcome to Zed")
-                                                    .size(HeadlineSize::Small),
+                                                Headline::new(settings::UiLanguage::label(
+                                                    cx,
+                                                    "Welcome to Ferron IDE",
+                                                ))
+                                                .size(HeadlineSize::Small),
                                             )
                                             .child(
-                                                Label::new("The editor for what's next")
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small)
-                                                    .italic(),
+                                                Label::new(settings::UiLanguage::label(
+                                                    cx,
+                                                    "Development environment",
+                                                ))
+                                                .color(Color::Muted)
+                                                .size(LabelSize::Small)
+                                                .italic(),
                                             ),
                                     ),
                             )
                             .child({
-                                Button::new("finish_setup", "Finish Setup")
-                                    .style(ButtonStyle::Filled)
-                                    .size(ButtonSize::Medium)
-                                    .width(rems_from_px(200_f32))
-                                    .key_binding(KeyBinding::for_action_in(
-                                        &Finish,
-                                        &self.focus_handle,
-                                        cx,
-                                    ))
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Finish.boxed_clone(), cx);
-                                    })
+                                Button::new(
+                                    "finish_setup",
+                                    settings::UiLanguage::label(cx, "Finish Setup"),
+                                )
+                                .style(ButtonStyle::Filled)
+                                .size(ButtonSize::Medium)
+                                .width(rems_from_px(200_f32))
+                                .key_binding(KeyBinding::for_action_in(
+                                    &Finish,
+                                    &self.focus_handle,
+                                    cx,
+                                ))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Finish.boxed_clone(), cx);
+                                })
                             }),
                     )
                     .child(Divider::horizontal().color(ui::DividerColor::BorderVariant)),
@@ -411,7 +420,7 @@ impl Item for Onboarding {
     type Event = ItemEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Onboarding".into()
+        settings::UiLanguage::label(_cx, "Getting Started").into()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
@@ -491,6 +500,9 @@ pub async fn handle_import_vscode_settings(
 ) {
     use util::truncate_and_remove_front;
 
+    let Ok(language) = cx.update(|_, cx| settings::UiLanguage::current(cx)) else {
+        return;
+    };
     let vscode_settings =
         match settings::VsCodeSettings::load_user_settings(source, fs.clone()).await {
             Ok(vscode_settings) => vscode_settings,
@@ -498,7 +510,9 @@ pub async fn handle_import_vscode_settings(
                 zlog::error!("{err:?}");
                 let _ = cx.prompt(
                     gpui::PromptLevel::Info,
-                    &format!("Could not find or load a {source} settings file"),
+                    &language
+                        .translate("Could not load settings from {source}")
+                        .replace("{source}", &source.to_string()),
                     None,
                     &["OK"],
                 );
@@ -509,14 +523,14 @@ pub async fn handle_import_vscode_settings(
     if !skip_prompt {
         let prompt = cx.prompt(
             gpui::PromptLevel::Warning,
-            &format!(
-                "Importing {} settings may overwrite your existing settings. \
-                Will import settings from {}",
-                vscode_settings.source,
-                truncate_and_remove_front(&vscode_settings.path.to_string_lossy(), 128),
-            ),
-            None,
-            &["Import", "Cancel"],
+            &language
+                .translate("Importing settings from {source} may overwrite your current settings.")
+                .replace("{source}", &vscode_settings.source.to_string()),
+            Some(&truncate_and_remove_front(
+                &vscode_settings.path.to_string_lossy(),
+                128,
+            )),
+            &[language.translate("Import"), language.translate("Cancel")],
         );
         let result = cx.spawn(async move |_| prompt.await.ok()).await;
         if result != Some(0) {
@@ -541,7 +555,9 @@ pub async fn handle_import_vscode_settings(
         .update_in(cx, |workspace, _, cx| match result {
             Ok(_) => {
                 let confirmation_toast = StatusToast::new(
-                    format!("Your {} settings were successfully imported.", source),
+                    language
+                        .translate("Imported settings from {source}")
+                        .replace("{source}", &source.to_string()),
                     cx,
                     |this, _| {
                         this.icon(
@@ -564,7 +580,7 @@ pub async fn handle_import_vscode_settings(
             }
             Err(_) => {
                 let error_toast = StatusToast::new(
-                    "Failed to import settings. See log for details",
+                    language.translate("Failed to import settings. See log for details"),
                     cx,
                     |this, _| {
                         this.icon(
@@ -572,7 +588,7 @@ pub async fn handle_import_vscode_settings(
                                 .size(IconSize::Small)
                                 .color(Color::Error),
                         )
-                        .action("Open Log", |window, cx| {
+                        .action(language.translate("Open Log"), |window, cx| {
                             window.dispatch_action(workspace::OpenLog.boxed_clone(), cx)
                         })
                         .dismiss_button(true)

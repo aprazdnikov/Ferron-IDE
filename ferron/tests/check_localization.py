@@ -73,6 +73,19 @@ def audit():
             missing.update(
                 label for label in references - labels if re.search("[A-Za-z]", label)
             )
+    for relative in (
+        "onboarding/src/onboarding.rs",
+        "onboarding/src/basics_page.rs",
+        "workspace/src/welcome.rs",
+        "zed/src/zed.rs",
+    ):
+        source = (ROOT / "crates" / relative).read_text()
+        if relative != "zed/src/zed.rs":
+            for stale in ("Welcome to Zed", "Welcome back to Zed", "VectorName::ZedLogo"):
+                if stale in source:
+                    raise ValueError(f"Upstream welcome content in {relative}: {stale}")
+        references = literals(r"language\.translate\(\s*", source)
+        missing.update(references - labels)
     if missing:
         raise ValueError(f"Missing labels: {sorted(missing)}")
     print(

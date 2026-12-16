@@ -34,9 +34,9 @@ openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in ferron-
 
 ## Проверка обновления без публикации
 
-После локальной подписи Linux запустите в корне проекта следующие команды. В тесте используется клиент с предыдущим номером версии, поскольку F6 ещё не содержал обновлятор. Подменяется только загрузка через curl. Тест проверяет адреса, подпись, отказ при изменении манифеста и архива, а также совпадение сохранённых байтов.
+После локальной подписи Linux запустите в корне проекта следующие команды. В тесте используется клиент с предыдущим номером версии. Подменяется только загрузка через curl. Тест проверяет адреса, подпись, отказ при изменении манифеста и архива, а также совпадение сохранённых байтов.
 
 ```sh
-RELEASE_VERSION=1.32.0-2 cargo build --locked --manifest-path ferron/release/updater/Cargo.toml --target-dir target/update-test
+RELEASE_VERSION=1.32.0-3 cargo build --locked --manifest-path ferron/release/updater/Cargo.toml --target-dir target/update-test
 python3 ferron/release/test_update.py candidate target/update-test/debug/ferron-update
 ```

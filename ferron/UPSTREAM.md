@@ -390,3 +390,9 @@ git diff --exit-code b536124449cdbd92b431d0b1e5979033f24d8eef 'zed-source/v1.32.
 Сборочные сценарии, формат манифеста и отдельный Cargo workspace обновлятора находятся в ferron/release. Сохраняйте открытый ключ и адрес канала при переносе изменений. Сверьте пути запуска в crates/cli/src/main.rs, поиск приложения в crates/util/src/util.rs, идентификатор экземпляра в crates/release_channel/src/lib.rs и ресурсы Windows в crates/windows_resources/src/windows_resources.rs. Проверьте, что штатный канал обновлений Zed остаётся отключён для Ferron. Повторите cargo test --locked --manifest-path ferron/release/updater/Cargo.toml, затем [матрицу установки и обновления](DISTRIBUTION.md).
 
 При смене ConPTY в crates/zed/build.rs сверить выпуск Microsoft Terminal, SHA-256 пакета и расположение x64-файлов в ferron/release/windows.ps1. Сценарий установки проверяет наличие conpty.dll и OpenConsole.exe после каждого запуска установщика.
+
+## Первый запуск и наблюдение за файлами
+
+После переноса ядра проверьте мастера в crates/onboarding и страницу crates/workspace/src/welcome.rs на чистом профиле. Должны появиться логотип Ferron, тема Ferron Studio, схема JetBrains и подписи выбранного языка. При отключённом ИИ карточки агентов скрыты. Ctrl+Enter переводит на страницу открытия проектов. Названия схемы клавиш Zed и сторонних сервисов оставляем исходными.
+
+В Linux RealFs выбирает опрос при ошибке создания inotify до регистрации первого наблюдателя, включая settings.json. Выбор сохраняется на время сеанса. Режим native оставляет явную ошибку, poll пропускает запуск inotify. После обновления ядра выполните ./ferron/tests/inotify.sh с отладочной сборкой и зависимостями f5-desktop.sh. Тест в контейнере имитирует EMFILE и проверяет смену языка через внешний файл настроек. Если upstream добавит эквивалентное восстановление, удалите локальную ветку выбора после проверки.

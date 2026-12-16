@@ -16,7 +16,7 @@ use menu::{SelectNext, SelectPrevious};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{DefaultOpenBehavior, Settings};
-use ui::{ButtonLike, Divider, DividerColor, KeyBinding, Vector, VectorName, prelude::*};
+use ui::{ButtonLike, Divider, DividerColor, KeyBinding, prelude::*};
 use util::ResultExt;
 use zed_actions::{
     Extensions, OpenKeymap, OpenOnboarding, OpenSettings, assistant::ToggleFocus, command_palette,
@@ -377,18 +377,21 @@ impl WelcomePage {
                     .mb_2(),
             )
             .child(
-                Button::new("open-agent", "Open Agent Panel")
-                    .full_width()
-                    .tab_index(tab_index as isize)
-                    .style(ButtonStyle::Outlined)
-                    .key_binding(
-                        KeyBinding::for_action_in(&ToggleFocus, &self.focus_handle, cx)
-                            .size(rems_from_px(12_f32)),
-                    )
-                    .on_click(move |_, window, cx| {
-                        focus.dispatch_action(&ToggleWorkspaceSidebar, window, cx);
-                        focus.dispatch_action(&ToggleFocus, window, cx);
-                    }),
+                Button::new(
+                    "open-agent",
+                    settings::UiLanguage::label(cx, "Open Agent Panel"),
+                )
+                .full_width()
+                .tab_index(tab_index as isize)
+                .style(ButtonStyle::Outlined)
+                .key_binding(
+                    KeyBinding::for_action_in(&ToggleFocus, &self.focus_handle, cx)
+                        .size(rems_from_px(12_f32)),
+                )
+                .on_click(move |_, window, cx| {
+                    focus.dispatch_action(&ToggleWorkspaceSidebar, window, cx);
+                    focus.dispatch_action(&ToggleFocus, window, cx);
+                }),
             )
     }
 
@@ -465,9 +468,9 @@ impl Render for WelcomePage {
         };
 
         let welcome_label = if self.fallback_to_recent_projects {
-            "Welcome back to Zed"
+            "Welcome back to Ferron IDE"
         } else {
-            "Welcome to Zed"
+            "Welcome to Ferron IDE"
         };
 
         h_flex()
@@ -494,7 +497,7 @@ impl Render for WelcomePage {
                             .justify_center()
                             .mb_4()
                             .gap_4()
-                            .child(Vector::square(VectorName::ZedLogo, rems_from_px(45_f32)))
+                            .child(gpui::img("images/ferron.png").size(rems_from_px(45_f32)))
                             .child(
                                 v_flex()
                                     .child(Headline::new(settings::UiLanguage::label(
@@ -504,7 +507,7 @@ impl Render for WelcomePage {
                                     .child(
                                         Label::new(settings::UiLanguage::label(
                                             cx,
-                                            "The editor for what's next",
+                                            "Development environment",
                                         ))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted)
@@ -522,13 +525,16 @@ impl Render for WelcomePage {
                     .when(!self.fallback_to_recent_projects, |this| {
                         this.child(
                             v_flex().gap_4().child(Divider::horizontal()).child(
-                                Button::new("welcome-exit", "Return to Onboarding")
-                                    .tab_index(next_tab_index as isize)
-                                    .full_width()
-                                    .label_size(LabelSize::XSmall)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(OpenOnboarding.boxed_clone(), cx);
-                                    }),
+                                Button::new(
+                                    "welcome-exit",
+                                    settings::UiLanguage::label(cx, "Return to Setup"),
+                                )
+                                .tab_index(next_tab_index as isize)
+                                .full_width()
+                                .label_size(LabelSize::XSmall)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(OpenOnboarding.boxed_clone(), cx);
+                                }),
                             ),
                         )
                     }),
