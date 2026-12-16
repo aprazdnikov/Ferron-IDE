@@ -1940,5 +1940,8 @@
   "ui-startup-open-log": "Открыть журнал",
   "ui-startup-recent-projects": "Недавние проекты",
   "ui-startup-open-agent-panel": "Открыть панель агентов",
-  "ui-startup-return-to-setup": "Вернуться к начальной настройке"
+  "ui-startup-return-to-setup": "Вернуться к начальной настройке",
+  "ui-startup-debug-build": " (отладочная сборка)",
+  "ui-startup-ferron-commit": "Коммит Ferron",
+  "ui-startup-zed-core-version": "Версия ядра Zed"
 }

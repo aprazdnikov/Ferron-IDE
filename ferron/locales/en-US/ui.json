@@ -1940,5 +1940,8 @@
   "ui-startup-open-log": "Open Log",
   "ui-startup-recent-projects": "Recent Projects",
   "ui-startup-open-agent-panel": "Open Agent Panel",
-  "ui-startup-return-to-setup": "Return to Setup"
+  "ui-startup-return-to-setup": "Return to Setup",
+  "ui-startup-debug-build": " (debug build)",
+  "ui-startup-ferron-commit": "Ferron commit",
+  "ui-startup-zed-core-version": "Zed core version"
 }
