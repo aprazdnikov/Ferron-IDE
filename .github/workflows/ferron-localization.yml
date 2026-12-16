@@ -3,7 +3,7 @@ name: Ferron localization
 on:
   workflow_dispatch:
   push:
-    branches: [ferron/f2-localization, main]
+    branches: [ferron/f2-localization, ferron/f3-workspace, main]
     paths:
       - ".github/workflows/ferron-localization.yml"
       - "crates/**"
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15-intel]
+        os: [windows-2022, macos-15-intel, macos-15]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -38,6 +38,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.13"
+      - name: Verify native Apple Silicon toolchain
+        if: matrix.os == 'macos-15'
+        run: |
+          uname -m
+          rustc -vV
+          test "$(uname -m)" = arm64
+          rustc -vV | grep -Fx 'host: aarch64-apple-darwin'
       - name: Audit localized labels and settings
         run: python ferron/tests/check_localization.py
       - name: Check language selection and Russian plural forms
@@ -46,6 +53,6 @@ jobs:
         run: >-
           cargo test --locked -p workspace -p command_palette -p settings_ui -p debugger_ui --lib --
           russian_save_prompt bilingual_search search_uses_both_languages
-          computed_settings_text configuration_errors_preserve_variable_names
+          computed_settings_text ferron_run::editor::tests first_profile
       - name: Check native UI integration
         run: cargo check --locked -p zed --bin ferron
