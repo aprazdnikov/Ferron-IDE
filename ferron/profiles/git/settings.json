@@ -1,0 +1,11 @@
+{
+  "base_keymap": "JetBrains",
+  "git": {
+    "inline_blame": {
+      "enabled": true,
+      "location": "inline",
+      "delay_ms": 250,
+      "show_commit_summary": true
+    }
+  }
+}

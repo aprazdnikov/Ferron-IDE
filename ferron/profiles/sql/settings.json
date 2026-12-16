@@ -1,0 +1,13 @@
+{
+  "languages": {
+    "SQL": {
+      "format_on_save": "off",
+      "formatter": {
+        "external": {
+          "command": ".venv/bin/python",
+          "arguments": [".zed/ferron_sql.py", "format"]
+        }
+      }
+    }
+  }
+}

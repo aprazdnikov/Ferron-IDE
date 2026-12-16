@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+[[ $(uname -m) == x86_64 && $(uname -s) == Linux ]]
+version=${1:?Usage: linux.sh VERSION OUTPUT_DIRECTORY}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]]
+out=$(realpath -m "${2:?Missing output directory}")
+if [[ -e .git || -e target || "$out/" == "$PWD/"* ]]; then
+    echo "Use a fresh source export without .git or target, and an external output directory." >&2
+    exit 1
+fi
+mkdir -p "$out"
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797379200}
+export CARGO_TARGET_DIR="$out/build"
+# The export may live under another checkout. Its HEAD must not become the package identity.
+export GIT_CEILING_DIRECTORIES="$PWD"
+unset ZED_RELEASE_CHANNEL ZED_COMMIT_SHA
+[[ $(cat crates/zed/RELEASE_CHANNEL) == stable ]]
+export RELEASE_VERSION="$version"
+export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-2}
+name=ferron-${version}-linux-x86_64
+if [[ -e "$out/$name" ]]; then
+    echo "Release directory already exists: $out/$name" >&2
+    exit 1
+fi
+stage=$(mktemp -d "$out/.stage.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+dist="$stage/dist"
+mkdir "$dist"
+runtime=${APPIMAGE_RUNTIME:-$stage/runtime}
+if [[ ! -f $runtime ]]; then
+    curl -fsSL --proto '=https' --proto-redir '=https' \
+        https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$runtime"
+fi
+printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 "$runtime" | sha256sum -c -
+script/generate-licenses
+grep -q '### All license texts:' assets/licenses.md
+cargo build --locked --release -p zed -p cli --bin ferron --bin cli
+cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
+tarball() {
+    tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
+        -C "$1" -cf - "$2" | gzip -n -1 >"$3"
+}
+tarball "$PWD" . "$dist/$name-source.tar.gz"
+app="$stage/AppDir"
+prefix="$app/usr"
+id=io.github.aprazdnikov.Ferron
+doc="$prefix/share/doc/ferron"
+mkdir -p "$prefix/bin" "$prefix/libexec" "$doc"
+for binary in cli ferron; do
+    dest="$prefix/bin/ferron"
+    if [[ $binary == ferron ]]; then dest="$prefix/libexec/ferron-editor"; fi
+    strip --strip-unneeded -o "$dest" "$CARGO_TARGET_DIR/release/$binary"
+    patchelf --remove-rpath "$dest"
+done
+install -m755 "$CARGO_TARGET_DIR/release/ferron-update" "$prefix/bin/ferron-update"
+strip --strip-unneeded "$prefix/bin/ferron-update"
+"$prefix/bin/ferron" --version | grep -F "$version"
+install -Dm644 "ferron/$id.desktop" "$prefix/share/applications/$id.desktop"
+install -Dm644 "ferron/$id.svg" "$prefix/share/icons/hicolor/scalable/apps/$id.svg"
+install -Dm644 ferron/ferron.png "$prefix/share/icons/hicolor/256x256/apps/$id.png"
+cp LICENSE-APACHE LICENSE-GPL assets/licenses.md ferron/{UPSTREAM,RELEASE,DISTRIBUTION}.md ferron/release/AppImage-LICENSE "$doc/"
+if [[ -n ${LK_CUSTOM_WEBRTC:-} ]]; then cp "$LK_CUSTOM_WEBRTC/LICENSE.md" "$doc/WebRTC-LICENSE.md"; fi
+cp LICENSE-GPL "$doc/copyright"
+cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs >"$doc/updater-licenses.md"
+cp ferron/release/updater/public.der "$doc/update-key.der"
+cp assets/fonts/ibm-plex-sans/license.txt "$doc/IBM-Plex.txt"
+cp assets/fonts/lilex/OFL.txt "$doc/Lilex.txt"
+printf 'Ferron IDE %s\n%s\nopt-level=%s\n' "$version" "$(rustc --version)" "$CARGO_PROFILE_RELEASE_OPT_LEVEL" >"$doc/build.txt"
+cp -r "$doc" "$dist/notices"
+tarball "$app" usr "$dist/$name.tar.gz"
+touch "$doc/installed-by-dpkg"
+mkdir "$app/DEBIAN"
+cat >"$app/DEBIAN/control" <<EOF
+Package: ferron
+Version: $version
+Architecture: amd64
+Maintainer: Ferron IDE <aprazdnikov@users.noreply.github.com>
+Section: devel
+Priority: optional
+Depends: curl, ca-certificates, libc6, libgcc-s1, libstdc++6, libasound2t64, libglib2.0-0t64, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libfontconfig1
+Recommends: mesa-vulkan-drivers, git
+Description: Ferron IDE based on Zed
+EOF
+dpkg-deb --root-owner-group -Zgzip -z1 --build "$app" "$dist/ferron_${version}_amd64.deb"
+rm -r "$app/DEBIAN"
+rm "$doc/installed-by-dpkg"
+cp "ferron/$id.desktop" "$app/"
+cp ferron/ferron.png "$app/$id.png"
+cat >"$app/AppRun" <<'EOF'
+#!/bin/sh
+set -eu
+case "${1:-}" in
+    --check-update|--update) exec "$APPDIR/usr/bin/ferron-update" "$@" --appimage ;;
+esac
+exec "$APPDIR/usr/libexec/ferron-editor" "$@"
+EOF
+chmod 755 "$app/AppRun"
+image="$dist/$name.AppImage"
+cp "$runtime" "$image"
+mksquashfs "$app" "$stage/image" -noappend -all-root -comp zstd -no-progress
+cat "$stage/image" >>"$image"
+chmod 755 "$image"
+(cd "$dist" && sha256sum ./*.tar.gz ./*.deb ./*.AppImage notices/* >SHA256SUMS && sha256sum -c SHA256SUMS)
+mv -T "$dist" "$out/$name"

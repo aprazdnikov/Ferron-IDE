@@ -282,15 +282,10 @@ impl CopilotCodeVerification {
             .gap_2p5()
             .items_center()
             .text_center()
+            .child(Headline::new("GitHub Copilot Edit Predictions").size(HeadlineSize::Large))
             .child(
-                Headline::new("Use GitHub Copilot Edit Predictions in Zed")
-                    .size(HeadlineSize::Large),
-            )
-            .child(
-                Label::new(
-                    "Using Copilot edit predictions requires an active subscription on GitHub.",
-                )
-                .color(Color::Muted),
+                Label::new("Sign in with a GitHub account that has access to Copilot.")
+                    .color(Color::Muted),
             )
             .child(Self::render_device_code(data, cx))
             .child(
@@ -390,23 +385,29 @@ impl CopilotCodeVerification {
             .as_deref()
             .unwrap_or(COPILOT_SIGN_UP_URL)
             .to_owned();
-        let description = "Enable Copilot edit predictions by connecting your existing license once you have subscribed or renewed your subscription.";
+        let description = "Check the message from GitHub and your account’s Copilot access.";
 
         v_flex()
             .gap_2()
             .text_center()
             .justify_center()
             .child(
-                Headline::new("You must have an active GitHub Copilot subscription.")
-                    .size(HeadlineSize::Large),
+                Headline::new("GitHub did not grant access to Copilot.").size(HeadlineSize::Large),
             )
             .child(Label::new(description).color(Color::Warning))
             .child(
-                Button::new("copilot-subscribe-button", "Subscribe on GitHub")
+                Button::new("copilot-subscribe-button", "View Copilot on GitHub")
                     .full_width()
                     .style(ButtonStyle::Outlined)
                     .size(ButtonSize::Medium)
                     .on_click(move |_, _, cx| cx.open_url(&sign_up_url)),
+            )
+            .child(
+                Button::new("copilot-unauthorized-sign-out", "Sign Out")
+                    .full_width()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        initiate_sign_out(this.copilot.clone(), window, cx);
+                    })),
             )
             .child(
                 Button::new("copilot-subscribe-cancel-button", "Cancel")

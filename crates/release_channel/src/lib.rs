@@ -43,12 +43,7 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 /// The app identifier for the current release channel, Windows only.
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
-    match *RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed-Editor-Dev",
-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
-        ReleaseChannel::Preview => "Zed-Editor-Preview",
-        ReleaseChannel::Stable => "Zed-Editor-Stable",
-    }
+    RELEASE_CHANNEL.app_id()
 }
 
 /// The Git commit SHA that Zed was built at.
@@ -224,23 +219,11 @@ impl ReleaseChannel {
 
     /// Returns the platform-specific application ID for this release channel.
     pub fn app_id(&self) -> &'static str {
-        if cfg!(target_os = "windows") {
-            // Must match the AppUserModelID on the Windows installer's shortcuts.
-            match self {
-                ReleaseChannel::Dev => "ZedIndustries.Zed.Dev",
-                ReleaseChannel::Nightly => "ZedIndustries.Zed.Nightly",
-                ReleaseChannel::Preview => "ZedIndustries.Zed.Preview",
-                ReleaseChannel::Stable => "ZedIndustries.Zed",
-            }
-        } else {
-            // Used as the Wayland application ID and X11 WM_CLASS.
-            // Must also match the macOS bundle identifier.
-            match self {
-                ReleaseChannel::Dev => "io.github.aprazdnikov.Ferron-Dev",
-                ReleaseChannel::Nightly => "io.github.aprazdnikov.Ferron-Nightly",
-                ReleaseChannel::Preview => "io.github.aprazdnikov.Ferron-Preview",
-                ReleaseChannel::Stable => "io.github.aprazdnikov.Ferron",
-            }
+        match self {
+            ReleaseChannel::Dev => "io.github.aprazdnikov.Ferron-Dev",
+            ReleaseChannel::Nightly => "io.github.aprazdnikov.Ferron-Nightly",
+            ReleaseChannel::Preview => "io.github.aprazdnikov.Ferron-Preview",
+            ReleaseChannel::Stable => "io.github.aprazdnikov.Ferron",
         }
     }
 
@@ -293,6 +276,24 @@ impl FromStr for ReleaseChannel {
 #[cfg(test)]
 mod tests {
     use super::ReleaseChannel;
+
+    #[test]
+    fn ferron_channels_have_distinct_application_ids() {
+        let ids = [
+            ReleaseChannel::Stable,
+            ReleaseChannel::Preview,
+            ReleaseChannel::Nightly,
+            ReleaseChannel::Dev,
+        ]
+        .map(|channel| channel.app_id());
+        assert_eq!(ids.first(), Some(&"io.github.aprazdnikov.Ferron"));
+        assert_eq!(
+            ids.into_iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            ids.len()
+        );
+    }
 
     #[test]
     fn test_docs_url_for_release_channel() {

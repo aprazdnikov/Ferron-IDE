@@ -649,6 +649,44 @@ impl Copilot {
                 .detach();
 
             server
+                .on_request::<lsp::request::ShowMessageRequest, _, _>(|params, cx| {
+                    let actions = params.actions.unwrap_or_default();
+                    let prompt =
+                        cx.update(|cx| {
+                            let window = cx.active_window()?;
+                            window
+                                .update(cx, |_, window, cx| {
+                                    let level = match params.typ {
+                                        lsp::MessageType::ERROR => gpui::PromptLevel::Critical,
+                                        lsp::MessageType::WARNING => gpui::PromptLevel::Warning,
+                                        _ => gpui::PromptLevel::Info,
+                                    };
+                                    // Dismissing an account notice must not select a server action.
+                                    let mut buttons = vec![gpui::PromptButton::cancel("Dismiss")];
+                                    buttons.extend(actions.iter().map(|action| {
+                                        gpui::PromptButton::new(action.title.clone())
+                                    }));
+                                    window.prompt(
+                                        level,
+                                        "GitHub Copilot",
+                                        Some(&params.message),
+                                        &buttons,
+                                        cx,
+                                    )
+                                })
+                                .ok()
+                        });
+                    async move {
+                        let Some(prompt) = prompt else {
+                            return Ok(None);
+                        };
+                        let selection = prompt.await.ok().and_then(|index| index.checked_sub(1));
+                        Ok(selection.and_then(|index| actions.get(index).cloned()))
+                    }
+                })
+                .detach();
+
+            server
                 .on_request::<lsp::request::ShowDocument, _, _>(move |params, cx| {
                     if params.external.unwrap_or(false) {
                         let url = params.uri.to_string();
@@ -662,10 +700,15 @@ impl Copilot {
                 settings: Default::default(),
             };
 
+            let mut params = cx.update(|cx| server.default_initialize_params(false, false, cx));
             let editor_info = request::SetEditorInfoParams {
                 editor_info: request::EditorInfo {
-                    name: "zed".into(),
-                    version: env!("CARGO_PKG_VERSION").into(),
+                    name: paths::APP_NAME.into(),
+                    version: params
+                        .client_info
+                        .as_ref()
+                        .and_then(|client| client.version.clone())
+                        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
                 },
                 editor_plugin_info: request::EditorPluginInfo {
                     name: "zed-copilot".into(),
@@ -682,7 +725,6 @@ impl Copilot {
 
             let server = cx
                 .update(|cx| {
-                    let mut params = server.default_initialize_params(false, false, cx);
                     params.initialization_options = Some(editor_info_json);
                     params
                         .capabilities

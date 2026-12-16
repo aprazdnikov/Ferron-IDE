@@ -29,13 +29,22 @@ def unpack(url, digest, directory):
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
 
 
-def test(target, name, env=None):
+def test(target, name, env=None, forbidden_messages=()):
     command = ["cargo", "test", "--locked", *target, "--", "--exact", name]
     # Cargo exits successfully even when a renamed test no longer matches.
     listing = subprocess.check_output([*command, "--list"], cwd=ROOT, text=True)
     if f"{name}: test" not in listing.splitlines():
         raise RuntimeError(f"Missing test after upstream changes: {name}")
-    subprocess.run([*command, "--include-ignored", "--nocapture"], cwd=ROOT, env=env, check=True)
+    result = subprocess.run(
+        [*command, "--include-ignored", "--nocapture"], cwd=ROOT, env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.buffer.flush()
+    result.check_returncode()
+    for message in forbidden_messages:
+        if message.encode() in result.stdout:
+            raise RuntimeError(f"{name} logged a channel shutdown error: {message}")
 
 
 def main():
@@ -60,7 +69,10 @@ def main():
              dict(os.environ, FERRON_JAVA_PROXY=str(proxy), FERRON_PYTHON=sys.executable,
                   FERRON_JDTLS=str(directory / "bin" / "jdtls")))
     test(["-p", "project", "--features", "test-support", "--test", "integration"],
-         "lsp_store::test_java_extension_reload_respects_manual_stop")
+         "lsp_store::test_java_extension_reload_respects_manual_stop",
+         dict(os.environ, RUST_LOG="info"),
+         forbidden_messages=("cannot read LSP message headers", "Shutdown request failure",
+                             "PipeWriter: The channel is closed"))
 
 
 if __name__ == "__main__":

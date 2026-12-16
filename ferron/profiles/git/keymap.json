@@ -1,0 +1,11 @@
+[
+  {
+    "context": "Editor && mode == full",
+    "bindings": {
+      "alt-g b": "git::Blame",
+      "alt-g h": "git::FileHistory",
+      "alt-g l": ["task::Spawn", { "task_name": "Ferron: Git line history" }],
+      "alt-g s": "git::Switch"
+    }
+  }
+]

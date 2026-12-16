@@ -1,0 +1,8 @@
+{
+  "disable_ai": false,
+  "show_edit_predictions": true,
+  "edit_predictions": {
+    "provider": "copilot",
+    "button": true
+  }
+}

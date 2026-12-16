@@ -1,0 +1,93 @@
+name: Ferron release candidates
+on:
+  workflow_dispatch:
+  push:
+    branches: [ferron/f7-release]
+    tags: ['v*.*.*-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ferron-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      RELEASE_CHANNEL: stable
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Validate release version
+        shell: bash
+        run: |
+          version=$(tr -d '\r\n' < ferron/release/VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]]
+          if [[ $GITHUB_REF_TYPE == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          rustc -vV
+          cargo test --locked --manifest-path ferron/release/updater/Cargo.toml
+      - name: Package Linux from clean source
+        if: runner.os == 'Linux'
+        run: |
+          docker build -t ferron-build - < ferron/release/Dockerfile
+          mkdir -p "$RUNNER_TEMP/work/src" "$RUNNER_TEMP/tools"
+          git archive HEAD | tar -xf - -C "$RUNNER_TEMP/work/src"
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/EmbarkStudios/cargo-about/releases/download/0.8.2/cargo-about-0.8.2-x86_64-unknown-linux-musl.tar.gz -o about.tgz
+          echo '3d0a79ce63391a9aa49504d347af03cb716ce9abe6a12673d005ccdf3d9a03f6  about.tgz' | sha256sum -c
+          tar -xzf about.tgz --strip-components=1 -C tools --wildcards '*/cargo-about'
+          curl -fsSL https://github.com/zed-industries/livekit-rust-sdks/releases/download/webrtc-0001d84-4/webrtc-linux-x64-release.zip -o rtc.zip
+          echo '23dd88d485b85e709b3fa37d7afed5ca7a3dd05febd3d9383ebeb793bcd1039e  rtc.zip' | sha256sum -c
+          unzip -q rtc.zip -d rtc
+          cd "$GITHUB_WORKSPACE"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$(rustc --print sysroot):/rust:ro" \
+            -v "$RUNNER_TEMP/tools:/tools:ro" -v "$RUNNER_TEMP/work:/work" \
+            -v "$RUNNER_TEMP/rtc/linux-x64-release:/rtc:ro" -e LK_CUSTOM_WEBRTC=/rtc \
+            ferron-build /work/src/ferron/release/linux.sh "$RELEASE_VERSION" /work/out
+          mv "$RUNNER_TEMP/work/out/ferron-$RELEASE_VERSION-linux-x86_64" dist
+          cd dist
+          sha256sum -c SHA256SUMS
+          dpkg-deb -f ./*.deb Version | grep -Fx "$RELEASE_VERSION"
+          tar -xzf ./*x86_64.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/usr/bin/ferron" --version | grep -F "$RELEASE_VERSION"
+      - name: Build native editor and updater
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          cargo install --locked cargo-about --version 0.8.2
+          bash script/generate-licenses
+          cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs > assets/updater-licenses.md
+          cargo build --locked --release -p zed -p cli --bin ferron --bin cli
+          cargo build --locked --release --manifest-path ferron/release/updater/Cargo.toml --target-dir target
+      - name: Install, upgrade and remove Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis --version=3.10.0 -y --no-progress
+          ./ferron/release/windows.ps1 -TestInstall
+      - name: Package macOS and check installed CLI
+        if: runner.os == 'macOS'
+        run: |
+          python3 ferron/release/macos.py "$RELEASE_VERSION" target/release dist
+          sudo installer -pkg dist/*.pkg -target /
+          /Applications/Ferron.app/Contents/MacOS/cli --version | grep Ferron
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ferron-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0

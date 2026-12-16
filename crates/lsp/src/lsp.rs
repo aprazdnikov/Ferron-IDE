@@ -2014,6 +2014,18 @@ impl LanguageServer {
 
 #[cfg(any(test, feature = "test-support"))]
 impl FakeLanguageServer {
+    pub async fn finish_shutdown(&mut self) {
+        self.receive_notification::<notification::Exit>().await;
+        // The fake is the server end of the pipe. It must not initiate a second
+        // client shutdown when its LanguageServer is dropped after receiving exit.
+        let tasks = self.server.io_tasks.lock().take();
+        if let Some((input, output)) = tasks {
+            self.server.outbound_tx.close();
+            input.await.expect("fake server input failed");
+            output.await.expect("fake server output failed");
+        }
+    }
+
     /// See [`LanguageServer::notify`].
     pub fn notify<T: notification::Notification>(&self, params: T::Params) {
         self.server.notify::<T>(params).ok();
@@ -2244,7 +2256,7 @@ mod tests {
 
         drop(server);
         cx.run_until_parked();
-        fake.receive_notification::<notification::Exit>().await;
+        fake.finish_shutdown().await;
     }
 
     #[gpui::test]
@@ -2308,6 +2320,19 @@ mod tests {
         );
         cx.run_until_parked();
         assert_eq!(output.lock().bytes, expected);
+
+        let shutdown = cx
+            .executor()
+            .spawn(server.shutdown().expect("shutdown must start"));
+        cx.run_until_parked();
+        stdout
+            .write_all(&framed_test_message(
+                r#"{"jsonrpc":"2.0","id":1,"result":null}"#,
+            ))
+            .await
+            .expect("shutdown response must reach stdout");
+        shutdown.await.expect("shutdown must finish");
+        cx.run_until_parked();
     }
 
     #[gpui::test]
@@ -2404,7 +2429,7 @@ mod tests {
 
         drop(server);
         cx.run_until_parked();
-        fake.receive_notification::<notification::Exit>().await;
+        fake.finish_shutdown().await;
         drop(fake);
         cx.run_until_parked();
 
@@ -2428,7 +2453,7 @@ mod tests {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
         });
-        let (server, fake) = FakeLanguageServer::new(
+        let (server, mut fake) = FakeLanguageServer::new(
             LanguageServerId(0),
             LanguageServerBinary {
                 path: "path/to/language-server".into(),
@@ -2466,6 +2491,9 @@ mod tests {
             assert_eq!(response.into_response().unwrap(), ());
             assert_eq!(refresh_rx.recv().await, Ok(()));
         }
+        drop(server);
+        cx.run_until_parked();
+        fake.finish_shutdown().await;
     }
 
     #[gpui::test]
@@ -2473,7 +2501,7 @@ mod tests {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
         });
-        let (server, fake) = FakeLanguageServer::new(
+        let (server, mut fake) = FakeLanguageServer::new(
             LanguageServerId(0),
             LanguageServerBinary {
                 path: "path/to/language-server".into(),
@@ -2501,6 +2529,9 @@ mod tests {
             .request::<request::Shutdown>((), DEFAULT_LSP_REQUEST_TIMEOUT)
             .await;
         assert_eq!(response.into_response().unwrap(), ());
+        drop(server);
+        cx.run_until_parked();
+        fake.finish_shutdown().await;
     }
 
     #[gpui::test]
@@ -2587,7 +2618,7 @@ mod tests {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
         });
-        let (server, _fake) = FakeLanguageServer::new(
+        let (server, mut fake) = FakeLanguageServer::new(
             LanguageServerId(0),
             LanguageServerBinary {
                 path: "path/to/language-server".into(),
@@ -2636,6 +2667,9 @@ mod tests {
             name: "my project".to_string(),
         }];
         assert_eq!(workspace_folders, expected_workspace_folders);
+        drop(server);
+        cx.run_until_parked();
+        fake.finish_shutdown().await;
     }
 
     struct ShutdownTestOutput {

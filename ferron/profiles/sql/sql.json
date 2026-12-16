@@ -1,0 +1,14 @@
+{
+  "Select rows": {
+    "prefix": "fselect",
+    "body": ["SELECT ${1:*}", "FROM ${2:table_name}", "WHERE ${3:condition}", "LIMIT ${4:100};$0"]
+  },
+  "Join tables": {
+    "prefix": "fjoin",
+    "body": ["SELECT ${1:a.*}", "FROM ${2:table_name} AS a", "JOIN ${3:other_table} AS b ON a.${4:id} = b.${5:parent_id};$0"]
+  },
+  "Count by group": {
+    "prefix": "fgroup",
+    "body": ["SELECT ${1:column_name}, COUNT(*) AS total", "FROM ${2:table_name}", "GROUP BY $1", "ORDER BY total DESC;$0"]
+  }
+}

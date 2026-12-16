@@ -1,0 +1,10 @@
+[
+  {
+    "label": "Ferron: Git line history",
+    "command": "git",
+    "cwd": "$ZED_DIRNAME",
+    "env": { "FERRON_LINE_RANGE": "$ZED_ROW,$ZED_ROW:./$ZED_FILENAME" },
+    "args": ["--no-pager", "log", "--format=short", "-L", "\"$FERRON_LINE_RANGE\""],
+    "reveal": "always"
+  }
+]

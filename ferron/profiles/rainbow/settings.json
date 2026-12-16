@@ -1,0 +1,17 @@
+{
+  "colorize_brackets": true,
+  "theme_overrides": {
+    "One Dark": {
+      "accents": ["#70caff", "#ffae6b", "#c5a1ff", "#62e0ad", "#ff8db4", "#e7dc67"]
+    },
+    "One Light": {
+      "accents": ["#005ba8", "#a33900", "#7030b0", "#006747", "#ab1551", "#705a00"]
+    },
+    "Ferron Studio Dark": {
+      "accents": ["#70caff", "#ffae6b", "#c5a1ff", "#62e0ad", "#ff8db4", "#e7dc67"]
+    },
+    "Ferron Studio Light": {
+      "accents": ["#005ba8", "#a33900", "#7030b0", "#006747", "#ab1551", "#705a00"]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+id = "ferron-sonar"
+name = "Ferron Sonar"
+description = "Local Python diagnostics using an external SonarLint language server."
+version = "0.1.0"
+schema_version = 1
+authors = ["Ferron"]
+
+[language_servers.ferron-sonar]
+name = "Ferron Sonar"
+language = "Python"
+
+[language_servers.ferron-sonar.language_ids]
+"Python" = "python"

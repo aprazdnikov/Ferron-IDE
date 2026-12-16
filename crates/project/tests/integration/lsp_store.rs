@@ -1281,7 +1281,7 @@ async fn test_java_extension_reload_respects_manual_stop(cx: &mut TestAppContext
         .await
         .expect("open Java buffer");
     cx.run_until_parked();
-    let first = servers.try_recv().expect("initial server");
+    let mut current = servers.try_recv().expect("initial server");
     for manually_stopped in [false, true] {
         if manually_stopped {
             store
@@ -1302,6 +1302,8 @@ async fn test_java_extension_reload_respects_manual_stop(cx: &mut TestAppContext
             })
             .await
             .expect("unload Java");
+        cx.run_until_parked();
+        current.finish_shutdown().await;
         registry.register_fake_lsp_adapter(java.clone(), adapter());
         cx.run_until_parked();
         if manually_stopped {
@@ -1311,7 +1313,8 @@ async fn test_java_extension_reload_respects_manual_stop(cx: &mut TestAppContext
             );
         } else {
             let replacement = servers.try_recv().expect("replacement server");
-            assert_ne!(first.server.server_id(), replacement.server.server_id());
+            assert_ne!(current.server.server_id(), replacement.server.server_id());
+            current = replacement;
         }
     }
 }

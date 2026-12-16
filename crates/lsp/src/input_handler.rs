@@ -105,6 +105,14 @@ impl LspStdoutHandler {
             }
 
             if let Ok(msg) = serde_json::from_slice::<NotificationOrRequest>(&buffer) {
+                #[cfg(any(test, feature = "test-support"))]
+                if msg.id.is_none() && msg.method == "exit" {
+                    // The fake server must keep the reader alive until async-pipe
+                    // finishes flushing the client's final notification.
+                    notifications_sender.send(msg).await?;
+                    anyhow::ensure!(stdout.fill_buf().await?.is_empty(), "data after LSP exit");
+                    return Ok(());
+                }
                 notifications_sender.send(msg).await?;
             } else if let Ok(AnyResponse {
                 id, error, result, ..

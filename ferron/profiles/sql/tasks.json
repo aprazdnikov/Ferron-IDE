@@ -1,0 +1,56 @@
+[
+  {
+    "label": "SQL: SQLite — read selection or file",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "sqlite", "read"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "SQL: SQLite — show schema",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "sqlite", "schema"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "SQL: SQLite — write selection with confirmation",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "sqlite", "write"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "SQL: PostgreSQL — read selection or file",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "postgres", "read"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "SQL: PostgreSQL — show schema",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "postgres", "schema"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  },
+  {
+    "label": "SQL: PostgreSQL — write selection with confirmation",
+    "command": ".venv/bin/python",
+    "args": [".zed/ferron_sql.py", "postgres", "write"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "never",
+    "reveal": "always",
+    "allow_concurrent_runs": false
+  }
+]

@@ -1,0 +1,9 @@
+[
+  {
+    "context": "Editor && mode == full",
+    "bindings": {
+      "alt-g d": ["editor::GoToDiagnostic", { "severity": { "min": "hint", "max": "error" } }],
+      "alt-g p": ["editor::GoToPreviousDiagnostic", { "severity": { "min": "hint", "max": "error" } }]
+    }
+  }
+]

@@ -1,0 +1,35 @@
+param([switch]$TestInstall)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$version = $env:RELEASE_VERSION
+if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$') { throw 'Invalid version' }
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+$bin = (Resolve-Path 'target/release').Path
+$dist = New-Item -ItemType Directory -Force -Path 'dist'
+$output = Join-Path $dist.FullName "Ferron-$version-windows-x86_64.exe"
+
+function Sign-Ferron([string]$File) {
+    if ($env:FERRON_SIGN_THUMBPRINT) {
+        & signtool.exe sign /sha1 $env:FERRON_SIGN_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $File
+        & signtool.exe verify /pa $File
+    }
+}
+
+foreach ($file in 'ferron.exe','cli.exe','ferron-update.exe') {
+    Sign-Ferron (Join-Path $bin $file)
+}
+& $compiler "/DVERSION=$version" "/DBIN=$bin" "/DOUTPUT=$output" "$PSScriptRoot\windows.nsi"
+Sign-Ferron $output
+if (!$TestInstall) { return }
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Use an isolated Windows runner' }
+$root = Join-Path $env:LOCALAPPDATA 'Programs\Ferron'
+if (Test-Path $root) { throw 'Existing installation' }
+foreach ($attempt in 1,2) {
+    $result = Start-Process -FilePath $output -ArgumentList '/S' -Wait -PassThru
+    if ($result.ExitCode -ne 0) { throw "Setup failed on attempt $attempt" }
+    $reported = & "$root\bin\ferron.exe" --version
+    if ($reported -notlike "*$version*") { throw "Wrong version $reported" }
+    if (!(Test-Path "$root\bin\ferron-update.exe")) { throw 'Missing updater' }
+}
+$result = Start-Process -FilePath "$root\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+if ($result.ExitCode -ne 0 -or (Test-Path "$root\Ferron.exe")) { throw 'Removal failed' }
