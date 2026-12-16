@@ -472,6 +472,7 @@ mod tests {
         init_test(cx);
 
         cx.update(|cx| {
+            DisableAiSettings::override_global(DisableAiSettings { disable_ai: false }, cx);
             cx.set_menus(vec![view_menu(true)]);
         });
 
@@ -533,6 +534,32 @@ mod tests {
             "View",
             "Diagnostics"
         )));
+    }
+
+    #[gpui::test]
+    fn test_menu_language_change_preserves_action_names(cx: &mut TestAppContext) {
+        use settings::UiLanguage;
+        init_test(cx);
+        cx.update(|cx| {
+            UiLanguage::override_global(UiLanguage::English, cx);
+            cx.set_menus(vec![view_menu(false)]);
+        });
+        let (menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        let handle = cx.update(|window, cx| {
+            let handle = menu.read_with(cx, |menu, _| {
+                menu_entry(&menu.entries, "View").handle.clone()
+            });
+            handle.show(window, cx);
+            handle
+        });
+        assert!(handle.is_deployed());
+        cx.update(|_, cx| UiLanguage::override_global(UiLanguage::Russian, cx));
+        cx.run_until_parked();
+        assert!(!handle.is_deployed());
+        menu.read_with(cx, |menu, cx| {
+            assert!(has_item(&menu.entries, "View", "Diagnostics"));
+            assert_eq!(UiLanguage::current(cx).menu_label("View"), "Вид");
+        });
     }
 
     #[gpui::test]

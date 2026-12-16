@@ -54,12 +54,12 @@ jobs:
         run: cargo test --locked -p settings --lib -- ui_language::tests first_profile
       - name: Check translated prompts, search and settings
         run: >-
-          cargo test --locked -p workspace -p command_palette -p settings_ui -p debugger_ui --lib --
+          cargo test --locked -p workspace -p command_palette -p settings_ui -p debugger_ui -p title_bar --lib --
           russian_save_prompt bilingual_search search_uses_both_languages
           computed_settings_text ferron_run::editor::tests
           test_closed_dock_not_reopened test_move_focused_panel
           test_restoring_active_and_preview_tabs test_serialized_dock_state
-          test_panel_zoom_preserved
+          test_panel_zoom_preserved application_menu::tests
       - name: Reuse the WebRTC build downloaded by the tests
         shell: python
         run: |
