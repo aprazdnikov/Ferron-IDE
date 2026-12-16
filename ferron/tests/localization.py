@@ -101,7 +101,7 @@ def main():
 
             wait_for(lambda: ".txt" in active_file(), "document title")
             if other.name in active_file():
-                xdo("key", "ctrl+Page_Up")
+                xdo("key", "alt+Right")
             wait_for(lambda: source.name in active_file(), "initial tab")
             xdo("key", "ctrl+End")
             xdo("type", "a")

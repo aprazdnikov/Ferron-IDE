@@ -218,6 +218,11 @@ def main():
             }
         )
     )
+    keymap = config / "keymap.json"
+    bindings = json.dumps(
+        [{"context": "Editor", "bindings": {"ctrl-9": "ferron::SearchEverywhere"}}]
+    )
+    keymap.write_text(bindings)
     source = project / "main.rs"
     source.write_text("""mod pricing;
 
@@ -286,11 +291,15 @@ Path("checked").touch()
             click(20, 54)
             xdo("key", "Shift_L", "Shift_L")
             capture("search")
-            xdo("type", "pricing.rs")
+            xdo("type", "/pricing.rs")
             capture("found")
             xdo("key", "Return")
             capture("opened")
-            xdo("key", "Shift_L", "Shift_L")
+            wait_for(
+                lambda: b"pricing.rs" in xdo("getwindowname", window), "file scope"
+            )
+            (project / "requested").unlink(missing_ok=True)
+            xdo("key", "ctrl+18")
             time.sleep(0.4)
             xdo("type", "#empty_cart")
             wait_for(lambda: (project / "requested").exists(), "symbol request")
@@ -370,6 +379,17 @@ Path("checked").touch()
             xdo("windowfocus", window)
             time.sleep(1)
             capture("restored")
+            assert keymap.read_text() == bindings
+            wait_for(
+                lambda: b"main.rs" in xdo("getwindowname", window),
+                "active file restored",
+            )
+            xdo("key", "alt+Right")
+            wait_for(
+                lambda: b"pricing.rs" in xdo("getwindowname", window),
+                "second tab restored",
+            )
+            xdo("key", "alt+Left")
             if project_visible():
                 raise RuntimeError("Project dock reopened after restart")
             click(20, 54)

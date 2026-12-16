@@ -1,4 +1,4 @@
-name: Ferron localization
+name: Ferron workspace and localization
 
 on:
   workflow_dispatch:
@@ -7,6 +7,9 @@ on:
     paths:
       - ".github/workflows/ferron-localization.yml"
       - "crates/**"
+      - "assets/keymaps/**"
+      - "assets/settings/**"
+      - "assets/themes/ferron/**"
       - "ferron/locales/**"
       - "ferron/tests/check_localization.py"
 
@@ -15,7 +18,7 @@ permissions:
 
 jobs:
   native:
-    name: Localization on ${{ matrix.os }}
+    name: Workspace on ${{ matrix.os }}
     concurrency:
       group: ferron-localization-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
@@ -24,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15-intel, macos-15]
+        os: [windows-2022, macos-15-intel, macos-26]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -39,7 +42,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: Verify native Apple Silicon toolchain
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-26'
         run: |
           uname -m
           rustc -vV
@@ -48,11 +51,24 @@ jobs:
       - name: Audit localized labels and settings
         run: python ferron/tests/check_localization.py
       - name: Check language selection and Russian plural forms
-        run: cargo test --locked -p settings --lib ui_language::tests
+        run: cargo test --locked -p settings --lib -- ui_language::tests first_profile
       - name: Check translated prompts, search and settings
         run: >-
           cargo test --locked -p workspace -p command_palette -p settings_ui -p debugger_ui --lib --
           russian_save_prompt bilingual_search search_uses_both_languages
-          computed_settings_text ferron_run::editor::tests first_profile
+          computed_settings_text ferron_run::editor::tests
+          test_closed_dock_not_reopened test_move_focused_panel
+          test_restoring_active_and_preview_tabs test_serialized_dock_state
+          test_panel_zoom_preserved
+      - name: Reuse the WebRTC build downloaded by the tests
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          builds = [p for p in Path("target/debug/build").glob("webrtc-sys-*/out/webrtc-*/*-release")
+                    if (p / "include").is_dir() and (p / "lib").is_dir()]
+          if len(builds) == 1:
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+                  print(f"LK_CUSTOM_WEBRTC={builds[0].resolve()}", file=environment)
       - name: Check native UI integration
         run: cargo check --locked -p zed --bin ferron

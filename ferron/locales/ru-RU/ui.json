@@ -141,7 +141,7 @@
   "ui-run-task": "Запустить задачу",
   "ui-rerun-task": "Повторить запуск задачи",
   "ui-stop-debugging": "Остановить отладку",
-  "ui-search-everywhere": "Поиск везде",
+  "menu-search-everywhere": "Поиск везде",
   "ui-go-to-file": "Перейти к файлу",
   "ui-go-to-symbol": "Перейти к символу",
   "ui-search-everywhere-files-symbols-actions": "Поиск везде   / Файлы    # Символы    > Действия",

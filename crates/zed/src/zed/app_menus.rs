@@ -4,6 +4,7 @@ use project::DisableAiSettings;
 use release_channel::ReleaseChannel;
 use settings::Settings;
 use terminal_view::terminal_panel;
+use workspace::ferron;
 use zed_actions::{Quit, assistant, debug_panel, dev, git_panel, project_panel};
 
 pub fn app_menus(cx: &mut App) -> Vec<Menu> {
@@ -237,8 +238,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Command Palette...", zed_actions::command_palette::Toggle),
                 MenuItem::separator(),
-                MenuItem::action("Go to File...", workspace::ToggleFileFinder::default()),
-                // MenuItem::action("Go to Symbol in Project", project_symbols::Toggle),
+                MenuItem::action(ferron::SEARCH_EVERYWHERE, ferron::SearchEverywhere),
+                MenuItem::action(ferron::GO_TO_FILE, workspace::ToggleFileFinder::default()),
+                MenuItem::action(ferron::GO_TO_SYMBOL, workspace::ToggleProjectSymbols),
                 MenuItem::action(
                     "Go to Symbol in Editor...",
                     zed_actions::outline::ToggleOutline,
@@ -276,12 +278,12 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             disabled: false,
             items: vec![
                 MenuItem::action(
-                    "Spawn Task",
+                    ferron::SPAWN_TASK,
                     zed_actions::Spawn::ViaModal {
                         reveal_target: None,
                     },
                 ),
-                MenuItem::action("Start Debugger", debugger_ui::Start),
+                MenuItem::action(ferron::START_DEBUGGER, debugger_ui::Start),
                 MenuItem::separator(),
                 MenuItem::action("Edit tasks.json…", zed_actions::OpenProjectTasks),
                 MenuItem::action("Edit debug.json…", zed_actions::OpenProjectDebugTasks),

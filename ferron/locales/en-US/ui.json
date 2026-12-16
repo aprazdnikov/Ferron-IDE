@@ -141,7 +141,7 @@
   "ui-run-task": "Run task",
   "ui-rerun-task": "Rerun task",
   "ui-stop-debugging": "Stop debugging",
-  "ui-search-everywhere": "Search Everywhere",
+  "menu-search-everywhere": "Search Everywhere",
   "ui-go-to-file": "Go to file",
   "ui-go-to-symbol": "Go to symbol",
   "ui-search-everywhere-files-symbols-actions": "Search Everywhere   / Files    # Symbols    > Actions",

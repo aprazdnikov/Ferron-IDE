@@ -8,7 +8,7 @@ use ui::{ListItem, prelude::*};
 use util::ResultExt as _;
 use workspace::{Workspace, notifications::NotifyTaskExt};
 
-gpui::actions!(ferron, [SearchEverywhere]);
+use workspace::ferron::SearchEverywhere;
 
 enum Target {
     File(ProjectPath),

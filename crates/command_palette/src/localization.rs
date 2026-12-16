@@ -56,7 +56,7 @@ impl MenuIndex {
             match action.name() {
                 "ferron::ToggleRun" => "Run",
                 "ferron::ToggleProblems" => "Problems",
-                "ferron::SearchEverywhere" => "Search Everywhere",
+                "ferron::SearchEverywhere" => workspace::ferron::SEARCH_EVERYWHERE,
                 "editor::Rename" => "Rename",
                 "task::Rerun" => "Rerun task",
                 "debugger::Stop" => "Stop debugging",
@@ -135,6 +135,38 @@ mod tests {
     use super::*;
     use gpui::{Menu, MenuItem};
     use zed_actions::IncreaseBufferFontSize;
+
+    #[test]
+    fn bilingual_search_matches_studio_navigation_labels() {
+        use workspace::ferron;
+        for language in [UiLanguage::English, UiLanguage::Russian] {
+            let menu = Menu::new("Go").items([
+                MenuItem::action(ferron::SEARCH_EVERYWHERE, ferron::SearchEverywhere),
+                MenuItem::action(ferron::GO_TO_FILE, workspace::ToggleFileFinder::default()),
+                MenuItem::action(ferron::GO_TO_SYMBOL, workspace::ToggleProjectSymbols),
+            ]);
+            let index = MenuIndex::new(vec![menu.owned()], language);
+            for (name, action) in [
+                (
+                    ferron::SEARCH_EVERYWHERE,
+                    ferron::SearchEverywhere.boxed_clone(),
+                ),
+                (
+                    ferron::GO_TO_FILE,
+                    workspace::ToggleFileFinder::default().boxed_clone(),
+                ),
+                (
+                    ferron::GO_TO_SYMBOL,
+                    workspace::ToggleProjectSymbols.boxed_clone(),
+                ),
+            ] {
+                let labels = index.labels(action.as_ref()).expect("navigation command");
+                assert_eq!(labels.display.as_ref(), language.menu_label(name));
+                assert_eq!(labels.display.as_ref(), language.translate(name));
+                assert_ne!(labels.display, labels.alternate);
+            }
+        }
+    }
 
     #[test]
     fn bilingual_search_preserves_action_and_history_name() {

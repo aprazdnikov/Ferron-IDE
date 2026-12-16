@@ -236,11 +236,11 @@ impl Controls {
                 )
                 .separator()
                 .action(
-                    settings::UiLanguage::label(cx, "Open tasks.json"),
+                    settings::UiLanguage::label(cx, "Edit tasks.json…"),
                     zed_actions::OpenProjectTasks.boxed_clone(),
                 )
                 .action(
-                    settings::UiLanguage::label(cx, "Open debug.json"),
+                    settings::UiLanguage::label(cx, "Edit debug.json…"),
                     zed_actions::OpenProjectDebugTasks.boxed_clone(),
                 )
         }))
@@ -386,8 +386,18 @@ impl Render for Controls {
             });
         let mut row = h_flex().gap_0p5().child(menu);
         for (debug, name, title, icon) in [
-            (false, "task::Spawn", "Run task", IconName::PlayFilled),
-            (true, "debugger::Start", "Debug", IconName::Debug),
+            (
+                false,
+                "task::Spawn",
+                workspace::ferron::SPAWN_TASK,
+                IconName::PlayFilled,
+            ),
+            (
+                true,
+                "debugger::Start",
+                workspace::ferron::START_DEBUGGER,
+                IconName::Debug,
+            ),
         ] {
             if let Some(key) = self.selected.clone().filter(|key| key.debug == debug) {
                 let title = settings::UiLanguage::label(cx, title);

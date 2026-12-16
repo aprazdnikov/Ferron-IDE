@@ -48,6 +48,12 @@ def audit():
         r"(?:name:|MenuItem::(?:os_action|action|os_submenu)\(|Menu::new\()\s*",
         (ROOT / "crates/zed/src/zed/app_menus.rs").read_text(),
     )
+    menus.update(
+        literals(
+            r"pub const [A-Z_]+: &str = ",
+            (ROOT / "crates/workspace/src/ferron.rs").read_text(),
+        )
+    )
     missing = (menus - menu_labels) | ((titles | descriptions) - labels)
     for path in (ROOT / "crates").glob("*/src/**/*.rs"):
         source = path.read_text()

@@ -29,6 +29,19 @@ mod tests {
             settings.base_keymap,
             Some(crate::BaseKeymapContent::JetBrains)
         ));
+        let profile =
+            crate::parse_json_with_comments::<serde_json::Value>(&contents).expect("valid profile");
+        assert_eq!(profile.pointer("/project_panel/dock"), Some(&json!("left")));
+        assert_eq!(profile.pointer("/agent/dock"), Some(&json!("right")));
+        assert_eq!(profile.pointer("/tabs/file_icons"), Some(&json!(true)));
+        assert_eq!(
+            profile.pointer("/theme"),
+            Some(&json!({
+                "mode":"system",
+                "light":"Ferron Studio Light",
+                "dark":"Ferron Studio Dark"
+            }))
+        );
         assert!(!fs.is_file(&path).await);
 
         fs.create_dir(path.parent().expect("settings directory"))

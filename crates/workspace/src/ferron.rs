@@ -2,6 +2,14 @@ use crate::dock::PanelButtons;
 use gpui::{App, Entity};
 use ui::{IconButton, Tooltip, prelude::*};
 
+gpui::actions!(ferron, [SearchEverywhere]);
+
+pub const SEARCH_EVERYWHERE: &str = "Search Everywhere";
+pub const GO_TO_FILE: &str = "Go to File...";
+pub const GO_TO_SYMBOL: &str = "Go to Symbol in Project";
+pub const SPAWN_TASK: &str = "Spawn Task";
+pub const START_DEBUGGER: &str = "Start Debugger";
+
 pub(super) struct Studio {
     pub left: Entity<PanelButtons>,
     pub bottom: Entity<PanelButtons>,
@@ -52,7 +60,7 @@ pub fn toolbar(controls: Option<gpui::AnyView>, cx: &App) -> impl IntoElement + 
         ))
         .children(command(
             "ferron::SearchEverywhere",
-            "Search Everywhere",
+            SEARCH_EVERYWHERE,
             IconName::MagnifyingGlass,
             Color::Default,
             cx,
@@ -96,14 +104,14 @@ impl Studio {
                     .border_l_1()
                     .children(command(
                         "file_finder::Toggle",
-                        "Go to file",
+                        GO_TO_FILE,
                         IconName::MagnifyingGlass,
                         Color::Default,
                         cx,
                     ))
                     .children(command(
                         "project_symbols::Toggle",
-                        "Go to symbol",
+                        GO_TO_SYMBOL,
                         IconName::Code,
                         Color::Default,
                         cx,
