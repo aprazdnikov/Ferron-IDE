@@ -7,7 +7,7 @@
 ## Подготовка
 
 1. Увеличьте версию в ferron/release/VERSION. Первые три числа соответствуют Zed, последнее — ревизия Ferron с единицы. Проверьте локальные изменения по UPSTREAM.md.
-2. Запустите Ferron release candidates на ветке ferron/f7-release либо для тега v<версия>. Workflow только читает репозиторий. Проверьте логи Ubuntu, Windows, macOS Intel и Apple Silicon. Для локальной сборки Linux следуйте RELEASE.md.
+2. Запустите Ferron release candidates вручную на main, при изменениях ferron/release в main или ferron/f7-release либо для тега v<версия>. Workflow только читает репозиторий. Проверьте логи Ubuntu, Windows, macOS Intel и Apple Silicon. Для локальной сборки Linux следуйте RELEASE.md.
 3. Для публичного выпуска подготовьте нативные подписанные пакеты из той же ревизии. На Windows задайте RELEASE_VERSION и FERRON_SIGN_THUMBPRINT для windows.ps1 с signtool в PATH. На Mac задайте APPLE_APPLICATION_IDENTITY, APPLE_INSTALLER_IDENTITY и APPLE_NOTARY_PROFILE для macos.py с Developer ID Application, Developer ID Installer и профилем notarytool. Повторите шаги сборки workflow на доверенных машинах. Проверьте подписи через Get-AuthenticodeSignature и pkgutil --check-signature, результат нотариализации и установку на чистой системе. Без этих настроек CI создаёт тестовые пакеты. publish.py не проверяет идентичность издателя ОС.
 4. Соберите в candidate/ файлы из четырёх сборок, включая исходники Linux. Проверьте происхождение и соответствие тегу до подписи. Используйте OpenSSL 3 на доверенной машине.
 

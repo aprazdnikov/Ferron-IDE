@@ -2,7 +2,8 @@ name: Ferron release candidates
 on:
   workflow_dispatch:
   push:
-    branches: [ferron/f7-release]
+    branches: [main, ferron/f7-release]
+    paths: [".github/workflows/ferron-release.yml", "ferron/release/**"]
     tags: ['v*.*.*-*']
 
 permissions:

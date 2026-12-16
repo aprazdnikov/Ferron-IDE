@@ -15,6 +15,11 @@ function Sign-Ferron([string]$File) {
     }
 }
 
+foreach ($required in 'ferron.exe','cli.exe','ferron-update.exe','conpty.dll','OpenConsole.exe') {
+    $path = Join-Path $bin $required
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing release file $path" }
+}
+
 foreach ($file in 'ferron.exe','cli.exe','ferron-update.exe') {
     Sign-Ferron (Join-Path $bin $file)
 }
