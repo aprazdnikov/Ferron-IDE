@@ -1465,7 +1465,7 @@ impl ProjectSearchView {
             self.preview_all(query, window, cx);
             return;
         }
-        self.apply_all(query, window, cx);
+        self.apply_all(query, None, window, cx);
     }
 
     fn preview_all(&mut self, query: SearchQuery, window: &mut Window, cx: &mut Context<Self>) {
@@ -1488,7 +1488,8 @@ impl ProjectSearchView {
                 }
                 if view.last_search_signature.as_ref() != Some(&signature) {
                     view.search(SearchMode::Manual, cx);
-                    view.pending_replace_all = view.entity.read(cx).pending_search.is_some();
+                    view.pending_replace_all = query.replacement().is_some()
+                        && view.entity.read(cx).pending_search.is_some();
                     return None;
                 }
                 Some(view.results_editor.update(cx, |editor, cx| {
@@ -1504,7 +1505,9 @@ impl ProjectSearchView {
             let Some(preview) = preview else {
                 return Ok(());
             };
-            if preview.await? {
+            if let Some(selected) = preview.await?
+                && !selected.is_empty()
+            {
                 view.update_in(cx, |view, window, cx| {
                     let model = view.entity.read(cx);
                     anyhow::ensure!(
@@ -1520,7 +1523,14 @@ impl ProjectSearchView {
                             "Search changed. Preview the replacements again."
                         )
                     );
-                    view.apply_all(query, window, cx);
+                    if query.replacement().is_some() {
+                        view.apply_all(query, Some(selected), window, cx);
+                    } else if let Some(range) = selected.first()
+                        && let Some(index) = ranges.iter().position(|candidate| candidate == range)
+                    {
+                        view.select_result(&ranges, index, window, cx);
+                        view.results_editor.focus_handle(cx).focus(window, cx);
+                    }
                     anyhow::Ok(())
                 })??;
             }
@@ -1529,7 +1539,13 @@ impl ProjectSearchView {
         .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
 
-    fn apply_all(&mut self, query: SearchQuery, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_all(
+        &mut self,
+        query: SearchQuery,
+        selected: Option<Vec<Range<Anchor>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let match_ranges = self
             .entity
             .update(cx, |model, _| mem::take(&mut model.match_ranges));
@@ -1539,7 +1555,7 @@ impl ProjectSearchView {
 
         self.results_editor.update(cx, |editor, cx| {
             editor.replace_all(
-                &mut match_ranges.iter(),
+                &mut selected.as_ref().unwrap_or(&match_ranges).iter(),
                 &query,
                 SearchToken::default(),
                 window,
@@ -2382,21 +2398,33 @@ impl ProjectSearchView {
                 )
             });
 
-            let range_to_select = match_ranges[new_index].clone();
-            self.results_editor.update(cx, |editor, cx| {
-                let range_to_select = editor.range_for_match(&range_to_select);
-                let autoscroll = if EditorSettings::get_global(cx).search.center_on_match {
-                    Autoscroll::center()
-                } else {
-                    Autoscroll::fit()
-                };
-                editor.unfold_ranges(std::slice::from_ref(&range_to_select), false, true, cx);
-                editor.change_selections(SelectionEffects::scroll(autoscroll), window, cx, |s| {
-                    s.select_ranges([range_to_select])
-                });
-            });
-            self.highlight_matches(&match_ranges, Some(new_index), cx);
+            self.select_result(&match_ranges, new_index, window, cx);
         }
+    }
+
+    fn select_result(
+        &mut self,
+        match_ranges: &[Range<Anchor>],
+        new_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(range_to_select) = match_ranges.get(new_index) else {
+            return;
+        };
+        self.results_editor.update(cx, |editor, cx| {
+            let range_to_select = editor.range_for_match(range_to_select);
+            let autoscroll = if EditorSettings::get_global(cx).search.center_on_match {
+                Autoscroll::center()
+            } else {
+                Autoscroll::fit()
+            };
+            editor.unfold_ranges(std::slice::from_ref(&range_to_select), false, true, cx);
+            editor.change_selections(SelectionEffects::scroll(autoscroll), window, cx, |s| {
+                s.select_ranges([range_to_select])
+            });
+        });
+        self.highlight_matches(match_ranges, Some(new_index), cx);
     }
 
     fn focus_query_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3329,6 +3357,20 @@ impl Render for ProjectSearchBar {
                         .disabled(is_search_underway || project_search.match_ranges.is_empty())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.replace_all(&ReplaceAll, window, cx)
+                        })),
+                );
+            } else {
+                row = row.child(div().flex_1()).child(
+                    Button::new("structural", label("Structural search"))
+                        .disabled(is_search_underway || project_search.match_ranges.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(view) = &this.active_project_search {
+                                view.update(cx, |view, cx| {
+                                    if let Some(query) = view.entity.read(cx).active_query.clone() {
+                                        view.preview_all(query, window, cx);
+                                    }
+                                });
+                            }
                         })),
                 );
             }

@@ -28,6 +28,12 @@ def main():
     (config / "settings.json").write_text(json.dumps(settings))
     files = [project / name for name in ("main.txt", "prices.txt", "ignore.md")]
     original = "price12 price34\n"
+    structural = os.getenv("FER_STRUCTURE")
+    if structural:
+        files = [project / name for name in ("main.rs", "prices.rs", "ignore.md")]
+        original = 'fn price12() {}\nfn run() { price12(); price34(); }\n// price12\nconst NAME: &str = "price12";\n'
+    if structural == "pages":
+        original = "fn run() {\n" + "    price12();\n" * 70 + "}\n"
     for path in files:
         path.write_text(original)
     with subprocess.Popen(["target/debug/ferron", project, files[0]],
@@ -36,6 +42,19 @@ def main():
             window = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Checkout", check=False), "window")
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if structural == "find":
+                xdo("key", "ctrl+shift+f")
+                time.sleep(0.6)
+                xdo("type", "price12")
+                capture("find")
+                xdo("mousemove", "1010", "100", "click", "1")
+                capture("preview")
+                xdo("mousemove", "375", "166", "click", "1")
+                capture("calls")
+                xdo("mousemove", "440", "245", "click", "1")
+                capture("jump")
+                assert all(path.read_text() == original for path in files)
+                return
             xdo("key", "ctrl+shift+r")
             time.sleep(0.6)
             xdo("key", "alt+r")
@@ -45,7 +64,7 @@ def main():
             capture("search")
             xdo("mousemove", "430", "100", "click", "1")
             time.sleep(0.3)
-            xdo("type", "*.txt")
+            xdo("type", "*.rs" if structural else "*.txt")
             capture("mask")
             xdo("mousemove", "1010", "100", "click", "1")
             capture("preview")
@@ -57,12 +76,37 @@ def main():
             assert all(path.read_text() == original for path in files)
             xdo("mousemove", "1010", "100", "click", "1")
             time.sleep(0.8)
+            if structural == "pages":
+                capture("pages")
+                xdo("mousemove", "1040", "166", "click", "1")
+                xdo("key", "Return")
+                capture("empty")
+                xdo("mousemove", "300", "242", "click", "1")
+                capture("single")
+            elif structural:
+                xdo("mousemove", "375", "166", "click", "1")
+                capture("calls")
+                xdo("mousemove", "300", "242", "click", "1")
+                xdo("mousemove", "300", "378", "click", "1")
+                capture("selected")
             xdo("key", "Return")
             time.sleep(0.6)
             xdo("mousemove", "180", "298", "click", "1")
             xdo("key", "ctrl+s")
             capture("applied")
-            print([path.read_text() for path in files])
+
+            if structural == "pages":
+                expected = original.replace("price12", "cost12", 1)
+                wait_for(lambda: files[0].read_text() == expected, "one of 140 matches")
+                assert all(path.read_text() == original for path in files[1:])
+                print("FER-55 pagination passed")
+                return
+            if structural:
+                expected = original.replace("price34", "cost34")
+                wait_for(lambda: files[0].read_text() == expected, "one selected call")
+                assert all(path.read_text() == original for path in files[1:])
+                print("FER-55 passed", settings["theme"])
+                return
             wait_for(lambda: all(path.read_text() == "cost12 cost34\n" for path in files[:2]), "both replacements")
             assert files[2].read_text() == original
             print("FER-54 passed", settings["theme"])

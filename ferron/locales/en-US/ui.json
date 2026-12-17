@@ -1,4 +1,9 @@
 {
+  "ui-structure-search": "Structural search",
+  "ui-structure-calls": "Function calls",
+  "ui-structure-declarations": "Declarations",
+  "ui-structure-strings": "Strings",
+  "ui-structure-comments": "Comments",
   "ui-search-files-find": "Find in Files",
   "ui-search-files-replace": "Replace in Files",
   "ui-search-open-file": "Open File",

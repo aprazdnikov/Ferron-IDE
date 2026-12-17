@@ -174,7 +174,10 @@ async fn review(
     let Some(workspace) = editor.read_with(cx, |editor, _| editor.workspace())? else {
         return Ok(false);
     };
-    if !show_review(workspace.downgrade(), title, rows, cx).await? {
+    if show_review(workspace.downgrade(), title, rows, cx)
+        .await?
+        .is_none()
+    {
         return Ok(false);
     }
     for (buffer, version) in &versions {
@@ -188,22 +191,23 @@ async fn show_review(
     title: String,
     rows: Vec<Row>,
     cx: &mut AsyncWindowContext,
-) -> Result<bool> {
+) -> Result<Option<Vec<Range<Anchor>>>> {
     if rows.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let (decision, receiver) = oneshot::channel();
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.toggle_modal(window, cx, |_, cx| Review {
             title,
             rows,
+            scope: None,
             decision: Some(decision),
             focus: cx.focus_handle(),
             scroll: Default::default(),
             page: 0,
         });
     })?;
-    Ok(receiver.await.unwrap_or(false))
+    Ok(receiver.await.unwrap_or(None))
 }
 
 impl Editor {
@@ -214,7 +218,7 @@ impl Editor {
         query: project::search::SearchQuery,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Result<bool>> {
+    ) -> Task<Result<Option<Vec<Range<Anchor>>>>> {
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let mut files = std::collections::HashMap::new();
         let mut versions = Vec::new();
@@ -227,13 +231,17 @@ impl Editor {
             files.insert(source.remote_id(), name);
             versions.push((buffer.clone(), source.version()));
         }
-        let title = format!(
-            "{}  ·  {} → {}  ·  {}",
-            UiLanguage::label(cx, "Replace in Files"),
-            query.as_str(),
-            query.replacement().unwrap_or_default(),
-            matches.len()
-        );
+        let replacing = query.replacement().is_some();
+        let title = if let Some(replacement) = query.replacement() {
+            format!(
+                "{} · {} → {}",
+                UiLanguage::label(cx, "Replace in Files"),
+                query.as_str(),
+                replacement
+            )
+        } else {
+            query.as_str().to_string()
+        };
         let build = cx.background_spawn(async move {
             let mut rows = Vec::new();
             if matches
@@ -242,10 +250,18 @@ impl Editor {
             {
                 anyhow::bail!("Search results changed");
             }
-            let edits = crate::items::replacement_edits(&snapshot, &mut matches.iter(), &query);
-            let mut edits = edits.into_iter().peekable();
+            let edits = if replacing {
+                let edits = crate::items::replacement_edits(&snapshot, &mut matches.iter(), &query);
+                anyhow::ensure!(edits.len() == matches.len(), "Search results changed");
+                edits
+            } else {
+                matches
+                    .into_iter()
+                    .map(|range| (range, Arc::<str>::from("")))
+                    .collect()
+            };
             let mut previous_file = None;
-            while let Some((mut range, mut replacement)) = edits.next() {
+            for (range, replacement) in edits {
                 let first = range.start.to_point(&snapshot);
                 let (buffer, local) = snapshot
                     .buffer_line_for_row(multi_buffer::MultiBufferRow(first.row))
@@ -255,49 +271,133 @@ impl Editor {
                     rows.push(Row::File(files.get(&id).context("Missing file")?.clone()));
                     previous_file = Some(id);
                 }
-                let start = Point::new(first.row, 0);
-                let mut cursor = start;
-                let mut after = String::new();
-                loop {
-                    let from = range.start.to_point(&snapshot);
-                    anyhow::ensure!(cursor <= from, "Overlapping search matches");
-                    after.extend(snapshot.text_for_range(cursor..from));
-                    after.push_str(&replacement);
-                    cursor = range.end.to_point(&snapshot);
-                    if let Some(next) = edits
-                        .next_if(|(range, _)| range.start.to_point(&snapshot).row == cursor.row)
-                    {
-                        (range, replacement) = next;
-                    } else {
-                        break;
-                    }
-                }
-                let end = Point::new(
-                    cursor.row,
-                    snapshot.line_len(multi_buffer::MultiBufferRow(cursor.row)),
+                let last = range.end.to_point(&snapshot);
+                let start = snapshot.clip_point(
+                    Point::new(first.row, first.column.saturating_sub(100)),
+                    Bias::Right,
                 );
-                after.extend(snapshot.text_for_range(cursor..end));
-                rows.push(Row::Change(
-                    local.start.row + 1,
-                    snapshot.text_for_range(start..end).collect(),
+                let end = snapshot.clip_point(
+                    Point::new(
+                        last.row,
+                        snapshot
+                            .line_len(multi_buffer::MultiBufferRow(last.row))
+                            .min(last.column.saturating_add(100)),
+                    ),
+                    Bias::Left,
+                );
+                let before: String = snapshot.text_for_range(start..end).collect();
+                let after = replacing.then(|| {
+                    let mut text: String = snapshot.text_for_range(start..first).collect();
+                    text.push_str(&replacement);
+                    text.extend(snapshot.text_for_range(last..end));
+                    text
+                });
+                let (_, offset) = snapshot
+                    .point_to_buffer_offset(first)
+                    .context("Missing syntax buffer")?;
+                let length = range
+                    .end
+                    .to_offset(&snapshot)
+                    .0
+                    .checked_sub(range.start.to_offset(&snapshot).0)
+                    .context("Invalid match range")?;
+                let bytes = offset.0..offset.0 + length;
+                let scope = buffer.syntax_ancestor(bytes.clone()).and_then(|node| {
+                    let mut node = node.descendant_for_byte_range(bytes.start, bytes.end)?;
+                    loop {
+                        if let Some(scope) = scope_for_kind(node.kind()) {
+                            return Some(scope);
+                        }
+                        if matches!(
+                            node.kind(),
+                            "block"
+                                | "statement_block"
+                                | "class_body"
+                                | "function_body"
+                                | "arguments"
+                                | "argument_list"
+                        ) {
+                            return None;
+                        }
+                        node = node.parent()?;
+                    }
+                });
+                rows.push(Row::Hit {
+                    range,
+                    scope,
+                    selected: true,
+                    position: format!(
+                        "{}:{}",
+                        local.start.row + 1,
+                        snapshot
+                            .text_for_range(Point::new(first.row, 0)..first)
+                            .flat_map(str::chars)
+                            .count()
+                            + 1
+                    ),
+                    before,
                     after,
-                ));
+                });
             }
             anyhow::Ok(rows)
         });
         cx.spawn_in(window, async move |_, cx| {
-            if !show_review(workspace, title, build.await?, cx).await? {
-                return Ok(false);
+            let Some(selected) = show_review(workspace, title, build.await?, cx).await? else {
+                return Ok(None);
+            };
+            if !replacing {
+                return Ok(Some(selected));
             }
             for (buffer, version) in &versions {
                 check_version(buffer, version, cx)?;
             }
-            Ok(true)
+            Ok(Some(selected))
         })
     }
 }
 
+fn scope_for_kind(kind: &str) -> Option<&'static str> {
+    if kind.contains("comment") {
+        Some("Comments")
+    } else if kind.contains("string") || kind == "template_literal" {
+        Some("Strings")
+    } else if matches!(
+        kind,
+        "call"
+            | "call_expression"
+            | "method_invocation"
+            | "method_call_expression"
+            | "function_call"
+            | "macro_invocation"
+    ) {
+        Some("Function calls")
+    } else if kind.ends_with("_declaration")
+        || kind.ends_with("_definition")
+        || matches!(
+            kind,
+            "function_item"
+                | "struct_item"
+                | "enum_item"
+                | "let_statement"
+                | "assignment"
+                | "variable_declarator"
+        )
+    {
+        Some("Declarations")
+    } else {
+        None
+    }
+}
+
 enum Row {
+    Hit {
+        range: Range<Anchor>,
+        scope: Option<&'static str>,
+        selected: bool,
+        position: String,
+        before: String,
+        after: Option<String>,
+    },
     File(String),
     Change(u32, String, String),
 }
@@ -363,7 +463,8 @@ const PAGE_SIZE: usize = 60;
 struct Review {
     page: usize,
     focus: FocusHandle,
-    decision: Option<oneshot::Sender<bool>>,
+    scope: Option<&'static str>,
+    decision: Option<oneshot::Sender<Option<Vec<Range<Anchor>>>>>,
     title: String,
     rows: Vec<Row>,
     scroll: gpui::ScrollHandle,
@@ -376,9 +477,67 @@ impl Focusable for Review {
     }
 }
 impl Review {
+    fn visible(&self) -> Vec<usize> {
+        let mut visible = Vec::new();
+        let mut file = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            match row {
+                Row::File(_) if self.scope.is_some() => file = Some(index),
+                Row::Hit { scope, .. } if self.scope.is_some() && self.scope != *scope => continue,
+                _ => {
+                    visible.extend(file.take());
+                    visible.push(index);
+                }
+            }
+        }
+        visible
+    }
+
+    fn checkbox(
+        &self,
+        id: usize,
+        index: usize,
+        end: usize,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let mut count = 0;
+        let mut checked = 0;
+        for row in self.rows.get(index..end).unwrap_or_default() {
+            if let Row::Hit {
+                scope, selected, ..
+            } = row
+                && (self.scope.is_none() || self.scope == *scope)
+            {
+                count += 1;
+                checked += usize::from(*selected);
+            }
+        }
+        let state = if checked == 0 {
+            ui::ToggleState::Unselected
+        } else if checked == count {
+            ui::ToggleState::Selected
+        } else {
+            ui::ToggleState::Indeterminate
+        };
+        ui::Checkbox::new(("include", id), state).on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(rows) = this.rows.get_mut(index..end) {
+                for row in rows {
+                    if let Row::Hit {
+                        scope, selected, ..
+                    } = row
+                        && (this.scope.is_none() || this.scope == *scope)
+                    {
+                        *selected = checked != count;
+                    }
+                }
+            }
+            cx.notify();
+        }))
+    }
+
     fn change_page(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.page = if forward {
-            (self.page + 1).min(self.rows.len().saturating_sub(1) / PAGE_SIZE)
+            (self.page + 1).min(self.visible().len().saturating_sub(1) / PAGE_SIZE)
         } else {
             self.page.saturating_sub(1)
         };
@@ -387,10 +546,30 @@ impl Review {
     }
 
     fn finish(&mut self, apply: bool, cx: &mut Context<Self>) {
+        let mut selected = Vec::new();
+        let mut replacing = false;
+        for row in &self.rows {
+            if let Row::Hit {
+                scope,
+                selected: included,
+                range,
+                after,
+                ..
+            } = row
+            {
+                replacing = after.is_some();
+                if replacing && *included && (self.scope.is_none() || self.scope == *scope) {
+                    selected.push(range.clone());
+                }
+            }
+        }
+        if apply && replacing && selected.is_empty() {
+            return;
+        }
         if let Some(decision) = self.decision.take()
-            && decision.send(apply).is_err()
+            && decision.send(apply.then_some(selected)).is_err()
         {
-            log::warn!("Refactoring request expired");
+            log::warn!("Review request expired");
         }
         cx.emit(DismissEvent);
     }
@@ -402,19 +581,103 @@ impl Render for Review {
         let mut height = 152.;
         let mut modal = Modal::new("refactoring-review", Some(self.scroll.clone())).header(
             ModalHeader::new()
-                .headline(label("Change preview"))
+                .headline(label(
+                    if self
+                        .rows
+                        .iter()
+                        .any(|row| matches!(row, Row::Hit { after: None, .. }))
+                    {
+                        "Structural search"
+                    } else {
+                        "Change preview"
+                    },
+                ))
                 .description(self.title.clone()),
         );
+        let visible = self.visible();
+        let search = self.rows.iter().find_map(|row| match row {
+            Row::Hit { after, .. } => Some(after.is_some()),
+            _ => None,
+        });
+        let replacing = search == Some(true);
+        let selected = visible
+            .iter()
+            .filter(|index| {
+                matches!(
+                    self.rows.get(**index),
+                    Some(Row::Hit { selected: true, .. })
+                )
+            })
+            .count();
+        if search.is_some() {
+            height += 48.;
+            let mut filters = h_flex().flex_wrap().gap_1().px_3().py_1();
+            for scope in [
+                None,
+                Some("Function calls"),
+                Some("Declarations"),
+                Some("Strings"),
+                Some("Comments"),
+            ] {
+                let name = scope.unwrap_or("All");
+                filters = filters.child(
+                    Button::new(name, label(name))
+                        .toggle_state(self.scope == scope)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scope = scope;
+                            this.page = 0;
+                            this.scroll.set_offset(Default::default());
+                            cx.notify();
+                        })),
+                );
+            }
+            let total = visible
+                .iter()
+                .filter(|index| matches!(self.rows.get(**index), Some(Row::Hit { .. })))
+                .count();
+            filters = filters
+                .child(div().flex_1())
+                .when(replacing && total > 0, |row| {
+                    row.child(self.checkbox(self.rows.len(), 0, self.rows.len(), cx))
+                });
+            modal = modal.child(
+                filters.child(
+                    Label::new(if replacing {
+                        format!("{selected} / {total}")
+                    } else {
+                        total.to_string()
+                    })
+                    .color(Color::Muted),
+                ),
+            );
+            if total == 0 {
+                height += 44.;
+                modal = modal.child(
+                    div()
+                        .px_3()
+                        .child(Label::new(label("No matches")).color(Color::Muted)),
+                );
+            }
+        }
         let start = self.page * PAGE_SIZE;
-        let page = self.rows.get(start..).unwrap_or_default();
-        let heading = if matches!(page.first(), Some(Row::Change(..))) {
-            self.rows
-                .get(..start)
-                .and_then(|rows| rows.iter().rev().find(|row| matches!(row, Row::File(_))))
-        } else {
-            None
-        };
-        for row in heading.into_iter().chain(page.iter().take(PAGE_SIZE)) {
+        let page = visible.get(start..).unwrap_or_default();
+        let heading = page.first().and_then(|index| {
+            if matches!(self.rows.get(*index), Some(Row::File(_))) {
+                None
+            } else {
+                self.rows
+                    .get(..*index)?
+                    .iter()
+                    .rposition(|row| matches!(row, Row::File(_)))
+            }
+        });
+        for index in heading
+            .into_iter()
+            .chain(page.iter().take(PAGE_SIZE).copied())
+        {
+            let Some(row) = self.rows.get(index) else {
+                continue;
+            };
             modal = match row {
                 Row::File(path) => {
                     height += 40.;
@@ -422,8 +685,82 @@ impl Render for Review {
                         h_flex()
                             .px_3()
                             .py_1()
+                            .gap_2()
                             .bg(colors.element_background)
+                            .when(replacing, |row| {
+                                let end = self
+                                    .rows
+                                    .iter()
+                                    .enumerate()
+                                    .skip(index + 1)
+                                    .find(|(_, row)| matches!(row, Row::File(_)))
+                                    .map_or(self.rows.len(), |(i, _)| i);
+                                row.child(self.checkbox(index, index, end, cx))
+                            })
                             .child(Label::new(path.clone()).color(Color::Accent)),
+                    )
+                }
+                Row::Hit {
+                    range,
+                    position,
+                    before,
+                    after,
+                    selected,
+                    ..
+                } => {
+                    height += 16.
+                        + 24.
+                            * (before.lines().count().max(1)
+                                + after.as_ref().map_or(0, |text| text.lines().count().max(1)))
+                                as f32;
+                    let content = v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(ThemeSettings::get_global(cx).buffer_font.family.clone())
+                        .child(
+                            div()
+                                .text_color(
+                                    if replacing {
+                                        Color::Error
+                                    } else {
+                                        Color::Default
+                                    }
+                                    .color(cx),
+                                )
+                                .child(before.clone()),
+                        )
+                        .when_some(after.as_ref(), |row, after| {
+                            row.child(
+                                div()
+                                    .text_color(Color::Success.color(cx))
+                                    .child(after.clone()),
+                            )
+                        });
+                    modal.child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .px_3()
+                            .py_1()
+                            .when(replacing, |row| {
+                                row.child(self.checkbox(index, index, index + 1, cx))
+                            })
+                            .child(Label::new(position.clone()).color(Color::Muted))
+                            .child(content.when(!*selected, |row| row.opacity(0.45)))
+                            .id(("hit", index))
+                            .when(!replacing, |row| {
+                                let range = range.clone();
+                                row.cursor_pointer()
+                                    .hover(|row| row.bg(colors.element_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(decision) = this.decision.take()
+                                            && decision.send(Some(vec![range.clone()])).is_err()
+                                        {
+                                            log::warn!("Search expired");
+                                        }
+                                        cx.emit(DismissEvent);
+                                    }))
+                            }),
                     )
                 }
                 Row::Change(line, before, after) => {
@@ -454,7 +791,7 @@ impl Render for Review {
                 }
             };
         }
-        let pages = self.rows.len().div_ceil(PAGE_SIZE);
+        let pages = visible.len().div_ceil(PAGE_SIZE);
         let mut footer = ModalFooter::new();
         if pages > 1 {
             footer = footer.start_slot(
@@ -476,14 +813,26 @@ impl Render for Review {
         let footer = footer.end_slot(
             h_flex()
                 .gap_2()
+                .when(search != Some(false), |row| {
+                    row.child(
+                        Button::new("cancel", label("Cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.finish(false, cx))),
+                    )
+                })
                 .child(
-                    Button::new("cancel", label("Cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| this.finish(false, cx))),
-                )
-                .child(
-                    Button::new("apply", label("Apply"))
-                        .style(ButtonStyle::Tinted(ui::TintColor::Accent))
-                        .on_click(cx.listener(|this, _, _, cx| this.finish(true, cx))),
+                    Button::new(
+                        "apply",
+                        if replacing {
+                            format!("{} ({selected})", label("Apply"))
+                        } else if search.is_some() {
+                            label("Close").to_string()
+                        } else {
+                            label("Apply").to_string()
+                        },
+                    )
+                    .disabled(replacing && selected == 0)
+                    .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                    .on_click(cx.listener(|this, _, _, cx| this.finish(true, cx))),
                 ),
         );
         let size = window.viewport_size();

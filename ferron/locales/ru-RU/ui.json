@@ -1,4 +1,9 @@
 {
+  "ui-structure-search": "Структурный поиск",
+  "ui-structure-calls": "Вызовы функций",
+  "ui-structure-declarations": "Объявления",
+  "ui-structure-strings": "Строки",
+  "ui-structure-comments": "Комментарии",
   "ui-search-files-find": "Найти в файлах",
   "ui-search-files-replace": "Заменить в файлах",
   "ui-search-open-file": "Открыть файл",
