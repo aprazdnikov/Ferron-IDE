@@ -46,9 +46,15 @@ pub(super) fn actions(position: Anchor, cx: &mut Context<Editor>) -> AnyElement 
                 editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
                     selections.select_anchor_ranges([position..position]);
                 });
-                editor.refresh_code_actions_for_selection(window, cx);
-                editor.toggle_code_actions(&ToggleCodeActions::default(), window, cx);
+                editor.show_diagnostic_actions(window, cx);
             })),
         )
         .into_any_element()
+}
+
+impl Editor {
+    pub fn show_diagnostic_actions(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.refresh_code_actions_for_selection(window, cx);
+        self.toggle_code_actions(&ToggleCodeActions::default(), window, cx);
+    }
 }

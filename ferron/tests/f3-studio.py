@@ -26,13 +26,15 @@ def project_visible():
                for y in range(46, 66))
 
 
-def warning_visible():
+def warning_visible(*, error=False):
     data = screen.read_bytes()[-1400 * 960 * 4 :]
     for y in range(688, 706):
         for x in range(292, 308):
             offset = 4 * (y * 1400 + x)
             blue, green, red = data[offset:offset + 3]
-            if red > 175 and red > green > blue + 60:
+            if error and red > green + 90 and red > blue + 90:
+                return True
+            if not error and red > 130 and red > green > blue + 60:
                 return True
     return False
 
@@ -67,6 +69,9 @@ def symbols(project):
                                     "end": {"line": 1, "character": 3},
                                 },
                                 "severity": severity,
+                                **({"source": "storefront",
+                                    "code": "currency" if severity == 1 else "discount"}
+                                   if os.getenv("FER_INSPECTIONS") else {}),
                                 "message": message,
                             }
                             for severity, message in [
@@ -109,6 +114,11 @@ def symbols(project):
                         "edit": {"changes": {}},
                     }
                 ]
+                if os.getenv("FER_INSPECTIONS"):
+                    result[0]["edit"]["changes"][request["params"]["textDocument"]["uri"]] = [{
+                        "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}},
+                        "newText": "    // USD\n",
+                    }]
             elif method == "formatting":
                 result = []
         elif request["method"] == "workspace/symbol":
@@ -236,6 +246,11 @@ def main():
         settings.update(ui_language="ru-RU", theme=os.environ["FER_EVERYWHERE"])
         user_settings.write_text(json.dumps(settings))
         (project / "cart.rs").write_text("struct Cart {\n    total: u32,\n}\n")
+    if os.getenv("FER_INSPECTIONS"):
+        user_settings = config / "settings.json"
+        settings = json.loads(user_settings.read_text())
+        settings.update(ui_language="ru-RU", theme=os.environ["FER_INSPECTIONS"])
+        user_settings.write_text(json.dumps(settings))
     keymap = config / "keymap.json"
     bindings = json.dumps(
         [{"context": "Editor", "bindings": {"ctrl-9": "ferron::SearchEverywhere"}}]
@@ -285,7 +300,7 @@ Path("checked").touch()
         )
     )
     with subprocess.Popen(
-        ["target/debug/ferron", project, source],
+        ["target/debug/ferron", project, project / "pricing.rs" if os.getenv("FER_INSPECTIONS") else source],
         env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
     ) as process:
         try:
@@ -301,6 +316,35 @@ Path("checked").touch()
             )
             xdo("windowfocus", window)
             time.sleep(1)
+            if os.getenv("FER_INSPECTIONS"):
+                xdo("key", "alt+6")
+                capture("problems")
+                click(700, 642)
+                capture("inspections")
+                click(620, 672)
+                click(305, 642)
+                capture("strict")
+                assert warning_visible(error=True)
+                click(700, 642)
+                click(1335, 735)
+                click(305, 642)
+                capture("hidden-rule")
+                assert not warning_visible() and not warning_visible(error=True)
+                click(700, 642)
+                click(1320, 672)
+                click(305, 642)
+                capture("reset")
+                assert warning_visible()
+                click(1230, 670)
+                capture("fix")
+                assert "// USD" not in (project / "pricing.rs").read_text()
+                xdo("key", "Return")
+                time.sleep(0.6)
+                xdo("key", "ctrl+s")
+                capture("fixed")
+                wait_for(lambda: "// USD" in (project / "pricing.rs").read_text(), "selected quick fix")
+                print("FER-58 passed")
+                return
             if os.getenv("FER_EVERYWHERE"):
                 def search(query, name):
                     xdo("key", "Shift_L", "Shift_L")

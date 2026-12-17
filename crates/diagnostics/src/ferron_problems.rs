@@ -1,3 +1,5 @@
+mod inspections;
+
 use super::*;
 use gpui::{Action, EventEmitter, FocusHandle, Focusable, Pixels};
 use workspace::dock::{DockPosition, Panel, PanelEvent};
@@ -35,6 +37,7 @@ impl Panel for ProblemsPanel {
     }
 }
 struct ProblemsPanel {
+    inspection_language: Option<String>,
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
@@ -63,6 +66,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         )
         .detach();
         ProblemsPanel {
+            inspection_language: None,
             builds: vec![],
             rows: vec![],
             selected: None,
@@ -103,6 +107,8 @@ impl Render for ProblemsPanel {
                 view
             })
             .clone();
+        inspections::init(cx);
+        let mut report = inspections::Report::default();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
         let project = self.project.read(cx);
@@ -115,6 +121,10 @@ impl Render for ProblemsPanel {
                 continue;
             };
             let snapshot = buffer.read(cx).snapshot();
+            let language = snapshot
+                .language()
+                .map(|language| language.name().to_string())
+                .unwrap_or_else(|| "LSP".to_owned());
             for entry in snapshot
                 .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
             {
@@ -123,6 +133,11 @@ impl Render for ProblemsPanel {
                 {
                     continue;
                 }
+                let Some(warning) =
+                    report.add(&language, diagnostic, self.filter == "Inspections", cx)
+                else {
+                    continue;
+                };
                 let point = entry.range.start;
                 rows.push(Problem {
                     source: "LSP",
@@ -133,7 +148,7 @@ impl Render for ProblemsPanel {
                         .next()
                         .unwrap_or_default()
                         .to_owned(),
-                    warning: diagnostic.severity == lsp::DiagnosticSeverity::WARNING,
+                    warning,
                     target: Some((path.clone(), point.row, point.column)),
                 });
             }
@@ -153,14 +168,21 @@ impl Render for ProblemsPanel {
             .p_1()
             .border_b_1()
             .border_color(cx.theme().colors().border_variant);
-        for source in ["All", "LSP", "Build", "Tests", "Preview"] {
+        for source in ["All", "LSP", "Build", "Tests", "Preview", "Inspections"] {
             let count = if source == "All" {
                 combined.len()
             } else {
                 rows.iter().filter(|row| source == row.source).count()
             };
             let title = UiLanguage::label(cx, source);
-            let label = if source == "Preview" {
+            let label = if source == "Inspections" && report.hidden > 0 {
+                format!(
+                    "{} · {} {}",
+                    title,
+                    UiLanguage::label(cx, "Hidden by profile"),
+                    report.hidden
+                )
+            } else if matches!(source, "Preview" | "Inspections") {
                 title.to_string()
             } else {
                 format!("{title}  {count}")
@@ -207,7 +229,9 @@ impl Render for ProblemsPanel {
         toolbar = toolbar.child(IconButton::new("refresh", IconName::ArrowCircle).on_click(
             move |_, window, cx| refresh.update(cx, |view, cx| view.refresh(window, cx)),
         ));
-        let body = if self.filter == "Preview" {
+        let body = if self.filter == "Inspections" {
+            self.inspections(report, cx)
+        } else if self.filter == "Preview" {
             if self.focus.is_focused(window) {
                 window.focus(&view.focus_handle(cx), cx);
             }
@@ -217,7 +241,17 @@ impl Render for ProblemsPanel {
                 .size_full()
                 .justify_center()
                 .items_center()
-                .child(Label::new(UiLanguage::label(cx, "No problems found")).color(Color::Muted))
+                .child(
+                    Label::new(UiLanguage::label(
+                        cx,
+                        if report.hidden > 0 && matches!(self.filter, "All" | "LSP") {
+                            "No visible problems under this profile"
+                        } else {
+                            "No problems found"
+                        },
+                    ))
+                    .color(Color::Muted),
+                )
                 .into_any_element()
         } else {
             gpui::uniform_list(
@@ -264,6 +298,20 @@ impl Render for ProblemsPanel {
                                     .child(div().flex_1().min_w_0().overflow_hidden().child(
                                         Label::new(row.message.clone()).single_line().truncate(),
                                     ))
+                                    .when(matches!(row.source, "LSP" | "LSP + Build"), |el| {
+                                        el.child(
+                                            Button::new(
+                                                ("quick-fix", index),
+                                                UiLanguage::label(cx, "Quick Fix"),
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    this.jump(index, false, true, window, cx);
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .when_some(row.target.as_ref(), |el, (path, line, column)| {
                                         el.cursor_pointer().child(
                                             Label::new(format!(
@@ -277,7 +325,7 @@ impl Render for ProblemsPanel {
                                         )
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.jump(index, false, window, cx)
+                                        this.jump(index, false, false, window, cx)
                                     })),
                             )
                         })
@@ -303,7 +351,7 @@ impl Render for ProblemsPanel {
                             .position(|row| Some(row) == this.selected.as_ref())
                             .or_else(|| next_index(&this.rows, None, false))
                         {
-                            this.jump(index, false, window, cx);
+                            this.jump(index, false, false, window, cx);
                         }
                     }
                     "down" | "up" | "f2" => this.step(
@@ -329,12 +377,13 @@ impl ProblemsPanel {
         let Some(index) = next_index(&self.rows, self.selected.as_ref(), reverse) else {
             return;
         };
-        self.jump(index, true, window, cx);
+        self.jump(index, true, false, window, cx);
     }
     fn jump(
         &mut self,
         index: usize,
         keep_focus: bool,
+        quick_fix: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -375,7 +424,10 @@ impl ProblemsPanel {
                                     window,
                                     cx,
                                 );
-                                if keep_focus {
+                                if quick_fix {
+                                    editor.focus_handle(cx).focus(window, cx);
+                                    editor.show_diagnostic_actions(window, cx);
+                                } else if keep_focus {
                                     window.focus(&focus, cx);
                                 }
                             })?;
