@@ -12559,6 +12559,7 @@ dependencies = [
  "collections",
  "component",
  "db",
+ "dirs",
  "documented",
  "fs",
  "fuzzy",

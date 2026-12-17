@@ -18,6 +18,7 @@ use ui::{
     Divider, KeyBinding, ParentElement as _, StatefulInteractiveElement, WithScrollbar as _,
     prelude::*, rems_from_px,
 };
+use util::ResultExt as _;
 
 pub use workspace::welcome::ShowWelcome;
 use workspace::welcome::WelcomePage;
@@ -31,6 +32,7 @@ use zed_actions::OpenOnboarding;
 
 mod base_keymap_picker;
 mod basics_page;
+mod ferron_import;
 pub mod multibuffer_hint;
 mod theme_preview;
 
@@ -57,6 +59,8 @@ pub const FIRST_OPEN: &str = "first_open";
 actions!(
     onboarding,
     [
+        /// Import editor preferences from Zed after confirmation.
+        ImportZedSettings,
         /// Finish the onboarding process.
         Finish,
         /// Sign in while in the onboarding flow.
@@ -147,6 +151,27 @@ pub fn init(cx: &mut App) {
                         cx,
                     )
                     .await
+                })
+                .detach();
+        });
+
+        workspace.register_action(|_workspace, _: &ImportZedSettings, window, cx| {
+            let language = settings::UiLanguage::current(cx);
+            let fs = <dyn Fs>::global(cx);
+            window
+                .spawn(cx, async move |cx| {
+                    if let Err(error) = ferron_import::run(language, fs, cx).await {
+                        cx.prompt(
+                            gpui::PromptLevel::Warning,
+                            &language
+                                .translate("Could not load settings from {source}")
+                                .replace("{source}", "Zed"),
+                            Some(&error.to_string()),
+                            &["OK"],
+                        )
+                        .await
+                        .log_err();
+                    }
                 })
                 .detach();
         });
@@ -586,6 +611,7 @@ pub async fn handle_import_vscode_settings(
 
 #[derive(Default, Copy, Clone)]
 pub struct SettingsImportState {
+    pub zed: bool,
     pub cursor: bool,
     pub vscode: bool,
 }
