@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -16,6 +17,25 @@ def capture(name):
     time.sleep(0.7)
     if Path("/screens").is_dir():
         shutil.copyfile("/tmp/Xvfb_screen0", "/screens/" + name)
+
+
+def check_dock_edges(frame, style):
+    # Xvfb stores BGRX pixels after the XWD header and color table.
+    header = struct.unpack_from(">25I", frame)
+    start = header[0] + 12 * header[19]
+    stride = header[12]
+
+    def pixel(x, y):
+        offset = start + stride * y + x * 4
+        return frame[offset:offset + 3]
+
+    panel = bytes.fromhex(style["panel.background"][1:])[::-1]
+    gap = bytes.fromhex(style["background"][1:])[::-1]
+    editor = bytes.fromhex(style["editor.background"][1:])[::-1]
+    vertical = [pixel(x, 300) for x in range(327, 334)]
+    horizontal = [pixel(1100, y) for y in range(515, 522)]
+    assert vertical == [panel] + [gap] * 5 + [editor], ("Project edge", vertical)
+    assert horizontal == [editor] + [gap] * 5 + [panel], ("Git edge", horizontal)
 
 
 def main():
@@ -148,16 +168,18 @@ def create_app() -> FastAPI:
                 time.sleep(1)
                 xdo("key", "alt+9")
                 time.sleep(2)
-                def graph_colors(mode):
+                def graph_colors(mode, *, check_edges=False):
                     frame = Path("/tmp/Xvfb_screen0").read_bytes()
                     style = next(t["style"] for t in themes["themes"] if t["appearance"] == mode)
+                    if check_edges:
+                        check_dock_edges(frame, style)
                     return tuple(
                         frame.count(bytes.fromhex(color[1:])[::-1])
                         for color in style["accents"][:2]
                     )
 
                 capture("history")
-                main_lane, merge_lane = graph_colors("dark")
+                main_lane, merge_lane = graph_colors("dark", check_edges=True)
                 assert min(main_lane, merge_lane) > 50, "Expected two lanes after merge"
                 xdo("mousemove", "680", "730", "click", "1")
                 capture("details")
@@ -182,7 +204,7 @@ def create_app() -> FastAPI:
                 settings_path.write_text(json.dumps(settings))
                 time.sleep(1)
                 capture("log-light")
-                assert min(graph_colors("light")) > 50, "Missing light graph"
+                assert min(graph_colors("light", check_edges=True)) > 50, "Missing light graph"
                 assert (project / ".git/HEAD").read_text().strip() == "ref: refs/heads/feature/marketplace-admin"
                 quit_ferron()
                 assert process.wait(timeout=10) == 0
