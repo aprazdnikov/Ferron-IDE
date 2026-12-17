@@ -31,15 +31,21 @@ def check(root, version, architecture):
     )
     if sys.platform == "win32":
         require(architecture == "x86_64", architecture)
+        cli_version = version
         resources = root
         cli = root / "bin/ferron.exe"
         for path in [root / "Ferron.exe", cli, root / "bin/ferron-update.exe"]:
             require(pe_machine(path) == 0x8664, path)
     elif sys.platform == "darwin":
+        cli_version = version.split("-")[0]
         contents = root / "Contents"
         resources = contents / "Resources"
         cli = contents / "MacOS/cli"
         info = plistlib.loads((contents / "Info.plist").read_bytes())
+        require(
+            info["CFBundleShortVersionString"] == cli_version,
+            info["CFBundleShortVersionString"],
+        )
         require(info["CFBundleIdentifier"] == "io.github.aprazdnikov.Ferron", root)
         require(
             info["CFBundleVersion"] == version.replace("-", "."),
@@ -62,7 +68,7 @@ def check(root, version, architecture):
     ]:
         require((resources / name).stat().st_size > 0, name)
     reported = subprocess.check_output([cli, "--version"], text=True, timeout=30)
-    require("Ferron" in reported and version in reported.split(), reported)
+    require("Ferron" in reported and cli_version in reported.split(), reported)
     print(architecture, reported.strip())
 
 

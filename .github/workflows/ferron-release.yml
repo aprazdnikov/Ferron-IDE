@@ -23,7 +23,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' || (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' || '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]') }}
+        os: >-
+          ${{ fromJSON(
+            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' ||
+            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[macos]') && '["macos-15-intel","macos-26"]' ||
+            (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' ||
+            '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
