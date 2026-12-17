@@ -34,6 +34,9 @@ def main():
         original = 'fn price12() {}\nfn run() { price12(); price34(); }\n// price12\nconst NAME: &str = "price12";\n'
     if structural == "pages":
         original = "fn run() {\n" + "    price12();\n" * 70 + "}\n"
+    if structural in ("template", "template-find"):
+        original = ('fn run() { price(pair(a, b)); price(a, b); price(42); }\n'
+                    '// price(42)\nconst NAME: &str = "price(42)";\n')
     for path in files:
         path.write_text(original)
     with subprocess.Popen(["target/debug/ferron", project, files[0]],
@@ -42,6 +45,21 @@ def main():
             window = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Checkout", check=False), "window")
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if structural == "template-find":
+                xdo("key", "ctrl+shift+f")
+                time.sleep(0.6)
+                xdo("type", "price")
+                capture("seed")
+                xdo("mousemove", "530", "100", "click", "1")
+                time.sleep(0.35)
+                xdo("type", "price($x$)")
+                capture("template")
+                xdo("mousemove", "1010", "100", "click", "1")
+                capture("preview")
+                xdo("mousemove", "440", "245", "click", "1")
+                capture("jump")
+                assert all(path.read_text() == original for path in files)
+                return
             if structural == "find":
                 xdo("key", "ctrl+shift+f")
                 time.sleep(0.6)
@@ -57,6 +75,26 @@ def main():
                 return
             xdo("key", "ctrl+shift+r")
             time.sleep(0.6)
+            if structural == "template":
+                xdo("type", "price")
+                xdo("key", "Tab")
+                xdo("type", "cost($x$)")
+                capture("seed")
+                xdo("mousemove", "560", "100", "click", "1")
+                time.sleep(0.35)
+                xdo("type", "price($x$)")
+                capture("template")
+                xdo("mousemove", "1010", "100", "click", "1")
+                capture("preview")
+                xdo("key", "Return")
+                time.sleep(0.6)
+                xdo("key", "ctrl+s")
+                capture("result")
+                expected = original.replace("price(pair", "cost(pair").replace("price(42);", "cost(42);")
+                wait_for(lambda: all(path.read_text() == expected for path in files[:2]), "AST replacements")
+                assert files[2].read_text() == original
+                print("FER-56 passed", settings["theme"])
+                return
             xdo("key", "alt+r")
             xdo("type", "price([0-9]+)")
             xdo("key", "Tab")

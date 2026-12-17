@@ -30,6 +30,7 @@ mod ferron_navigation;
 mod ferron_refactoring;
 mod ferron_review;
 pub mod ferron_run;
+mod ferron_template;
 mod fold;
 mod folding_ranges;
 mod git;

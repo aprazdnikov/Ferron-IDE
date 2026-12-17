@@ -216,9 +216,10 @@ impl Editor {
         workspace: WeakEntity<Workspace>,
         matches: Vec<Range<Anchor>>,
         query: project::search::SearchQuery,
+        template: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Option<Vec<Range<Anchor>>>>> {
+    ) -> Task<Result<Option<Vec<(Range<Anchor>, Arc<str>)>>>> {
         let snapshot = self.buffer.read(cx).snapshot(cx);
         let mut files = std::collections::HashMap::new();
         let mut versions = Vec::new();
@@ -232,16 +233,19 @@ impl Editor {
             versions.push((buffer.clone(), source.version()));
         }
         let replacing = query.replacement().is_some();
+        let pattern = template.as_deref().unwrap_or(query.as_str());
         let title = if let Some(replacement) = query.replacement() {
             format!(
                 "{} · {} → {}",
                 UiLanguage::label(cx, "Replace in Files"),
-                query.as_str(),
+                pattern,
                 replacement
             )
         } else {
-            query.as_str().to_string()
+            pattern.to_string()
         };
+        let invalid = UiLanguage::label(cx, "Check template variables and overlapping matches");
+        let empty = UiLanguage::label(cx, "No syntax nodes match the template");
         let build = cx.background_spawn(async move {
             let mut rows = Vec::new();
             if matches
@@ -250,7 +254,17 @@ impl Editor {
             {
                 anyhow::bail!("Search results changed");
             }
-            let edits = if replacing {
+            let edits = if let Some(template) = template {
+                let edits = crate::ferron_template::edits(
+                    &snapshot,
+                    &matches,
+                    &template,
+                    query.replacement(),
+                    invalid,
+                )?;
+                anyhow::ensure!(!edits.is_empty(), "{empty}");
+                edits
+            } else if replacing {
                 let edits = crate::items::replacement_edits(&snapshot, &mut matches.iter(), &query);
                 anyhow::ensure!(edits.len() == matches.len(), "Search results changed");
                 edits
@@ -261,7 +275,7 @@ impl Editor {
                     .collect()
             };
             let mut previous_file = None;
-            for (range, replacement) in edits {
+            for (range, replacement) in edits.iter().cloned() {
                 let first = range.start.to_point(&snapshot);
                 let (buffer, local) = snapshot
                     .buffer_line_for_row(multi_buffer::MultiBufferRow(first.row))
@@ -339,12 +353,18 @@ impl Editor {
                     after,
                 });
             }
-            anyhow::Ok(rows)
+            anyhow::Ok((rows, edits))
         });
         cx.spawn_in(window, async move |_, cx| {
-            let Some(selected) = show_review(workspace, title, build.await?, cx).await? else {
+            let (rows, edits) = build.await?;
+            let Some(selected) = show_review(workspace, title, rows, cx).await? else {
                 return Ok(None);
             };
+            let mut selected = selected.iter().peekable();
+            let selected = edits
+                .into_iter()
+                .filter(|(range, _)| selected.next_if(|item| *item == range).is_some())
+                .collect();
             if !replacing {
                 return Ok(Some(selected));
             }

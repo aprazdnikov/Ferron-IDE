@@ -363,6 +363,7 @@ pub struct ProjectSearchView {
     pub(crate) entity: Entity<ProjectSearch>,
     query_editor: Entity<Editor>,
     replacement_editor: Entity<Editor>,
+    template_editor: Option<Entity<Editor>>,
     results_editor: Entity<Editor>,
     pub(crate) search_options: SearchOptions,
     panels_with_errors: HashMap<InputPanel, String>,
@@ -1403,7 +1404,18 @@ impl ProjectSearchView {
         self.replacement_editor.read(cx).text(cx)
     }
 
+    fn template(&self, cx: &App) -> Option<String> {
+        self.template_editor
+            .as_ref()
+            .filter(|_| ui::studio::enabled(cx))
+            .map(|editor| editor.read(cx).text(cx))
+    }
+
     fn replace_next(&mut self, _: &ReplaceNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.template(cx).is_some() {
+            self.replace_all(&ReplaceAll, window, cx);
+            return;
+        }
         if self.entity.read(cx).pending_search.is_some() {
             self.pending_replace_next = self.entity.read(cx).phase == SearchPhase::Confirmed;
             return;
@@ -1474,6 +1486,7 @@ impl ProjectSearchView {
         let id = model.search_id;
         let ranges = model.match_ranges.clone();
         let replacement = self.replacement(cx);
+        let template = self.template(cx);
         let workspace = self.workspace.clone();
         cx.spawn_in(window, async move |view, cx| {
             let preview = view.update_in(cx, |view, window, cx| {
@@ -1482,6 +1495,7 @@ impl ProjectSearchView {
                 if model.search_id != id
                     || model.pending_search.is_some()
                     || model.match_ranges != ranges
+                    || view.template(cx) != template
                     || view.replacement(cx) != replacement
                 {
                     return None;
@@ -1497,6 +1511,7 @@ impl ProjectSearchView {
                         workspace,
                         ranges.clone(),
                         query.clone(),
+                        template.clone(),
                         window,
                         cx,
                     )
@@ -1516,6 +1531,7 @@ impl ProjectSearchView {
                             && model.match_ranges == ranges
                             && view.last_search_signature.as_ref()
                                 == Some(&view.search_signature(cx))
+                            && view.template(cx) == template
                             && view.replacement(cx) == replacement,
                         "{}",
                         settings::UiLanguage::label(
@@ -1524,11 +1540,28 @@ impl ProjectSearchView {
                         )
                     );
                     if query.replacement().is_some() {
-                        view.apply_all(query, Some(selected), window, cx);
-                    } else if let Some(range) = selected.first()
-                        && let Some(index) = ranges.iter().position(|candidate| candidate == range)
-                    {
-                        view.select_result(&ranges, index, window, cx);
+                        if template.is_some() {
+                            view.results_editor.update(cx, |editor, cx| {
+                                editor.transact(window, cx, |editor, _, cx| {
+                                    editor.edit(selected, cx)
+                                });
+                            });
+                        } else {
+                            view.apply_all(
+                                query,
+                                Some(selected.into_iter().map(|(range, _)| range).collect()),
+                                window,
+                                cx,
+                            );
+                        }
+                    } else if let Some((range, _)) = selected.first() {
+                        if template.is_some() {
+                            view.select_result(std::slice::from_ref(range), 0, window, cx);
+                        } else if let Some(index) =
+                            ranges.iter().position(|candidate| candidate == range)
+                        {
+                            view.select_result(&ranges, index, window, cx);
+                        }
                         view.results_editor.focus_handle(cx).focus(window, cx);
                     }
                     anyhow::Ok(())
@@ -1804,6 +1837,7 @@ impl ProjectSearchView {
             workspace,
             focus_handle,
             replacement_editor,
+            template_editor: None,
             search_id: entity.read(cx).search_id,
             entity,
             query_editor,
@@ -2855,6 +2889,11 @@ impl ProjectSearchBar {
             if project_view.replace_enabled {
                 views.push(project_view.replacement_editor.focus_handle(cx));
             }
+            if ui::studio::enabled(cx)
+                && let Some(editor) = &project_view.template_editor
+            {
+                views.push(editor.focus_handle(cx));
+            }
             if project_view.filters_enabled {
                 views.extend([
                     project_view.included_files_editor.focus_handle(cx),
@@ -3350,6 +3389,38 @@ impl Render for ProjectSearchBar {
                         }
                     })),
             );
+            row = row.child(
+                Button::new("syntax-template", label("Code template"))
+                    .toggle_state(search.template_editor.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(view) = &this.active_project_search {
+                            view.update(cx, |view, cx| {
+                                view.pending_replace_all = false;
+                                view.pending_replace_next = false;
+                                if view.template_editor.take().is_none() {
+                                    let editor = cx.new(|cx| {
+                                        let mut editor = Editor::single_line(window, cx);
+                                        editor.set_placeholder_text(
+                                            settings::UiLanguage::label(
+                                                cx,
+                                                "Example: price($value$)",
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                        editor
+                                    });
+                                    editor.focus_handle(cx).focus(window, cx);
+                                    view.template_editor = Some(editor);
+                                } else {
+                                    view.query_editor.focus_handle(cx).focus(window, cx);
+                                }
+                                cx.notify();
+                            });
+                            cx.notify();
+                        }
+                    })),
+            );
             if search.replace_enabled {
                 row = row.child(div().flex_1()).child(
                     Button::new("preview-all", label("Preview replacements"))
@@ -3467,18 +3538,20 @@ impl Render for ProjectSearchBar {
             let replace_actions = h_flex()
                 .min_w_64()
                 .gap_1()
+                .when(!studio || search.template_editor.is_none(), |row| {
+                    row.child(render_local_action_button(
+                        "project-search-replace-button",
+                        IconName::ReplaceNext,
+                        is_search_underway.then_some(ActionButtonState::Disabled),
+                        settings::UiLanguage::label(cx, "Replace Next Match"),
+                        &ReplaceNext,
+                        focus_handle.clone(),
+                        cx,
+                        Self::replace_next,
+                    ))
+                })
                 .child(render_local_action_button(
-                    "project-search-replace-button",
-                    IconName::ReplaceNext,
-                    is_search_underway.then_some(ActionButtonState::Disabled),
-                    settings::UiLanguage::label(cx, "Replace Next Match"),
-                    &ReplaceNext,
-                    focus_handle.clone(),
-                    cx,
-                    Self::replace_next,
-                ))
-                .child(render_local_action_button(
-                    "project-search-replace-button",
+                    "project-search-replace-all-button",
                     IconName::ReplaceAll,
                     Default::default(),
                     settings::UiLanguage::label(
@@ -3628,6 +3701,27 @@ impl Render for ProjectSearchBar {
             .child(search_line)
             .children(query_error_line)
             .children(replace_line)
+            .when(studio, |row| {
+                row.when_some(search.template_editor.as_ref(), |row, editor| {
+                    row.child(
+                        h_flex()
+                            .ml_6()
+                            .gap_2()
+                            .child(
+                                Label::new(settings::UiLanguage::label(cx, "Code template"))
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                input_base_styles(InputPanel::Replacement).child(
+                                    div()
+                                        .flex_1()
+                                        .py_1()
+                                        .child(render_text_input(editor, None, cx)),
+                                ),
+                            ),
+                    )
+                })
+            })
             .children(filter_line)
             .children(filter_error_line)
             .into_any_element()
