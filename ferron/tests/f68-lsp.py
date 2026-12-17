@@ -208,6 +208,7 @@ def probe(command, language, filename, text, source, code):
         seen = set()
         requested = False
         verifying = False
+        watches_registered = False
         try:
             signal.alarm(90 if language in ("java", "kotlin") else 40)
             send(
@@ -219,7 +220,19 @@ def probe(command, language, filename, text, source, code):
                     "rootUri": root.as_uri(),
                     "workspaceFolders": [workspace],
                     "capabilities": {
-                        "workspace": {"configuration": source == "eslint"},
+                        "workspace": {
+                            "configuration": source == "eslint",
+                            **(
+                                {
+                                    "didChangeWatchedFiles": {
+                                        "dynamicRegistration": True,
+                                        "relativePatternSupport": True,
+                                    }
+                                }
+                                if language == "rust"
+                                else {}
+                            ),
+                        },
                         "textDocument": {
                             **({"diagnostic": {}} if source == "eslint" else {}),
                             "publishDiagnostics": {"relatedInformation": True},
@@ -266,7 +279,13 @@ def probe(command, language, filename, text, source, code):
                 params = message.get("params") or {}
                 if method and "id" in message:
                     result = None
-                    if method == "workspace/configuration":
+                    if method == "client/registerCapability":
+                        if any(
+                            reg["method"] == "workspace/didChangeWatchedFiles"
+                            for reg in params["registrations"]
+                        ):
+                            watches_registered = True
+                    elif method == "workspace/configuration":
                         config = {}
                         if source == "eslint":
                             config = {
@@ -362,6 +381,15 @@ def probe(command, language, filename, text, source, code):
                             },
                         )
                         file.write_text(corrected)
+                        if language == "rust":
+                            if not watches_registered:
+                                raise RuntimeError(
+                                    "rust-analyzer did not register file watches"
+                                )
+                            send(
+                                method="workspace/didChangeWatchedFiles",
+                                params={"changes": [dict(document, type=2)]},
+                            )
                         send(
                             method="textDocument/didSave",
                             params={"textDocument": document},

@@ -336,24 +336,35 @@ fn register_existing_path(
     };
     let root_path = SanitizedPath::new_arc(path.as_ref());
     let path_for_callback = path.clone();
-    let Some(registration_id) =
-        os_watcher.add(path, case_insensitive, move |event: &notify::Event| {
-            log::trace!("watcher received event: {event:?}");
-            push_notify_event(
-                &tx,
-                &pending_path_events,
-                &root_path,
-                case_insensitive,
-                path_for_callback.as_ref(),
-                event,
-            );
-        })?
-    else {
+    let callback = move |event: &notify::Event| {
+        log::trace!("watcher received event: {event:?}");
+        push_notify_event(
+            &tx,
+            &pending_path_events,
+            &root_path,
+            case_insensitive,
+            path_for_callback.as_ref(),
+            event,
+        );
+    };
+    let mut registration = os_watcher.add(path.clone(), case_insensitive, callback.clone())?;
+    let mut selected = os_watcher;
+    // A native registration skipped during inotify backoff otherwise misses
+    // edits indefinitely when another process holds the quota.
+    if cfg!(target_os = "linux")
+        && registration.is_none()
+        && Arc::ptr_eq(os_watcher, native_watcher)
+        && std::env::var("ZED_FILE_WATCHER_MODE").as_deref() != Ok("native")
+    {
+        registration = poll_watcher.add(path, case_insensitive, callback)?;
+        selected = poll_watcher;
+    }
+    let Some(registration_id) = registration else {
         return Ok(None);
     };
     Ok(Some(FsWatcherRegistration {
         id: registration_id,
-        os_watcher: os_watcher.clone(),
+        os_watcher: selected.clone(),
     }))
 }
 

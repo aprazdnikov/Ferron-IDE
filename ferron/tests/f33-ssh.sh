@@ -37,7 +37,17 @@ else:
 def convert(mode, data):
     return subprocess.check_output(["/protoc", "-I/proto", f"--{mode}=zed.messages.Envelope", "zed.proto"], input=data)
 
-with subprocess.Popen(ssh + ["proxy", "--identifier", "fer33"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proxy:
+command = ssh + ["proxy", "--identifier", "fer33"]
+with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+    size, = struct.unpack("<I", first.stdout.read(4))
+    if "remote_started {" not in convert("decode", first.stdout.read(size)).decode():
+        raise RuntimeError("Missing server handshake")
+    first.stdin.close()
+    if first.wait(timeout=8) != 1 or b"stdin_task failed" not in first.stderr.read():
+        raise RuntimeError("Unexpected disconnect was not reported")
+    print("Unexpected EOF detected PASS")
+
+with subprocess.Popen(command + ["--reconnect"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proxy:
     for number, (request, expected) in enumerate([
         ("remote_started {}", "ack {"),
         ("ping {}", "ack {"),
@@ -66,7 +76,7 @@ with subprocess.Popen(ssh + ["proxy", "--identifier", "fer33"], stdin=subprocess
     proxy.stdin.write(struct.pack("<I", len(data)) + data)
     proxy.stdin.flush()
     status = proxy.wait(timeout=8)
-    if status not in (0, 1, 90):
+    if status != 0:
         raise RuntimeError(f"SSH failed {status}")
     log = Path("/root/.local/share/ferron/logs/server-fer33.log")
     for attempt in range(50):

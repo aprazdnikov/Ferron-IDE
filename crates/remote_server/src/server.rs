@@ -1,3 +1,4 @@
+mod ferron_shutdown;
 mod global_skills;
 mod headless_project;
 mod tcp;
@@ -1033,6 +1034,8 @@ pub(crate) fn execute_proxy(
         }
     };
 
+    let shutdown = ferron_shutdown::Shutdown::default();
+    let input_shutdown = shutdown.clone();
     let stdin_task = smol::spawn(async move {
         let stdin = smol::Unblock::new(std::io::stdin());
         let stream = UnixStream::connect(&server_paths.stdin_socket)
@@ -1043,7 +1046,7 @@ pub(crate) fn execute_proxy(
                     server_paths.stdin_socket.display()
                 )
             })?;
-        handle_io(stdin, stream, "stdin").await
+        handle_io(stdin, stream, "stdin", Some(input_shutdown)).await
     });
 
     let stdout_task: smol::Task<Result<()>> = smol::spawn(async move {
@@ -1056,7 +1059,7 @@ pub(crate) fn execute_proxy(
                     server_paths.stdout_socket.display()
                 )
             })?;
-        handle_io(stream, stdout, "stdout").await
+        handle_io(stream, stdout, "stdout", None).await
     });
 
     let stderr_task: smol::Task<Result<()>> = smol::spawn(async move {
@@ -1096,6 +1099,9 @@ pub(crate) fn execute_proxy(
             result = stderr_task.fuse() => result.map_err(ExecuteProxyError::StderrTask),
         }
     }) {
+        if shutdown.expected_close(&forwarding_result) {
+            return Ok(());
+        }
         log::error!("encountered error while forwarding messages: {forwarding_result:#}",);
         if !matches!(gpui::block_on(check_server_running(server_pid)), Ok(true)) {
             log::error!("server exited unexpectedly");
@@ -1306,7 +1312,12 @@ fn write_pid_file(path: &Path, pid: u32) -> Result<()> {
     std::fs::write(path, pid.to_string()).context("Failed to write PID file")
 }
 
-async fn handle_io<R, W>(mut reader: R, mut writer: W, socket_name: &str) -> Result<()>
+async fn handle_io<R, W>(
+    mut reader: R,
+    mut writer: W,
+    socket_name: &str,
+    shutdown: Option<ferron_shutdown::Shutdown>,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -1318,6 +1329,9 @@ where
         read_message_raw(&mut reader, &mut buffer)
             .await
             .with_context(|| format!("failed to read message from {}", socket_name))?;
+        if let Some(shutdown) = &shutdown {
+            shutdown.observe(&buffer);
+        }
         write_size_prefixed_buffer(&mut writer, &mut buffer)
             .await
             .with_context(|| format!("failed to write message to {}", socket_name))?;
