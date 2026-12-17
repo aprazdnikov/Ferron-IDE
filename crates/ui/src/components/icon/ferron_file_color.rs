@@ -1,18 +1,43 @@
-use super::{Color, IconSource};
+use super::{Color, Icon, IconSource, Transformation};
 use gpui::{App, Hsla, rgb};
 use theme::{ActiveTheme, DEFAULT_ICON_THEME_NAME, GlobalTheme};
 
-pub(super) fn resolve(source: &IconSource, color: Color, cx: &App) -> Option<Hsla> {
+pub(super) enum FileStyle {
+    Tint(Hsla),
+    Artwork(&'static str),
+}
+
+pub(super) fn resolve(icon: &Icon, cx: &App) -> Option<FileStyle> {
+    let source = &icon.source;
     let IconSource::Embedded(path) = source else {
         return None;
     };
     let language = path
         .strip_prefix("icons/file_icons/")?
         .strip_suffix(".svg")?;
-    if !matches!(color, Color::Default | Color::Muted)
+    if !matches!(icon.color, Color::Default | Color::Muted)
         || GlobalTheme::icon_theme(cx).name.as_ref() != DEFAULT_ICON_THEME_NAME
     {
         return None;
+    }
+    if !crate::studio::enabled(cx) {
+        return None;
+    }
+    if icon.transformation == Transformation::default()
+        && icon.rotation_period.is_none()
+        && icon.group_hover_color.is_none()
+    {
+        let artwork = match language {
+            "python" => Some("icons/ferron/python.svg"),
+            "java" => Some("icons/ferron/java.svg"),
+            "kotlin" => Some("icons/ferron/kotlin.svg"),
+            "typescript" => Some("icons/ferron/typescript.svg"),
+            "javascript" => Some("icons/ferron/javascript.svg"),
+            _ => None,
+        };
+        if let Some(path) = artwork {
+            return Some(FileStyle::Artwork(path));
+        }
     }
     let (dark, light) = match language {
         "python" => (0xf3c65a, 0x306998),
@@ -36,8 +61,8 @@ pub(super) fn resolve(source: &IconSource, color: Color, cx: &App) -> Option<Hsl
         _ => return None,
     };
     match cx.theme().name.as_ref() {
-        "Ferron Studio Dark" => Some(rgb(dark).into()),
-        "Ferron Studio Light" => Some(rgb(light).into()),
+        "Ferron Studio Dark" => Some(FileStyle::Tint(rgb(dark).into())),
+        "Ferron Studio Light" => Some(FileStyle::Tint(rgb(light).into())),
         _ => None,
     }
 }

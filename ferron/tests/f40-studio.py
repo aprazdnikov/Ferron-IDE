@@ -145,6 +145,9 @@ def main():
     package.mkdir(parents=True)
     for name in ["router.py", "settings.py", "models.py", "__init__.py"]:
         (package / name).touch()
+    if os.getenv("FER_ICONS"):
+        for name in ("Client.java", "Client.kt", "client.ts", "client.js", "client.rs", "client.go"):
+            (package / name).touch()
     (project / "README.md").touch()
     (project / "pyproject.toml").touch()
     file = package / "setup.py"
@@ -242,6 +245,9 @@ def create_app() -> FastAPI:
                 xdo("key", "ctrl+Home", "Down", "Down", "Down")
                 capture(theme["appearance"])
                 frame = Path("/tmp/Xvfb_screen0").read_bytes()
+                if os.getenv("FER_ICONS"):
+                    for tint in ("438fdf", "f3b632", "367ac5", "f5ca53", "9674ee", "ed714b"):
+                        assert frame.count(bytes.fromhex(tint)[::-1]) > 4, (theme["name"], tint)
                 syntax = theme["style"]["syntax"]
                 for token in ("function.definition", "function.kwargs",
                               "function.decorator", "keyword", "string", "comment"):
@@ -273,6 +279,10 @@ def create_app() -> FastAPI:
                     check_surface("run", "surface.background", [80, 650])
                     xdo("key", "Escape")
                     time.sleep(0.3)
+            if os.getenv("FER_ICONS"):
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_MENUS"):
                 xdo("key", "ctrl+alt+i")
                 time.sleep(1)

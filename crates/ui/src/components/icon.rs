@@ -248,8 +248,13 @@ impl Transformable for Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = ferron_file_color::resolve(&self.source, self.color, cx)
-            .unwrap_or_else(|| self.color.color(cx));
+        let color = match ferron_file_color::resolve(&self, cx) {
+            Some(ferron_file_color::FileStyle::Artwork(path)) => {
+                return img(path).size(self.size).flex_none().into_any_element();
+            }
+            Some(ferron_file_color::FileStyle::Tint(color)) => color,
+            None => self.color.color(cx),
+        };
         let svg = match self.source {
             IconSource::Embedded(path) => svg().path(path),
             IconSource::ExternalSvg(path) => svg().external_path(path),
