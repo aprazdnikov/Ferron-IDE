@@ -67,10 +67,25 @@ def server():
             result = None
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1}}
+                if os.getenv("FER_COMPLETIONS"):
+                    result["capabilities"]["completionProvider"] = {"triggerCharacters": ["."]}
                 if os.getenv("FER_FALLBACK"):
                     result["capabilities"]["referencesProvider"] = True
                 if os.getenv("FER_SCOPES"):
                     result["capabilities"]["inlayHintProvider"] = True
+            elif method == "textDocument/completion":
+                result = [
+                    {"label": "calculate", "kind": 2, "sortText": "01",
+                     "labelDetails": {"detail": "(price: int, count: int)", "description": "int"},
+                     "documentation": "Возвращает стоимость всех товаров."},
+                    {"label": "calculate_tax", "kind": 3, "sortText": "02",
+                     "detail": "(price: int) -> float",
+                     "documentation": {"kind": "markdown", "value": "**Налог**\n\nСумма налога для товара."}},
+                    {"label": "category", "kind": 5, "sortText": "03", "detail": "str"},
+                    {"label": "Cart", "kind": 7, "sortText": "04"},
+                    {"label": "cart_id", "kind": 6, "sortText": "05", "detail": "int"},
+                ]
+                (Path.home() / "completion").touch()
             elif method == "textDocument/references":
                 params = message["params"]
                 uri = params["textDocument"]["uri"]
@@ -113,6 +128,29 @@ def server():
                 }
             )
             (Path.home() / Path(uri).name).touch()
+
+
+def check_completions(home, config, settings, themes, file):
+    wait_for((home / file.name).exists, "Python LSP")
+    for theme in themes["themes"]:
+        settings["theme"] = theme["name"]
+        (config / "settings.json").write_text(json.dumps(settings))
+        time.sleep(1)
+        marker = home / "completion"
+        marker.unlink(missing_ok=True)
+        xdo("key", "ctrl+a")
+        xdo("type", "cart.")
+        wait_for(marker.exists, "completion request")
+        time.sleep(0.5)
+        xdo("key", "Down", "Down")
+        for stage in ("first", "next"):
+            time.sleep(0.7)
+            if Path("/screens").is_dir():
+                shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/{stage}-{theme['appearance']}")
+            if stage == "first":
+                xdo("key", "Down")
+        xdo("key", "Return", "ctrl+s")
+        wait_for(lambda: file.read_text().strip() == "cart.calculate_tax", "completion insertion")
 
 
 def check_scopes(home, config, settings, themes, file):
@@ -252,6 +290,11 @@ def check(enabled):
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if os.getenv("FER_COMPLETIONS"):
+                check_completions(home, config, settings, themes, project / "Cart.py")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_SCOPES"):
                 check_scopes(home, config, settings, themes, project / "Cart.py")
                 quit_ferron()
@@ -307,7 +350,7 @@ def check(enabled):
 
 if sys.argv[1:] == ["server"]:
     server()
-elif os.getenv("FER_SCOPES") or os.getenv("FER_FALLBACK"):
+elif os.getenv("FER_SCOPES") or os.getenv("FER_FALLBACK") or os.getenv("FER_COMPLETIONS"):
     run_desktop(lambda: check(True))
 else:
     run_desktop(lambda: (check(False), check(True)))

@@ -1,3 +1,5 @@
+mod ferron;
+
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -937,7 +939,8 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
-        let show_completion_documentation = self.show_completion_documentation;
+        let studio = ui::studio::enabled(cx);
+        let show_completion_documentation = self.show_completion_documentation && !studio;
         let editor_settings = EditorSettings::get_global(cx);
         let completion_detail_alignment = editor_settings.completion_detail_alignment;
         let completion_menu_item_kind = editor_settings.completion_menu_item_kind;
@@ -1083,13 +1086,23 @@ impl CompletionsMenu {
 
                         let highlights: Vec<_> = highlights.collect();
 
+                        let mut label_range = completion.label.filter_range.clone();
+                        if studio {
+                            label_range.end =
+                                ferron::label_end(&completion.label.text, label_range.end);
+                        }
                         let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
                             split_completion_label(
                                 &completion.label.text,
-                                &completion.label.filter_range,
+                                &label_range,
                                 &highlights,
                             );
-                        let main_label = StyledText::new(main_text.to_string())
+                        let (main_text, suffix_text) = if studio {
+                            ferron::details(completion, main_text, suffix_text)
+                        } else {
+                            (main_text.to_owned(), suffix_text.to_owned())
+                        };
+                        let main_label = StyledText::new(main_text)
                             .with_default_highlights(&style.text, main_highlights);
 
                         let suffix_label = if !suffix_text.is_empty() {
@@ -1098,7 +1111,7 @@ impl CompletionsMenu {
                                 ..style.text.clone()
                             };
                             Some(
-                                StyledText::new(suffix_text.to_string())
+                                StyledText::new(suffix_text)
                                     .with_default_highlights(&suffix_text_style, suffix_highlights),
                             )
                         } else {
@@ -1158,10 +1171,16 @@ impl CompletionsMenu {
 
                         let kind_letter_slot = match completion_menu_item_kind {
                             CompletionMenuItemKind::Off => None,
+                            CompletionMenuItemKind::Symbol
+                                if studio && icon_or_color_slot.is_some() =>
+                            {
+                                None
+                            }
                             CompletionMenuItemKind::Symbol => Some(render_completion_kind_letter(
                                 completion.kind(),
                                 item_ix,
                                 &style,
+                                cx,
                             )),
                         };
 
@@ -1184,6 +1203,10 @@ impl CompletionsMenu {
                                 ListItem::new(mat.candidate_id)
                                     .inset(true)
                                     .toggle_state(item_ix == selected_item)
+                                    .when(studio, |item| {
+                                        ui::studio::menu_row(item, item_ix == selected_item, cx)
+                                            .height(rems_from_px(24_f32))
+                                    })
                                     .on_click(cx.listener(move |editor, _event, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(task) = editor.confirm_completion(
@@ -1206,7 +1229,10 @@ impl CompletionsMenu {
                                             })
                                             .child(
                                                 div()
-                                                    .flex_none()
+                                                    .when(studio, |label| {
+                                                        label.min_w_0().truncate()
+                                                    })
+                                                    .when(!studio, |label| label.flex_none())
                                                     .whitespace_nowrap()
                                                     .child(main_label),
                                             )
@@ -1269,7 +1295,14 @@ impl CompletionsMenu {
             return None;
         };
         let completions = self.completions.borrow();
-        let multiline_docs = match completions[mat.candidate_id].documentation.as_ref() {
+        let studio = ui::studio::enabled(cx);
+        let completion = &completions[mat.candidate_id];
+        let multiline_docs = match completion.documentation.as_ref() {
+            Some(CompletionDocumentation::SingleLine(text))
+            | Some(CompletionDocumentation::SingleLineAndMultiLinePlainText {
+                single_line: text,
+                plain_text: None,
+            }) if studio && !text.trim().is_empty() => div().child(text.trim().to_owned()),
             Some(CompletionDocumentation::NonInteractiveMarkdown(source)) => {
                 div().child(markdown::MarkdownLabel(source.clone()))
             }
@@ -1315,6 +1348,11 @@ impl CompletionsMenu {
             }
         };
 
+        let multiline_docs = if studio {
+            ferron::documentation(multiline_docs, completion, max_size.width, cx)
+        } else {
+            multiline_docs
+        };
         Some(
             Popover::new()
                 .child(
@@ -1680,6 +1718,7 @@ fn render_completion_kind_letter(
     kind: Option<CompletionItemKind>,
     item_ix: usize,
     style: &EditorStyle,
+    cx: &App,
 ) -> AnyElement {
     let badge = div()
         .flex_none()
@@ -1704,6 +1743,9 @@ fn render_completion_kind_letter(
         })
         .and_then(|hl| hl.color);
 
+    if ui::studio::enabled(cx) {
+        return ferron::badge(kind, letter, color, item_ix, cx);
+    }
     badge
         .id(("completion-kind", item_ix))
         .tooltip(Tooltip::text(completion_kind_name(kind)))

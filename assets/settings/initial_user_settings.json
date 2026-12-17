@@ -31,6 +31,9 @@
     }
   },
   "code_lens": "on",
+  "completion_menu_item_kind": "symbol",
+  "completion_detail_alignment": "right",
+  "show_completion_documentation": true,
   "ui_font_size": 14,
   "buffer_font_size": 14,
   "buffer_line_height": { "custom": 1.57 },

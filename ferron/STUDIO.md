@@ -227,3 +227,27 @@ Ferron использует подсказки языкового сервера
   -v "$PWD/target/junit-languages/java:/java:ro" \
   -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
 ```
+
+## FER-47
+
+При вводе кода в Studio список автодополнения показывает цветные буквенные значки. Например, M обозначает метод, F на золотистом фоне — поле, F с цветом функции — функцию. Собственный значок расширения или образец цвета имеет приоритет. Параметры остаются рядом с именем. Справа показывается тип результата или описание из языкового сервера. Для выбранного варианта рядом со списком появляется краткая справка с заголовком. Стрелки меняют выбор, Enter вставляет вариант по правилам Zed.
+
+Для существующей установки проверьте настройки профиля Studio в пользовательском файле настроек.
+
+```json
+{
+  "completion_menu_item_kind": "symbol",
+  "completion_detail_alignment": "right",
+  "show_completion_documentation": true
+}
+```
+
+Значение `"off"` для `completion_menu_item_kind` отключает буквенные значки. Содержание подписей зависит от сервера. Ferron не отправляет дополнительных запросов. При обновлении Zed проверить `CompletionsMenu::render`, `render_aside`, `render_completion_kind_letter` и модуль `crates/editor/src/code_context_menus/ferron.rs`. Фильтрация, сортировка, разрешение вариантов и вставка остаются в ядре.
+
+Локальная проверка в обеих темах на Python с тестовым LSP, обычным текстом и Markdown
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_COMPLETIONS=1 \
+  -v "$PWD/target/junit-languages/java:/java:ro" \
+  -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
+```
