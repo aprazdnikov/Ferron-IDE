@@ -403,8 +403,6 @@ Path("checked").touch()
                         opens = project / "page-opens"
                         wait_for(opens.exists, "first batch")
                         capture("first-batch")
-                        assert not (project / "extra-opened").exists()
-                        click(711, 672)
                     wait_for(lambda: (project / "extra-opened").exists(), "project scan")
                     capture("results")
                     if os.getenv("FER_SCAN_PAGES"):

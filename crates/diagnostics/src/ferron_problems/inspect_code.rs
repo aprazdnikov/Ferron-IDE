@@ -69,6 +69,8 @@ pub(super) struct Scan {
     paths: Vec<ProjectPath>,
     offset: usize,
     processed: usize,
+    summaries: BTreeMap<usize, (usize, usize)>,
+    interrupted: bool,
     task: Option<Task<()>>,
     started: bool,
 
@@ -111,6 +113,7 @@ impl ProblemsPanel {
             };
         }
         self.scan.offset = offset.unwrap_or_default();
+        self.scan.interrupted = false;
         self.scan.processed = 0;
         self.scan.failures.clear();
         self.scan.buffers.clear();
@@ -194,71 +197,116 @@ impl ProblemsPanel {
                 }
             }
             let store = project.read_with(cx, |project, _| project.lsp_store());
-            for index in 0..PAGE {
-                let Ok(Some(path)) = this.update(cx, |panel, _| {
-                    panel.scan.paths.get(panel.scan.offset + index).cloned()
-                }) else {
-                    break;
-                };
-                let opened = project
-                    .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
-                    .await;
-                let result = match opened {
-                    Ok(buffer) => {
-                        let handle = project.update(cx, |project, cx| {
-                            project.register_buffer_with_language_servers(&buffer, cx)
-                        });
-                        let task = store.update(cx, |store, cx| {
-                            store.pull_diagnostics_for_buffer(buffer.clone(), cx)
-                        });
-                        if this
-                            .update(cx, |panel, _| {
-                                panel.scan.buffers.insert(path.clone(), (buffer, handle));
-                            })
-                            .is_err()
-                        {
-                            return;
+            loop {
+                for index in 0..PAGE {
+                    let Ok(Some(path)) = this.update(cx, |panel, _| {
+                        panel.scan.paths.get(panel.scan.offset + index).cloned()
+                    }) else {
+                        break;
+                    };
+                    let opened = project
+                        .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
+                        .await;
+                    let result = match opened {
+                        Ok(buffer) => {
+                            let handle = project.update(cx, |project, cx| {
+                                project.register_buffer_with_language_servers(&buffer, cx)
+                            });
+                            let task = store.update(cx, |store, cx| {
+                                store.pull_diagnostics_for_buffer(buffer.clone(), cx)
+                            });
+                            if this
+                                .update(cx, |panel, _| {
+                                    panel.scan.buffers.insert(path.clone(), (buffer, handle));
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            task.await
                         }
-                        task.await
+                        Err(error) => Err(error),
+                    };
+                    if this
+                        .update(cx, |panel, cx| {
+                            panel.scan.processed += 1;
+                            if let Err(error) = result {
+                                panel
+                                    .scan
+                                    .failures
+                                    .push(format!("{} — {error}", path.path.as_unix_str()));
+                            }
+                            if index % 10 == 0 {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        return;
                     }
-                    Err(error) => Err(error),
-                };
-                if this
-                    .update(cx, |panel, cx| {
-                        panel.scan.processed += 1;
-                        if let Err(error) = result {
-                            panel
-                                .scan
-                                .failures
-                                .push(format!("{} — {error}", path.path.as_unix_str()));
-                        }
-                        if index % 10 == 0 {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
+                    if index % 10 == 0 {
+                        futures_lite::future::yield_now().await;
+                    }
                 }
-                if index % 10 == 0 {
-                    futures_lite::future::yield_now().await;
+                let refreshed = scope != Scope::Project
+                    || offset.is_some()
+                    || !this
+                        .read_with(cx, |panel, _| panel.scan.offset == 0)
+                        .unwrap_or(false)
+                    || store
+                        .update(cx, |store, cx| store.pull_workspace_diagnostics_once(cx))
+                        .await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(350))
+                    .await;
+                let Ok(more) = this.update(cx, |panel, cx| {
+                    let scan = &mut panel.scan;
+                    if !refreshed {
+                        scan.failures
+                            .push(UiLanguage::label(cx, "Workspace diagnostics incomplete").into());
+                    }
+                    let mut count = 0;
+                    let mut missing = 0;
+                    for (buffer, _) in scan.buffers.values() {
+                        let buffer = buffer.read(cx);
+                        if store.read(cx).as_local().is_some()
+                            && store
+                                .read(cx)
+                                .language_server_ids_for_opened_buffer(buffer.remote_id())
+                                .is_none_or(|ids| ids.is_empty())
+                        {
+                            missing += 1;
+                        }
+                        let snapshot = buffer.snapshot();
+                        count += snapshot
+                            .diagnostics_in_range::<_, Point>(
+                                Point::zero()..snapshot.max_point(),
+                                false,
+                            )
+                            .filter(|entry| {
+                                entry.diagnostic.is_primary
+                                    && entry.diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
+                            })
+                            .count();
+                    }
+                    scan.summaries.insert(scan.offset, (count, missing));
+                    let more = offset.is_none() && scan.offset + PAGE < scan.paths.len();
+                    if more {
+                        scan.offset += PAGE;
+                        scan.processed = 0;
+                        scan.buffers.clear();
+                    } else {
+                        scan.task = None;
+                    }
+                    cx.notify();
+                    more
+                }) else {
+                    return;
+                };
+                if !more {
+                    break;
                 }
             }
-            let refreshed = scope != Scope::Project
-                || store
-                    .update(cx, |store, cx| store.pull_workspace_diagnostics_once(cx))
-                    .await;
-            this.update(cx, |panel, cx| {
-                if !refreshed {
-                    panel
-                        .scan
-                        .failures
-                        .push(UiLanguage::label(cx, "Workspace diagnostics incomplete").into());
-                }
-                panel.scan.task = None;
-                cx.notify();
-            })
-            .log_err();
         }));
         cx.notify();
     }
@@ -463,6 +511,7 @@ impl ProblemsPanel {
         if scan.task.is_some() {
             bar = bar.child(Button::new("stop-scan", label("Stop inspection")).on_click(
                 cx.listener(|this, _, _, cx| {
+                    this.scan.interrupted = true;
                     this.scan.task = None;
                     cx.notify();
                 }),
@@ -579,6 +628,29 @@ impl ProblemsPanel {
                     cx.notify();
                 })),
             );
+        if scan.paths.len() > PAGE {
+            let total: usize = scan.summaries.values().map(|(count, _)| count).sum();
+            sidebar = sidebar.child(
+                Label::new(format!("{} · {total}", label("Raw diagnostics")))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            );
+            for (&offset, (count, _)) in &scan.summaries {
+                sidebar = sidebar.child(
+                    Button::new(
+                        ("scan-page", offset),
+                        format!(
+                            "{}–{}  ·  {count}",
+                            offset + 1,
+                            (offset + PAGE).min(scan.paths.len())
+                        ),
+                    )
+                    .disabled(busy)
+                    .toggle_state(scan.offset == offset)
+                    .on_click(cx.listener(move |this, _, _, cx| this.start_scan(Some(offset), cx))),
+                );
+            }
+        }
         for (index, (key, rows)) in groups.0.into_iter().enumerate() {
             let (language, source, code) = &key;
             let name = format!("{language} · {source} {code}");
@@ -596,6 +668,19 @@ impl ProblemsPanel {
             );
         }
         let mut panel = v_flex().size_full().child(bar);
+        let missing: usize = scan.summaries.values().map(|(_, missing)| missing).sum();
+        if scan.interrupted {
+            panel = panel.child(Label::new(label("Inspection interrupted")).color(Color::Warning));
+        } else if missing > 0 {
+            panel = panel.child(
+                Label::new(format!(
+                    "{} · {missing}",
+                    label("Files without a connected server")
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            );
+        }
         if confirming {
             panel = panel.child(
                 h_flex()

@@ -1,4 +1,7 @@
 {
+  "ui-scan-summary-0": "Raw diagnostics",
+  "ui-scan-summary-1": "Inspection interrupted",
+  "ui-scan-summary-2": "Files without a connected server",
   "ui-inspect-previous": "Previous batch",
   "ui-inspect-stale": "File changed during inspection",
   "ui-inspect-workspace-failed": "Workspace diagnostics incomplete",

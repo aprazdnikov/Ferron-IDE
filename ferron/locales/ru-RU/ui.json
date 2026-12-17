@@ -1,4 +1,7 @@
 {
+  "ui-scan-summary-0": "До фильтрации",
+  "ui-scan-summary-1": "Анализ остановлен",
+  "ui-scan-summary-2": "Файлы без подключённого сервера",
   "ui-inspect-previous": "Предыдущая группа",
   "ui-inspect-stale": "Файл изменился во время проверки",
   "ui-inspect-workspace-failed": "Диагностика проекта получена не полностью",
