@@ -7,6 +7,19 @@
           "git_status": true,
           "show_close_button": "hover"
         },
+        "git": { "inline_blame": { "location": "status_bar" } },
+        "lsp": {
+          "rust-analyzer": {
+            "enable_lsp_tasks": true,
+            "initialization_options": {
+              "lens": {
+                "references": { "method": { "enable": true } },
+                "run": { "enable": true }
+              }
+            }
+          }
+        },
+        "code_lens": "on",
         "ui_font_size": 14,
         "buffer_font_size": 14,
         "buffer_line_height": {

@@ -94,6 +94,16 @@ impl UiLanguage {
             .replace("{count}", &count.to_string())
     }
 
+    pub fn usage_count(self, count: usize) -> String {
+        self.plural(
+            count,
+            "count-usages-one",
+            "count-usages-few",
+            "count-usages-many",
+            "{count} usages",
+        )
+    }
+
     pub fn warning_count(self, count: usize) -> String {
         self.plural(
             count,
@@ -217,6 +227,25 @@ mod tests {
                 format!("… и ещё {number} {ending}")
             );
         }
+    }
+
+    #[test]
+    fn usage_forms() {
+        for (number, noun) in [
+            (0, "использований"),
+            (1, "использование"),
+            (2, "использования"),
+            (11, "использований"),
+            (21, "использование"),
+            (114, "использований"),
+        ] {
+            assert_eq!(
+                UiLanguage::Russian.usage_count(number),
+                format!("{number} {noun}")
+            );
+        }
+        assert_eq!(UiLanguage::English.usage_count(1), "1 usage");
+        assert_eq!(UiLanguage::English.usage_count(2), "2 usages");
     }
 
     #[test]

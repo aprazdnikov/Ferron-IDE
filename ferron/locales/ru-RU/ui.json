@@ -1,4 +1,10 @@
 {
+  "ui-vision-run-all": "Запустить тесты",
+  "count-usages-one": "{count} использование",
+  "count-usages-few": "{count} использования",
+  "count-usages-many": "{count} использований",
+  "ui-vision-run": "Запустить тест",
+  "ui-vision-debug": "Отладить тест",
   "ui-studio-code-folding-and-hints": "Сворачивание и подсказки",
   "ui-studio-fold-block": "Свернуть блок",
   "ui-studio-unfold-block": "Развернуть блок",

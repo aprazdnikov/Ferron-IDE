@@ -1,3 +1,5 @@
+mod ferron;
+
 use std::sync::Arc;
 
 use collections::{HashMap, HashSet};
@@ -590,10 +592,11 @@ impl Editor {
 fn rendered_text_matches(a: &CodeLensLine, b: &CodeLensLine) -> bool {
     a.indent_column == b.indent_column
         && a.items.len() == b.items.len()
-        && a.items
-            .iter()
-            .zip(&b.items)
-            .all(|(x, y)| displayed_title(x) == displayed_title(y))
+        && a.items.iter().zip(&b.items).all(|(x, y)| {
+            displayed_title(x) == displayed_title(y)
+                && x.action.server_id == y.action.server_id
+                && x.action.lsp_action.command() == y.action.lsp_action.command()
+        })
 }
 
 /// Text rendered for a code lens item, or `None` if it should not render
@@ -630,10 +633,14 @@ fn group_lenses_by_row(
 
 fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> RenderBlock {
     Arc::new(move |cx| {
+        let studio = ui::studio::enabled(cx.app);
         let resolved_items = line
             .items
             .iter()
             .filter_map(|item| {
+                if studio && item.title.is_none() {
+                    return None;
+                }
                 let title = displayed_title(item)?;
                 let action = item.title.is_some().then(|| item.action.clone());
                 Some((title, action))
@@ -649,7 +656,7 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             .unwrap_or(colors.text_muted);
 
         for (i, (title, action)) in resolved_items.into_iter().enumerate() {
-            if i > 0 {
+            if i > 0 && !studio {
                 children.push(
                     div()
                         .font(font.clone())
@@ -666,7 +673,7 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
                     .font(font.clone())
                     .text_size(font_size)
                     .text_color(code_lens_color)
-                    .child(title.clone())
+                    .child(ferron::title(title, cx.app))
                     .when_some(action, |code_lens_div, action| {
                         let position = line.position;
                         let editor_handle = editor.clone();
@@ -725,8 +732,14 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             );
         }
 
+        if studio && let Some(author) = ferron::author(&editor, line.position, cx.app) {
+            children.push(author);
+        }
         div()
             .id(cx.block_id)
+            .when(studio, |row| {
+                row.gap_3().text_size(font_size).overflow_hidden()
+            })
             .pl(cx.em_width * (line.indent_column as f32 + 0.5))
             .h_full()
             .flex()
@@ -1718,7 +1731,9 @@ mod tests {
 
         let line_count: u32 = 100;
         let lens_every: u32 = 10;
-        let lines = (0..line_count)
+        // Keep row 60 away from the viewport boundary when tab and line heights vary.
+        let trailing_rows = 5;
+        let lines = (0..line_count + trailing_rows)
             .map(|i| format!("function func_{i}() {{}}"))
             .collect::<Vec<_>>()
             .join("\n");
@@ -1852,11 +1867,6 @@ mod tests {
             .unwrap()
             .drain(..)
             .collect::<HashSet<_>>();
-        // Once the lenses are first applied we insert a placeholder block per
-        // lens row so the line is reserved while the resolve is in flight.
-        // Those placeholder blocks add display height, so after scrolling to
-        // the end the visible buffer-row range is slightly smaller than it
-        // would be without them, and lens row 60 is just outside it.
         assert_eq!(
             after_scroll_resolved,
             HashSet::from_iter([70, 80, 90]),

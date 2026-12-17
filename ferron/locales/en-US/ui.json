@@ -1,4 +1,10 @@
 {
+  "ui-vision-run-all": "Run tests",
+  "count-usages-one": "{count} usage",
+  "count-usages-few": "{count} usages",
+  "count-usages-many": "{count} usages",
+  "ui-vision-run": "Run test",
+  "ui-vision-debug": "Debug test",
   "ui-studio-code-folding-and-hints": "Code folding and hints",
   "ui-studio-fold-block": "Fold block",
   "ui-studio-unfold-block": "Unfold block",
