@@ -24,6 +24,11 @@ gpui::actions!(
     ]
 );
 
+pub type DependencyPaths =
+    std::collections::BTreeMap<(std::path::PathBuf, &'static str), Vec<std::sync::Arc<str>>>;
+pub struct DependencyHistory(pub fn(&crate::Workspace, &App) -> DependencyPaths);
+impl gpui::Global for DependencyHistory {}
+
 pub const SEARCH_EVERYWHERE: &str = "Search Everywhere";
 pub const GO_TO_FILE: &str = "Go to File...";
 pub const GO_TO_SYMBOL: &str = "Go to Symbol in Project";

@@ -59,6 +59,17 @@ def main():
     (project / "Cargo.toml").write_text(
         "[package]\nname='storefront'\nversion='1.0.0'\nedition='2021'\n"
     )
+    if os.getenv("FER_DEPENDENCIES"):
+        for name, dependency in [("storefront", "pricing"), ("pricing", "math"), ("math", None)]:
+            root = project if name == "storefront" else project / name
+            if root != project:
+                (root / "src").mkdir(parents=True)
+                (root / "src/lib.rs").touch()
+            text = f"[package]\nname='{name}'\nversion='1.0.0'\nedition='2021'\n"
+            if dependency:
+                path = ("" if root == project else "../") + dependency
+                text += f"[dependencies]\n{dependency}={{path='{path}'}}\n"
+            (root / "Cargo.toml").write_text(text)
     (project / "src").mkdir()
     source = project / "src/main.rs"
     source.write_text(
@@ -128,6 +139,16 @@ with socket.create_connection(("127.0.0.1",int(Path("port").read_text())),timeou
             time.sleep(3)
             capture("build")
             assert (project / "target/debug/storefront").exists()
+            if os.getenv("FER_DEPENDENCIES"):
+                click(320, 639)
+                time.sleep(2)
+                capture("tree")
+                click(1346, 51)
+                time.sleep(1)
+                capture("dependencies")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             xdo("key", "ctrl+alt+t")
             time.sleep(2)
             capture("tests")

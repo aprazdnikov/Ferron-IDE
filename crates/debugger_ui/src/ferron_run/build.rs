@@ -106,7 +106,53 @@ impl Panel for Builds {
     }
 }
 
+fn dependency_history(workspace: &Workspace, cx: &App) -> workspace::ferron::DependencyPaths {
+    let mut reports = workspace::ferron::DependencyPaths::new();
+    if let Some(panel) = workspace.panel::<Builds>(cx) {
+        for entry in &panel.read(cx).history {
+            if entry.spec.mode != Mode::Tree || entry.status != "Succeeded" {
+                continue;
+            }
+            let module = entry.spec.root.join(&entry.spec.module);
+            let name = match entry.spec.system {
+                System::Cargo => "Cargo.toml",
+                System::Maven => "pom.xml",
+                System::Gradle => "build.gradle",
+                System::Npm | System::Pnpm | System::Yarn => "package.json",
+                System::Go => "go.mod",
+                System::Python => "pyproject.toml",
+            };
+            reports
+                .entry((module, name))
+                .or_insert_with(|| match entry.spec.system {
+                    System::Go => entry
+                        .output
+                        .iter()
+                        .filter_map(|line| {
+                            let (from, to) = line.split_once(' ')?;
+                            (to.contains('@') && !to.contains(' '))
+                                .then(|| Arc::from(format!("{from} → {to}")))
+                        })
+                        .collect(),
+                    System::Python => entry
+                        .output
+                        .iter()
+                        .filter(|line| {
+                            line.split_whitespace().nth(1).is_some_and(|version| {
+                                version.starts_with(|character: char| character.is_ascii_digit())
+                            })
+                        })
+                        .map(|line| Arc::from(line.as_str()))
+                        .collect(),
+                    _ => entry.paths.iter().flatten().cloned().collect(),
+                });
+        }
+    }
+    reports
+}
+
 pub(super) fn init(cx: &mut App) {
+    cx.set_global(workspace::ferron::DependencyHistory(dependency_history));
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         let Some(window) = window else { return };
         let owner = workspace.weak_handle();

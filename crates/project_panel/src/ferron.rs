@@ -79,6 +79,7 @@ pub(super) struct Panel {
     pub view: View,
     dependencies: Option<Vec<(ProjectEntryId, String, Vec<String>)>>,
     query: Option<Task<()>>,
+    page: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -341,7 +342,33 @@ impl ProjectPanel {
                     .size(LabelSize::Small),
                 );
             }
-            for (index, (entry, title, items)) in groups.iter().enumerate() {
+            let pages = groups.len().div_ceil(10);
+            let page = self.ferron.page;
+            if pages > 1 {
+                list = list.child(
+                    h_flex()
+                        .justify_between()
+                        .child(
+                            Button::new("previous-manifests", "‹")
+                                .disabled(page == 0)
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.ferron.page = panel.ferron.page.saturating_sub(1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(Label::new(format!("{} / {pages}", page + 1)).size(LabelSize::Small))
+                        .child(
+                            Button::new("next-manifests", "›")
+                                .disabled(page + 1 >= pages)
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.ferron.page = (page + 1).min(pages - 1);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            for (index, (entry, title, items)) in groups.iter().enumerate().skip(page * 10).take(10)
+            {
                 let entry = *entry;
                 list = list.child(Button::new(("manifest", index), title.clone()).on_click(
                     cx.listener(move |panel, _, _, cx| panel.open_entry(entry, true, false, cx)),
@@ -352,8 +379,24 @@ impl ProjectPanel {
                             .size(LabelSize::Small),
                     );
                 }
-                for item in items {
-                    list = list.child(Label::new(item.clone()).size(LabelSize::Small).truncate());
+                for (row, item) in items.iter().take(50).enumerate() {
+                    list = list.child(
+                        div()
+                            .id(("dependency", index * 50 + row))
+                            .tooltip(Tooltip::text(item.clone()))
+                            .child(
+                                Label::new(dependency_label(item))
+                                    .size(LabelSize::Small)
+                                    .truncate(),
+                            ),
+                    );
+                }
+                if items.len() > 50 {
+                    list = list.child(
+                        Label::new(format!("… +{}", items.len() - 50))
+                            .color(Color::Muted)
+                            .size(LabelSize::Small),
+                    );
                 }
             }
             column = column.child(list);
@@ -362,54 +405,103 @@ impl ProjectPanel {
     }
 
     fn toggle_dependencies(&mut self, cx: &mut Context<Self>) {
+        self.ferron.page = 0;
         self.ferron.query = None;
         if self.ferron.dependencies.take().is_some() {
             cx.notify();
             return;
         }
-        let mut files = Vec::new();
-        for worktree in self.project.read(cx).visible_worktrees(cx) {
-            let tree = worktree.read(cx);
-            for name in MANIFESTS {
-                let Ok(path) = RelPath::from_unix_str(name) else {
-                    continue;
-                };
-                if let Some(entry) = tree.entry_for_path(path)
-                    && entry.kind.is_file()
-                    && !entry.is_external
-                    && !entry.is_fifo
-                    && entry.canonical_path.is_none()
-                {
-                    files.push((
-                        entry.id,
-                        format!("{}/{name}", tree.root_name_str()),
-                        name,
-                        tree.absolutize(path),
-                        entry.size,
-                    ));
-                }
-            }
-        }
+        let trees = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|tree| tree.read(cx).snapshot())
+            .collect::<Vec<_>>();
+        let mut history = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| {
+                cx.try_global::<workspace::ferron::DependencyHistory>()
+                    .map(|provider| (provider.0)(workspace.read(cx), cx))
+            })
+            .unwrap_or_default();
         let fs = self.fs.clone();
         let language = UiLanguage::current(cx);
         self.ferron.dependencies = Some(Vec::new());
         let load = cx.background_spawn(async move {
             let mut groups = Vec::new();
-            for (entry, title, name, path, size) in files {
-                let result = async {
-                    anyhow::ensure!(
-                        size <= 1024 * 1024,
-                        "{}",
-                        language.translate("Manifest too large")
-                    );
-                    dependencies(name, &fs.load(&path).await?)
+            for tree in trees {
+                for file in tree.entries(false, 0) {
+                    if !file.kind.is_file()
+                        || file.is_external
+                        || file.is_fifo
+                        || file.canonical_path.is_some()
+                    {
+                        continue;
+                    }
+                    let Some(name) = file.path.file_name().and_then(|name| {
+                        MANIFESTS.into_iter().find(|candidate| *candidate == name)
+                    }) else {
+                        continue;
+                    };
+                    if file.path.as_unix_str().split('/').any(|part| {
+                        matches!(
+                            part,
+                            "node_modules"
+                                | "target"
+                                | ".venv"
+                                | "vendor"
+                                | ".yarn"
+                                | ".gradle"
+                                | ".git"
+                        )
+                    }) {
+                        continue;
+                    }
+                    let title = format!("{}/{}", tree.root_name_str(), file.path.as_unix_str());
+                    let path = tree.absolutize(&file.path);
+                    let entry = file.id;
+                    let size = file.size;
+
+                    let result = async {
+                        anyhow::ensure!(
+                            size <= 1024 * 1024,
+                            "{}",
+                            language.translate("Manifest too large")
+                        );
+                        dependencies(name, &fs.load(&path).await?)
+                    }
+                    .await;
+                    groups.push((
+                        entry,
+                        title,
+                        result.unwrap_or_else(|error| vec![error.to_string()]),
+                    ));
+                    let manifest = match name {
+                        "build.gradle.kts" => "build.gradle",
+                        "requirements.txt" => "pyproject.toml",
+                        _ => name,
+                    };
+                    if let Some(parent) = path.parent()
+                        && let Some(paths) = history.remove(&(parent.to_path_buf(), manifest))
+                        && !paths.is_empty()
+                    {
+                        let items = paths
+                            .iter()
+                            .map(|path| path.to_string())
+                            .collect::<Vec<_>>();
+                        groups.push((
+                            entry,
+                            format!(
+                                "{} · {} · {}",
+                                language.translate("Build"),
+                                language.translate("Dependency tree"),
+                                paths.len()
+                            ),
+                            items,
+                        ));
+                    }
                 }
-                .await;
-                groups.push((
-                    entry,
-                    title,
-                    result.unwrap_or_else(|error| vec![error.to_string()]),
-                ));
             }
             groups
         });
@@ -437,6 +529,22 @@ const MANIFESTS: [&str; 8] = [
     "build.gradle",
     "build.gradle.kts",
 ];
+
+fn dependency_label(path: &str) -> String {
+    path.split(" → ")
+        .map(|part| {
+            if let Some((package, location)) = part.rsplit_once(" (")
+                && location.ends_with(')')
+                && (location.starts_with('/') || location.contains(":\\"))
+            {
+                package
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" → ")
+}
 
 fn dependencies(name: &str, text: &str) -> Result<Vec<String>> {
     let mut items = BTreeSet::new();
@@ -574,6 +682,18 @@ mod tests {
         assert_eq!(
             Template::Python.content(directory, rel_path("Model.py")),
             b"class Model:\n    pass\n"
+        );
+    }
+
+    #[test]
+    fn compact_paths_keep_versions_and_dependency_order() {
+        assert_eq!(
+            dependency_label("pricing v1 (/tmp/pricing) → math v2 (/tmp/math)"),
+            "pricing v1 → math v2"
+        );
+        assert_eq!(
+            dependency_label("org.example:demo:1.0 (*)"),
+            "org.example:demo:1.0 (*)"
         );
     }
 
