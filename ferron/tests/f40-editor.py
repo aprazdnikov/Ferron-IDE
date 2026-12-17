@@ -42,6 +42,11 @@ SAMPLES = {
 }
 
 
+if os.getenv("FER_FALLBACK"):
+    del SAMPLES["cart.rs"]
+    SAMPLES["cart.go"] = ("Go", "gopls", "package cart\nfunc total(price int) int { return price * 2 }")
+
+
 def send(message):
     data = json.dumps(dict(message, jsonrpc="2.0")).encode()
     sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
@@ -62,8 +67,24 @@ def server():
             result = None
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1}}
+                if os.getenv("FER_FALLBACK"):
+                    result["capabilities"]["referencesProvider"] = True
                 if os.getenv("FER_SCOPES"):
                     result["capabilities"]["inlayHintProvider"] = True
+            elif method == "textDocument/references":
+                params = message["params"]
+                uri = params["textDocument"]["uri"]
+                position = params["position"]
+                (Path.home() / (Path(uri).name + ".refs")).write_text(json.dumps(position))
+                result = [{"uri": uri, "range": {"start": position, "end": dict(
+                    position, character=position["character"] + 5)}}]
+                if Path(uri).name == "cart.go":
+                    result = []
+                if Path(uri).name == "Cart.py":
+                    result.append({"uri": uri, "range": {
+                        "start": {"line": 3, "character": 6},
+                        "end": {"line": 3, "character": 11},
+                    }})
             elif method == "textDocument/inlayHint":
                 result = [
                     {"position": {"line": 2, "character": 13}, "label": ": int", "kind": 1},
@@ -172,7 +193,11 @@ def check(enabled):
         languages={},
         lsp={},
     )
+    if os.getenv("FER_FALLBACK"):
+        settings["ui_language"] = "ru-RU"
     for name, (language, adapter, code) in SAMPLES.items():
+        if name == "Cart.py" and os.getenv("FER_FALLBACK"):
+            code += "\n\nprint(total(2))"
         (project / name).write_text(code + "\n")
         settings["languages"][language] = {"language_servers": [adapter]}
         settings["lsp"][adapter] = {"binary": {"path": str(wrapper)}}
@@ -222,7 +247,25 @@ def check(enabled):
                         lambda: warning in Path("/tmp/Xvfb_screen0").read_bytes(),
                         "warning",
                     )
+                if os.getenv("FER_FALLBACK"):
+                    record = home / (name + ".refs")
+                    assert not record.exists(), f"eager references for {name}"
+                    lines = SAMPLES[name][2].splitlines()
+                    row = next(i for i, line in enumerate(lines) if "total" in line)
+                    x, y = {"Cart.java": (460, 174), "cart.go": (430, 152)}.get(name, (430, 130))
+                    xdo("mousemove", str(x), str(y))
+                    wait_for(record.exists, f"hover {name}")
+                    assert json.loads(record.read_text()) == {
+                        "line": row, "character": lines[row].index("total")
+                    }, name
+                    time.sleep(0.5)
                 frame = Path("/tmp/Xvfb_screen0").read_bytes()
+                if os.getenv("FER_FALLBACK"):
+                    if name == "Cart.py":
+                        record.unlink()
+                        xdo("click", "1")
+                        wait_for(record.exists, "find usages by click")
+                    xdo("mousemove", "900", "380")
                 assert (warning in frame) == enabled, name
                 assert frame.count(keyword) >= 5, name
                 if Path("/screens").is_dir():
@@ -240,7 +283,7 @@ def check(enabled):
 
 if sys.argv[1:] == ["server"]:
     server()
-elif os.getenv("FER_SCOPES"):
+elif os.getenv("FER_SCOPES") or os.getenv("FER_FALLBACK"):
     run_desktop(lambda: check(True))
 else:
     run_desktop(lambda: (check(False), check(True)))

@@ -47,6 +47,7 @@ pub(super) struct CodeLensBlock {
 pub(super) struct CodeLensState {
     pub(super) blocks: HashMap<BufferId, Vec<CodeLensBlock>>,
     actions: HashMap<BufferId, CodeLensActions>,
+    vision: ferron::Vision,
     resolve_task: Task<()>,
 }
 
@@ -55,6 +56,7 @@ impl Default for CodeLensState {
         Self {
             blocks: HashMap::default(),
             actions: HashMap::default(),
+            vision: Default::default(),
             resolve_task: Task::ready(()),
         }
     }
@@ -256,7 +258,7 @@ impl Editor {
 
                     let actions = match task.await {
                         Ok(Some(actions)) => actions,
-                        Ok(None) => return,
+                        Ok(None) => CodeLensActions::default(),
                         Err(error) => {
                             log::error!(
                                 "Failed to fetch code lenses for buffer {buffer_id:?}: {error:#}"
@@ -264,10 +266,31 @@ impl Editor {
                             return;
                         }
                     };
+                    let outline = if actions.is_empty() {
+                        editor
+                            .read_with(cx, |editor, cx| {
+                                ferron::supported(editor, cx).then(|| buffer.read(cx).snapshot())
+                            })
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    let fallback = if let Some(snapshot) = outline {
+                        cx.background_spawn(async move { ferron::declarations(snapshot) })
+                            .await
+                    } else {
+                        Vec::new()
+                    };
                     editor
                         .update(cx, |editor, cx| {
+                            if editor.code_lens.is_none() {
+                                return;
+                            }
                             let snapshot = editor.buffer().read(cx).snapshot(cx);
-                            editor.apply_lens_actions_for_buffer(buffer_id, actions, &snapshot, cx);
+                            editor.apply_lens_actions_for_buffer(
+                                buffer_id, actions, fallback, &snapshot, cx,
+                            );
                             editor.resolve_visible_code_lenses(cx);
                         })
                         .ok();
@@ -288,6 +311,7 @@ impl Editor {
         &mut self,
         buffer_id: BufferId,
         actions: CodeLensActions,
+        fallback: Vec<text::Anchor>,
         snapshot: &MultiBufferSnapshot,
         cx: &mut Context<Self>,
     ) {
@@ -316,8 +340,19 @@ impl Editor {
             .map(|line| (MultiBufferRow(line.position.to_point(snapshot).row), line))
             .collect::<HashMap<_, _>>();
 
+        for anchor in fallback {
+            if let Some(position) = snapshot.anchor_in_excerpt(anchor) {
+                let row = MultiBufferRow(position.to_point(snapshot).row);
+                new_lines_by_row.entry(row).or_insert_with(|| CodeLensLine {
+                    position,
+                    indent_column: snapshot.indent_size_for_line(row).len,
+                    items: Vec::new(),
+                });
+            }
+        }
         let editor_handle = cx.entity().downgrade();
         let code_lens = self.code_lens.get_or_insert_with(CodeLensState::default);
+        code_lens.vision = Default::default();
         let old_blocks = code_lens.blocks.remove(&buffer_id).unwrap_or_default();
 
         let mut kept_blocks = Vec::new();
@@ -341,11 +376,13 @@ impl Editor {
                 .items
                 .iter()
                 .any(|item| displayed_title(item).is_some());
-            if new_all_pending && old_has_rendered {
+            if !new_line.items.is_empty() && new_all_pending && old_has_rendered {
                 kept_blocks.push(old);
                 continue;
             }
-            if rendered_text_matches(&old.line, &new_line) {
+            if rendered_text_matches(&old.line, &new_line)
+                && (!new_line.items.is_empty() || old.line.position == new_line.position)
+            {
                 kept_blocks.push(old);
             } else {
                 let mut updated = old;
@@ -412,6 +449,9 @@ impl Editor {
     }
 
     pub fn supports_code_lens(&self, cx: &ui::App) -> bool {
+        if ferron::supported(self, cx) {
+            return true;
+        }
         let Some(project) = self.project.as_ref() else {
             return false;
         };
@@ -520,7 +560,13 @@ impl Editor {
                         if let Some(slot) = actions.get_mut(&resolved_id) {
                             *slot = resolved;
                         }
-                        editor.apply_lens_actions_for_buffer(buffer_id, actions, &snapshot, cx);
+                        editor.apply_lens_actions_for_buffer(
+                            buffer_id,
+                            actions,
+                            Vec::new(),
+                            &snapshot,
+                            cx,
+                        );
                     })
                     .ok();
             }
@@ -732,6 +778,9 @@ fn build_code_lens_renderer(line: CodeLensLine, editor: WeakEntity<Editor>) -> R
             );
         }
 
+        if studio && line.items.is_empty() {
+            children.extend(ferron::links(&editor, line.position, cx.app));
+        }
         if studio && let Some(author) = ferron::author(&editor, line.position, cx.app) {
             children.push(author);
         }

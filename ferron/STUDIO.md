@@ -178,3 +178,19 @@ cargo test --locked -p git_ui --lib git_graph::
   -e PATH=/rust/bin:/tools:/deps/bin:/usr/bin:/bin -e RUSTFLAGS=-Clinker=gcc \
   -e CARGO_NET_OFFLINE=true -e RUSTC=/rust/bin/rustc
 ```
+
+## FER-45
+
+В Studio при включённом `code_lens` команды языкового сервера имеют приоритет для всего файла. Если команд нет, Ferron берёт из структуры открытого файла до 200 объявлений Python, Go, Java, Kotlin, TypeScript или TSX. Для составных редакторов, например результатов поиска, этот режим отключён.
+
+Наведите указатель на «Использования» на 350 мс для подсчёта ссылок. Ferron исключает само объявление. При пустом ответе остаётся ссылка без числа. Щелчок вызывает штатный поиск использований Zed. Счётчик требует поддержки поиска ссылок сервером. Рядом могут появиться автор из Git и «Запуск…», если редактор нашёл задачу на строке объявления.
+
+При обновлении Zed проверить в `crates/editor/src/code_lens.rs` обработку пустого ответа, обновление блоков и отрисовку строки без серверных элементов. Выбор языков, фильтр структуры и взаимодействие с LSP находятся в `crates/editor/src/code_lens/ferron.rs`. При изменении грамматик проверить, что `selection_range` по-прежнему начинается на имени.
+
+Локальная проверка с тестовым LSP без CodeLens и установленными расширениями Java и Kotlin
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_FALLBACK=1 \
+  -v "$PWD/target/junit-languages/java:/java:ro" \
+  -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
+```

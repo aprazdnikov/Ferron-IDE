@@ -1,4 +1,6 @@
 {
+  "ui-vision-usages": "Использования",
+  "ui-vision-launch": "Запуск…",
   "ui-vision-run-all": "Запустить тесты",
   "count-usages-one": "{count} использование",
   "count-usages-few": "{count} использования",
