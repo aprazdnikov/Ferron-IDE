@@ -79,6 +79,7 @@ struct Structure {
     preview: Option<modules::Change>,
     nested: Vec<modules::Module>,
     setup: setup::State,
+    detection_changes: Vec<String>,
     profiles: std::collections::BTreeMap<Arc<RelPath>, detection::Profile>,
     directory: Arc<RelPath>,
     modules: Vec<Entity<Worktree>>,
@@ -176,6 +177,7 @@ fn open(
             preview: None,
             nested: vec![],
             setup: Default::default(),
+            detection_changes: Vec::new(),
             profiles: Default::default(),
             directory: RelPath::empty_arc(),
             modules,
@@ -205,6 +207,7 @@ impl Structure {
         self.tree = tree.clone();
         self.nested.clear();
         self.profiles.clear();
+        self.detection_changes.clear();
         self.setup = Default::default();
         self.directory = RelPath::empty_arc();
         self.error.clear();
@@ -230,6 +233,7 @@ impl Structure {
         self.busy = true;
         let setup =
             (self.page == Page::Setup).then(|| (self.roles.clone(), KeyValueStore::global(cx)));
+        let cache_store = KeyValueStore::global(cx);
         let scan = cx.background_spawn(async move {
             let entries: Vec<_> = snapshot
                 .entries(false, 0)
@@ -258,23 +262,38 @@ impl Structure {
             } else {
                 None
             };
-            let profiles = detection::detect(&root, || {
-                snapshot
-                    .entries(false, 0)
-                    .filter(|entry| !entry.is_dir() && !entry.is_external)
-                    .map(|entry| entry.path.clone())
-            });
+            let key = detection::cache_key(&root);
+            let previous = cache_store
+                .read_kvp(&key)
+                .log_err()
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).log_err())
+                .unwrap_or_default();
+            let (profiles, cache, changes) = detection::incremental(
+                &root,
+                || {
+                    snapshot
+                        .entries(false, 0)
+                        .filter(|entry| !entry.is_dir() && !entry.is_external)
+                        .map(|entry| entry.path.clone())
+                },
+                previous,
+            );
+            if let Some(json) = serde_json::to_string(&cache).log_err() {
+                cache_store.write_kvp(key, json).await.log_err();
+            }
             let plan = setup
                 .map(|(roles, store)| {
                     setup::prepare(&root, &profiles, &entries, &roles, &store, generation)
                 })
                 .transpose();
-            (entries, nested, errors, node, profiles, plan)
+            (entries, nested, errors, node, profiles, plan, changes)
         });
         cx.spawn(async move |this, cx| {
-            let (entries, nested, errors, node, profiles, plan) = scan.await;
+            let (entries, nested, errors, node, profiles, plan, changes) = scan.await;
             this.update(cx, |this, cx| {
                 this.profiles = profiles;
+                this.detection_changes = changes;
                 this.node = node;
                 this.entries = entries;
                 this.nested = nested;

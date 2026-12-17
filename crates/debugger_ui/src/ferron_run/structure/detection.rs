@@ -5,13 +5,13 @@ use std::{
     path::Path,
 };
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Profile {
-    pub(super) languages: BTreeMap<&'static str, String>,
-    pub(super) tools: BTreeMap<&'static str, BTreeSet<String>>,
-    managers: BTreeMap<&'static str, BTreeSet<&'static str>>,
-    pins: BTreeMap<&'static str, BTreeSet<String>>,
-    minimum: BTreeMap<&'static str, String>,
+    pub(super) languages: BTreeMap<String, String>,
+    pub(super) tools: BTreeMap<String, BTreeSet<String>>,
+    managers: BTreeMap<String, BTreeSet<String>>,
+    pins: BTreeMap<String, BTreeSet<String>>,
+    minimum: BTreeMap<String, String>,
     pub(super) invalid: BTreeSet<String>,
 }
 
@@ -90,23 +90,29 @@ impl Profile {
         } else {
             format!("{file} · {}", value.chars().take(100).collect::<String>())
         };
-        self.tools.entry(name).or_default().insert(reason);
+        self.tools.entry(name.into()).or_default().insert(reason);
     }
     fn pin(&mut self, name: &'static str, file: &str, value: &str) {
         self.record(name, file, value);
         let version = value.trim().trim_start_matches('v');
         if !version.is_empty() && version.len() <= 100 {
-            self.pins.entry(name).or_default().insert(version.into());
+            self.pins
+                .entry(name.into())
+                .or_default()
+                .insert(version.into());
         }
     }
     fn manager(&mut self, ecosystem: &'static str, name: &'static str, file: &str, version: &str) {
-        self.managers.entry(ecosystem).or_default().insert(name);
+        self.managers
+            .entry(ecosystem.into())
+            .or_default()
+            .insert(name.into());
         self.record(name, file, version);
     }
     fn minimum(&mut self, name: &'static str, value: &str) {
         let version = value.trim();
         if version.len() <= 32 && version.split('.').all(|part| part.parse::<u32>().is_ok()) {
-            self.minimum.insert(name, version.into());
+            self.minimum.insert(name.into(), version.into());
         }
     }
 
@@ -116,7 +122,7 @@ impl Profile {
             if values.len() > 1 {
                 conflicts.push(format!(
                     "{name} · {}",
-                    values.iter().copied().collect::<Vec<_>>().join(" / ")
+                    values.iter().cloned().collect::<Vec<_>>().join(" / ")
                 ));
             }
         }
@@ -192,7 +198,7 @@ impl Profile {
             "pnpm-lock.yaml" => self.manager("Node.js", "pnpm", file, ""),
             "bun.lock" | "bun.lockb" => self.manager("Node.js", "Bun", file, ""),
             "tsconfig.json" => {
-                self.languages.insert("TypeScript", file.into());
+                self.languages.insert("TypeScript".into(), file.into());
             }
             "pyproject.toml" | "Cargo.toml" | "rust-toolchain.toml" => {
                 let doc: toml::Value = toml::from_str(&read()?)?;
@@ -315,11 +321,46 @@ impl Profile {
     }
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Cache {
+    modules: BTreeMap<String, (Vec<String>, Profile)>,
+}
+pub(super) fn cache_key(root: &Path) -> String {
+    format!("ferron.detection.v1:{}", root.display())
+}
+
+impl Profile {
+    fn summary(&self) -> String {
+        self.tools
+            .iter()
+            .map(|(name, values)| {
+                format!(
+                    "{name} {}",
+                    values.iter().cloned().collect::<Vec<_>>().join(", ")
+                )
+            })
+            .chain(self.invalid.iter().map(|name| format!("! {name}")))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+#[cfg(test)]
 pub(super) fn detect<I: Iterator<Item = Arc<RelPath>>>(
     root: &Path,
     entries: impl Fn() -> I,
 ) -> BTreeMap<Arc<RelPath>, Profile> {
+    incremental(root, entries, Cache::default()).0
+}
+
+pub(super) fn incremental<I: Iterator<Item = Arc<RelPath>>>(
+    root: &Path,
+    entries: impl Fn() -> I,
+    mut previous: Cache,
+) -> (BTreeMap<Arc<RelPath>, Profile>, Cache, Vec<String>) {
     let mut profiles = BTreeMap::<Arc<RelPath>, Profile>::new();
+    let mut cache = Cache::default();
+    let baseline = !previous.modules.is_empty();
+    let mut changes = Vec::new();
     let canonical = root.canonicalize();
     let files = || {
         entries().filter(|path| {
@@ -331,18 +372,67 @@ pub(super) fn detect<I: Iterator<Item = Arc<RelPath>>>(
             })
         })
     };
-    for path in files() {
-        let Some(file) = path.file_name().filter(|file| marker(file)) else {
-            continue;
-        };
-        let directory = path.parent().unwrap_or(RelPath::empty());
-        let profile = profiles.entry(Arc::from(directory)).or_default();
-        if !canonical
-            .as_ref()
-            .is_ok_and(|root| profile.inspect(root, &path).is_ok())
-        {
-            profile.invalid.insert(file.into());
+    let mut modules = BTreeMap::<Arc<RelPath>, Vec<Arc<RelPath>>>::new();
+    for path in files().filter(|path| path.file_name().is_some_and(marker)) {
+        modules
+            .entry(Arc::from(path.parent().unwrap_or(RelPath::empty())))
+            .or_default()
+            .push(path);
+    }
+    for (directory, paths) in modules {
+        let name = directory.as_unix_str();
+        let stamps = paths
+            .iter()
+            .map(|path| {
+                let file = root.join(path.as_std_path());
+                let metadata = file.symlink_metadata().ok()?;
+                if !metadata.is_file()
+                    || !file
+                        .canonicalize()
+                        .ok()?
+                        .starts_with(canonical.as_ref().ok()?)
+                {
+                    return None;
+                }
+                Some(format!(
+                    "{}:{}:{:?}",
+                    path.as_unix_str(),
+                    metadata.len(),
+                    metadata.modified().ok()?
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default();
+        let old = previous.modules.remove(name);
+        let mut profile = Profile::default();
+        if let Some((_, saved)) = old.as_ref().filter(|(known, saved)| {
+            !stamps.is_empty() && *known == stamps && saved.invalid.is_empty()
+        }) {
+            profile = saved.clone();
+        } else {
+            for path in paths {
+                if !canonical
+                    .as_ref()
+                    .is_ok_and(|root| profile.inspect(root, &path).is_ok())
+                {
+                    profile
+                        .invalid
+                        .insert(path.file_name().unwrap_or_default().into());
+                }
+            }
+            if baseline {
+                let before = old.map(|(_, saved)| saved.summary()).unwrap_or_default();
+                let after = profile.summary();
+                if before != after {
+                    changes.push(format!("{name}/   {before} → {after}"));
+                }
+            }
         }
+        cache.modules.insert(name.into(), (stamps, profile.clone()));
+        profiles.insert(directory, profile);
+    }
+    for (name, (_, old)) in previous.modules {
+        changes.push(format!("− {name}/   {}", old.summary()));
     }
     profiles.retain(|_, profile| {
         !profile.tools.is_empty() || !profile.languages.is_empty() || !profile.invalid.is_empty()
@@ -366,7 +456,7 @@ pub(super) fn detect<I: Iterator<Item = Arc<RelPath>>>(
             if let Some(profile) = profiles.get_mut(dir) {
                 profile
                     .languages
-                    .entry(language)
+                    .entry(language.into())
                     .or_insert_with(|| path.as_unix_str().to_owned());
                 break;
             }
@@ -386,12 +476,12 @@ pub(super) fn detect<I: Iterator<Item = Arc<RelPath>>>(
             if let Some(reason) = profile.tools.get(name).and_then(|reasons| reasons.first()) {
                 profile
                     .languages
-                    .entry(language)
+                    .entry(language.into())
                     .or_insert_with(|| reason.clone());
             }
         }
     }
-    profiles
+    (profiles, cache, changes)
 }
 
 impl Structure {
@@ -404,6 +494,15 @@ impl Structure {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        for change in &self.detection_changes {
+            list = list.child(
+                div().py_1().child(
+                    Label::new(change.clone())
+                        .color(Color::Accent)
+                        .size(LabelSize::Small),
+                ),
+            );
+        }
         let mut count = 0;
         for (index, (directory, profile)) in self.profiles.iter().enumerate() {
             let name = if directory.is_empty() {
@@ -488,7 +587,9 @@ impl Structure {
             }
             let mut rows = profile.tools.clone();
             for (language, source) in &profile.languages {
-                rows.entry(language).or_default().insert(source.clone());
+                rows.entry(language.clone())
+                    .or_default()
+                    .insert(source.clone());
             }
             for (key, sources) in rows {
                 let value = sources.into_iter().collect::<Vec<_>>().join("   ·   ");
@@ -538,6 +639,38 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn branch_changes_preserve_unaffected_modules() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("ferron-branch-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            let paths = [
+                RelPath::from_unix_str(".nvmrc")?.into_arc(),
+                RelPath::from_unix_str("lib/.nvmrc")?.into_arc(),
+            ];
+            fs::create_dir(root.join("lib"))?;
+            fs::write(root.join(".nvmrc"), "18")?;
+            fs::write(root.join("lib/.nvmrc"), "20")?;
+            let (_, cache, _) = incremental(&root, || paths.iter().cloned(), Cache::default());
+            let previous = serde_json::from_str(&serde_json::to_string(&cache)?)?;
+            fs::write(root.join(".nvmrc"), "22.0")?;
+            let (_, cache, changes) = incremental(&root, || paths.iter().cloned(), previous);
+            assert_eq!(changes.len(), 1);
+            assert!(
+                changes
+                    .iter()
+                    .any(|change| change.contains("18") && change.contains("22.0"))
+            );
+            assert!(
+                incremental(&root, || paths.iter().cloned(), cache)
+                    .2
+                    .is_empty()
+            );
+            anyhow::Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
     #[test]
     fn mixed_project_explains_local_choices_without_running_scripts() -> Result<()> {
         let root = std::env::temp_dir().join(format!("ferron-analysis-{}", std::process::id()));
@@ -591,7 +724,7 @@ mod tests {
             };
             assert_eq!(profiles.len(), 6);
             let rust = get("")?;
-            assert_eq!(rust.languages.keys().copied().collect::<Vec<_>>(), ["Rust"]);
+            assert_eq!(rust.languages.keys().cloned().collect::<Vec<_>>(), ["Rust"]);
             assert!(
                 rust.tools
                     .get("Rust")

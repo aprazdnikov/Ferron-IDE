@@ -368,6 +368,14 @@ impl Structure {
         let changed = state.pending.get(&id).cloned();
         let result = state.results.get(&id).cloned();
         let mut panel = v_flex().flex_1().min_h_0().gap_3();
+        for change in self.detection_changes.iter().take(3) {
+            panel = panel.child(
+                Label::new(change.clone())
+                    .color(Color::Accent)
+                    .size(LabelSize::Small)
+                    .truncate(),
+            );
+        }
         let status = if running == Some(id) {
             "Sync in progress…"
         } else if changed.is_some() {

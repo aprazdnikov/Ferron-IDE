@@ -52,6 +52,23 @@ pub(super) fn watch(
             let found = cx
                 .background_spawn(async move {
                     for (root, snapshot, tree) in trees {
+                        if let Some(json) = store.read_kvp(&detection::cache_key(&root))?
+                            && let Some(cache) = serde_json::from_str(&json).log_err()
+                        {
+                            let (_, _, changes) = detection::incremental(
+                                &root,
+                                || {
+                                    snapshot
+                                        .files(false, 0)
+                                        .filter(|entry| !entry.is_external)
+                                        .map(|entry| entry.path.clone())
+                                },
+                                cache,
+                            );
+                            if !changes.is_empty() {
+                                return anyhow::Ok(Some((tree, true)));
+                            }
+                        }
                         if store.read_kvp(&key(&root)?)?.is_none()
                             && snapshot.entries(false, 0).any(|entry| {
                                 !entry.is_external
@@ -59,13 +76,15 @@ pub(super) fn watch(
                                     && entry.path.file_name().is_some_and(detection::marker)
                             })
                         {
-                            return anyhow::Ok(Some(tree));
+                            return anyhow::Ok(Some((tree, false)));
                         }
                     }
                     Ok(None)
                 })
                 .await?;
-            let Some(tree) = found else { return Ok(()) };
+            let Some((tree, changed)) = found else {
+                return Ok(());
+            };
             owner.update(cx, |workspace, cx| {
                 if shown.get()
                     || !sdk::trusted(workspace.project().read(cx), cx)
@@ -82,7 +101,14 @@ pub(super) fn watch(
                     UiLanguage::label(cx, "Project files detected"),
                 )
                 .on_click(
-                    UiLanguage::label(cx, "Set up project"),
+                    UiLanguage::label(
+                        cx,
+                        if changed {
+                            "Project detection"
+                        } else {
+                            "Set up project"
+                        },
+                    ),
                     move |window, cx| {
                         owner
                             .update(cx, |workspace, cx| {
@@ -93,7 +119,11 @@ pub(super) fn watch(
                                     open(
                                         workspace,
                                         tracker.clone(),
-                                        Page::Setup,
+                                        if changed {
+                                            Page::Detection
+                                        } else {
+                                            Page::Setup
+                                        },
                                         Some(tree.clone()),
                                         window,
                                         cx,
@@ -232,7 +262,7 @@ pub(super) fn prepare(
             (Kind::Java, &["JDK", "Maven", "Gradle", "Kotlin", "Java"]),
         ] {
             if !markers.iter().any(|marker| {
-                profile.languages.contains_key(marker) || profile.tools.contains_key(marker)
+                profile.languages.contains_key(*marker) || profile.tools.contains_key(*marker)
             }) || has_choice(store, root, &folder, kind)?
             {
                 continue;
@@ -422,6 +452,13 @@ impl Structure {
             .min_h_0()
             .overflow_y_scroll()
             .gap_1();
+        for change in &self.detection_changes {
+            list = list.child(
+                Label::new(change.clone())
+                    .color(Color::Accent)
+                    .size(LabelSize::Small),
+            );
+        }
         let mut last = None;
         let title = |name: &str| {
             if name.is_empty() {
