@@ -43,6 +43,74 @@ def check_dock_edges(frame, style):
     assert horizontal == [editor] + [gap] * 5 + [panel], ("Git edge", horizontal)
 
 
+def acceptance(window, theme, file, report):
+    scale = float(os.environ["GPUI_X11_SCALE_FACTOR"])
+    width, height = map(int, os.environ["FER_SCREEN"].split("x")[:2])
+    xdo("windowmove", window, "0", "0")
+    xdo("windowsize", window, str(width), str(height))
+    xdo("mousemove", "5", "5")
+    style = theme["style"]
+    screen = Path("/tmp/Xvfb_screen0")
+    def color(value):
+        return bytes.fromhex(value[1:])[::-1]
+
+    def count(value):
+        return screen.read_bytes().count(color(value))
+
+    def key(*keys):
+        xdo("key", "--delay", "90", *keys)
+
+    wait_for(lambda: count(style["editor.background"]) > width * height // 4, "editor")
+    key("ctrl+Home", "Down", "Down", "Down")
+    capture("editor")
+    pixel = frame_pixel_reader(screen.read_bytes())
+    # Measure the project/editor gap in device pixels to catch ignored DPI settings.
+    gap = color(style["background"])
+    line = [pixel(x, round(300 * scale)) for x in range(round(315 * scale), round(345 * scale))]
+    assert abs(line.count(gap) - 5 * scale) <= 1, line
+    for token in ("function.definition", "function.decorator", "keyword", "string"):
+        assert count(style["syntax"][token]["color"]) > 5, token
+    key("Menu", "Down")
+    capture("menu")
+    assert count(style["border.focused"]) > 200 * scale, "menu focus"
+    key("Escape", "ctrl+alt+u", "Tab")
+    capture("sdk")
+    pixel = frame_pixel_reader(screen.read_bytes())
+    assert pixel(width // 2, round(80 * scale)) == color(style["surface.background"]), "SDK dialog"
+    key("Escape")
+    time.sleep(0.4)
+    xdo("mousemove", str(width - round(220 * scale)), str(round(17 * scale)), "click", "1")
+    time.sleep(0.5)
+    key("Down", "Down", "Return")
+    capture("run")
+    pixel = frame_pixel_reader(screen.read_bytes())
+    assert pixel(width // 2, round(80 * scale)) == color(style["surface.background"]), "run dialog"
+    key("Escape")
+    time.sleep(0.4)
+    start = time.monotonic()
+    key("alt+9")
+    wait_for(lambda: count(style["accents"][1]) > 50 * scale, "merge lane")
+    elapsed = time.monotonic() - start
+    capture("git")
+    key("shift+Escape")
+    time.sleep(0.5)
+    key("ctrl+alt+3", "ctrl+shift+n")
+    time.sleep(0.6)
+    xdo("type", report.name)
+    time.sleep(0.5)
+    key("Return")
+    capture("split")
+    key("ctrl+alt+2", "ctrl+End", "Return")
+    xdo("type", "# right_pane")
+    key("ctrl+s")
+    wait_for(lambda: "right_pane" in report.read_text(), "keyboard navigation")
+    key("ctrl+alt+1", "ctrl+End", "Return")
+    xdo("type", "# left_pane")
+    key("ctrl+s")
+    wait_for(lambda: "left_pane" in file.read_text(), "left pane")
+    print(json.dumps({"git_seconds": round(elapsed, 3), "gap_px": line.count(gap)}))
+
+
 def main():
     home = Path(tempfile.mkdtemp())
     config = home / ".config/ferron"
@@ -57,11 +125,15 @@ def main():
         restore_on_startup="none",
         session={"trust_all_worktrees": True},
     )
+    acceptance_mode = os.getenv("FER_ACCEPT")
+    if acceptance_mode:
+        settings["theme"] = "Ferron Studio " + acceptance_mode.title()
     settings_path = config / "settings.json"
     settings_path.write_text(json.dumps(settings))
     (config / "keymap.json").write_text(json.dumps([
         {"bindings": {
             "ctrl-alt-s": "pane::SplitRight",
+            "ctrl-alt-3": "pane::SplitRight",
             "ctrl-alt-u": "ferron::ManageSdks",
             "ctrl-alt-i": "zed::OpenSettings",
             "ctrl-alt-1": ["workspace::ActivatePane", 0],
@@ -117,7 +189,7 @@ def create_app() -> FastAPI:
     git("add", ".")
     git("-c", "user.name=Ferron", "-c", "user.email=test@localhost",
         "commit", "-qm", "Initial project")
-    if os.getenv("FER_GIT_LOG"):
+    if acceptance_mode or os.getenv("FER_GIT_LOG"):
         def commit(name, title):
             (project / name).write_text(title)
             git("add", name)
@@ -153,6 +225,12 @@ def create_app() -> FastAPI:
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             themes = json.loads(Path("assets/themes/ferron/ferron.json").read_text())
+            if acceptance_mode:
+                theme = next(item for item in themes["themes"] if item["appearance"] == acceptance_mode)
+                acceptance(window.splitlines()[0].decode(), theme, file, report)
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             for theme in themes["themes"]:
                 settings["theme"] = theme["name"]
                 settings_path.write_text(json.dumps(settings))

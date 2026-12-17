@@ -31,7 +31,7 @@ def run_desktop(main):
             ":9",
             "-screen",
             "0",
-            "1400x960x24",
+            os.getenv("FER_SCREEN", "1400x960x24"),
             "-nolisten",
             "tcp",
             "-fbdir",
