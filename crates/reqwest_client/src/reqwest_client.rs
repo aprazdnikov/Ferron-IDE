@@ -258,6 +258,28 @@ fn redact_error(mut error: reqwest::Error) -> reqwest::Error {
     error
 }
 
+#[derive(Clone)]
+struct CatalogRequest;
+
+fn catalog_endpoint(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("api.zed.dev")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (url.path() == "/extensions" || url.path().starts_with("/extensions/"))
+}
+
+pub fn extension_catalog_request(
+    url: &Url,
+) -> anyhow::Result<http::Request<http_client::AsyncBody>> {
+    anyhow::ensure!(catalog_endpoint(url), "Invalid extension catalog URL");
+    Ok(http::Request::get(url.as_str())
+        .extension(CatalogRequest)
+        .extension(RedirectPolicy::FollowLimit(4))
+        .body(http_client::AsyncBody::empty())?)
+}
+
 fn is_zed_service(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
         let host = host.trim_end_matches('.');
@@ -287,7 +309,10 @@ impl http_client::HttpClient for ReqwestClient {
             Ok(url) => url,
             Err(error) => return futures::future::ready(Err(error.into())).boxed(),
         };
-        if is_zed_service(&url) {
+        let catalog = parts.extensions.get::<CatalogRequest>().is_some()
+            && parts.method == http::Method::GET
+            && catalog_endpoint(&url);
+        if is_zed_service(&url) && !catalog {
             return futures::future::ready(Err(anyhow!("Zed services are disabled in Ferron IDE")))
                 .boxed();
         }
@@ -301,6 +326,9 @@ impl http_client::HttpClient for ReqwestClient {
         };
         request_builder =
             request_builder.redirect_policy(redirect::Policy::custom(move |attempt| {
+                if catalog && attempt.url().scheme() != "https" {
+                    return attempt.error("HTTPS required for extension downloads");
+                }
                 if is_zed_service(attempt.url()) {
                     return attempt.error("Zed services are disabled in Ferron IDE");
                 }
@@ -378,6 +406,29 @@ mod tests {
             .err()
             .ok_or_else(|| anyhow::anyhow!("unexpected redirect"))?;
         assert!(format!("{error:#}").contains("Zed services are disabled"));
+        Ok(())
+    }
+
+    #[test]
+    fn ferron_catalog_scope() -> anyhow::Result<()> {
+        for url in [
+            "http://api.zed.dev/extensions",
+            "https://api.zed.dev/users",
+            "https://zed.dev/extensions",
+            "https://api.zed.dev:8443/extensions",
+            "https://api.zed.dev/extensions-test",
+        ] {
+            assert!(super::extension_catalog_request(&Url::parse(url)?).is_err());
+        }
+        let request = super::extension_catalog_request(&Url::parse(
+            "https://api.zed.dev/extensions?filter=toml",
+        )?)?;
+        assert!(
+            request
+                .extensions()
+                .get::<super::CatalogRequest>()
+                .is_some()
+        );
         Ok(())
     }
 

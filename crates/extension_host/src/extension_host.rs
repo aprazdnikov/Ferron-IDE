@@ -155,6 +155,7 @@ pub fn is_version_compatible(
 }
 
 pub struct ExtensionStore {
+    zed_catalog_enabled: bool,
     pub proxy: Arc<ExtensionHostProxy>,
     pub builder: Arc<ExtensionBuilder>,
     pub extension_index: ExtensionIndex,
@@ -385,6 +386,7 @@ impl ExtensionStore {
 
         let (reload_tx, mut reload_rx) = unbounded();
         let mut this = Self {
+            zed_catalog_enabled: false,
             proxy: extension_host_proxy.clone(),
             extension_index: Default::default(),
             installed_dir,
@@ -816,10 +818,11 @@ impl ExtensionStore {
         query: &[(&str, &str)],
         cx: &mut Context<ExtensionStore>,
     ) -> Task<Result<Vec<ExtensionMetadata>>> {
+        let online = self.zed_catalog_enabled;
         let url = self.http_client.build_zed_api_url(path, query);
         let http_client = self.http_client.clone();
         cx.spawn(async move |_, _| {
-            let mut response = ferron_catalog::get(&http_client, url?).await?;
+            let mut response = ferron_catalog::get(&http_client, url?, online).await?;
 
             let mut body = Vec::new();
             response
@@ -864,6 +867,7 @@ impl ExtensionStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let extension_dir = self.installed_dir.join(extension_id.as_ref());
+        let online = self.zed_catalog_enabled;
         let staging_dir = self.staging_dir.clone();
         let http_client = self.http_client.clone();
         let fs = self.fs.clone();
@@ -884,9 +888,10 @@ impl ExtensionStore {
             });
 
             cx.background_spawn(async move {
-                let mut response = ferron_catalog::get(&http_client, url)
+                let mut response = ferron_catalog::get(&http_client, url, online)
                     .await
                     .context("downloading extension")?;
+                anyhow::ensure!(response.status().is_success(), "HTTP {}", response.status());
 
                 let content_length = response
                     .headers()
@@ -970,28 +975,50 @@ impl ExtensionStore {
     }
 
     pub fn install_latest_extension(&mut self, extension_id: Arc<str>, cx: &mut Context<Self>) {
+        self.install_latest_extension_task(extension_id, cx)
+            .detach_and_log_err(cx);
+    }
+
+    pub fn zed_catalog_enabled(&self) -> bool {
+        self.zed_catalog_enabled || self.http_client.zed_services_enabled()
+    }
+
+    pub fn set_zed_catalog_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.zed_catalog_enabled != enabled {
+            self.zed_catalog_enabled = enabled;
+            cx.notify();
+        }
+    }
+
+    pub fn can_suggest_extension(&self, id: &str) -> bool {
+        self.zed_catalog_enabled() || ferron_catalog::contains(id)
+    }
+
+    pub fn install_latest_extension_task(
+        &mut self,
+        extension_id: Arc<str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
         log::info!("installing extension {extension_id} latest version");
 
         let schema_versions = schema_version_range();
         let wasm_api_versions = wasm_api_version_range(ReleaseChannel::global(cx));
 
-        let Some(url) = self
-            .http_client
-            .build_zed_api_url(
-                &format!("/extensions/{extension_id}/download"),
-                &[
-                    ("min_schema_version", &schema_versions.start().to_string()),
-                    ("max_schema_version", &schema_versions.end().to_string()),
-                    (
-                        "min_wasm_api_version",
-                        &wasm_api_versions.start().to_string(),
-                    ),
-                    ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
-                ],
-            )
-            .log_err()
-        else {
-            return;
+        let url = self.http_client.build_zed_api_url(
+            &format!("/extensions/{extension_id}/download"),
+            &[
+                ("min_schema_version", &schema_versions.start().to_string()),
+                ("max_schema_version", &schema_versions.end().to_string()),
+                (
+                    "min_wasm_api_version",
+                    &wasm_api_versions.start().to_string(),
+                ),
+                ("max_wasm_api_version", &wasm_api_versions.end().to_string()),
+            ],
+        );
+        let url = match url {
+            Ok(url) => url,
+            Err(error) => return Task::ready(Err(error)),
         };
 
         self.install_or_upgrade_extension_at_endpoint(
@@ -1000,7 +1027,6 @@ impl ExtensionStore {
             ExtensionOperation::Install,
             cx,
         )
-        .detach_and_log_err(cx);
     }
 
     pub fn upgrade_extension(

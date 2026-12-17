@@ -8,7 +8,7 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString};
 use language::{Buffer, PLAIN_TEXT};
 use markdown::{Markdown, MarkdownElement};
 use project::lsp_store::LspStoreEvent;
-use settings::Settings as _;
+use settings::{Settings as _, UiLanguage};
 use ui::prelude::*;
 use util::ResultExt;
 use workspace::notifications::{
@@ -17,6 +17,7 @@ use workspace::notifications::{
 use workspace::{AppState, Event as WorkspaceEvent, Workspace};
 
 struct ExtensionSuggestionNotification;
+struct ExtensionInstallNotification;
 
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -162,14 +163,19 @@ fn suggest_for_buffer(
                 return;
             };
             show_suggestion(workspace, &extension_id, cx, |cx| {
+                let language = UiLanguage::current(cx);
                 MessageNotification::new(
-                    format!(
-                        "Do you want to install the recommended '{extension_id}' extension for '{file_name_or_extension}' files?"
-                    ),
+                    language
+                        .text(
+                            "extension-recommend",
+                            "Install the recommended extension ‘{id}’ for ‘{file}’ files?",
+                        )
+                        .replace("{id}", &extension_id)
+                        .replace("{file}", &file_name_or_extension),
                     cx,
                 )
-                .primary_message("Yes, install extension")
-                .secondary_message("No, don't install it")
+                .primary_message(language.text("extension-install", "Install"))
+                .secondary_message(language.text("extension-decline", "Don't suggest again"))
             });
         }
     }
@@ -202,9 +208,10 @@ fn show_suggestion(
 
     let extension_store = ExtensionStore::global(cx);
     let extension_store = extension_store.read(cx);
-    if extension_store
-        .installed_extensions()
-        .contains_key(extension_id)
+    if !extension_store.can_suggest_extension(extension_id)
+        || extension_store
+            .installed_extensions()
+            .contains_key(extension_id)
         || extension_store
             .outstanding_operations()
             .contains_key(extension_id)
@@ -218,6 +225,8 @@ fn show_suggestion(
     }
 
     let extension_id = Arc::<str>::from(extension_id);
+    let target = cx.weak_entity();
+    let language = UiLanguage::current(cx);
     workspace.show_notification(notification_id, cx, |cx| {
         cx.new(|cx| {
             build_notification(cx)
@@ -226,19 +235,56 @@ fn show_suggestion(
                 .primary_on_click({
                     let extension_id = extension_id.clone();
                     move |_window, cx| {
-                        ExtensionStore::global(cx).update(cx, |store, cx| {
-                            store.install_latest_extension(extension_id.clone(), cx);
-                        });
+                        install_suggestion(target.clone(), extension_id.clone(), cx);
                     }
                 })
                 .secondary_icon(IconName::Close)
                 .secondary_icon_color(Color::Error)
                 .secondary_on_click(move |_window, cx| dismiss_suggestion(&extension_id, cx))
-                .secondary_menu_entry("Disable Suggestions", |_window, cx| {
-                    disable_extension_suggestions(cx)
-                })
+                .secondary_menu_entry(
+                    language.text("extension-disable", "Disable suggestions"),
+                    |_window, cx| disable_extension_suggestions(cx),
+                )
         })
     });
+}
+
+fn install_suggestion(
+    target: gpui::WeakEntity<Workspace>,
+    id: Arc<str>,
+    cx: &mut Context<MessageNotification>,
+) {
+    let store = ExtensionStore::global(cx);
+    let task = store.update(cx, |store, cx| {
+        store.install_latest_extension_task(id.clone(), cx)
+    });
+    cx.spawn(async move |_, cx| {
+        let result = task.await;
+        target
+            .update(cx, |workspace, cx| {
+                let language = UiLanguage::current(cx);
+                let failure = language.text("extension-failed", "Installation failed");
+                let message = match result {
+                    Ok(()) if store.read(cx).installed_extensions().contains_key(&id) => format!(
+                        "{} · {id}",
+                        language.text("extension-installed", "Extension installed")
+                    ),
+                    Ok(()) => format!("{failure} · {id}"),
+                    Err(error) => {
+                        log::error!("Installing {id}: {error:#}");
+                        format!("{failure} · {id}\n{error:#}")
+                    }
+                };
+                let notification = NotificationId::composite::<ExtensionInstallNotification>(
+                    SharedString::from(id.to_string()),
+                );
+                workspace.show_notification(notification, cx, |cx| {
+                    cx.new(|cx| MessageNotification::new(message, cx))
+                });
+            })
+            .log_err();
+    })
+    .detach();
 }
 
 fn disable_extension_suggestions(cx: &mut App) {
@@ -566,18 +612,16 @@ mod tests {
     #[gpui::test]
     async fn test_suggestion_returns_after_failed_install(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        // Fail the install before it unpacks the 404 body into the real `installed` directory.
-        app_state.fs.as_fake().set_remove_dir_error(
-            paths::extensions_dir()
-                .join("installed")
-                .join(EMMET_EXTENSION_ID),
-            "simulated install failure".into(),
-        );
-        cx.update(|cx| {
+        let install = cx.update(|cx| {
             ExtensionStore::global(cx).update(cx, |store, cx| {
-                store.install_latest_extension(Arc::from(EMMET_EXTENSION_ID), cx);
-            });
+                store.install_latest_extension_task(Arc::from(EMMET_EXTENSION_ID), cx)
+            })
         });
+        assert!(
+            install
+                .await
+                .is_err_and(|error| error.to_string().contains("404"))
+        );
         cx.run_until_parked();
         cx.update(|cx| {
             let store = ExtensionStore::global(cx);

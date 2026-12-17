@@ -404,6 +404,7 @@ pub struct ExtensionsPage {
     query_editor: Entity<Editor>,
     query_contains_error: bool,
     provides_filter: Option<ExtensionProvides>,
+    online_catalog: bool,
     _subscriptions: [gpui::Subscription; 2],
     extension_fetch_task: Option<Task<()>>,
     local_search_task: Option<Task<()>>,
@@ -422,7 +423,17 @@ impl ExtensionsPage {
             let extension_store = ExtensionStore::global(cx);
             let workspace_handle = workspace.weak_handle();
             let subscriptions = [
-                cx.observe(&extension_store, |_: &mut Self, _, cx| cx.notify()),
+                cx.observe(&extension_store, |this: &mut Self, store, cx| {
+                    let online = store.read(cx).zed_catalog_enabled();
+                    if this.online_catalog != online {
+                        this.online_catalog = online;
+                        this.remote_extensions.clear();
+                        this.rebuild_displayed_extensions(cx);
+                        this.fetch_extensions(FetchDebounce::Immediate, None, cx);
+                        this.scroll_to_top(cx);
+                    }
+                    cx.notify();
+                }),
                 cx.subscribe_in(
                     &extension_store,
                     window,
@@ -461,6 +472,7 @@ impl ExtensionsPage {
 
             let mut this = Self {
                 workspace: workspace.weak_handle(),
+                online_catalog: extension_store.read(cx).zed_catalog_enabled(),
                 extension_store,
                 provider_registry,
                 list: scroll_handle,
@@ -1525,6 +1537,23 @@ impl Render for ExtensionsPage {
                             .flex_wrap()
                             .gap_2()
                             .child(self.render_search(cx))
+                            .child(
+                                ToggleButtonGroup::single_row(
+                                    "extension-catalog",
+                                    [(false, "Ferron"), (true, "Zed ↗")].map(|(online, label)| {
+                                        ToggleButtonSimple::new(label, cx.listener(move |this, _, _, cx| {
+                                            this.extension_store.update(cx, |store, cx| {
+                                                store.set_zed_catalog_enabled(online, cx);
+                                            });
+                                        }))
+                                    }),
+                                )
+                                .style(ToggleButtonGroupStyle::Outlined)
+                                .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32)))
+                                .label_size(LabelSize::Default)
+                                .auto_width()
+                                .selected_index(usize::from(self.online_catalog)),
+                            )
                             .child(
                                 div().child(
                                     ToggleButtonGroup::single_row(

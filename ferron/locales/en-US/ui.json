@@ -1,4 +1,10 @@
 {
+  "extension-recommend": "Install the recommended extension ‘{id}’ for ‘{file}’ files?",
+  "extension-install": "Install",
+  "extension-decline": "Don't suggest again",
+  "extension-disable": "Disable suggestions",
+  "extension-installed": "Extension installed",
+  "extension-failed": "Installation failed",
   "ui-sdk-sync-0": "Restart requested",
   "ui-sdk-sync-1": "Restart running tasks and debug sessions",
   "ui-scan-summary-0": "Raw diagnostics",

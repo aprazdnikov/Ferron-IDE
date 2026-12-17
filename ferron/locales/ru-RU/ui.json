@@ -1,4 +1,10 @@
 {
+  "extension-recommend": "Установить расширение «{id}» для файлов «{file}»?",
+  "extension-install": "Установить",
+  "extension-decline": "Больше не предлагать",
+  "extension-disable": "Отключить рекомендации",
+  "extension-installed": "Расширение установлено",
+  "extension-failed": "Ошибка установки",
   "ui-sdk-sync-0": "Запрошен перезапуск",
   "ui-sdk-sync-1": "Перезапустите активные задачи и отладку",
   "ui-scan-summary-0": "До фильтрации",
