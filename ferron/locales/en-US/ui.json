@@ -84,7 +84,6 @@
   "ui-template-empty": "No syntax nodes match the template",
   "ui-search-files-find": "Find in Files",
   "ui-search-files-replace": "Replace in Files",
-  "ui-search-open-file": "Open File",
   "ui-search-files-open": "Open Files",
   "ui-search-files-mask": "File Mask",
   "ui-search-files-preview": "Preview replacements",

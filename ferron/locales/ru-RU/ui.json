@@ -84,7 +84,6 @@
   "ui-template-empty": "Нет синтаксических узлов, соответствующих шаблону",
   "ui-search-files-find": "Найти в файлах",
   "ui-search-files-replace": "Заменить в файлах",
-  "ui-search-open-file": "Открыть файл",
   "ui-search-files-open": "Открытые файлы",
   "ui-search-files-mask": "Маска файлов",
   "ui-search-files-preview": "Просмотреть замены",
