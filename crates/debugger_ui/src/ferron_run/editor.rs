@@ -1009,6 +1009,7 @@ impl Render for ConfigEditor {
             .w(size.width.min(px(840.)) * 0.95)
             .h((size.height * 0.78).min(px(610.)))
             .elevation_3(cx)
+            .map(|surface| ui::studio::popup(surface, cx))
             .overflow_hidden()
             .on_action(cx.listener(|editor, _: &menu::Cancel, _, cx| {
                 if !editor.saving {
@@ -1022,6 +1023,7 @@ impl Render for ConfigEditor {
                     .px_3()
                     .py_2()
                     .justify_between()
+                    .map(|bar| ui::studio::dialog_bar(bar, cx))
                     .border_b_1()
                     .border_color(border)
                     .child(Label::new(if self.debug {
@@ -1041,6 +1043,7 @@ impl Render for ConfigEditor {
                     .gap_2()
                     .px_3()
                     .py_2()
+                    .map(|bar| ui::studio::dialog_bar(bar, cx))
                     .border_t_1()
                     .border_color(border)
                     .child(

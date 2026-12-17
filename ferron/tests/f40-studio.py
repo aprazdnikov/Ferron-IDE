@@ -19,7 +19,7 @@ def capture(name):
         shutil.copyfile("/tmp/Xvfb_screen0", "/screens/" + name)
 
 
-def check_dock_edges(frame, style):
+def frame_pixel_reader(frame):
     # Xvfb stores BGRX pixels after the XWD header and color table.
     header = struct.unpack_from(">25I", frame)
     start = header[0] + 12 * header[19]
@@ -29,6 +29,11 @@ def check_dock_edges(frame, style):
         offset = start + stride * y + x * 4
         return frame[offset:offset + 3]
 
+    return pixel
+
+
+def check_dock_edges(frame, style):
+    pixel = frame_pixel_reader(frame)
     panel = bytes.fromhex(style["panel.background"][1:])[::-1]
     gap = bytes.fromhex(style["background"][1:])[::-1]
     editor = bytes.fromhex(style["editor.background"][1:])[::-1]
@@ -57,6 +62,8 @@ def main():
     (config / "keymap.json").write_text(json.dumps([
         {"bindings": {
             "ctrl-alt-s": "pane::SplitRight",
+            "ctrl-alt-u": "ferron::ManageSdks",
+            "ctrl-alt-i": "zed::OpenSettings",
             "ctrl-alt-1": ["workspace::ActivatePane", 0],
             "ctrl-alt-2": ["workspace::ActivatePane", 1],
         }}
@@ -162,6 +169,39 @@ def create_app() -> FastAPI:
                               "function.decorator", "keyword", "string", "comment"):
                     pixel = bytes.fromhex(syntax[token]["color"][1:])[::-1]
                     assert frame.count(pixel) > 5, (theme["name"], token)
+                if os.getenv("FER_MENUS"):
+                    mode = theme["appearance"]
+
+                    def check_surface(name, token, rows):
+                        capture(name + "-" + mode)
+                        pixel = frame_pixel_reader(Path("/tmp/Xvfb_screen0").read_bytes())
+                        expected = bytes.fromhex(theme["style"][token][1:])[::-1]
+                        for row in rows:
+                            assert pixel(700, row) == expected, (name, mode, token, row)
+
+                    xdo("mousemove", "600", "230", "click", "3")
+                    time.sleep(0.4)
+                    xdo("key", "Down")
+                    check_surface("menu", "border.focused", [234, 255])
+                    xdo("key", "Escape")
+                    time.sleep(0.3)
+                    xdo("key", "ctrl+alt+u")
+                    check_surface("sdk", "surface.background", [80, 650])
+                    xdo("key", "Escape")
+                    time.sleep(0.3)
+                    xdo("mousemove", "1180", "17", "click", "1")
+                    capture("dropdown-" + mode)
+                    xdo("key", "Down", "Down", "Return")
+                    check_surface("run", "surface.background", [80, 650])
+                    xdo("key", "Escape")
+                    time.sleep(0.3)
+            if os.getenv("FER_MENUS"):
+                xdo("key", "ctrl+alt+i")
+                time.sleep(1)
+                capture("settings")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_GIT_LOG"):
                 settings["theme"] = "Ferron Studio Dark"
                 settings_path.write_text(json.dumps(settings))

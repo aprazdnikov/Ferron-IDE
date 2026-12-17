@@ -188,6 +188,9 @@ impl Render for InputField {
                     .bg(style.background_color)
                     .border_1()
                     .border_color(style.border_color)
+                    .when(ui::studio::enabled(cx), |field| {
+                        field.rounded(px(5.)).border_color(theme_color.border)
+                    })
                     .when(
                         editor.focus_handle(cx).contains_focused(window, cx),
                         |this| this.border_color(theme_color.border_focused),

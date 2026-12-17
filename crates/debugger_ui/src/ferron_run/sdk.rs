@@ -971,6 +971,7 @@ impl Render for Manager {
             .w(size.width.min(px(880.)) * 0.95)
             .h(size.height.min(px(660.)) * 0.9)
             .elevation_3(cx)
+            .map(|surface| ui::studio::popup(surface, cx))
             .overflow_hidden()
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
                 if !this.busy {
@@ -983,6 +984,7 @@ impl Render for Manager {
                 h_flex()
                     .p_3()
                     .gap_3()
+                    .map(|bar| ui::studio::dialog_bar(bar, cx))
                     .border_b_1()
                     .border_color(colors.border)
                     .child(Label::new(
@@ -999,6 +1001,7 @@ impl Render for Manager {
                 h_flex()
                     .p_2()
                     .gap_2()
+                    .map(|bar| ui::studio::dialog_bar(bar, cx))
                     .border_t_1()
                     .border_color(colors.border)
                     .child(button("Check version", Operation::Check))

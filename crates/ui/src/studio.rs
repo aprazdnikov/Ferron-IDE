@@ -31,3 +31,33 @@ pub fn tab_surface(tab: gpui::Div, selected: bool, cx: &App) -> gpui::Div {
             .hover(|style| style.bg(colors.ghost_element_hover))
     }
 }
+
+pub fn popup<E: gpui::Styled>(element: E, cx: &App) -> E {
+    if enabled(cx) {
+        element
+            .rounded(px(8.))
+            .border_color(cx.theme().colors().border)
+    } else {
+        element
+    }
+}
+
+pub fn menu_row(item: crate::ListItem, selected: bool, cx: &App) -> crate::ListItem {
+    if enabled(cx) {
+        item.focused(selected)
+    } else {
+        item
+    }
+}
+
+pub fn dialog_bar<E: gpui::Styled>(element: E, cx: &App) -> E {
+    if enabled(cx) {
+        element
+            .px_4()
+            .py_2p5()
+            .gap_2()
+            .bg(cx.theme().colors().surface_background)
+    } else {
+        element
+    }
+}

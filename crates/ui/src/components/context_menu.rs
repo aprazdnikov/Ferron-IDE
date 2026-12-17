@@ -1562,6 +1562,12 @@ impl ContextMenu {
         // focus, so we mark the selected item unconditionally here.
         let is_active_descendant = |selectable: bool| selectable && Some(ix) == self.selected_index;
         match item {
+            ContextMenuItem::Separator if crate::studio::enabled(cx) => div()
+                .mx_2()
+                .my_1()
+                .h_px()
+                .bg(cx.theme().colors().border)
+                .into_any_element(),
             ContextMenuItem::Separator => ListSeparator.into_any_element(),
             ContextMenuItem::EmbeddedView(view) => view.clone().into_any_element(),
             ContextMenuItem::Header(header) => ListSubHeader::new(header.clone())
@@ -1628,6 +1634,9 @@ impl ContextMenu {
                                 item.aria_active_descendant()
                             })
                             .toggle_state(Some(ix) == self.selected_index)
+                            .map(|item| {
+                                crate::studio::menu_row(item, Some(ix) == self.selected_index, cx)
+                            })
                             .selectable(selectable)
                             .when(selectable, |item| {
                                 item.on_click({
@@ -1778,6 +1787,7 @@ impl ContextMenu {
                     .when(is_active_descendant, |item| item.aria_active_descendant())
                     .aria_label(label.clone())
                     .toggle_state(toggle_state)
+                    .map(|item| crate::studio::menu_row(item, toggle_state, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if matches!(
                             &this.submenu_state,
@@ -2076,6 +2086,7 @@ impl ContextMenu {
                         item.aria_keyshortcuts(keyboard_shortcut)
                     })
                     .toggle_state(Some(ix) == self.selected_index)
+                    .map(|item| crate::studio::menu_row(item, Some(ix) == self.selected_index, cx))
                     .when(self.main_menu.is_none() && !*disabled, |item| {
                         item.on_hover(cx.listener(move |this, hovered, window, cx| {
                             if *hovered {
@@ -2175,7 +2186,15 @@ impl ContextMenu {
 
                                 div()
                                     .ml_4()
-                                    .child(binding.disabled(*disabled))
+                                    .child(
+                                        binding
+                                            .when(crate::studio::enabled(cx), |binding| {
+                                                binding
+                                                    .style(crate::KeyBindingStyle::Label)
+                                                    .color(Color::Muted)
+                                            })
+                                            .disabled(*disabled),
+                                    )
                                     .when(*disabled && documentation_aside.is_some(), |parent| {
                                         parent.invisible()
                                     })
@@ -2382,6 +2401,7 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                .map(|surface| crate::studio::popup(surface, cx))
                 .w_full()
                 .p_2()
                 .overflow_hidden()
@@ -2410,6 +2430,7 @@ impl Render for ContextMenu {
                 .font_family(ui_font_family.clone())
                 .line_height(line_height)
                 .elevation_2(cx)
+                .map(|surface| crate::studio::popup(surface, cx))
                 .flex()
                 .flex_row()
                 .flex_shrink_0()

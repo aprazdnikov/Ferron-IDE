@@ -3170,6 +3170,12 @@ impl SettingsWindow {
             .bg(cx.theme().colors().editor_background)
             .border_1()
             .border_color(cx.theme().colors().border)
+            .when(ui::studio::enabled(cx), |field| {
+                field
+                    .rounded(px(5.))
+                    .h_8()
+                    .focus(|style| style.border_color(cx.theme().colors().border_focused))
+            })
             .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
             .child(self.search_bar.clone())
             .when(has_query, |this| {
