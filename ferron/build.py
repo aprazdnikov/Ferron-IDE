@@ -26,6 +26,8 @@ VERSION = (ROOT / "ferron/release/VERSION").read_text().strip()
 UPDATER = "ferron/release/updater/Cargo.toml"
 EXE = ".exe" if os.name == "nt" else ""
 BINARIES = ["ferron", "cli", "ferron-update"]
+if sys.platform == "linux" and platform.machine() == "x86_64":
+    BINARIES.append("remote-server")
 
 
 def run(*args, cwd=ROOT, **kwargs):
@@ -190,6 +192,11 @@ def compile_binaries(release):
         "ferron",
         "--bin",
         "cli",
+        *(
+            ["-p", "remote_server", "--bin", "remote-server"]
+            if release and "remote-server" in BINARIES
+            else []
+        ),
         cwd=cwd,
     )
     run("cargo", "build", "--locked", *flags, "--manifest-path", UPDATER, cwd=cwd)

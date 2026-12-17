@@ -40,7 +40,7 @@ fi
 printf '%s  %s\n' "$runtime_hash" "$runtime" | sha256sum -c -
 if [[ -z ${3:-} ]]; then
     script/generate-licenses
-    cargo build --locked --release -p zed -p cli --bin ferron --bin cli
+    cargo build --locked --release -p zed -p cli -p remote_server --bin ferron --bin cli --bin remote-server
     cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
 fi
 grep -q '### All license texts:' assets/licenses.md
@@ -60,6 +60,10 @@ for binary in cli ferron; do
     strip --strip-unneeded -o "$dest" "$CARGO_TARGET_DIR/release/$binary"
     patchelf --remove-rpath "$dest"
 done
+strip --strip-unneeded -o "$stage/remote-server" "$CARGO_TARGET_DIR/release/remote-server"
+patchelf --remove-rpath "$stage/remote-server"
+[[ $("$stage/remote-server" version) == "${version%-*}" ]]
+gzip -n -1 -c "$stage/remote-server" >"$prefix/libexec/ferron-remote-server.gz"
 install -m755 "$CARGO_TARGET_DIR/release/ferron-update" "$prefix/bin/ferron-update"
 strip --strip-unneeded "$prefix/bin/ferron-update"
 "$prefix/bin/ferron" --version | grep -F "$version"

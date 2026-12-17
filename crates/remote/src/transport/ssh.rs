@@ -1,3 +1,6 @@
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod ferron;
+
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteOs, RemotePlatform,
     command::{RemoteCommand, home_relative_path, home_stdio_launcher_command},
@@ -1022,6 +1025,14 @@ impl SshRemoteConnection {
         version: Version,
         cx: &mut AsyncApp,
     ) -> Result<Arc<RelPath>> {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if matches!(release_channel, ReleaseChannel::Stable) {
+            match self.ferron_server(delegate, &version, cx).await {
+                Ok(Some(server)) => return Ok(server),
+                Ok(None) => {}
+                Err(error) => log::warn!("Using upstream SSH server installer: {error:#}"),
+            }
+        }
         let version_str = match release_channel {
             ReleaseChannel::Dev => "build".to_string(),
             _ => version.to_string(),

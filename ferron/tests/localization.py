@@ -39,7 +39,7 @@ def problems_active():
     return any(
         bytes.fromhex("ffa879")
         in data[(1400 * y + round(12 * scale)) * 4 : (1400 * y + round(29 * scale)) * 4]
-        for y in range(960 - round(60 * scale), 960 - round(40 * scale))
+        for y in range(960 - round(98 * scale), 960 - round(76 * scale))
     )
 
 

@@ -19,6 +19,6 @@ int inotify_add_watch(int fd, const char *path, uint32_t mask) {
 C
 for quota in instances watches; do
     echo "Testing inotify $quota"
-    ./ferron/tests/f5-desktop.sh ferron/tests/localization.py \
+    ./ferron/tests/f5-desktop.sh ferron/tests/f33-watch.py \
         -v "$directory/$quota.so:/limit.so:ro" -e LD_PRELOAD=/limit.so
 done
