@@ -1,4 +1,13 @@
 {
+  "ui-studio-code-folding-and-hints": "Code folding and hints",
+  "ui-studio-fold-block": "Fold block",
+  "ui-studio-unfold-block": "Unfold block",
+  "ui-studio-fold-recursively": "Fold recursively",
+  "ui-studio-unfold-recursively": "Unfold recursively",
+  "ui-studio-fold-all-blocks": "Fold all blocks",
+  "ui-studio-unfold-all-blocks": "Unfold all blocks",
+  "ui-studio-toggle-indent-guides": "Toggle indent guides",
+  "ui-studio-toggle-inlay-hints": "Toggle inlay hints",
   "ui-editor-menu-run-to-cursor": "Run to Cursor",
   "ui-editor-menu-evaluate-selection": "Evaluate Selection",
   "ui-editor-menu-go-to-implementation": "Go to Implementation",

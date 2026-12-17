@@ -144,3 +144,20 @@ cargo test --locked -p git_ui --lib git_graph::
 ./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_TABS=1
 ./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_TABS=1 -e GPUI_X11_SCALE_FACTOR=2 -e FER_SCREEN=2800x1920x24
 ```
+
+## FER-43
+
+В начальных настройках и профиле Ferron Studio включены закрепление заголовков, маркеры сворачивания, подсказки типов и параметров. Активная направляющая занимает 2 px, остальные — 1 px. Для уже настроенной IDE параметры можно выбрать по отдельности в настройках. Подсказки появляются при поддержке со стороны языкового сервера.
+
+В контекстном меню редактора Studio есть раздел «Сворачивание и подсказки». В Linux с картой JetBrains сочетания Ctrl+( и Ctrl+) сворачивают и разворачивают всё. В английской раскладке это Ctrl+Shift+9 и Ctrl+Shift+0. Добавление Alt ограничивает действие текущим блоком и его вложениями. Ctrl+K сохранено для Git.
+
+После обновления Zed проверить studio_code_menu в crates/editor/src/mouse_context_menu.rs, действия editor::FoldAll, UnfoldAll, FoldRecursive, UnfoldRecursive, ToggleIndentGuides и ToggleInlayHints, настройки sticky_scroll и inlay_hints. Рендеринг и расчёт диапазонов штатные. Используются цвета editor.indent_guide_active и hint.background.
+
+Проверка с локальным тестовым LSP на Python в обеих темах
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_SCOPES=1 \
+  -v "$JAVA_EXTENSION:/java:ro" -v "$KOTLIN_EXTENSION:/kotlin:ro"
+```
+
+Без FER_SCOPES выполняется проверка пяти языков из 40.2. Тестовый сервер проверяет обработку протокола и отрисовку, качество подсказок конкретных языковых серверов оценивается отдельно.

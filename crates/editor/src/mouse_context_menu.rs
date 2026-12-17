@@ -155,6 +155,25 @@ fn display_ranges<'a>(
         .map(move |s| s.start.to_display_point(display_map)..s.end.to_display_point(display_map))
 }
 
+fn studio_code_menu(
+    menu: ui::ContextMenu,
+    _: &mut gpui::Window,
+    cx: &mut gpui::Context<ui::ContextMenu>,
+) -> ui::ContextMenu {
+    use crate::actions::*;
+    let label = |text| settings::UiLanguage::label(cx, text);
+    menu.action(label("Fold block"), Box::new(Fold))
+        .action(label("Unfold block"), Box::new(UnfoldLines))
+        .action(label("Fold recursively"), Box::new(FoldRecursive))
+        .action(label("Unfold recursively"), Box::new(UnfoldRecursive))
+        .separator()
+        .action(label("Fold all blocks"), Box::new(FoldAll))
+        .action(label("Unfold all blocks"), Box::new(UnfoldAll))
+        .separator()
+        .action(label("Toggle indent guides"), Box::new(ToggleIndentGuides))
+        .action(label("Toggle inlay hints"), Box::new(ToggleInlayHints))
+}
+
 pub fn deploy_context_menu(
     editor: &mut Editor,
     position: Option<Point<Pixels>>,
@@ -286,6 +305,9 @@ pub fn deploy_context_menu(
                     Box::new(zed_actions::ShowOutgoingCalls),
                 )
                 .separator()
+                .when(ui::studio::enabled(cx), |menu| {
+                    menu.submenu(label("Code folding and hints"), studio_code_menu)
+                })
                 .action(label("Rename Symbol"), Box::new(Rename))
                 .action(label("Format Buffer"), Box::new(Format))
                 .when(format_selections, |cx| {

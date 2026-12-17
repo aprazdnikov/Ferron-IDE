@@ -21,8 +21,17 @@
   "ui_font_size": 14,
   "buffer_font_size": 14,
   "buffer_line_height": { "custom": 1.57 },
-  "gutter": { "min_line_number_digits": 2, "git_gutter_width": { "custom": 3 } },
-  "indent_guides": { "enabled": true, "line_width": 1, "active_line_width": 1 },
+  "gutter": { "folds": true, "min_line_number_digits": 2, "git_gutter_width": { "custom": 3 } },
+  "indent_guides": { "enabled": true, "line_width": 1, "active_line_width": 2 },
+  "sticky_scroll": { "enabled": true },
+  "inlay_hints": {
+    "enabled": true,
+    "show_type_hints": true,
+    "show_parameter_hints": true,
+    "show_value_hints": false,
+    "show_other_hints": false,
+    "show_background": true
+  },
   "wrap_guides": [120],
   "minimap": {
     "show": "always",

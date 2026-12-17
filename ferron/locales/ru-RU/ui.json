@@ -1,4 +1,13 @@
 {
+  "ui-studio-code-folding-and-hints": "Сворачивание и подсказки",
+  "ui-studio-fold-block": "Свернуть блок",
+  "ui-studio-unfold-block": "Развернуть блок",
+  "ui-studio-fold-recursively": "Свернуть вместе с вложенными",
+  "ui-studio-unfold-recursively": "Развернуть вместе с вложенными",
+  "ui-studio-fold-all-blocks": "Свернуть все блоки",
+  "ui-studio-unfold-all-blocks": "Развернуть все блоки",
+  "ui-studio-toggle-indent-guides": "Показать или скрыть направляющие",
+  "ui-studio-toggle-inlay-hints": "Показать или скрыть подсказки в коде",
   "ui-editor-menu-run-to-cursor": "Выполнить до курсора",
   "ui-editor-menu-evaluate-selection": "Вычислить выделенное выражение",
   "ui-editor-menu-go-to-implementation": "К реализации",
