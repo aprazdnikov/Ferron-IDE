@@ -1,10 +1,17 @@
 param(
+    [switch]$CheckDependency,
     [switch]$TestInstall,
     [string]$BuildDirectory = 'target/release',
     [string]$OutputDirectory = 'dist'
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+$conptyUrl = 'https://github.com/microsoft/terminal/releases/download/v1.25.3131.0/Microsoft.Windows.Console.ConPTY.1.25.261109001.nupkg'
+$checksum = '2d4f846e9b59ab85977d4d15022c696b36e5400f6320608be1c75d3d0195fee7'
+if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -Quiet)) {
+    throw 'Zed changed ConPTY. Review the package URL, checksum and x64 paths in windows.ps1.'
+}
+if ($CheckDependency) { return }
 $version = $env:RELEASE_VERSION
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$') { throw 'Invalid version' }
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
@@ -27,11 +34,6 @@ if ($BuildDirectory -ne 'target/release') {
     }
 }
 python "$PSScriptRoot\notices.py" $build "$bin\NOTICE.md"
-$conptyUrl = 'https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg'
-$checksum = '05fe9b571ea4fb198f5012405cb39a132cf23eee50feaa496524c149b2502692'
-if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -Quiet)) {
-    throw 'Zed changed ConPTY. Review the package URL, checksum and x64 paths in windows.ps1.'
-}
 $staging = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 try {
     $archive = Join-Path $staging.FullName 'conpty.zip'
@@ -74,7 +76,7 @@ foreach ($attempt in 1,2) {
     python "$PSScriptRoot\native_check.py" "$root" x86_64
     $reported = & "$root\bin\ferron.exe" --version
     if ($reported -notlike "*$version*") { throw "Wrong version $reported" }
-    foreach ($installed in 'bin\ferron-update.exe','NOTICE.md','conpty.dll','OpenConsole.exe') {
+    foreach ($installed in 'bin\ferron-update.exe','NOTICE.md','conpty.dll','x64\OpenConsole.exe') {
         if (!(Test-Path -LiteralPath (Join-Path $root $installed) -PathType Leaf)) { throw "Missing installed file $installed" }
     }
 }

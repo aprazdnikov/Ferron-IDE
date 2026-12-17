@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ferron-release-${{ github.ref }}
+  group: ferron-release-${{ github.ref }}${{ github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '-windows' || '' }}
   cancel-in-progress: ${{ github.ref_name == 'ferron/fer33-native' }}
 
 jobs:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' || '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]') }}
+        os: ${{ fromJSON(github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' || (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' || '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -38,6 +38,10 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+      - name: Check Windows dependency against Zed before compiling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ferron/release/windows.ps1 -CheckDependency
       - name: Validate release version
         shell: bash
         run: |
