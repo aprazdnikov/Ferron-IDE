@@ -39,6 +39,9 @@ impl Profile {
 
     fn level(&self, source: &str, code: &str, warning: bool) -> Level {
         self.override_for(source, code)
+            .or_else(|| {
+                rules::alias(source, code).and_then(|(name, id)| self.override_for(name, id))
+            })
             .unwrap_or(match (self.mode, warning) {
                 (_, false) | (Mode::Strict, true) => Level::Error,
                 (Mode::Normal, true) => Level::Warning,
@@ -586,6 +589,26 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn live_identifiers_use_builtin_levels_and_examples() -> anyhow::Result<()> {
+        let mut profile = Profile::default();
+        for (language, source, code) in [
+            ("TypeScript", "typescript", "2304"),
+            ("Kotlin", "Kotlin", "UNRESOLVED_REFERENCE"),
+            ("Rust", "clippy", "needless_return"),
+        ] {
+            let Some((provider, id)) = rules::alias(source, code) else {
+                anyhow::bail!("missing alias")
+            };
+            profile.set(provider.into(), id.into(), Some(Level::Hidden));
+            assert_eq!(profile.level(source, code, true), Level::Hidden);
+            assert!(rules::example(language, source, code).is_some());
+            profile.set(source.into(), code.into(), Some(Level::Error));
+            assert_eq!(profile.level(source, code, true), Level::Error);
+        }
+        Ok(())
+    }
+
     #[test]
     fn overrides_are_scoped_and_survive_reload() -> anyhow::Result<()> {
         let mut profile = Profile::default();

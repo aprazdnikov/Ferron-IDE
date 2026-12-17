@@ -79,17 +79,16 @@ pub(super) fn populate(report: &mut Report, custom: &[Rule], locale: UiLanguage)
         add(&rule.language, &rule.source, &rule.code, &rule.description);
     }
     for (language, rules) in &mut report.languages {
-        if !matches!(language.as_str(), "TypeScript" | "TSX") {
-            continue;
-        }
         for ((source, code), summary) in rules {
-            if source == "typescript"
-                && summary.description.is_empty()
+            if summary.description.is_empty()
+                && let Some((provider, id)) = alias(source, code)
                 && let Some((_, english, russian)) = BUILTINS
                     .iter()
-                    .filter(|(_, name, _)| *name == "ts")
+                    .filter(|(languages, name, _)| {
+                        languages.contains(&language.as_str()) && *name == provider
+                    })
                     .flat_map(|(_, _, entries)| entries.iter())
-                    .find(|(id, _, _)| *id == code)
+                    .find(|(key, _, _)| *key == id)
             {
                 summary.description = match locale {
                     UiLanguage::Russian => *russian,
@@ -98,6 +97,21 @@ pub(super) fn populate(report: &mut Report, custom: &[Rule], locale: UiLanguage)
                 .into();
             }
         }
+    }
+}
+
+pub(super) fn alias<'a>(source: &str, code: &'a str) -> Option<(&'static str, &'a str)> {
+    match source {
+        "typescript" => Some(("ts", code)),
+        "Kotlin" => Some(("kotlin", code)),
+        "clippy" if !code.starts_with("clippy::") => BUILTINS
+            .iter()
+            .find(|(_, provider, _)| *provider == "clippy")?
+            .2
+            .iter()
+            .find(|(key, _, _)| key.strip_prefix("clippy::") == Some(code))
+            .map(|(key, _, _)| ("clippy", *key)),
+        _ => None,
     }
 }
 
@@ -373,7 +387,7 @@ pub(super) fn example(
     source: &str,
     code: &str,
 ) -> Option<(&'static str, &'static str)> {
-    let source = if source == "typescript" { "ts" } else { source };
+    let (source, code) = alias(source, code).unwrap_or((source, code));
     if !BUILTINS
         .iter()
         .any(|(languages, provider, _)| languages.contains(&language) && *provider == source)
