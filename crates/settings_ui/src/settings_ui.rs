@@ -1070,6 +1070,42 @@ pub struct SettingsWindow {
     skill_creator_page: Option<(Entity<pages::SkillCreatorPage>, Subscription)>,
 }
 
+pub struct SearchableSetting {
+    pub page: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub path: &'static str,
+}
+
+pub fn searchable_settings(cx: &App) -> Vec<SearchableSetting> {
+    let mut entries = Vec::new();
+    for page in page_data::settings_data(cx) {
+        for item in &page.items {
+            let item = match item {
+                SettingsPageItem::SettingItem(item)
+                | SettingsPageItem::DynamicItem(DynamicItem {
+                    discriminant: item, ..
+                }) => item,
+                _ => continue,
+            };
+            if item.files.contains(USER)
+                && let Some(path) = item.field.json_path()
+            {
+                let path = path.trim_end_matches('$');
+                if !path.is_empty() && !path.contains("$(") {
+                    entries.push(SearchableSetting {
+                        page: page.title,
+                        title: item.title,
+                        description: item.description,
+                        path,
+                    });
+                }
+            }
+        }
+    }
+    entries
+}
+
 struct SearchDocument {
     id: usize,
     words: Vec<String>,

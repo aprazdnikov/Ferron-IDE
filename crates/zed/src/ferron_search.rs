@@ -1,8 +1,10 @@
 use command_palette::{CommandPaletteFilter, command_labels};
 use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll};
 use gpui::{Action, DismissEvent, FocusHandle, Task, WeakEntity};
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, PreviewLayout, PreviewUpdate};
 use project::{ProjectPath, Symbol, lsp_store::SymbolLocation};
+use settings::UiLanguage;
+use std::{cell::RefCell, rc::Rc};
 use std::{sync::Arc, time::Duration};
 use ui::{ListItem, prelude::*};
 use util::ResultExt as _;
@@ -14,9 +16,77 @@ enum Target {
     File(ProjectPath),
     Symbol(Box<Symbol>),
     Command(usize),
+    Setting(usize),
+    History,
+}
+
+const SCOPES: [(&str, &str); 7] = [
+    ("", "All"),
+    ("/", "Files"),
+    ("@", "Classes"),
+    ("#", "Symbols"),
+    (">", "Actions"),
+    (":", "Settings"),
+    ("?", "History"),
+];
+
+fn split_query(query: &str) -> (&str, &str) {
+    let query = query.trim();
+    for (prefix, _) in SCOPES {
+        if !prefix.is_empty()
+            && let Some(rest) = query.strip_prefix(prefix)
+        {
+            return (prefix, rest.trim());
+        }
+    }
+    ("", query)
+}
+
+fn class_kind(kind: language::SymbolKind) -> bool {
+    use language::SymbolKind::*;
+    matches!(kind, Class | Struct | Interface | Enum)
+}
+
+struct Setting {
+    name: String,
+    keywords: String,
+    description: String,
+    path: &'static str,
+}
+
+fn settings_index(cx: &App) -> Vec<Setting> {
+    settings_ui::searchable_settings(cx)
+        .into_iter()
+        .map(|item| {
+            let russian = UiLanguage::Russian;
+            let keywords = format!(
+                "{} {} {} {} {}",
+                item.title,
+                russian.translate(item.title),
+                item.page,
+                russian.translate(item.page),
+                item.path
+            )
+            .to_lowercase();
+            let name = format!(
+                "{}  ·  {}",
+                UiLanguage::label(cx, item.title),
+                UiLanguage::label(cx, item.page)
+            );
+            Setting {
+                name,
+                keywords,
+                description: UiLanguage::label(cx, item.description).to_string(),
+                path: item.path,
+            }
+        })
+        .collect()
 }
 
 struct Search {
+    history: Rc<RefCell<Vec<String>>>,
+    settings: Vec<Setting>,
+    query: String,
     workspace: WeakEntity<Workspace>,
     project: gpui::Entity<project::Project>,
     focus: FocusHandle,
@@ -27,7 +97,8 @@ struct Search {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _: &mut Context<Workspace>| {
-        workspace.register_action(|workspace, _: &SearchEverywhere, window, cx| {
+        let history = Rc::new(RefCell::new(Vec::new()));
+        workspace.register_action(move |workspace, _: &SearchEverywhere, window, cx| {
             let Some(focus) = window.focused(cx) else {
                 return;
             };
@@ -44,6 +115,9 @@ pub fn init(cx: &mut App) {
                 .collect::<Vec<_>>();
             commands.sort_by(|left, right| left.0.cmp(&right.0));
             let search = Search {
+                history: history.clone(),
+                settings: settings_index(cx),
+                query: String::new(),
                 workspace: cx.weak_entity(),
                 project: workspace.project().clone(),
                 focus,
@@ -52,7 +126,9 @@ pub fn init(cx: &mut App) {
                 selected: 0,
             };
             workspace.toggle_modal(window, cx, move |window, cx| {
-                Picker::uniform_list(search, window, cx)
+                let preview = picker_preview::editor_preview(search.project.clone(), window, cx);
+                Picker::uniform_list_with_preview(search, preview, window, cx)
+                    .initial_side_preview_height(rems_from_px(448_f32), window)
             });
         });
     })
@@ -65,9 +141,107 @@ impl PickerDelegate for Search {
         "Search Everywhere"
     }
     fn placeholder_text(&self, _: &mut Window, cx: &mut App) -> Arc<str> {
-        settings::UiLanguage::label(cx, "Search Everywhere   / Files    # Symbols    > Actions")
-            .into()
+        settings::UiLanguage::label(cx, "Search by name or path…").into()
     }
+    fn initial_preview_layout(&self, saved: Option<PreviewLayout>, _: &App) -> PreviewLayout {
+        saved.unwrap_or(PreviewLayout::Right)
+    }
+
+    fn try_get_preview_data_for_match(&self, cx: &App) -> Option<PreviewUpdate> {
+        let mut message = picker::HighlightedTextBuilder::default();
+        if let Some((name, target)) = self.results.get(self.selected) {
+            match target {
+                Target::File(path) => {
+                    return self
+                        .project
+                        .read(cx)
+                        .absolute_path(path, cx)
+                        .map(PreviewUpdate::from_path);
+                }
+                Target::Symbol(symbol) => return Some(PreviewUpdate::from_symbol(*symbol.clone())),
+                Target::Setting(index) => {
+                    let setting = self.settings.get(*index)?;
+                    message.push_plain(format!(
+                        "{name}\n\n{}\n\n{}",
+                        setting.description, setting.path
+                    ));
+                }
+                Target::Command(index) => {
+                    let (_, _, action) = self.commands.get(*index)?;
+                    message.push_plain(format!("{name}\n\n{}", action.name()));
+                }
+                Target::History => message.push_plain(format!(
+                    "{}\n\n{name}",
+                    UiLanguage::label(cx, "Repeat search")
+                )),
+            }
+        }
+        Some(PreviewUpdate::message(message.build()))
+    }
+
+    fn render_header(
+        &self,
+        _: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<gpui::AnyElement> {
+        let current = split_query(&self.query).0;
+        let mut row = h_flex()
+            .flex_wrap()
+            .gap_0p5()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant);
+        for (prefix, title) in SCOPES {
+            let text = UiLanguage::label(cx, title);
+            let name = if prefix.is_empty() {
+                text.to_string()
+            } else {
+                format!("{text}  {prefix}")
+            };
+            let select = cx.listener(move |picker, _: &gpui::ClickEvent, window, cx| {
+                let query = picker.query(cx);
+                let (old, text) = split_query(&query);
+                let text = if prefix == "?" || old == "?" {
+                    ""
+                } else {
+                    text
+                };
+                picker.set_query(&format!("{prefix}{text}"), window, cx);
+            });
+            row = if prefix == "?" {
+                row.child(
+                    IconButton::new(title, IconName::Clock)
+                        .tooltip(ui::Tooltip::text(name))
+                        .toggle_state(prefix == current)
+                        .on_click(select),
+                )
+            } else {
+                row.child(
+                    Button::new(title, text)
+                        .size(ButtonSize::Compact)
+                        .tooltip(ui::Tooltip::text(name))
+                        .toggle_state(prefix == current)
+                        .on_click(select),
+                )
+            };
+        }
+        if current == "?" {
+            row = row.child(
+                IconButton::new("clear", IconName::Trash)
+                    .tooltip(ui::Tooltip::text(UiLanguage::label(
+                        cx,
+                        "Clear search history",
+                    )))
+                    .on_click(cx.listener(|picker, _, window, cx| {
+                        picker.delegate.history.borrow_mut().clear();
+                        picker.update_matches(picker.query(cx), window, cx);
+                    })),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
     fn selected_index(&self) -> usize {
         self.selected
     }
@@ -88,18 +262,46 @@ impl PickerDelegate for Search {
         self.results.clear();
         self.selected = 0;
         let project = self.project.clone();
-        let query = query.trim();
-        let scope = query
-            .chars()
-            .next()
-            .filter(|c| matches!(c, '/' | '#' | '>'));
-        let query = scope
-            .and_then(|prefix| query.strip_prefix(prefix))
-            .unwrap_or(query)
-            .trim()
-            .to_owned();
+        self.query = query.trim().to_owned();
+        let (prefix, text) = split_query(&self.query);
+        let scope = prefix.chars().next();
+        let query = text.to_owned();
         let needle = query.to_lowercase();
         let limit = if scope.is_some() { 100 } else { 10 };
+        if scope == Some('?') {
+            self.results = self
+                .history
+                .borrow()
+                .iter()
+                .filter(|query| query.to_lowercase().contains(&needle))
+                .map(|query| (query.clone(), Target::History))
+                .collect();
+            return Task::ready(());
+        }
+        let mut settings = Vec::new();
+        if scope.is_none() || scope == Some(':') {
+            let mut hits = self
+                .settings
+                .iter()
+                .enumerate()
+                .filter(|(_, setting)| {
+                    needle
+                        .split_whitespace()
+                        .all(|word| setting.keywords.contains(word))
+                })
+                .collect::<Vec<_>>();
+            hits.sort_by_key(|(_, setting)| {
+                (
+                    setting.path != needle,
+                    !setting.name.to_lowercase().starts_with(&needle),
+                )
+            });
+            settings.extend(
+                hits.into_iter()
+                    .take(limit)
+                    .map(|(index, setting)| (setting.name.clone(), Target::Setting(index))),
+            );
+        }
         let commands = if scope.is_none() || scope == Some('>') {
             self.commands
                 .iter()
@@ -153,11 +355,12 @@ impl PickerDelegate for Search {
                         .into_iter()
                         .map(|(name, path)| (name, Target::File(path)))
                         .chain(commands)
+                        .chain(settings)
                         .collect();
                     cx.notify();
                 })
                 .log_err();
-            if query.is_empty() || !matches!(scope, None | Some('#')) {
+            if query.is_empty() || !matches!(scope, None | Some('#' | '@')) {
                 return;
             }
             timer.await;
@@ -167,23 +370,29 @@ impl PickerDelegate for Search {
             };
             picker
                 .update(cx, |picker, cx| {
-                    let hits = symbols.into_iter().take(limit).map(|symbol| {
-                        let path = match &symbol.path {
-                            SymbolLocation::InProject(path) => path.path.as_unix_str().to_string(),
-                            SymbolLocation::OutsideProject { abs_path, .. } => {
-                                abs_path.to_string_lossy().into_owned()
-                            }
-                        };
-                        (
-                            format!(
-                                "{}   {}:{}",
-                                symbol.name,
-                                path,
-                                symbol.range.start.0.row + 1
-                            ),
-                            Target::Symbol(Box::new(symbol)),
-                        )
-                    });
+                    let hits = symbols
+                        .into_iter()
+                        .filter(|symbol| scope != Some('@') || class_kind(symbol.kind))
+                        .take(limit)
+                        .map(|symbol| {
+                            let path = match &symbol.path {
+                                SymbolLocation::InProject(path) => {
+                                    path.path.as_unix_str().to_string()
+                                }
+                                SymbolLocation::OutsideProject { abs_path, .. } => {
+                                    abs_path.to_string_lossy().into_owned()
+                                }
+                            };
+                            (
+                                format!(
+                                    "{}   {}:{}",
+                                    symbol.name,
+                                    path,
+                                    symbol.range.start.0.row + 1
+                                ),
+                                Target::Symbol(Box::new(symbol)),
+                            )
+                        });
                     picker.delegate.results.extend(hits);
                     cx.notify();
                 })
@@ -210,10 +419,13 @@ impl PickerDelegate for Search {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<ListItem> {
         let (name, target) = self.results.get(index)?;
-        let kind = match target {
-            Target::File(_) => "File",
-            Target::Symbol(_) => "Symbol",
-            Target::Command(_) => "Action",
+        let (kind, icon) = match target {
+            Target::File(_) => ("File", IconName::File),
+            Target::Symbol(symbol) if class_kind(symbol.kind) => ("Class", IconName::Code),
+            Target::Symbol(_) => ("Symbol", IconName::Code),
+            Target::History => ("History", IconName::Clock),
+            Target::Setting(_) => ("Setting", IconName::Settings),
+            Target::Command(_) => ("Action", IconName::BoltOutlined),
         };
         Some(
             ListItem::new(index)
@@ -222,6 +434,11 @@ impl PickerDelegate for Search {
                 .child(
                     h_flex()
                         .gap_2()
+                        .child(Icon::new(icon).size(IconSize::Small).color(if selected {
+                            Color::Accent
+                        } else {
+                            Color::Muted
+                        }))
                         .child(div().w_20().child(
                             Label::new(settings::UiLanguage::label(cx, kind)).color(Color::Muted),
                         ))
@@ -230,16 +447,43 @@ impl PickerDelegate for Search {
         )
     }
 
+    fn confirm_update_query(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Option<String> {
+        let (query, target) = self.results.get(self.selected)?;
+        matches!(target, Target::History).then(|| query.clone())
+    }
+
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         let Some((_, target)) = self.results.get(self.selected) else {
             return;
         };
+        if !split_query(&self.query).1.is_empty() {
+            let mut history = self.history.borrow_mut();
+            history.retain(|entry| entry != &self.query);
+            history.insert(0, self.query.clone());
+            history.truncate(20);
+        }
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         window.focus(&self.focus, cx);
         cx.emit(DismissEvent);
         match target {
+            Target::History => return,
+            Target::Setting(index) => {
+                if let Some(setting) = self.settings.get(*index) {
+                    window.dispatch_action(
+                        Box::new(zed_actions::OpenSettingsAt {
+                            path: setting.path.to_string(),
+                            target: Some(zed_actions::OpenSettingsAtTarget::User),
+                        }),
+                        cx,
+                    );
+                }
+            }
             Target::Command(index) => {
                 if let Some((_, _, action)) = self.commands.get(*index) {
                     window.dispatch_action(action.boxed_clone(), cx)

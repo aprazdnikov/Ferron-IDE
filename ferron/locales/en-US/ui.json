@@ -1,4 +1,13 @@
 {
+  "ui-everywhere-files": "Files",
+  "ui-everywhere-classes": "Classes",
+  "ui-everywhere-symbols": "Symbols",
+  "ui-everywhere-actions": "Actions",
+  "ui-everywhere-class": "Class",
+  "ui-everywhere-setting": "Setting",
+  "ui-everywhere-hint": "Search by name or path…",
+  "ui-everywhere-again": "Repeat search",
+  "ui-everywhere-clear": "Clear search history",
   "ui-usages-reads": "Reads",
   "ui-usages-writes": "Writes",
   "ui-usages-unknown": "Unclassified",

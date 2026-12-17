@@ -1,4 +1,13 @@
 {
+  "ui-everywhere-files": "Файлы",
+  "ui-everywhere-classes": "Классы",
+  "ui-everywhere-symbols": "Символы",
+  "ui-everywhere-actions": "Команды",
+  "ui-everywhere-class": "Класс",
+  "ui-everywhere-setting": "Настройка",
+  "ui-everywhere-hint": "Поиск по имени или пути…",
+  "ui-everywhere-again": "Повторить поиск",
+  "ui-everywhere-clear": "Очистить историю запросов",
   "ui-usages-reads": "Чтение",
   "ui-usages-writes": "Запись",
   "ui-usages-unknown": "Не определено",

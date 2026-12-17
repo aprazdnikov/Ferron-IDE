@@ -22,13 +22,19 @@ def capture(name):
 
 def project_visible():
     data = screen.read_bytes()[-1400 * 960 * 4 :]
-    offset = 4 * (500 * 1400 + 130)
-    return data[offset : offset + 3] == bytes.fromhex("302d2b")
+    return any(bytes.fromhex("ffa879") in data[(1400 * y + 10) * 4 : (1400 * y + 30) * 4]
+               for y in range(46, 66))
 
 
 def warning_visible():
     data = screen.read_bytes()[-1400 * 960 * 4 :]
-    return bytes.fromhex("29e6ff") in data[700 * 1400 * 4 : 890 * 1400 * 4]
+    for y in range(688, 706):
+        for x in range(292, 308):
+            offset = 4 * (y * 1400 + x)
+            blue, green, red = data[offset:offset + 3]
+            if red > 175 and red > green > blue + 60:
+                return True
+    return False
 
 
 def click(x, y):
@@ -107,6 +113,12 @@ def symbols(project):
                 result = []
         elif request["method"] == "workspace/symbol":
             result = []
+            if request["params"]["query"] == "Cart" and os.getenv("FER_EVERYWHERE"):
+                result = [{"name": "Cart", "kind": kind, "location": {
+                    "uri": (project / name).as_uri(),
+                    "range": {"start": {"line": 0, "character": 7},
+                              "end": {"line": 0, "character": 11}},
+                }} for kind, name in [(12, "main.rs"), (23, "cart.rs")]]
             if request["params"]["query"] == "empty_cart":
                 (project / "requested").touch()
                 result = [
@@ -152,8 +164,8 @@ def check_shortcuts(project):
     # Zed requests code actions before the menu opens. Check the selected menu row.
     wait_for(
         lambda: (
-            bytes.fromhex("744930")
-            in screen.read_bytes()[-1400 * 960 * 4 :][140 * 1400 * 4 : 170 * 1400 * 4]
+            bytes.fromhex("3b3533ff") * 40
+            in screen.read_bytes()[-1400 * 960 * 4 :][(165 * 1400 + 460) * 4 : (165 * 1400 + 690) * 4]
         ),
         "code action popup",
     )
@@ -218,6 +230,12 @@ def main():
             }
         )
     )
+    if os.getenv("FER_EVERYWHERE"):
+        user_settings = config / "settings.json"
+        settings = json.loads(user_settings.read_text())
+        settings.update(ui_language="ru-RU", theme=os.environ["FER_EVERYWHERE"])
+        user_settings.write_text(json.dumps(settings))
+        (project / "cart.rs").write_text("struct Cart {\n    total: u32,\n}\n")
     keymap = config / "keymap.json"
     bindings = json.dumps(
         [{"context": "Editor", "bindings": {"ctrl-9": "ferron::SearchEverywhere"}}]
@@ -283,6 +301,35 @@ Path("checked").touch()
             )
             xdo("windowfocus", window)
             time.sleep(1)
+            if os.getenv("FER_EVERYWHERE"):
+                def search(query, name):
+                    xdo("key", "Shift_L", "Shift_L")
+                    time.sleep(0.5)
+                    if name == "class" and os.environ["FER_EVERYWHERE"].endswith("Light"):
+                        xdo("type", "#Cart")
+                        capture("symbols")
+                        click(408, 133)
+                    else:
+                        xdo("type", query)
+                    capture(name)
+                    xdo("key", "Return")
+                    time.sleep(0.6)
+
+                search("@Cart", "class")
+                wait_for(lambda: b"cart.rs" in xdo("getwindowname", window), "class filter")
+                search("/pricing.rs", "file")
+                wait_for(lambda: b"pricing.rs" in xdo("getwindowname", window), "file")
+                search("?Cart", "history")
+                capture("replay")
+                xdo("key", "Return")
+                wait_for(lambda: b"cart.rs" in xdo("getwindowname", window), "history replay")
+                search(":buffer_font_size", "setting")
+                capture("settings")
+                wait_for(lambda: "Настройки" in xdo(
+                    "search", "--onlyvisible", "--name", "Ferron IDE",
+                    "getwindowname", "%@", check=False).decode(), "open setting")
+                print("Search Everywhere PASS", os.environ["FER_EVERYWHERE"])
+                return
             capture("editor")
             wait_for(project_visible, "project panel")
             click(20, 54)
@@ -318,7 +365,7 @@ Path("checked").touch()
                 "symbol location and focus",
             )
             check_shortcuts(project)
-            click(1220, 17)
+            click(1210, 17)
             capture("run")
             xdo("type", "Check prices")
             time.sleep(0.5)
@@ -337,9 +384,9 @@ Path("checked").touch()
             xdo("key", "alt+6")
             capture("problems")
             wait_for(warning_visible, "diagnostic warning in Problems")
-            click(454, 646)
+            click(1240, 642)
             wait_for(lambda: not warning_visible(), "filter warnings")
-            click(454, 646)
+            click(1240, 642)
             wait_for(warning_visible, "show warnings")
             xdo("key", "alt+4")
             capture("return-run")
@@ -351,7 +398,7 @@ Path("checked").touch()
             click(500, 180)
             click(20, 54)
             wait_for(lambda: not project_visible(), "hide before restart")
-            click(1356, 17)
+            click(1352, 17)
             xdo("type", ">zed: quit")
             capture("action")
             xdo("key", "Return")
