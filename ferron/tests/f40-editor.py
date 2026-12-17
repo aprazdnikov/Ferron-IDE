@@ -67,6 +67,8 @@ def server():
             result = None
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1}}
+                if os.getenv("FER_USAGES"):
+                    result["capabilities"]["documentHighlightProvider"] = True
                 if os.getenv("FER_NAVIGATION"):
                     result["capabilities"].update(definitionProvider=True, implementationProvider=True,
                                                   referencesProvider=True)
@@ -118,6 +120,13 @@ def server():
                     {"label": "cart_id", "kind": 6, "sortText": "05", "detail": "int"},
                 ]
                 (Path.home() / "completion").touch()
+            elif os.getenv("FER_USAGES") and method == "textDocument/documentHighlight":
+                uri = message["params"]["textDocument"]["uri"]
+                positions = [(0, 4, 3)] if uri.endswith("pricing.py") else [(0, 8, 2), (1, 8, 2), (5, 15, 1)]
+                result = [{"kind": kind, "range": {
+                    "start": {"line": row, "character": column},
+                    "end": {"line": row, "character": column + 5},
+                }} for row, column, kind in positions]
             elif os.getenv("FER_NAVIGATION") and method in (
                 "textDocument/definition", "textDocument/implementation", "textDocument/references"
             ):
@@ -136,6 +145,8 @@ def server():
                     result.append(location("pricing.py", 4, 8))
                 if kind == "references":
                     result = [location("Cart.py", 0, 8), location("Cart.py", 1, 8)]
+                    if os.getenv("FER_USAGES") and params["position"]["line"] == 0:
+                        result.extend([location("Cart.py", 5, 15), location("pricing.py", 0, 4)])
             elif method == "textDocument/references":
                 params = message["params"]
                 uri = params["textDocument"]["uri"]
@@ -207,6 +218,35 @@ def check_navigation(home, config, settings, themes, file):
         actual = json.loads(marker.read_text())
         assert actual == expected, (keys, actual, expected)
         print(keys, actual)
+
+    if os.getenv("FER_USAGES"):
+        for theme in themes["themes"]:
+            settings["theme"] = theme["name"]
+            (config / "settings.json").write_text(json.dumps(settings))
+            time.sleep(1)
+            row = 0 if theme["appearance"] == "dark" else 1
+            xdo("key", "ctrl+Home", *["Down"] * row, "End", *["Left"] * 4)
+            request("alt+73", "references", ["Cart.py", row])
+            time.sleep(1)
+            if Path("/screens").is_dir():
+                shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/usages-{theme['appearance']}")
+            if theme["appearance"] == "dark":
+                xdo("key", "Down", "Down", "Return")
+                target = ["Cart.py", 5]
+            else:
+                xdo("mousemove", "179", "647", "click", "1")
+                time.sleep(0.4)
+                xdo("mousemove", "366", "647", "click", "1")
+                time.sleep(0.5)
+                if Path("/screens").is_dir():
+                    shutil.copyfile("/tmp/Xvfb_screen0", "/screens/writes")
+                xdo("key", "Return")
+                target = ["pricing.py", 0]
+            time.sleep(0.7)
+            request("ctrl+shift+i", "definition", target)
+            xdo("key", "Escape")
+        assert file.read_bytes() == original
+        return
 
     for theme in themes["themes"]:
         settings["theme"] = theme["name"]

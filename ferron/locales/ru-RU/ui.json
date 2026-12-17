@@ -1,4 +1,12 @@
 {
+  "ui-usages-reads": "Чтение",
+  "ui-usages-writes": "Запись",
+  "ui-usages-unknown": "Не определено",
+  "ui-usages-classes": "По классам",
+  "ui-usages-busy": "Поиск использований…",
+  "ui-usages-previous": "Предыдущий поиск",
+  "ui-usages-next": "Следующий поиск",
+  "ui-usages-clear": "Очистить историю поисков",
   "ui-vision-usages": "Использования",
   "ui-vision-launch": "Запуск…",
   "ui-vision-run-all": "Запустить тесты",

@@ -1,4 +1,12 @@
 {
+  "ui-usages-reads": "Reads",
+  "ui-usages-writes": "Writes",
+  "ui-usages-unknown": "Unclassified",
+  "ui-usages-classes": "Group by class",
+  "ui-usages-busy": "Finding usages…",
+  "ui-usages-previous": "Previous search",
+  "ui-usages-next": "Next search",
+  "ui-usages-clear": "Clear usage history",
   "ui-vision-usages": "Usages",
   "ui-vision-launch": "Run…",
   "ui-vision-run-all": "Run tests",

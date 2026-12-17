@@ -75,6 +75,26 @@ def main():
                                       check=False), "window")
         xdo("windowfocus", window.splitlines()[0].decode())
         time.sleep(6)
+        if os.getenv("FER_FIND"):
+            settings["lsp_results_location"] = "picker"
+            (config / "settings.json").write_text(json.dumps(settings))
+            time.sleep(2)
+            xdo("key", "ctrl+Home", "Down", "Home", *["Right"] * 4, "alt+73")
+            time.sleep(1)
+            capture("find")
+            selected, background = pixel(410, 705), pixel(410, 730)
+            assert selected != background, "usage list"
+            active_line, editor_background = pixel(1200, 194), pixel(1200, 348)
+            assert active_line != editor_background, "declaration"
+            xdo("key", "Down", "Return")
+            capture("jump")
+            assert pixel(410, 730) == selected and pixel(410, 705) == background
+            assert pixel(1200, 348) == active_line and pixel(1200, 194) == editor_background
+            assert file.read_text() == VISION
+            print("rust-analyzer: declaration to call in test_total")
+            xdo("key", "ctrl+alt+q")
+            assert process.wait(timeout=10) == 0
+            return
         if os.getenv("FER_REVIEW"):
             for key in ["Escape", "Return"]:
                 xdo("key", "ctrl+Home", "Down", "End", *["Left"] * 7)

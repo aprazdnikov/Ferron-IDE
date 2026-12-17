@@ -1,3 +1,5 @@
+mod ferron_usages;
+
 use std::any::TypeId;
 use std::ops::Range;
 use std::sync::Arc;
@@ -144,6 +146,13 @@ fn register(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<
         .detach();
     editor
         .register_action(move |action: &FindAllReferences, window, cx| {
+            if action.open_results_in.is_none()
+                && ui::studio::enabled(cx)
+                && EditorSettings::get_global(cx).lsp_results_location == OpenResultsIn::Picker
+                && ferron_usages::search(&handle, window, cx)
+            {
+                return;
+            }
             handle_nav_action(
                 action.open_results_in,
                 LspPickerKind::References,
