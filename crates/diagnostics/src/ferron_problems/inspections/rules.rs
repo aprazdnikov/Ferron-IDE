@@ -78,6 +78,27 @@ pub(super) fn populate(report: &mut Report, custom: &[Rule], locale: UiLanguage)
     for rule in custom {
         add(&rule.language, &rule.source, &rule.code, &rule.description);
     }
+    for (language, rules) in &mut report.languages {
+        if !matches!(language.as_str(), "TypeScript" | "TSX") {
+            continue;
+        }
+        for ((source, code), summary) in rules {
+            if source == "typescript"
+                && summary.description.is_empty()
+                && let Some((_, english, russian)) = BUILTINS
+                    .iter()
+                    .filter(|(_, name, _)| *name == "ts")
+                    .flat_map(|(_, _, entries)| entries.iter())
+                    .find(|(id, _, _)| *id == code)
+            {
+                summary.description = match locale {
+                    UiLanguage::Russian => *russian,
+                    UiLanguage::English => *english,
+                }
+                .into();
+            }
+        }
+    }
 }
 
 type Group = (
@@ -352,6 +373,7 @@ pub(super) fn example(
     source: &str,
     code: &str,
 ) -> Option<(&'static str, &'static str)> {
+    let source = if source == "typescript" { "ts" } else { source };
     if !BUILTINS
         .iter()
         .any(|(languages, provider, _)| languages.contains(&language) && *provider == source)
