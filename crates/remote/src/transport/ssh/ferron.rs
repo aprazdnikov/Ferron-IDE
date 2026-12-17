@@ -36,7 +36,7 @@ impl SshRemoteConnection {
             self.socket
                 .run_command(self.ssh_shell_kind, &program, &["version"], false)
                 .await
-                .is_ok_and(|output| output.trim() == version.to_string())
+                .is_ok_and(|output| compatible_version(output.trim(), version))
         };
         if !responds().await {
             let temporary = format!("{name}-{}.gz", std::process::id());
@@ -52,5 +52,26 @@ impl SshRemoteConnection {
                 .context("incompatible Ferron remote server")?;
         }
         Ok(Some(target.into()))
+    }
+}
+
+// AppVersion includes the channel as build metadata, while the server prints
+// the core version directly from Cargo.toml.
+fn compatible_version(output: &str, version: &Version) -> bool {
+    Version::parse(output).is_ok_and(|server| server.cmp_precedence(version).is_eq())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_version_ignores_only_build_metadata() -> Result<()> {
+        let version = Version::parse("1.33.0+stable")?;
+        assert!(compatible_version("1.33.0", &version));
+        assert!(!compatible_version("1.33.0-rc.1", &version));
+        assert!(!compatible_version("1.32.0", &version));
+        assert!(!compatible_version("", &version));
+        Ok(())
     }
 }
