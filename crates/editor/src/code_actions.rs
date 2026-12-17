@@ -251,6 +251,21 @@ impl Editor {
 
         let action_ix = action.item_ix.unwrap_or(actions_menu.selected_item);
         let action = actions_menu.actions.get(action_ix)?;
+        if actions_menu
+            .deployed_from
+            .as_ref()
+            .is_some_and(CodeActionSource::is_refactoring)
+            && let Some(project) = self.project().filter(|project| project.read(cx).is_local())
+        {
+            return self.review_refactoring(
+                project.clone(),
+                actions_menu.buffer,
+                action,
+                actions_menu.actions.context,
+                window,
+                cx,
+            );
+        }
         let runnable_task_key =
             self.runnable_task_key_for_source(&actions_menu.deployed_from, window, cx);
         self.execute_code_action(

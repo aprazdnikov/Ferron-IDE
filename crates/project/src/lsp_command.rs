@@ -166,6 +166,7 @@ pub(crate) struct PrepareRename {
 
 #[derive(Debug)]
 pub(crate) struct PerformRename {
+    pub review: Option<crate::RenameReview>,
     pub position: PointUtf16,
     pub new_name: String,
     pub push_to_history: bool,
@@ -1180,6 +1181,14 @@ impl LspCommand for PerformRename {
         mut cx: AsyncApp,
     ) -> Result<ProjectTransaction> {
         if let Some(edit) = message {
+            if let Some(review) = self.review {
+                let (decision, confirmed) = futures::channel::oneshot::channel();
+                if review.send((edit.clone(), decision)).is_err()
+                    || !confirmed.await.unwrap_or(false)
+                {
+                    return Ok(ProjectTransaction::default());
+                }
+            }
             let (_, lsp_server) =
                 language_server_for_buffer(&lsp_store, &buffer, server_id, &mut cx)?;
             LocalLspStore::deserialize_workspace_edit(
@@ -1224,6 +1233,7 @@ impl LspCommand for PerformRename {
             })
             .await?;
         let mut request = Self {
+            review: None,
             position: buffer.read_with(&cx, |buffer, _| position.to_point_utf16(buffer)),
             new_name: message.new_name,
             push_to_history: false,

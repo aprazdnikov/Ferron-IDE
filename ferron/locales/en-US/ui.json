@@ -299,6 +299,7 @@
   "ui-nav-usages": "Show Usages",
   "ui-nav-previous": "Previous Method",
   "ui-nav-next": "Next Method",
+  "ui-refactor-stale": "Files changed. Restart refactoring.",
   "ui-refactor-menu": "Refactoring",
   "ui-refactor-all": "Refactor This",
   "ui-refactor-method": "Extract Method",

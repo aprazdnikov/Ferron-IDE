@@ -28,6 +28,7 @@ mod emmet_ext;
 mod ferron_diagnostics;
 mod ferron_navigation;
 mod ferron_refactoring;
+mod ferron_review;
 pub mod ferron_run;
 mod fold;
 mod folding_ranges;
@@ -8394,13 +8395,37 @@ impl Editor {
 
         let old_name = rename.old_name;
 
-        let rename = self.semantics_provider.as_ref()?.perform_rename(
-            &buffer,
-            start,
-            new_name.clone(),
-            rename.language_server_id,
-            cx,
-        )?;
+        let provider = self.semantics_provider.as_ref()?;
+        let rename = if ui::studio::enabled(cx)
+            && let Some(project) = provider.rename_project()
+            && project.read(cx).is_local()
+        {
+            let review = self.rename_review(
+                project.clone(),
+                buffer.clone(),
+                format!("{old_name} → {new_name}"),
+                window,
+                cx,
+            );
+            project.update(cx, |project, cx| {
+                project.perform_reviewed_rename(
+                    buffer,
+                    start,
+                    new_name.clone(),
+                    rename.language_server_id,
+                    Some(review),
+                    cx,
+                )
+            })
+        } else {
+            provider.perform_rename(
+                &buffer,
+                start,
+                new_name.clone(),
+                rename.language_server_id,
+                cx,
+            )?
+        };
 
         Some(cx.spawn_in(window, async move |editor, cx| {
             let project_transaction = rename.await?;
@@ -12005,6 +12030,10 @@ impl CollaborationHub for Entity<Project> {
 }
 
 pub trait SemanticsProvider {
+    fn rename_project(&self) -> Option<Entity<Project>> {
+        None
+    }
+
     fn hover(
         &self,
         buffer: &Entity<Buffer>,
@@ -12089,6 +12118,10 @@ pub trait SemanticsProvider {
 }
 
 impl SemanticsProvider for WeakEntity<Project> {
+    fn rename_project(&self) -> Option<Entity<Project>> {
+        self.upgrade()
+    }
+
     fn hover(
         &self,
         buffer: &Entity<Buffer>,

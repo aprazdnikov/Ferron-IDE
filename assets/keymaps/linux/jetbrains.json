@@ -249,4 +249,11 @@
       "ctrl-k": null,
     },
   },
+  {
+    "context": "FerronRefactoringReview",
+    "bindings": {
+      "escape": "menu::Cancel",
+      "enter": "menu::Confirm",
+    },
+  },
 ]

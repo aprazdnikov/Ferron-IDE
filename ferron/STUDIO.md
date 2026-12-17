@@ -315,3 +315,20 @@ Ferron использует подсказки языкового сервера
   -v "$PWD/target/junit-languages/java:/java:ro" \
   -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
 ```
+
+### FER-51
+
+В локальном проекте Studio поставьте курсор на символ, нажмите Shift+F6, введите имя и нажмите Enter. В окне «Предпросмотр изменений» сверяются места объявления и использования, которые вернул языковой сервер. Красным со знаком минус показан исходный фрагмент, зелёным с плюсом — результат. Enter применяет весь набор, Esc закрывает окно без применения. Сохранение и отмена выполняются средствами Zed.
+
+При выборе рефакторинга из FER-50 первое нажатие Enter запрашивает подробности действия и открывает сравнение, второе подтверждает. Серверные команды без текстовых правок по-прежнему запускаются без сравнения. Просмотр ограничен файлами проекта. Для файловых операций показаны пути. Правки сниппетов и некорректные диапазоны блокируют применение. Изменение версии открытого буфера во время просмотра требует повторного запуска.
+
+При обновлении Zed проверить PerformRename::response_from_lsp непосредственно перед deserialize_workspace_edit, Project::perform_reviewed_rename, SemanticsProvider::rename_project и Editor::confirm_code_action. Канал подтверждения локальный, протокол удалённых проектов не менялся. Окно и сравнение находятся в crates/editor/src/ferron_review.rs. Контекст FerronRefactoringReview имеет приоритет над Escape рабочего пространства в раскладке JetBrains.
+
+Проверки на Linux используют сценарий FER-50 с FER_REFACTOR=1 и следующий сценарий для двух файлов Rust.
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f44-vision.py -e FER_REVIEW=1 \
+  -v "$(rustc --print sysroot):/rust:ro" -v /usr/libexec/gcc:/usr/libexec/gcc:ro \
+  -e PATH=/rust/bin:/tools:/deps/bin:/usr/bin:/bin -e RUSTFLAGS=-Clinker=gcc \
+  -e CARGO_NET_OFFLINE=true -e RUSTC=/rust/bin/rustc
+```

@@ -48,10 +48,17 @@ def main():
     settings.update(ui_language="ru-RU", theme="Ferron Studio Dark", auto_update=False,
                     base_keymap="JetBrains", session={"trust_all_worktrees": True})
     settings["lsp"]["rust-analyzer"]["binary"] = {"path": "/rust/bin/rust-analyzer"}
+    if os.getenv("FER_REVIEW"):
+        settings["format_on_save"] = "off"
     (config / "settings.json").write_text(json.dumps(settings))
     (config / "keymap.json").write_text(json.dumps([{"bindings": {"ctrl-alt-q": "zed::Quit"}}]))
     file = project / "cart.rs"
     file.write_text(VISION)
+    if os.getenv("FER_REVIEW"):
+        file.write_text("mod pricing;\npub fn checkout() -> i32 { pricing::total(2) }\n")
+        pricing = project / "pricing.rs"
+        pricing.write_text("pub fn total(price: i32) -> i32 { price * 2 }\n")
+        original = [path.read_text() for path in (file, pricing)]
     (project / "Cargo.toml").write_text(
         '[package]\nname = "cart"\nversion = "0.1.0"\nedition = "2021"\n[lib]\npath = "cart.rs"\n'
     )
@@ -68,6 +75,28 @@ def main():
                                       check=False), "window")
         xdo("windowfocus", window.splitlines()[0].decode())
         time.sleep(6)
+        if os.getenv("FER_REVIEW"):
+            for key in ["Escape", "Return"]:
+                xdo("key", "ctrl+Home", "Down", "End", *["Left"] * 7)
+                time.sleep(2)
+                xdo("key", "shift+72")
+                capture("rename-" + key)
+                time.sleep(1)
+                xdo("type", "amount")
+                xdo("key", "Return")
+                capture("review-" + key)
+                assert [path.read_text() for path in (file, pricing)] == original
+                xdo("key", key)
+                capture("after-" + key)
+                xdo("key", "ctrl+s")
+                time.sleep(1)
+                actual = [path.read_text() for path in (file, pricing)]
+                expected = original if key == "Escape" else [text.replace("total", "amount") for text in original]
+                assert actual == expected, actual
+                print("rust-analyzer", key, actual)
+            xdo("key", "ctrl+alt+q")
+            assert process.wait(timeout=10) == 0
+            return
         xdo("key", "ctrl+End", "Return", "ctrl+s")
         time.sleep(3)
         capture("real")

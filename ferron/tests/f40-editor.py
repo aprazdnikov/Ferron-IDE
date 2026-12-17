@@ -482,6 +482,11 @@ def check(enabled):
                             xdo("key", "Escape")
                             continue
                         xdo("key", "Return")
+                        time.sleep(0.7)
+                        assert not changed.exists()
+                        if Path("/screens").is_dir():
+                            shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/review-{key}-{theme['appearance']}")
+                        xdo("key", "Return")
                         wait_for(lambda: changed.exists() and expected in changed.read_text(), key)
                         xdo("key", "ctrl+z")
                         wait_for(lambda: changed.read_text() == (project / "Cart.py").read_text(), "undo")

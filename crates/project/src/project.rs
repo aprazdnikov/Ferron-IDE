@@ -793,6 +793,11 @@ pub(crate) struct CoreCompletion {
     source: CompletionSource,
 }
 
+pub type RenameReview = futures::channel::oneshot::Sender<(
+    lsp::WorkspaceEdit,
+    futures::channel::oneshot::Sender<bool>,
+)>;
+
 /// A code action provided by a language server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CodeAction {
@@ -4894,9 +4899,22 @@ impl Project {
         language_server_id: Option<LanguageServerId>,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectTransaction>> {
+        self.perform_reviewed_rename(buffer, position, new_name, language_server_id, None, cx)
+    }
+
+    pub fn perform_reviewed_rename<T: ToPointUtf16>(
+        &mut self,
+        buffer: Entity<Buffer>,
+        position: T,
+        new_name: String,
+        language_server_id: Option<LanguageServerId>,
+        review: Option<RenameReview>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<ProjectTransaction>> {
         let push_to_history = true;
         let position = position.to_point_utf16(buffer.read(cx));
         let mut request = PerformRename {
+            review,
             position,
             new_name,
             push_to_history,
