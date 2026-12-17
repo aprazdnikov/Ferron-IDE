@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: ferron-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_name == 'ferron/fer33-native' }}
 
 jobs:
   package:
@@ -27,6 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
+      PYTHONUTF8: "1"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_RELEASE_DEBUG: "0"
       CARGO_PROFILE_RELEASE_LTO: "off"

@@ -27,7 +27,7 @@ def audit():
     catalogs = []
     for locale in ("en-US", "ru-RU"):
         path = ROOT / "ferron/locales" / locale / "ui.json"
-        catalogs.append(json.loads(path.read_text(), object_pairs_hook=unique_keys))
+        catalogs.append(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys))
     english, russian = catalogs
     if english.keys() != russian.keys():
         raise ValueError(english.keys() ^ russian.keys())
@@ -36,7 +36,7 @@ def audit():
     titles = set()
     descriptions = set()
     for page in [settings, *(settings.parent / "pages").rglob("*.rs")]:
-        source = page.read_text()
+        source = page.read_text(encoding="utf-8")
         titles.update(literals(r"(?:title:\s*|SectionHeader\(\s*)", source))
         descriptions.update(literals(r"description:\s*(?:Some\(\s*)?", source))
     menu_labels = {
@@ -44,7 +44,7 @@ def audit():
         for key, label in english.items()
         if key.startswith(("menu-", "view-", "project-", "editor-"))
     }
-    menu_source = (ROOT / "crates/zed/src/zed/app_menus.rs").read_text()
+    menu_source = (ROOT / "crates/zed/src/zed/app_menus.rs").read_text(encoding="utf-8")
     help_menu = menu_source.partition('name: "Help"')[2].partition("],")[0]
     if "zed_actions::OpenLicenses" not in help_menu:
         raise ValueError("Missing Ferron license action in Help")
@@ -58,12 +58,12 @@ def audit():
     menus.update(
         literals(
             r"pub const [A-Z_]+: &str = ",
-            (ROOT / "crates/workspace/src/ferron.rs").read_text(),
+            (ROOT / "crates/workspace/src/ferron.rs").read_text(encoding="utf-8"),
         )
     )
     missing = (menus - menu_labels) | ((titles | descriptions) - labels)
     for path in (ROOT / "crates").glob("*/src/**/*.rs"):
-        source = path.read_text()
+        source = path.read_text(encoding="utf-8")
         if "UiLanguage::label" in source:
             references = literals(r"UiLanguage::label\(\s*_?cx,\s*", source)
             missing.update(references - labels)
@@ -86,7 +86,7 @@ def audit():
         "workspace/src/welcome.rs",
         "zed/src/zed.rs",
     ):
-        source = (ROOT / "crates" / relative).read_text()
+        source = (ROOT / "crates" / relative).read_text(encoding="utf-8")
         if relative != "zed/src/zed.rs":
             for stale in ("Welcome to Zed", "Welcome back to Zed", "VectorName::ZedLogo"):
                 if stale in source:
