@@ -75,12 +75,24 @@ fn maven(text: &str) -> Result<Manifest> {
         UNSUPPORTED
     );
     let mut entries = Vec::new();
-    if let Some(group) = group {
+    let imports = root
+        .children()
+        .filter(|node| node.has_tag_name("dependencyManagement"))
+        .flat_map(|node| node.children())
+        .filter(|node| node.has_tag_name("dependencies"));
+    for group in group.into_iter().chain(imports) {
+        let managed = group.parent() != Some(root);
         for node in group
             .children()
             .filter(|child| child.has_tag_name("dependency"))
         {
             let field = |tag: &str| node.children().find(|child| child.has_tag_name(tag));
+            if managed
+                && !(field("scope").and_then(|node| node.text()).map(str::trim) == Some("import")
+                    && field("type").and_then(|node| node.text()).map(str::trim) == Some("pom"))
+            {
+                continue;
+            }
             let group = field("groupId")
                 .and_then(|child| child.text())
                 .context(UNSUPPORTED)?
@@ -193,6 +205,76 @@ fn gradle(text: &str) -> Result<Manifest> {
 }
 
 fn parse(provider: Provider, text: &str) -> Result<Manifest> {
+    if provider == Provider::Catalog {
+        use toml_edit::Item;
+        let document = toml_edit::ImDocument::parse(text)?;
+        let libraries = document
+            .get("libraries")
+            .and_then(Item::as_table_like)
+            .context(UNSUPPORTED)?;
+        let mut entries = Vec::new();
+        for (_, library) in libraries.iter() {
+            let field = |key| library.get(key).and_then(Item::as_str);
+            let name = if let Some(module) = field("module") {
+                module.to_owned()
+            } else if let (Some(group), Some(name)) = (field("group"), field("name")) {
+                format!("{group}:{name}")
+            } else if let Some((name, version)) =
+                library.as_str().and_then(|value| value.rsplit_once(':'))
+            {
+                entries.push(Declaration {
+                    name: name.into(),
+                    version: version.into(),
+                    value: None,
+                    full: library.span().context(UNSUPPORTED)?,
+                });
+                continue;
+            } else {
+                continue;
+            };
+            let mut item = library.get("version");
+            let mut editable = true;
+            if let Some(reference) = item
+                .and_then(|value| value.get("ref"))
+                .and_then(Item::as_str)
+            {
+                editable = ["libraries", "plugins"]
+                    .into_iter()
+                    .filter_map(|section| document.get(section)?.as_table_like())
+                    .flat_map(|table| table.iter())
+                    .filter(|(_, entry)| {
+                        entry
+                            .get("version")
+                            .and_then(|value| value.get("ref"))
+                            .and_then(Item::as_str)
+                            == Some(reference)
+                    })
+                    .count()
+                    == 1;
+                item = document
+                    .get("versions")
+                    .and_then(|versions| versions.get(reference));
+            }
+            let version = item.and_then(Item::as_str).unwrap_or("—");
+            let value = item
+                .and_then(Item::span)
+                .filter(|span| editable && span.len() == version.len() + 2)
+                .map(|span| span.start + 1..span.end - 1);
+            entries.push(Declaration {
+                name,
+                version: version.into(),
+                value,
+                full: library.span().context(UNSUPPORTED)?,
+            });
+        }
+        return Ok(Manifest {
+            entries,
+            insertion: 0,
+            wrap: false,
+            indent: String::new(),
+            can_insert: false,
+        });
+    }
     if provider == Provider::Maven {
         maven(text)
     } else {
@@ -224,6 +306,10 @@ pub(super) fn edit_declaration(
     original: String,
     module_link: bool,
 ) -> Result<Edit> {
+    ensure!(
+        provider != Provider::Catalog || operation == Operation::Update,
+        UNSUPPORTED
+    );
     ensure!(coordinate(name), "Invalid package name");
     let manifest = parse(provider, &original)?;
     let mut existing = manifest.entries.iter().filter(|entry| entry.name == name);

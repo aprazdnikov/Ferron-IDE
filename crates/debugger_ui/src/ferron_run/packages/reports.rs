@@ -6,7 +6,10 @@ use serde_json::Value;
 
 impl Provider {
     pub(super) fn jvm(self) -> bool {
-        matches!(self, Self::Maven | Self::Gradle | Self::GradleKts)
+        matches!(
+            self,
+            Self::Maven | Self::Gradle | Self::GradleKts | Self::Catalog
+        )
     }
     pub(super) fn report(self, operation: Operation) -> Result<Vec<String>> {
         use Provider::*;
@@ -54,7 +57,9 @@ for package in sorted(distributions(), key=lambda p:p.name.lower()):
             (Poetry, true) => vec!["show", "--tree", "--no-ansi"],
             (Poetry, false) => vec!["show", "--outdated", "--no-ansi"],
             (Maven, true) => vec!["--batch-mode", "--no-transfer-progress", "dependency:tree"],
-            (Gradle | GradleKts, true) => vec!["dependencies", "--console=plain", "--quiet"],
+            (Gradle | GradleKts | Catalog, true) => {
+                vec!["dependencies", "--console=plain", "--quiet"]
+            }
             _ => vec![],
         };
         Ok(args.iter().map(|arg| arg.to_string()).collect())

@@ -5,7 +5,7 @@ use super::{
     new_project::tool,
     sdk::{self, Kind},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use collections::HashMap;
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable};
 use project::{Project, WorktreeId};
@@ -29,6 +29,7 @@ enum Provider {
     Maven,
     Gradle,
     GradleKts,
+    Catalog,
     Npm,
     Cargo,
     Go,
@@ -58,6 +59,7 @@ impl Provider {
             Self::Maven => "pom.xml",
             Self::Gradle => "build.gradle",
             Self::GradleKts => "build.gradle.kts",
+            Self::Catalog => "gradle/libs.versions.toml",
             Self::Cargo => "Cargo.toml",
             Self::Go => "go.mod",
             Self::Pip => ".venv/pyvenv.cfg",
@@ -67,12 +69,13 @@ impl Provider {
         match self {
             Self::Npm => "npm",
             Self::Pnpm => "pnpm",
-            Self::Yarn => "Yarn Classic",
+            Self::Yarn => "Yarn",
             Self::Uv => "uv",
             Self::Poetry => "Poetry",
             Self::Maven => "Maven",
             Self::Gradle => "Gradle",
             Self::GradleKts => "Gradle Kotlin DSL",
+            Self::Catalog => "Gradle · libs.versions.toml",
             Self::Cargo => "Cargo",
             Self::Go => "Go Modules",
             Self::Pip => "pip · .venv",
@@ -93,7 +96,9 @@ impl Provider {
         };
         if operation != List {
             let valid = match self {
-                Self::Maven | Self::Gradle | Self::GradleKts => jvm::coordinate(name),
+                Self::Maven | Self::Gradle | Self::GradleKts | Self::Catalog => {
+                    jvm::coordinate(name)
+                }
                 Self::Npm | Self::Pnpm | Self::Yarn if name.starts_with('@') => {
                     name.trim_start_matches('@')
                         .split_once('/')
@@ -297,6 +302,7 @@ impl Provider {
 
 #[derive(Clone)]
 struct Target {
+    directory: std::sync::Arc<RelPath>,
     id: WorktreeId,
     root: PathBuf,
     provider: Provider,
@@ -318,7 +324,9 @@ impl Target {
             Provider::Yarn => &["package.json", "yarn.lock"],
             Provider::Uv => &["pyproject.toml", "uv.lock"],
             Provider::Poetry => &["pyproject.toml", "poetry.lock"],
-            Provider::Maven | Provider::Gradle | Provider::GradleKts => &[self.provider.manifest()],
+            Provider::Maven | Provider::Gradle | Provider::GradleKts | Provider::Catalog => {
+                &[self.provider.manifest()]
+            }
             Provider::Npm => &["package.json", "package-lock.json", "npm-shrinkwrap.json"],
             Provider::Cargo => &["Cargo.toml", "Cargo.lock"],
             Provider::Go => &["go.mod", "go.sum"],
@@ -358,10 +366,8 @@ impl Target {
         let mut environment = HashMap::default();
         let program = if (provider.jvm() && operation != Operation::Tree)
             || (operation == Operation::Search
-                && matches!(
-                    provider,
-                    Provider::Pnpm | Provider::Yarn | Provider::Poetry | Provider::Uv
-                )) {
+                && matches!(provider, Provider::Poetry | Provider::Uv))
+        {
             self.root.join(provider.manifest())
         } else if matches!(provider, Provider::Uv | Provider::Poetry) {
             tool(
@@ -380,21 +386,37 @@ impl Target {
                 Provider::Pnpm => (Kind::Node, "pnpm"),
                 Provider::Yarn => (Kind::Node, "yarn"),
                 Provider::Maven => (Kind::Java, "mvn"),
-                Provider::Gradle | Provider::GradleKts => (Kind::Java, "gradle"),
+                Provider::Gradle | Provider::GradleKts | Provider::Catalog => {
+                    (Kind::Java, "gradle")
+                }
                 Provider::Cargo => (Kind::Rust, "cargo"),
                 _ => (Kind::Go, "go"),
             };
-            let selected = kind.read(&self.root, cx)?;
+            let mut base = self.root.as_path();
+            for _ in self
+                .directory
+                .as_unix_str()
+                .split('/')
+                .filter(|part| !part.is_empty())
+            {
+                base = base
+                    .parent()
+                    .context("Project changed. Reopen the manager.")?;
+            }
+            let selected = sdk::assignment(base, &self.root, |path| kind.read(path, cx))?
+                .map(|(_, path)| path);
             if let Some(path) = &selected {
                 ensure!(path.is_file(), "SDK unavailable: {}", path.display());
                 kind.set_env(path, &mut environment)?;
             }
             let wrapper = match provider {
-                Provider::Gradle | Provider::GradleKts => Some(if cfg!(windows) {
-                    "gradlew.bat"
-                } else {
-                    "gradlew"
-                }),
+                Provider::Gradle | Provider::GradleKts | Provider::Catalog => {
+                    Some(if cfg!(windows) {
+                        "gradlew.bat"
+                    } else {
+                        "gradlew"
+                    })
+                }
                 Provider::Maven => Some(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" }),
                 _ => None,
             };
@@ -442,6 +464,12 @@ impl Request {
                 "Manifest unavailable"
             }
         );
+        if provider == Provider::Catalog {
+            ensure!(
+                !root.join("gradle").is_symlink(),
+                "Cannot edit linked or read-only manifests"
+            );
+        }
         if provider == Provider::Pip {
             ensure!(
                 !root.join(".venv").is_symlink() && self.program.is_file(),
@@ -494,16 +522,82 @@ impl Request {
                         ("bun", "bun.lockb")
                     ]
                     .iter()
-                    .all(|(owner, file)| *owner == manager || !root.join(file).exists())
-                    && !(provider == Provider::Yarn
-                        && (root.join(".yarnrc.yml").exists()
-                            || configured.is_some_and(|value| !value.starts_with("yarn@1.")))),
+                    .all(|(owner, file)| *owner == manager || !root.join(file).exists()),
                 "Use the package manager selected by the project"
             );
         }
         let mut command = new_command(&self.program);
+        let mut args = self.args.clone();
+        let lookup = self.operation == Operation::Search
+            && matches!(provider, Provider::Pnpm | Provider::Yarn);
+        let mut berry = false;
+        if provider == Provider::Yarn {
+            let package: serde_json::Value = serde_json::from_str(&self.read_manifest()?)?;
+            let configured = package["packageManager"]
+                .as_str()
+                .and_then(|value| value.strip_prefix("yarn@"));
+            let version = new_command(&self.program)
+                .current_dir(root)
+                .envs(&self.environment)
+                .arg("--version")
+                .output()
+                .await?;
+            ensure!(version.status.success(), "Yarn unavailable");
+            let major = std::str::from_utf8(&version.stdout)?
+                .trim()
+                .split('.')
+                .next()
+                .context("Missing Yarn version")?
+                .parse::<u32>()?;
+            berry = major >= 2;
+            ensure!(
+                (berry || !root.join(".yarnrc.yml").exists())
+                    && configured.is_none_or(|value| value.starts_with(&format!("{major}."))),
+                "Use the package manager selected by the project"
+            );
+            command.env("YARN_ENABLE_SCRIPTS", "false");
+            if berry {
+                use Operation::*;
+                let target = || self.args.last().cloned().context("Missing package");
+                args = match self.operation {
+                    Install | Update => vec!["add".into(), target()?],
+                    Remove => vec!["remove".into(), target()?],
+                    Search => vec![
+                        "npm".into(),
+                        "info".into(),
+                        target()?,
+                        "--fields".into(),
+                        "version".into(),
+                        "--json".into(),
+                    ],
+                    Tree => vec![
+                        "info".into(),
+                        "--all".into(),
+                        "--recursive".into(),
+                        "--name-only".into(),
+                    ],
+                    List => vec!["info".into(), "--name-only".into(), "--json".into()],
+                    Outdated => anyhow::bail!("Yarn outdated requires Yarn Classic"),
+                };
+            } else if lookup {
+                args = vec![
+                    "info".into(),
+                    args.first().context("Missing package")?.clone(),
+                    "version".into(),
+                    "--json".into(),
+                    "--non-interactive".into(),
+                ];
+            }
+        } else if lookup {
+            args = vec![
+                "view".into(),
+                args.first().context("Missing package")?.clone(),
+                "version".into(),
+                "--json".into(),
+            ];
+        }
         command
-            .args(&self.args)
+            .args(args)
             .envs(&self.environment)
             .current_dir(root)
             .stdin(Stdio::null())
@@ -543,6 +637,38 @@ impl Request {
         let output = command.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if lookup {
+            ensure!(
+                output.status.success(),
+                "Registry lookup failed ({})",
+                output.status
+            );
+            for line in stdout.lines() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(line)
+                    && let Some(version) = value
+                        .as_str()
+                        .or_else(|| value["version"].as_str())
+                        .or_else(|| value["data"].as_str())
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    return Ok(vec![(
+                        self.args.first().context("Missing package")?.clone(),
+                        version.to_owned(),
+                    )]);
+                }
+            }
+            anyhow::bail!("Missing package version");
+        }
+        if berry && output.status.success() && self.operation == Operation::List {
+            return Ok(stdout
+                .lines()
+                .filter_map(|line| {
+                    let value = serde_json::from_str::<String>(line).ok()?;
+                    let (name, version) = value.split_once("@npm:")?;
+                    Some((name.into(), version.into()))
+                })
+                .collect());
+        }
         ensure!(
             output.status.success()
                 || (self.operation == Operation::Outdated
@@ -581,7 +707,6 @@ impl Request {
 }
 
 struct Manager {
-    directory: std::sync::Arc<RelPath>,
     project: Entity<Project>,
     targets: Vec<Target>,
     current: Target,
@@ -633,44 +758,78 @@ pub(super) fn open(
         {
             continue;
         }
-        let present = |name: &str| {
-            RelPath::from_unix_str(name)
-                .ok()
-                .and_then(|path| tree.entry_for_path(&directory.join(path)))
-                .is_some()
-        };
-        let mut providers = vec![
-            Provider::Npm,
-            Provider::Pnpm,
-            Provider::Yarn,
-            Provider::Cargo,
-            Provider::Go,
-            Provider::Pip,
-            Provider::Uv,
-            Provider::Poetry,
-            Provider::Maven,
-            Provider::Gradle,
-            Provider::GradleKts,
-        ];
-        providers.sort_by_key(|provider| !match provider {
-            Provider::Pnpm => present("pnpm-lock.yaml"),
-            Provider::Yarn => present("yarn.lock"),
-            Provider::Poetry => present("poetry.lock"),
-            Provider::Uv => present("uv.lock"),
-            _ => false,
-        });
-        for provider in providers {
-            let names: &[&str] = if provider == Provider::Pip {
-                &[".venv", "pyproject.toml", "requirements.txt"]
-            } else {
-                &[provider.manifest()]
+        let mut directories = std::collections::BTreeSet::from([directory.clone()]);
+        if only.is_none() {
+            for entry in tree
+                .entries(false, 0)
+                .filter(|entry| !entry.is_external && !entry.is_dir())
+            {
+                let path = entry.path.as_unix_str();
+                if matches!(
+                    path.rsplit('/').next(),
+                    Some(
+                        "package.json"
+                            | "Cargo.toml"
+                            | "go.mod"
+                            | "pom.xml"
+                            | "build.gradle"
+                            | "build.gradle.kts"
+                            | "pyproject.toml"
+                            | "requirements.txt"
+                    )
+                ) && !path.split('/').any(|part| {
+                    matches!(
+                        part,
+                        "node_modules" | "target" | ".venv" | "vendor" | ".yarn"
+                    )
+                }) && let Some(parent) = entry.path.parent()
+                {
+                    directories.insert(parent.to_owned().into_arc());
+                }
+            }
+        }
+        for directory in directories {
+            let present = |name: &str| {
+                RelPath::from_unix_str(name)
+                    .ok()
+                    .and_then(|path| tree.entry_for_path(&directory.join(path)))
+                    .is_some()
             };
-            if names.iter().any(|name| present(name)) {
-                targets.push(Target {
-                    id: tree.id(),
-                    root: tree.absolutize(&directory),
-                    provider,
-                });
+            let mut providers = vec![
+                Provider::Npm,
+                Provider::Pnpm,
+                Provider::Yarn,
+                Provider::Cargo,
+                Provider::Go,
+                Provider::Pip,
+                Provider::Uv,
+                Provider::Poetry,
+                Provider::Maven,
+                Provider::Gradle,
+                Provider::GradleKts,
+                Provider::Catalog,
+            ];
+            providers.sort_by_key(|provider| !match provider {
+                Provider::Pnpm => present("pnpm-lock.yaml"),
+                Provider::Yarn => present("yarn.lock"),
+                Provider::Poetry => present("poetry.lock"),
+                Provider::Uv => present("uv.lock"),
+                _ => false,
+            });
+            for provider in providers {
+                let names: &[&str] = if provider == Provider::Pip {
+                    &[".venv", "pyproject.toml", "requirements.txt"]
+                } else {
+                    &[provider.manifest()]
+                };
+                if names.iter().any(|name| present(name)) {
+                    targets.push(Target {
+                        directory: directory.clone(),
+                        id: tree.id(),
+                        root: tree.absolutize(&directory),
+                        provider,
+                    });
+                }
             }
         }
     }
@@ -697,7 +856,6 @@ pub(super) fn open(
                 .tab_index(2)
         });
         Manager {
-            directory,
             project,
             targets,
             current,
@@ -773,15 +931,17 @@ impl Manager {
     fn run(&mut self, request: Request, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let language = UiLanguage::current(cx);
-        if !sdk::trusted(project, cx)
+        if (request.target.provider == Provider::Catalog
+            && request.target.root.join("gradle").is_symlink())
+            || !sdk::trusted(project, cx)
             || !project
                 .worktree_for_id(request.target.id, cx)
                 .is_some_and(|tree| {
-                    tree.read(cx).absolutize(&self.directory) == request.target.root
-                        && (self.directory.is_empty()
+                    tree.read(cx).absolutize(&request.target.directory) == request.target.root
+                        && (request.target.directory.is_empty()
                             || tree
                                 .read(cx)
-                                .entry_for_path(&self.directory)
+                                .entry_for_path(&request.target.directory)
                                 .is_some_and(|entry| entry.is_dir() && !entry.is_external))
                 })
         {
@@ -789,7 +949,10 @@ impl Manager {
             return;
         }
         if request.operation.changes()
-            && let Err(error) = request.target.check_writable(&self.directory, project, cx)
+            && let Err(error) =
+                request
+                    .target
+                    .check_writable(&request.target.directory, project, cx)
         {
             self.error(error, cx);
             return;
@@ -825,10 +988,7 @@ impl Manager {
                 Ok(Vec::new())
             } else if (request.operation == Operation::Search
                 && (request.target.provider.jvm()
-                    || matches!(
-                        request.target.provider,
-                        Provider::Pnpm | Provider::Yarn | Provider::Uv | Provider::Poetry
-                    )))
+                    || matches!(request.target.provider, Provider::Uv | Provider::Poetry)))
                 || (request.operation == Operation::Outdated && request.target.provider.jvm())
             {
                 reports::registry(&request, client.as_ref()).await
@@ -953,7 +1113,13 @@ impl Render for Manager {
                 .edit
                 .as_ref()
                 .map(|edit| format!("{}\n{}", request.program.display(), edit.preview))
-                .unwrap_or_else(|| format!("{:?} {}", request.program, request.args.join(" ")));
+                .unwrap_or_else(|| {
+                    let command = format!("{:?} {}", request.program, request.args.join(" "));
+                    if request.target.provider == Provider::Yarn && let Some(target) = request.args.last() {
+                        let verb = if request.operation == Operation::Remove {"remove"} else {"add"};
+                        format!("Yarn 1 · {command}\nYarn 2+ · YARN_ENABLE_SCRIPTS=false {:?} {verb} {target}",request.program)
+                    } else {command}
+                });
             let warning = language.translate(if editing {
                 "Save the manifest and run the dependency tree to resolve packages."
             } else {
@@ -1029,7 +1195,14 @@ impl Render for Manager {
                     .into_iter()
                     .map(|(title, operation)| {
                         Button::new(title, language.translate(title))
-                            .disabled(self.busy)
+                            .disabled(
+                                self.busy
+                                    || (self.current.provider == Provider::Catalog
+                                        && matches!(
+                                            operation,
+                                            Operation::Install | Operation::Remove
+                                        )),
+                            )
                             .style(if operation == Operation::List {
                                 ButtonStyle::Tinted(ui::TintColor::Accent)
                             } else {
@@ -1286,7 +1459,7 @@ mod tests {
         )?;
         fs::write(
             root.join("go.mod"),
-            "module example.com/demo\n\ngo 1.27.0\n",
+            "module example.com/demo\n\ngo 1.24.0\n",
         )?;
         fs::write(
             root.join("package.json"),
@@ -1304,6 +1477,7 @@ mod tests {
             };
             let request = Request {
                 target: Target {
+                    directory: RelPath::empty_arc(),
                     id: WorktreeId::from_usize(1),
                     root: root.clone(),
                     provider,
@@ -1354,6 +1528,7 @@ mod tests {
     ) -> Result<Request> {
         Ok(Request {
             target: Target {
+                directory: RelPath::empty_arc(),
                 id: WorktreeId::from_usize(1),
                 root: PathBuf::new(),
                 provider,
@@ -1394,6 +1569,36 @@ mod tests {
             assert!(removed.contains("keep"));
             assert!(jvm::list(provider, &removed)?.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn gradle_catalog_version() -> Result<()> {
+        let catalog = "[versions]\ncore = '1.0' # keep\n[libraries]\ndemo = { module = 'org.example:demo', version.ref = 'core' }\n";
+        let edit = jvm::edit_declaration(
+            Catalog,
+            Update,
+            "org.example:demo",
+            "2.0",
+            catalog.into(),
+            false,
+        )?;
+        assert_eq!(edit.updated, catalog.replace("1.0", "2.0"));
+        let shared =
+            format!("{catalog}other = {{ module = 'org.example:other', version.ref = 'core' }}");
+        assert!(
+            jvm::edit_declaration(Catalog, Update, "org.example:demo", "2.0", shared, false)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn maven_import_version() -> Result<()> {
+        let pom = "<project><dependencyManagement><dependencies><dependency><groupId>org.example</groupId><artifactId>demo</artifactId><version>1.0</version><type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement></project>";
+        let edit =
+            jvm::edit_declaration(Maven, Update, "org.example:demo", "2.0", pom.into(), false)?;
+        assert_eq!(edit.updated, pom.replace("1.0", "2.0"));
         Ok(())
     }
 
@@ -1455,14 +1660,25 @@ mod tests {
                     ("UV_DEFAULT_INDEX", "https://pypi.org/simple"),
                     ("UV_PYTHON_DOWNLOADS", "never"),
                 ] {
-                    request.environment.insert(key.into(), value.into());
+                    if provider != Yarn || !key.starts_with("YARN_") {
+                        request.environment.insert(key.into(), value.into());
+                    }
                 }
                 futures::executor::block_on(request.execute())
                     .map_err(|error| anyhow::anyhow!("{provider:?} {op:?}: {error}"))
             };
             for (op, version) in [(Install, first), (Update, second)] {
                 run(op, version)?;
-                if op == Install {
+                if op == Install && node {
+                    assert!(
+                        run(Search, "")?
+                            .iter()
+                            .any(|(package, version)| package == name && !version.is_empty())
+                    );
+                }
+                if op == Install
+                    && !(provider == Yarn && std::env::var_os("FER_YARN_BERRY").is_some())
+                {
                     let updates = run(Outdated, "")?;
                     assert!(
                         updates.iter().any(|(line, _)| line.contains(name)),
