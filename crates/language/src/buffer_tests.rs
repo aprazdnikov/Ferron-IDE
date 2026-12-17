@@ -4831,6 +4831,19 @@ async fn test_final_newline_in_range_only_inserts(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
+async fn test_final_newline_at_chunk_boundary_does_not_add_undo_step(
+    cx: &mut gpui::TestAppContext,
+) {
+    for size in [127, 128, 129, 768] {
+        let input = format!("{}\n", "x".repeat(size));
+        let buffer = cx.new(|cx| Buffer::local(input, cx));
+        buffer.read_with(cx, |buffer, _| {
+            assert!(buffer.ensure_final_newline(None).edits.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 async fn test_final_newline_whole_buffer(cx: &mut gpui::TestAppContext) {
     // (input, expected) pairs for the whole-buffer (`None`) case.
     let cases = [

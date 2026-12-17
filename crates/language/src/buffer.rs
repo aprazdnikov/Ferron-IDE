@@ -2377,7 +2377,6 @@ impl Buffer {
             }
         } else {
             let mut offset = len;
-            let mut already_normalized = false;
             for chunk in self.as_rope().reversed_chunks_in_range(0..len) {
                 let non_whitespace_len = chunk
                     .trim_end_matches(|c: char| c.is_ascii_whitespace())
@@ -2385,12 +2384,11 @@ impl Buffer {
                 offset -= chunk.len();
                 offset += non_whitespace_len;
                 if non_whitespace_len != 0 {
-                    already_normalized =
-                        offset == len - 1 && chunk.get(non_whitespace_len..) == Some("\n");
                     break;
                 }
             }
-            if already_normalized {
+            // The final newline may occupy a separate rope chunk.
+            if offset == len - 1 && self.as_rope().ends_with("\n") {
                 Vec::new()
             } else {
                 Vec::from([(offset..len, newline)])
