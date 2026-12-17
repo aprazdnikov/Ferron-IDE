@@ -2,7 +2,27 @@ use crate::dock::PanelButtons;
 use gpui::{App, Entity};
 use ui::{IconButton, Tooltip, prelude::*};
 
-gpui::actions!(ferron, [SearchEverywhere]);
+gpui::actions!(
+    ferron,
+    [
+        SearchEverywhere,
+        NewProject,
+        ProjectStructure,
+        PreviewFormat,
+        ReloadProject,
+        BuildProject,
+        ToggleBuild,
+        RunProjectTests,
+        SaveRunLayout,
+        RestoreRunLayout,
+        SaveDebugLayout,
+        RestoreDebugLayout,
+        SaveLayout,
+        RestoreLayout,
+        ResetLayout,
+        ManagePackages
+    ]
+);
 
 pub const SEARCH_EVERYWHERE: &str = "Search Everywhere";
 pub const GO_TO_FILE: &str = "Go to File...";
@@ -120,3 +140,77 @@ impl Studio {
             )
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FolderRole {
+    Sources,
+    Tests,
+    Resources,
+    Libraries,
+    Excluded,
+    Ordinary,
+}
+
+pub type Roles = std::collections::BTreeMap<String, FolderRole>;
+#[derive(Default)]
+pub struct FolderProfiles(
+    std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<Roles>>>,
+);
+impl gpui::Global for FolderProfiles {}
+
+impl FolderProfiles {
+    pub fn key(root: &std::path::Path) -> anyhow::Result<String> {
+        Ok(format!(
+            "ferron.structure.v1:{}",
+            root.to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid project path"))?
+        ))
+    }
+
+    pub fn read(root: &std::path::Path, cx: &App) -> anyhow::Result<Roles> {
+        db::kvp::KeyValueStore::global(cx)
+            .read_kvp(&Self::key(root)?)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(Into::into)
+    }
+
+    pub fn cached(root: &std::path::Path, cx: &App) -> std::sync::Arc<Roles> {
+        use util::ResultExt as _;
+        let Some(cache) = cx.try_global::<Self>() else {
+            return Default::default();
+        };
+        let mut profiles = cache.0.borrow_mut();
+        if let Some(profile) = profiles.get(root) {
+            return profile.clone();
+        }
+        let profile = std::sync::Arc::new(Self::read(root, cx).log_err().unwrap_or_default());
+        profiles.insert(root.to_owned(), profile.clone());
+        profile
+    }
+}
+
+impl FolderRole {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Sources => "Source folder",
+            Self::Tests => "Test folder",
+            Self::Resources => "Resource folder",
+            Self::Excluded => "Excluded folder",
+            Self::Libraries => "Library folder",
+            Self::Ordinary => "Ordinary folder",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Problem {
+    pub source: &'static str,
+    pub message: String,
+    pub warning: bool,
+    pub target: Option<(project::ProjectPath, u32, u32)>,
+}
+
+pub struct BuildProblems(pub Vec<Problem>);
+impl gpui::EventEmitter<BuildProblems> for crate::Workspace {}

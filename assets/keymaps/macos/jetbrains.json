@@ -48,6 +48,8 @@
       "shift-alt-up": "editor::MoveLineUp",
       "shift-alt-down": "editor::MoveLineDown",
       "cmd-alt-l": "editor::Format",
+      "cmd-alt-shift-l": "ferron::PreviewFormat",
+      "ctrl-shift-r": "ferron::RunFromCode",
       "ctrl-alt-o": "editor::OrganizeImports",
       "shift-f6": "editor::Rename",
       "cmd-[": "pane::GoBack",

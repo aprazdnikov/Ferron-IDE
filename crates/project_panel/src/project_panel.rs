@@ -1,3 +1,4 @@
+mod ferron;
 pub mod project_panel_settings;
 mod undo;
 mod utils;
@@ -100,6 +101,7 @@ struct VisibleEntriesForWorktree {
 }
 
 struct State {
+    folder_roles: HashMap<ProjectEntryId, workspace::ferron::FolderRole>,
     last_worktree_root_id: Option<ProjectEntryId>,
     /// Maps from leaf project entry ID to the currently selected ancestor.
     /// Relevant only for auto-fold dirs, where a single project panel entry may actually consist of several
@@ -130,6 +132,7 @@ impl State {
             ancestors: Default::default(),
             visible_entries: Default::default(),
             empty_dir_ids: Default::default(),
+            folder_roles: Default::default(),
             max_width_item_index: None,
             edit_state: old.edit_state.clone(),
             temporarily_unfolded_pending_state: None,
@@ -140,6 +143,7 @@ impl State {
 }
 
 pub struct ProjectPanel {
+    ferron: ferron::Panel,
     project: Entity<Project>,
     fs: Arc<dyn Fs>,
     focus_handle: FocusHandle,
@@ -243,6 +247,7 @@ enum ValidationState {
 
 #[derive(Clone, Debug)]
 struct EditState {
+    template: Option<ferron::Template>,
     worktree_id: WorktreeId,
     entry_id: ProjectEntryId,
     leaf_entry_id: Option<ProjectEntryId>,
@@ -401,6 +406,8 @@ actions!(
         Duplicate,
         /// Reveals the selected item in the system file manager.
         RevealInFileManager,
+        /// Previews the selected local file with Quick Look on macOS.
+        QuickLook,
         /// Removes the selected folder from the project.
         RemoveFromProject,
         /// Cuts the selected file or directory.
@@ -860,6 +867,13 @@ impl ProjectPanel {
             .detach();
 
             let mut project_panel_settings = *ProjectPanelSettings::get_global(cx);
+            cx.observe_global_in::<workspace::ferron::FolderProfiles>(
+                window,
+                |this, window, cx| {
+                    this.update_visible_entries(None, false, false, window, cx);
+                },
+            )
+            .detach();
             cx.observe_global_in::<SettingsStore>(window, move |this, window, cx| {
                 let new_settings = *ProjectPanelSettings::get_global(cx);
                 if project_panel_settings != new_settings {
@@ -891,6 +905,7 @@ impl ProjectPanel {
             let scroll_handle = UniformListScrollHandle::new();
             let weak_project_panel = cx.weak_entity();
             let mut this = Self {
+                ferron: Default::default(),
                 project: project.clone(),
                 hover_scroll_task: None,
                 fs: workspace.app_state().fs.clone(),
@@ -921,6 +936,7 @@ impl ProjectPanel {
                     last_worktree_root_id: Default::default(),
                     visible_entries: Default::default(),
                     empty_dir_ids: Default::default(),
+                    folder_roles: Default::default(),
                     ancestors: Default::default(),
                     expanded_dir_ids: Default::default(),
                     unfolded_dir_ids: Default::default(),
@@ -1150,7 +1166,10 @@ impl ProjectPanel {
         });
 
         if let Some((worktree, entry)) = self.selected_sub_entry(cx) {
-            let auto_fold_dirs = ProjectPanelSettings::get_global(cx).auto_fold_dirs;
+            let auto_fold_dirs = self
+                .ferron
+                .view
+                .fold(ProjectPanelSettings::get_global(cx).auto_fold_dirs);
             let worktree = worktree.read(cx);
             let is_root = Some(entry) == worktree.root_entry();
             let is_dir = entry.is_dir();
@@ -1188,8 +1207,10 @@ impl ProjectPanel {
                 (has_git_repo, has_history)
             };
 
+            let panel = cx.weak_entity();
+            let allow_templates = project.is_local();
             let has_pasteable_content = self.has_pasteable_content(cx);
-            let context_menu = ContextMenu::build(window, cx, |menu, _, cx| {
+            let context_menu = ContextMenu::build(window, cx, |menu, window, cx| {
                 menu.context(self.focus_handle.clone()).map(|menu| {
                     if is_read_only {
                         menu.when(is_markdown, |menu| {
@@ -1219,6 +1240,12 @@ impl ProjectPanel {
                             settings::UiLanguage::label(cx, "New Folder"),
                             Box::new(NewDirectory),
                         )
+                        .when(allow_templates, |menu| {
+                            menu.submenu(
+                                settings::UiLanguage::label(cx, "New from Template"),
+                                move |menu, _, cx| ferron::templates(menu, &panel, cx),
+                            )
+                        })
                         .separator()
                         .when(is_local, |menu| {
                             menu.action(
@@ -1232,6 +1259,7 @@ impl ProjectPanel {
                                 Box::new(OpenWithSystem),
                             )
                         })
+                        .when(self.quick_look_entry(window, cx).is_some(), |menu| menu.action("Quick Look", Box::new(QuickLook)))
                         .action(
                             settings::UiLanguage::label(cx, "Open in Terminal"),
                             Box::new(OpenInTerminal),
@@ -1937,7 +1965,10 @@ impl ProjectPanel {
             {
                 let worktree = worktree.read(cx);
                 let mut dirs_to_collapse = vec![entry_id];
-                let auto_fold_enabled = ProjectPanelSettings::get_global(cx).auto_fold_dirs;
+                let auto_fold_enabled = self
+                    .ferron
+                    .view
+                    .fold(ProjectPanelSettings::get_global(cx).auto_fold_dirs);
                 while let Some(current_id) = dirs_to_collapse.pop() {
                     let Some(current_entry) = worktree.entry_for_id(current_id) else {
                         continue;
@@ -2146,6 +2177,18 @@ impl ProjectPanel {
             None => return,
         };
         let filename = self.filename_editor.read(cx).text(cx);
+        let filename = if let Some(template) = edit_state.template {
+            let Some(name) = template.filename(&filename) else {
+                edit_state.validation_state = ValidationState::Error(
+                    settings::UiLanguage::label(cx, "Invalid identifier").into(),
+                );
+                cx.notify();
+                return;
+            };
+            name
+        } else {
+            filename
+        };
         if !filename.is_empty() {
             let trimmed_filename = filename.trim();
             if trimmed_filename.is_empty() {
@@ -2224,6 +2267,9 @@ impl ProjectPanel {
         let worktree_id = edit_state.worktree_id;
         let is_new_entry = edit_state.is_new_entry();
         let mut filename = self.filename_editor.read(cx).text(cx);
+        if let Some(template) = edit_state.template {
+            filename = template.filename(&filename)?;
+        }
         let path_style = self.project.read(cx).path_style(cx);
         if path_style.is_windows() {
             // on windows, trailing dots are ignored in paths
@@ -2270,9 +2316,20 @@ impl ProjectPanel {
 
             edited_entry_id = NEW_ENTRY_ID;
             new_project_path = (worktree_id, new_path).into();
-            edit_task = self.project.update(cx, |project, cx| {
-                project.create_entry(new_project_path.clone(), is_dir, cx)
-            });
+            edit_task = if let Some(template) = edit_state.template {
+                let content = template.content(&entry.path, &filename);
+                ferron::create_source(
+                    worktree,
+                    new_project_path.path.clone(),
+                    content,
+                    self.fs.clone(),
+                    cx,
+                )
+            } else {
+                self.project.update(cx, |project, cx| {
+                    project.create_entry(new_project_path.clone(), is_dir, cx)
+                })
+            };
             changes = vec![Change::Created(new_project_path)];
         } else {
             let new_path = match entry.path.parent() {
@@ -2530,6 +2587,16 @@ impl ProjectPanel {
     }
 
     fn add_entry(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_entry_with_template(is_dir, None, window, cx);
+    }
+
+    fn add_entry_with_template(
+        &mut self,
+        is_dir: bool,
+        template: Option<ferron::Template>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((worktree_id, entry_id)) = self
             .selection
             .map(|entry| (entry.worktree_id, entry.entry_id))
@@ -2594,6 +2661,7 @@ impl ProjectPanel {
 
         self.marked_entries.clear();
         self.state.edit_state = Some(EditState {
+            template,
             worktree_id,
             entry_id: directory_id,
             leaf_entry_id: None,
@@ -2660,6 +2728,7 @@ impl ProjectPanel {
                 }
 
                 self.state.edit_state = Some(EditState {
+                    template: None,
                     worktree_id,
                     entry_id: sub_entry_id,
                     leaf_entry_id: Some(entry_id),
@@ -4273,6 +4342,24 @@ impl ProjectPanel {
         }
     }
 
+    fn quick_look_entry<'a>(
+        &self,
+        window: &Window,
+        cx: &'a App,
+    ) -> Option<(&'a Worktree, &'a project::Entry)> {
+        if !window.can_preview_files() || !self.project.read(cx).is_local() {
+            return None;
+        }
+        self.selected_entry(cx)
+            .filter(|(_, entry)| !entry.is_dir() && !entry.is_fifo)
+    }
+
+    fn quick_look(&mut self, action: &QuickLook, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((worktree, entry)) = self.quick_look_entry(window, cx) {
+            window.preview_file(&worktree.absolutize(&entry.path), action);
+        }
+    }
+
     fn open_in_terminal(
         &mut self,
         _: &OpenInTerminal,
@@ -4682,8 +4769,9 @@ impl ProjectPanel {
     ) {
         let now = Instant::now();
         let settings = ProjectPanelSettings::get_global(cx);
-        let auto_collapse_dirs = settings.auto_fold_dirs;
-        let hide_gitignore = settings.hide_gitignore;
+        let view = self.ferron.view;
+        let auto_collapse_dirs = view.fold(settings.auto_fold_dirs);
+        let hide_gitignore = view != ferron::View::Files && settings.hide_gitignore;
         let sort_mode = settings.sort_mode;
         let sort_order = settings.sort_order;
         let project = self.project.read(cx);
@@ -4703,16 +4791,30 @@ impl ProjectPanel {
             .visible_worktrees(cx)
             .map(|worktree| {
                 let worktree = worktree.read(cx);
-                (worktree.snapshot(), worktree.is_local())
+                let roles = if view == ferron::View::Packages && worktree.is_local() {
+                    workspace::ferron::FolderProfiles::cached(&worktree.abs_path(), cx)
+                } else {
+                    Default::default()
+                };
+                (worktree.snapshot(), worktree.is_local(), roles)
             })
             .collect();
-        let hide_root = settings.hide_root && visible_worktrees.len() == 1;
-        let hide_hidden = settings.hide_hidden;
+        let hide_root =
+            view == ferron::View::Project && settings.hide_root && visible_worktrees.len() == 1;
+        let hide_hidden = view != ferron::View::Files && settings.hide_hidden;
 
         let visible_entries_task = cx.spawn_in(window, async move |this, cx| {
             let new_state = cx
                 .background_spawn(async move {
-                    for (worktree_snapshot, is_local) in visible_worktrees {
+                    for (worktree_snapshot, is_local, roles) in visible_worktrees {
+                        let visible = |entry: &Entry| {
+                            if entry.is_dir()
+                                && let Some(role) = roles.get(entry.path.as_unix_str())
+                            {
+                                return *role != workspace::ferron::FolderRole::Excluded;
+                            }
+                            view.visible(entry)
+                        };
                         let worktree_id = worktree_snapshot.id();
 
                         let mut new_entry_parent_id = None;
@@ -4735,6 +4837,14 @@ impl ProjectPanel {
                         let mut auto_folded_ancestors = vec![];
                         let worktree_abs_path = worktree_snapshot.abs_path();
                         while let Some(entry) = entry_iter.entry() {
+                            if !visible(entry.entry)
+                                && Some(entry.entry) != worktree_snapshot.root_entry()
+                            {
+                                if !entry_iter.advance_to_sibling() {
+                                    break;
+                                }
+                                continue;
+                            }
                             if hide_root && Some(entry.entry) == worktree_snapshot.root_entry() {
                                 if new_entry_parent_id == Some(entry.id) {
                                     visible_worktree_entries.push(Self::create_new_git_entry(
@@ -4747,6 +4857,11 @@ impl ProjectPanel {
                                 entry_iter.advance();
                                 continue;
                             }
+                            if entry.kind.is_dir()
+                                && let Some(role) = roles.get(entry.path.as_unix_str())
+                            {
+                                new_state.folder_roles.insert(entry.id, *role);
+                            }
                             if auto_collapse_dirs && entry.kind.is_dir() {
                                 auto_folded_ancestors.push(entry.id);
                                 if !new_state.is_unfolded(&entry.id)
@@ -4758,6 +4873,8 @@ impl ProjectPanel {
                                         && entry.path != root_path.path
                                         && child_entries.next().is_none()
                                         && child.kind.is_dir()
+                                        && visible(child)
+                                        && !new_state.folder_roles.contains_key(&entry.id)
                                     {
                                         entry_iter.advance();
 
@@ -4823,7 +4940,8 @@ impl ProjectPanel {
                                 if is_loaded
                                     && !precedes_new_entry
                                     && !worktree_snapshot.child_entries(&entry.path).any(|child| {
-                                        is_entry_shown(child, hide_gitignore, hide_hidden)
+                                        visible(child)
+                                            && is_entry_shown(child, hide_gitignore, hide_hidden)
                                     })
                                 {
                                     new_state.empty_dir_ids.insert(entry.id);
@@ -6209,6 +6327,11 @@ impl ProjectPanel {
             .is_some_and(|selection| selection.entry_id == entry_id);
 
         let file_name = details.filename.clone();
+        let folder_role = self
+            .state
+            .folder_roles
+            .get(&entry_id)
+            .map(|role| settings::UiLanguage::label(cx, role.title()));
 
         let chevron = details.chevron.clone();
         let mut icon = details.icon.clone();
@@ -6899,6 +7022,11 @@ impl ProjectPanel {
                                         .into_any_element(),
                                 ),
                             })
+                            .when_some(folder_role, |row, role| {
+                                row.child(
+                                    Label::new(role).size(LabelSize::Small).color(Color::Accent),
+                                )
+                            })
                     })
                     .on_secondary_mouse_down(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
@@ -6966,7 +7094,11 @@ impl ProjectPanel {
             .collect::<Vec<_>>();
         let active_index = folded_ancestors.active_index();
         let components_len = components.len();
-        let delimiter = SharedString::new(path_style.primary_separator());
+        let delimiter = if self.ferron.view == ferron::View::Packages {
+            SharedString::from(".")
+        } else {
+            SharedString::new(path_style.primary_separator())
+        };
 
         let path_component_elements =
             components
@@ -7333,6 +7465,11 @@ impl ProjectPanel {
         };
 
         dispatch_context.add(identifier);
+        // Only the highest-priority binding for a key is displayed. Scoping a key like
+        // Space to files keeps it showing as the shortcut for its other action on folders.
+        if self.quick_look_entry(window, cx).is_some() {
+            dispatch_context.add("quick_look_available");
+        }
         dispatch_context
     }
 
@@ -7623,6 +7760,7 @@ impl Render for ProjectPanel {
         }
 
         let has_worktree = !self.state.visible_entries.is_empty();
+        let toolbar = self.ferron_toolbar(window, cx).into_any_element();
         let project = self.project.read(cx);
         let panel_settings = ProjectPanelSettings::get_global(cx);
         let indent_size = panel_settings.indent_size;
@@ -7769,6 +7907,9 @@ impl Render for ProjectPanel {
                 .on_action(cx.listener(Self::collapse_selected_entry_and_children))
                 .on_action(cx.listener(Self::expand_selected_entry_and_children))
                 .on_action(cx.listener(Self::open))
+                .when(self.quick_look_entry(window, cx).is_some(), |el| {
+                    el.on_action(cx.listener(Self::quick_look))
+                })
                 .on_action(cx.listener(Self::open_permanent))
                 .on_action(cx.listener(Self::open_split_vertical))
                 .on_action(cx.listener(Self::open_split_horizontal))
@@ -7819,6 +7960,7 @@ impl Render for ProjectPanel {
                 .track_focus(&self.focus_handle(cx))
                 .child(
                     v_flex()
+                        .child(toolbar)
                         .child(
                             uniform_list("entries", item_count, {
                                 cx.processor(|this, range: Range<usize>, window, cx| {

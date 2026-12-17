@@ -21,6 +21,7 @@ docker run --rm --network none --user 65534:65534 --cap-drop ALL \
     -v "$deps:/deps:ro" \
     "$@" \
     -v "$binary:/repo/target/debug/ferron:ro" -v /dev/null:/repo/.git:ro \
+    -v "$root/vendor/gpui:/repo/vendor/gpui:ro" \
     -v "$root/assets:/repo/assets:ro" -v "$root/crates:/repo/crates:ro" \
     -v "$root/ferron:/repo/ferron:ro" ubuntu:26.04 \
     python3 -u "$script"

@@ -1,11 +1,15 @@
-param([switch]$TestInstall)
+param(
+    [switch]$TestInstall,
+    [string]$BuildDirectory = 'target/release',
+    [string]$OutputDirectory = 'dist'
+)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $version = $env:RELEASE_VERSION
 if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$') { throw 'Invalid version' }
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-$bin = (Resolve-Path 'target/release').Path
-$dist = New-Item -ItemType Directory -Force -Path 'dist'
+$bin = (Resolve-Path $BuildDirectory).Path
+$dist = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $output = Join-Path $dist.FullName "Ferron-$version-windows-x86_64.exe"
 
 function Sign-Ferron([string]$File) {
@@ -15,7 +19,14 @@ function Sign-Ferron([string]$File) {
     }
 }
 
-python "$PSScriptRoot\notices.py" $bin "$bin\NOTICE.md"
+$build = $bin
+if ($BuildDirectory -ne 'target/release') {
+    $bin = (New-Item -ItemType Directory -Force -Path (Join-Path $dist.Parent.FullName 'staging')).FullName
+    foreach ($file in 'ferron.exe','cli.exe','ferron-update.exe') {
+        Copy-Item -LiteralPath (Join-Path $build $file) -Destination $bin -Force
+    }
+}
+python "$PSScriptRoot\notices.py" $build "$bin\NOTICE.md"
 $conptyUrl = 'https://github.com/microsoft/terminal/releases/download/v1.25.1912.0/Microsoft.Windows.Console.ConPTY.1.25.260710002-preview.nupkg'
 $checksum = '05fe9b571ea4fb198f5012405cb39a132cf23eee50feaa496524c149b2502692'
 if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -Quiet)) {
@@ -24,9 +35,17 @@ if (!(Select-String -LiteralPath 'crates/zed/build.rs' -SimpleMatch $conptyUrl -
 $staging = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
 try {
     $archive = Join-Path $staging.FullName 'conpty.zip'
-    Invoke-WebRequest -Uri $conptyUrl -OutFile $archive -MaximumRetryCount 3
+    $cached = Join-Path $build "conpty-$checksum.zip"
+    if (Test-Path -LiteralPath $cached) {
+        Copy-Item -LiteralPath $cached -Destination $archive
+    } else {
+        Invoke-WebRequest -Uri $conptyUrl -OutFile $archive -MaximumRetryCount 3
+    }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
         throw 'Unexpected Microsoft ConPTY package checksum'
+    }
+    if (!(Test-Path -LiteralPath $cached)) {
+        Copy-Item -LiteralPath $archive -Destination $cached
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $staging.FullName
     Copy-Item -LiteralPath (Join-Path $staging.FullName 'runtimes/win-x64/native/conpty.dll') -Destination $bin -Force

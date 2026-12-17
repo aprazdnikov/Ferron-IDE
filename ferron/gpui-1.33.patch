@@ -1,0 +1,211 @@
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7febfb408e 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
++
+ use std::{
+     cell::RefCell,
+     env,
+@@ -50,7 +52,12 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
+ pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
+-pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
++pub(crate) const KEYRING_LABEL: &str = "ferron-credentials";
++
++// Secret Service replaces items by attributes, even when their labels differ.
++fn credential_key(url: &str) -> String {
++    format!("ferron:{url}")
++}
+ 
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ const FILE_PICKER_PORTAL_MISSING: &str =
+@@ -1080,7 +1087,7 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+-        let url = url.to_string();
++        let url = credential_key(url);
+         let username = username.to_string();
+         let password = password.to_vec();
+         self.background_executor().spawn(async move {
+@@ -1099,7 +1106,7 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+-        let url = url.to_string();
++        let url = credential_key(url);
+         self.background_executor().spawn(async move {
+             let keyring = oo7::Keyring::new().await?;
+             keyring.unlock().await?;
+@@ -1127,7 +1134,7 @@ impl Platform for LinuxPlatform {
+     }
+ 
+     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+-        let url = url.to_string();
++        let url = credential_key(url);
+         self.background_executor().spawn(async move {
+             let keyring = oo7::Keyring::new().await?;
+             keyring.unlock().await?;
+diff --git a/crates/gpui_macos/src/platform.rs b/crates/gpui_macos/src/platform.rs
+index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1c5b826a1 100644
+--- a/crates/gpui_macos/src/platform.rs
++++ b/crates/gpui_macos/src/platform.rs
+@@ -215,7 +215,20 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
+     }
+ }
+ 
++thread_local! {
++    static MENU_TRANSLATOR: std::cell::Cell<fn(&str) -> &str> = const { std::cell::Cell::new(|name| name) };
++}
++
++fn menu_title(name: &str) -> Retained<NSString> {
++    NSString::from_str(MENU_TRANSLATOR.get()(name))
++}
++
+ impl MacPlatform {
++    /// Translate AppKit titles without changing menu identity or action lookup.
++    pub fn set_menu_translator(translate: fn(&str) -> &str) {
++        MENU_TRANSLATOR.set(translate);
++    }
++
+     pub fn new(headless: bool) -> Self {
+         let marker = main_thread_marker().expect("Mac platform not created on main thread");
+         let dispatcher = Arc::new(AppleDispatcher::new());
+@@ -283,7 +296,7 @@ impl MacPlatform {
+ 
+             for menu_config in menus {
+                 let menu = NSMenu::new(self.1);
+-                let menu_title = NSString::from_str(&menu_config.name);
++                let menu_title = menu_title(&menu_config.name);
+                 menu.setTitle(&menu_title);
+                 let _: () = msg_send![&menu, setDelegate: delegate];
+ 
+@@ -402,7 +415,7 @@ impl MacPlatform {
+ 
+                             item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                                 NSMenuItem::alloc(self.1),
+-                                &NSString::from_str(name),
++                                &menu_title(name),
+                                 Some(selector),
+                                 &NSString::from_str(
+                                     key_to_menu_equivalent(keystroke.key()).as_ref(),
+@@ -415,7 +428,7 @@ impl MacPlatform {
+                         } else {
+                             item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                                 NSMenuItem::alloc(self.1),
+-                                &NSString::from_str(name),
++                                &menu_title(name),
+                                 Some(selector),
+                                 &NSString::from_str(""),
+                             );
+@@ -423,7 +436,7 @@ impl MacPlatform {
+                     } else {
+                         item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                             NSMenuItem::alloc(self.1),
+-                            &NSString::from_str(name),
++                            &menu_title(name),
+                             Some(selector),
+                             &NSString::from_str(""),
+                         );
+@@ -452,7 +465,7 @@ impl MacPlatform {
+                     }
+                     item.setSubmenu(Some(&submenu));
+                     item.setEnabled(!disabled);
+-                    item.setTitle(&NSString::from_str(name));
++                    item.setTitle(&menu_title(name));
+                     item
+                 }
+                 MenuItem::SystemMenu(OsMenu { name, menu_type }) => {
+@@ -460,7 +473,7 @@ impl MacPlatform {
+                     let submenu = NSMenu::new(self.1);
+                     let _: () = msg_send![&submenu, setDelegate: delegate];
+                     item.setSubmenu(Some(&submenu));
+-                    item.setTitle(&NSString::from_str(name));
++                    item.setTitle(&menu_title(name));
+ 
+                     match menu_type {
+                         SystemMenuType::Services => {
+diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
+index 98ab00bbcaaa2f7f13511a2ee976c309ec5c62f3..797c572cb5f9bf86589e4de7278a2b29064e1600 100644
+--- a/crates/gpui_platform/src/gpui_platform.rs
++++ b/crates/gpui_platform/src/gpui_platform.rs
+@@ -3,6 +3,9 @@
+ 
+ pub use gpui::Platform;
+ 
++#[cfg(target_os = "macos")]
++pub use gpui_macos::MacPlatform;
++
+ #[cfg(target_family = "wasm")]
+ pub use gpui_web::WebBackendPreference;
+ 
+diff --git a/crates/http_client/src/http_client.rs b/crates/http_client/src/http_client.rs
+index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9efee7635e8 100644
+--- a/crates/http_client/src/http_client.rs
++++ b/crates/http_client/src/http_client.rs
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
++
+ mod async_body;
+ 
+ use anyhow::Result;
+@@ -228,6 +230,7 @@ impl HttpClient for HttpClientWithProxy {
+ /// An [`HttpClient`] that has a base URL.
+ pub struct HttpClientWithUrl {
+     base_url: Mutex<String>,
++    zed_services_enabled: bool,
+     client: HttpClientWithProxy,
+ }
+ 
+@@ -242,6 +245,7 @@ impl HttpClientWithUrl {
+ 
+         Self {
+             base_url: Mutex::new(base_url.into()),
++            zed_services_enabled: true,
+             client,
+         }
+     }
+@@ -255,10 +259,22 @@ impl HttpClientWithUrl {
+ 
+         Self {
+             base_url: Mutex::new(base_url.into()),
++            zed_services_enabled: true,
+             client,
+         }
+     }
+ 
++    /// Keep URL construction usable for local UI without resolving an upstream endpoint.
++    pub fn without_zed_services(mut self) -> Self {
++        self.zed_services_enabled = false;
++        *self.base_url.lock() = "https://ferron.invalid".into();
++        self
++    }
++
++    pub fn zed_services_enabled(&self) -> bool {
++        self.zed_services_enabled
++    }
++
+     /// Returns the base URL.
+     pub fn base_url(&self) -> String {
+         self.base_url.lock().clone()
+@@ -266,6 +282,9 @@ impl HttpClientWithUrl {
+ 
+     /// Sets the base URL.
+     pub fn set_base_url(&self, base_url: impl Into<String>) {
++        if !self.zed_services_enabled {
++            return;
++        }
+         let base_url = base_url.into();
+         *self.base_url.lock() = base_url;
+     }
+@@ -446,6 +465,7 @@ impl FakeHttpClient {
+     {
+         Arc::new(HttpClientWithUrl {
+             base_url: Mutex::new("http://test.example".into()),
++            zed_services_enabled: true,
+             client: HttpClientWithProxy {
+                 client: Arc::new(Self {
+                     handler: Mutex::new(Some(Arc::new(move |req| Box::pin(handler(req))))),

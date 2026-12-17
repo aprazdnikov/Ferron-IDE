@@ -11213,6 +11213,140 @@ async fn test_compare_files_context_menu(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_quick_look_uses_the_selected_local_file(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({"folder": {}, "- a #1.txt": "", "other.txt": ""}),
+    )
+    .await;
+    fs.insert_tree(path!("/outside"), json!({"target.txt": ""}))
+        .await;
+    fs.insert_symlink(
+        path!("/root/link"),
+        PathBuf::from(path!("/outside/target.txt")),
+    )
+    .await;
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |mw, _| mw.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    for name in ["other.txt", "- a #1.txt", "folder", "link"] {
+        select_path(&panel, &format!("root/{name}"), cx);
+        let preview = panel.update_in(cx, |panel, window, cx| {
+            panel
+                .quick_look_entry(window, cx)
+                .map(|(tree, entry)| tree.absolutize(&entry.path))
+        });
+        let expected = match name {
+            "folder" => None,
+            _ => Some(Path::new(path!("/root")).join(name)),
+        };
+        assert_eq!(preview, expected);
+    }
+    panel.update_in(cx, |panel, window, cx| {
+        panel.selection = None;
+        assert!(panel.quick_look_entry(window, cx).is_none());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+async fn test_quick_look_keybindings(cx: &mut TestAppContext) {
+    init_test_with_editor(cx);
+    cx.update(|cx| {
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        )
+        .expect("load default macOS keymap");
+        cx.bind_keys(bindings);
+    });
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/root",
+        json!({"folder": {"child.txt": ""}, "file.txt": ""}),
+    )
+    .await;
+    let project = Project::test(fs, [Path::new("/root")], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |view, _| view.workspace().clone())
+        .expect("workspace");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ProjectPanel::new(workspace, window, cx);
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.focus_panel::<ProjectPanel>(window, cx);
+        panel
+    });
+    let shortcut = |action: &dyn Action, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            KeyBinding::for_action_in(action, &panel.read(cx).focus_handle(cx), cx)
+                .keyboard_shortcut_text(window, cx)
+        })
+    };
+
+    let previewed_file = |cx: &mut VisualTestContext| {
+        cx.previewed_file().map(|(path, dismiss_keystrokes)| {
+            let dismiss_keystrokes = dismiss_keystrokes
+                .iter()
+                .map(|keystroke| keystroke.inner().unparse(gpui::OperatingSystem::Mac))
+                .collect::<Vec<_>>();
+            (path, dismiss_keystrokes)
+        })
+    };
+
+    select_path(&panel, "root/file.txt", cx);
+    assert_eq!(shortcut(&QuickLook, cx).as_deref(), Some("Command-Y"));
+    assert_eq!(shortcut(&Open, cx).as_deref(), Some("Space"));
+    cx.simulate_keystrokes("cmd-y");
+    assert_eq!(
+        previewed_file(cx),
+        Some((PathBuf::from("/root/file.txt"), vec!["cmd-y".to_string()]))
+    );
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(
+            "space",
+            QuickLook,
+            Some("ProjectPanel && not_editing && quick_look_available"),
+        )])
+    });
+    assert_eq!(shortcut(&QuickLook, cx).as_deref(), Some("Space"));
+    cx.simulate_keystrokes("space");
+    assert_eq!(
+        previewed_file(cx),
+        Some((
+            PathBuf::from("/root/file.txt"),
+            vec!["cmd-y".to_string(), "space".to_string()]
+        ))
+    );
+
+    assert!(cx.update(|window, cx| window.is_action_available(&QuickLook, cx)));
+    select_path(&panel, "root/folder", cx);
+    assert!(!cx.update(|window, cx| window.is_action_available(&QuickLook, cx)));
+    assert_eq!(shortcut(&Open, cx).as_deref(), Some("Space"));
+    let collapsed_entries = visible_entries_as_strings(&panel, 0..10, cx);
+    cx.simulate_keystrokes("space");
+    assert!(
+        visible_entries_as_strings(&panel, 0..10, cx)
+            .iter()
+            .any(|entry| entry.trim() == "child.txt")
+    );
+    cx.simulate_keystrokes("space");
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        collapsed_entries
+    );
+}
+
+#[gpui::test]
 async fn test_reveal_in_file_manager_path_falls_back_to_worktree_root(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -14091,4 +14225,43 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         point(viewport.left(), row_top),
         size(viewport.size.width, row_height),
     )
+}
+
+#[gpui::test]
+async fn ferron_project_views(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (panel, mut cx) = open_panel_with_tree(
+        json!({"src":{"org":{"example":{"App.java":""}}},"notes.txt":"","main.py":"","target":{"build.rs":""}}),
+        size(px(900.),px(600.)),cx).await;
+    let cx = &mut cx;
+    for view in [ferron::View::Packages, ferron::View::Files] {
+        panel.update_in(cx, |panel, window, cx| panel.switch_view(view, window, cx));
+        cx.run_until_parked();
+        let rows = visible_entries_as_strings(&panel, 0..50, cx);
+        assert!(rows.iter().any(|row| row.contains("main.py")));
+        for name in ["notes.txt", "target"] {
+            assert_eq!(
+                rows.iter().any(|row| row.contains(name)),
+                view == ferron::View::Files
+            );
+        }
+        assert_eq!(
+            rows.iter().any(|row| row.contains("example")),
+            view == ferron::View::Packages
+        );
+    }
+    select_path(&panel, "root", cx);
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        panel.start_template(ferron::Template::Python, window, cx)
+    });
+    cx.run_until_parked();
+    panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.set_text("Example", window, cx));
+        panel.confirm(&Confirm, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(find_project_entry(&panel, "root/Example.py", cx).is_some());
 }

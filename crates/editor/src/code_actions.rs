@@ -53,6 +53,8 @@ impl Editor {
             return;
         };
         let buffer_id = buffer.read(cx).remote_id();
+        let launch_version = matches!(deployed_from, Some(CodeActionSource::RunMenu(_)))
+            .then(|| buffer.read(cx).version());
         let tasks = self
             .runnables
             .runnables((buffer_id, buffer_row))
@@ -153,6 +155,18 @@ impl Editor {
                     return Task::ready(Ok(()));
                 }
 
+                if let Some(version) = launch_version
+                    && let Some(menu) = cx.try_global::<crate::ferron_run::RunMenu>().copied()
+                    && let Some(workspace) = editor.workspace()
+                    && buffer.read(cx).file().is_some_and(|file| file.is_local())
+                {
+                    if version != buffer.read(cx).version() {
+                        return Task::ready(Ok(()));
+                    }
+                    return editor
+                        .show_run_menu(menu, workspace, buffer, buffer_row, actions, window, cx);
+                }
+
                 *editor.context_menu.borrow_mut() =
                     Some(CodeContextMenu::CodeActions(CodeActionsMenu {
                         buffer,
@@ -205,10 +219,28 @@ impl Editor {
 
         let action_ix = action.item_ix.unwrap_or(actions_menu.selected_item);
         let action = actions_menu.actions.get(action_ix)?;
-        let title = action.label();
         let runnable_task_key =
             self.runnable_task_key_for_source(&actions_menu.deployed_from, window, cx);
-        let buffer = actions_menu.buffer;
+        self.execute_code_action(
+            action,
+            actions_menu.buffer,
+            actions_menu.actions.context,
+            runnable_task_key,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn execute_code_action(
+        &mut self,
+        action: CodeActionsItem,
+        buffer: Entity<Buffer>,
+        context: task::TaskContext,
+        runnable_task_key: Option<(BufferId, BufferRow)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<()>>> {
+        let title = action.label();
         let workspace = self.workspace()?;
 
         match action {
@@ -277,7 +309,7 @@ impl Editor {
                 }))
             }
             CodeActionsItem::DebugScenario(scenario) => {
-                let context = actions_menu.actions.context.into();
+                let context = context.into();
 
                 workspace.update(cx, |workspace, cx| {
                     dap::send_telemetry(&scenario, TelemetrySpawnLocation::Gutter, cx);

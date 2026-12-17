@@ -35,6 +35,11 @@ impl Panel for ProblemsPanel {
     }
 }
 struct ProblemsPanel {
+    builds: Vec<Problem>,
+    rows: Vec<Problem>,
+    selected: Option<Problem>,
+    filter: &'static str,
+    scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
@@ -47,11 +52,27 @@ impl Focusable for ProblemsPanel {
 }
 pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let handle = cx.weak_entity();
-    let panel = cx.new(|cx| ProblemsPanel {
-        focus: cx.focus_handle(),
-        workspace: handle,
-        project: workspace.project().clone(),
-        view: None,
+    let owner = cx.entity();
+    let panel = cx.new(|cx| {
+        cx.subscribe(
+            &owner,
+            |this: &mut ProblemsPanel, _, event: &BuildProblems, cx| {
+                this.builds = event.0.clone();
+                cx.notify();
+            },
+        )
+        .detach();
+        ProblemsPanel {
+            builds: vec![],
+            rows: vec![],
+            selected: None,
+            filter: "All",
+            scroll: Default::default(),
+            focus: cx.focus_handle(),
+            workspace: handle,
+            project: workspace.project().clone(),
+            view: None,
+        }
     });
     workspace.add_panel(panel, window, cx);
     workspace.register_action(|workspace, _: &ToggleProblems, window, cx| {
@@ -82,52 +103,373 @@ impl Render for ProblemsPanel {
                 view
             })
             .clone();
-        if self.focus.is_focused(window) {
-            window.focus(&view.focus_handle(cx), cx);
-        }
         let diagnostics = view.read(cx);
+        let mut rows = self.builds.clone();
+        let project = self.project.read(cx);
+        for path in project
+            .diagnostic_summaries(false, cx)
+            .map(|(path, _, _)| path)
+            .unique()
+        {
+            let Some(buffer) = project.get_open_buffer(&path, cx) else {
+                continue;
+            };
+            let snapshot = buffer.read(cx).snapshot();
+            for entry in snapshot
+                .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
+            {
+                let diagnostic = &entry.diagnostic;
+                if !diagnostic.is_primary || diagnostic.severity > lsp::DiagnosticSeverity::WARNING
+                {
+                    continue;
+                }
+                let point = entry.range.start;
+                rows.push(Problem {
+                    source: "LSP",
+                    message: diagnostic
+                        .message
+                        .as_str()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    warning: diagnostic.severity == lsp::DiagnosticSeverity::WARNING,
+                    target: Some((path.clone(), point.row, point.column)),
+                });
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        rows.retain(|row| {
+            seen.insert(row.clone()) && (!row.warning || diagnostics.include_warnings)
+        });
+        rows.sort_by(|a, b| {
+            (a.warning, &a.target, a.source, &a.message)
+                .cmp(&(b.warning, &b.target, b.source, &b.message))
+        });
+        let combined = combined_rows(&rows);
+        let mut toolbar = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .p_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant);
+        for source in ["All", "LSP", "Build", "Tests", "Preview"] {
+            let count = if source == "All" {
+                combined.len()
+            } else {
+                rows.iter().filter(|row| source == row.source).count()
+            };
+            let title = UiLanguage::label(cx, source);
+            let label = if source == "Preview" {
+                title.to_string()
+            } else {
+                format!("{title}  {count}")
+            };
+            toolbar = toolbar.child(
+                Button::new(source, label)
+                    .toggle_state(self.filter == source)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.filter = source;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        if self.filter == "All" {
+            rows = combined;
+        } else {
+            rows.retain(|row| self.filter == row.source);
+        }
+        self.rows = rows;
         let warnings = view.clone();
         let refresh = view.clone();
+        toolbar = toolbar.child(div().flex_1()).child(
+            Button::new("warnings", UiLanguage::label(cx, "Warnings"))
+                .toggle_state(diagnostics.include_warnings)
+                .on_click(move |_, window, cx| {
+                    warnings.update(cx, |view, cx| {
+                        view.toggle_warnings(&ToggleWarnings, window, cx)
+                    })
+                }),
+        );
+        for (id, icon, reverse) in [
+            ("previous", IconName::ArrowUp, true),
+            ("next", IconName::ArrowDown, false),
+        ] {
+            toolbar = toolbar.child(
+                IconButton::new(id, icon)
+                    .disabled(self.rows.is_empty())
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.step(reverse, window, cx)),
+                    ),
+            );
+        }
+        toolbar = toolbar.child(IconButton::new("refresh", IconName::ArrowCircle).on_click(
+            move |_, window, cx| refresh.update(cx, |view, cx| view.refresh(window, cx)),
+        ));
+        let body = if self.filter == "Preview" {
+            if self.focus.is_focused(window) {
+                window.focus(&view.focus_handle(cx), cx);
+            }
+            view.into_any_element()
+        } else if self.rows.is_empty() {
+            v_flex()
+                .size_full()
+                .justify_center()
+                .items_center()
+                .child(Label::new(UiLanguage::label(cx, "No problems found")).color(Color::Muted))
+                .into_any_element()
+        } else {
+            gpui::uniform_list(
+                "problems-list",
+                self.rows.len(),
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    range
+                        .filter_map(|index| {
+                            let row = this.rows.get(index)?;
+                            let colors = cx.theme().colors();
+                            Some(
+                                h_flex()
+                                    .id(("problem", index))
+                                    .w_full()
+                                    .h(px(27.))
+                                    .px_2()
+                                    .gap_2()
+                                    .when(this.selected.as_ref() == Some(row), |el| {
+                                        el.bg(colors.element_selected)
+                                    })
+                                    .hover(|el| el.bg(colors.element_hover))
+                                    .child(
+                                        Icon::new(if row.warning {
+                                            IconName::Warning
+                                        } else {
+                                            IconName::XCircle
+                                        })
+                                        .size(IconSize::Small)
+                                        .color(
+                                            if row.warning {
+                                                Color::Warning
+                                            } else {
+                                                Color::Error
+                                            },
+                                        ),
+                                    )
+                                    .child(
+                                        div().w(px(100.)).child(
+                                            Label::new(UiLanguage::label(cx, row.source))
+                                                .color(Color::Muted)
+                                                .size(LabelSize::Small),
+                                        ),
+                                    )
+                                    .child(div().flex_1().min_w_0().overflow_hidden().child(
+                                        Label::new(row.message.clone()).single_line().truncate(),
+                                    ))
+                                    .when_some(row.target.as_ref(), |el, (path, line, column)| {
+                                        el.cursor_pointer().child(
+                                            Label::new(format!(
+                                                "{}:{}:{}",
+                                                path.path.as_unix_str(),
+                                                line + 1,
+                                                column + 1
+                                            ))
+                                            .color(Color::Muted)
+                                            .size(LabelSize::Small),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.jump(index, false, window, cx)
+                                    })),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element()
+        };
         v_flex()
             .size_full()
             .track_focus(&self.focus)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .p_1()
-                    .child(Label::new(settings::UiLanguage::label(cx, "Problems")))
-                    .child(
-                        Label::new(format!(
-                            "{}  {}",
-                            settings::UiLanguage::label(cx, "Errors"),
-                            diagnostics.summary.error_count
-                        ))
-                        .color(Color::Error),
-                    )
-                    .child(
-                        Button::new(
-                            "warnings",
-                            format!(
-                                "{}  {}",
-                                settings::UiLanguage::label(cx, "Warnings"),
-                                diagnostics.summary.warning_count
-                            ),
-                        )
-                        .toggle_state(diagnostics.include_warnings)
-                        .on_click(move |_, window, cx| {
-                            warnings.update(cx, |view, cx| {
-                                view.toggle_warnings(&ToggleWarnings, window, cx)
-                            })
-                        }),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("refresh", settings::UiLanguage::label(cx, "Refresh"))
-                            .on_click(move |_, window, cx| {
-                                refresh.update(cx, |view, cx| view.refresh(window, cx))
-                            }),
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if !this.focus.is_focused(window) {
+                    return;
+                }
+                match event.keystroke.key.as_str() {
+                    "enter" => {
+                        if let Some(index) = this
+                            .rows
+                            .iter()
+                            .position(|row| Some(row) == this.selected.as_ref())
+                            .or_else(|| next_index(&this.rows, None, false))
+                        {
+                            this.jump(index, false, window, cx);
+                        }
+                    }
+                    "down" | "up" | "f2" => this.step(
+                        event.keystroke.key == "up" || event.keystroke.modifiers.shift,
+                        window,
+                        cx,
                     ),
-            )
-            .child(div().flex_1().min_h_0().child(view))
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().child(body))
     }
+}
+use settings::UiLanguage;
+use workspace::{
+    ferron::{BuildProblems, Problem},
+    notifications::NotifyTaskExt,
+};
+impl ProblemsPanel {
+    fn step(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = next_index(&self.rows, self.selected.as_ref(), reverse) else {
+            return;
+        };
+        self.jump(index, true, window, cx);
+    }
+    fn jump(
+        &mut self,
+        index: usize,
+        keep_focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.rows.get(index).cloned() else {
+            return;
+        };
+        self.selected = Some(row.clone());
+        self.scroll
+            .scroll_to_item(index, gpui::ScrollStrategy::Center);
+        cx.notify();
+        let Some((path, line, column)) = row.target else {
+            return;
+        };
+        if row.source != "LSP"
+            && !self
+                .project
+                .read(cx)
+                .worktree_for_id(path.worktree_id, cx)
+                .is_some_and(|tree| {
+                    tree.read(cx)
+                        .entry_for_path(&path.path)
+                        .is_some_and(|entry| !entry.is_external && !entry.is_dir())
+                })
+        {
+            return;
+        }
+        let owner = self.workspace.clone();
+        let focus = self.focus.clone();
+        window.defer(cx, move |window, cx| {
+            owner
+                .update(cx, |workspace, cx| {
+                    let task = workspace.open_path(path, None, true, window, cx);
+                    cx.spawn_in(window, async move |_, cx| {
+                        if let Some(editor) = task.await?.downcast::<Editor>() {
+                            editor.update_in(cx, |editor, window, cx| {
+                                editor.go_to_singleton_buffer_point(
+                                    Point { row: line, column },
+                                    window,
+                                    cx,
+                                );
+                                if keep_focus {
+                                    window.focus(&focus, cx);
+                                }
+                            })?;
+                        }
+                        anyhow::Ok(())
+                    })
+                    .detach_and_notify_err(
+                        workspace.weak_handle(),
+                        window,
+                        cx,
+                    );
+                })
+                .log_err();
+        });
+    }
+}
+fn next_index(rows: &[Problem], selected: Option<&Problem>, reverse: bool) -> Option<usize> {
+    let current = rows.iter().position(|row| Some(row) == selected);
+    (0..rows.len())
+        .map(|offset| {
+            if reverse {
+                (current.unwrap_or(rows.len()) + rows.len() - 1 - offset) % rows.len()
+            } else {
+                (current.map_or(0, |index| index + 1) + offset) % rows.len()
+            }
+        })
+        .find(|index| rows.get(*index).is_some_and(|row| row.target.is_some()))
+}
+
+#[test]
+fn cycles_over_locations_and_skips_unlocated_failures() -> anyhow::Result<()> {
+    let path: ProjectPath = (
+        project::WorktreeId::from_usize(1),
+        util::rel_path::RelPath::from_unix_str("src/main.rs")?.into_arc(),
+    )
+        .into();
+    let problem = |line: Option<u32>| Problem {
+        source: "Tests",
+        message: "test".into(),
+        warning: false,
+        target: line.map(|line| (path.clone(), line, 0)),
+    };
+    let mut build = problem(Some(3));
+    build.source = "Build";
+    build.message = "error[E0425]: missing: detail".into();
+    let mut lsp = problem(Some(3));
+    lsp.source = "LSP";
+    lsp.message = "missing".into();
+    assert_eq!(combined_rows(&[build.clone(), lsp.clone()]).len(), 1);
+    lsp.message = "another error".into();
+    assert_eq!(combined_rows(&[build, lsp]).len(), 2);
+    let rows = [
+        problem(None),
+        problem(Some(3)),
+        problem(None),
+        problem(Some(7)),
+    ];
+    assert_eq!(next_index(&[], None, true), None);
+    assert_eq!(next_index(&[problem(None)], None, false), None);
+    assert_eq!(next_index(&rows, None, false), Some(1));
+    assert_eq!(next_index(&rows, None, true), Some(3));
+    assert_eq!(next_index(&rows, rows.get(1), true), Some(3));
+    assert_eq!(next_index(&rows, rows.get(3), false), Some(1));
+    assert_eq!(next_index(&rows, rows.get(3), true), Some(1));
+    assert_eq!(next_index(&rows, Some(&problem(Some(5))), false), Some(1));
+    Ok(())
+}
+
+fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
+    let mut result = Vec::new();
+    for row in rows {
+        if row.source == "LSP" && row.target.is_some() {
+            let duplicate = result
+                .iter_mut()
+                .rev()
+                .take_while(|candidate: &&mut Problem| {
+                    candidate.target == row.target && candidate.warning == row.warning
+                })
+                .find(|candidate| {
+                    candidate.source == "Build"
+                        && (candidate.message == row.message
+                            || candidate.message.split_once(": ").is_some_and(|(_, text)| {
+                                text == row.message
+                                    || text
+                                        .strip_prefix(&row.message)
+                                        .is_some_and(|suffix| suffix.starts_with(": "))
+                            }))
+                });
+            if let Some(build) = duplicate {
+                build.source = "LSP + Build";
+                continue;
+            }
+        }
+        result.push(row.clone());
+    }
+    result
 }

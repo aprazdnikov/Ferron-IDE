@@ -1,6 +1,6 @@
 # Ferron IDE
 
-Ferron IDE — независимая модификация редактора Zed от Zed Industries, Inc. и участников проекта Zed. Изменения Ferron от 16 декабря 2026 года включают интерфейс, локализацию, инструменты разработки, установщики и обновления. Zed Industries не является издателем Ferron.
+Ferron IDE — независимая модификация редактора Zed от Zed Industries, Inc. и участников проекта Zed. Изменения Ferron от 17 декабря 2026 года включают интерфейс, локализацию, инструменты разработки, установщики и обновления. Zed Industries не является издателем Ferron.
 
 Ferron IDE is an independent modification of Zed by Zed Industries, Inc. and the Zed contributors. Ferron changes dated 2026-12-16 include the interface, localization, developer tools, packaging and updates. Ferron is not distributed by Zed Industries.
 

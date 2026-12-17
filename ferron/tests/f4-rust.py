@@ -48,6 +48,7 @@ def main():
         wrapper = tools / name
         wrapper.write_text(f"""#!/bin/bash
 set -o pipefail
+echo "$RUSTUP_TOOLCHAIN" > "$HOME/{name}-$$.sdk"
 tee "$HOME/{name}-$$.in" | {binary} "$@" | tee "$HOME/{name}-$$.out"
 """)
         wrapper.chmod(0o755)
@@ -55,6 +56,7 @@ tee "$HOME/{name}-$$.in" | {binary} "$@" | tee "$HOME/{name}-$$.out"
     cargo.write_text("""#!/bin/bash
 log="$HOME/cargo-$$"
 echo "$*" > "$log.args"
+echo "$RUSTUP_TOOLCHAIN" > "$log.sdk"
 /rust/bin/cargo "$@" > >(tee "$log.stdout") 2> >(tee "$log.stderr" >&2)
 result=$?
 wait
@@ -80,6 +82,46 @@ exit "$result"
         )
     )
 
+    check_sdk = os.environ.get("FER_CHECK_SDK") == "1"
+    if check_sdk:
+        (project / "package.json").write_text('{"name":"mixed","private":true}')
+        (project / "web").mkdir()
+        (project / "web/index.js").write_text("export const value = 42;")
+        (config / "keymap.json").write_text(
+            json.dumps([{"bindings": {"ctrl-alt-u": "ferron::ManageSdks"}}])
+        )
+
+    def switch_sdk(name):
+        sdk = home / name
+        (sdk / "bin").mkdir(parents=True)
+        (sdk / "bin/rustc").symlink_to("/rust/bin/rustc")
+        (sdk / "bin/cargo").symlink_to(cargo)
+        xdo("key", "ctrl+alt+u")
+        time.sleep(1)
+        for x, y in [(333, 258), (606, 580)]:
+            xdo("mousemove", str(x), str(y), "click", "1")
+            time.sleep(0.6)
+        xdo("key", "ctrl+a")
+        xdo("type", str(sdk))
+        xdo("mousemove", "1086", "654", "click", "1")
+        time.sleep(1)
+        xdo("key", "Escape")
+
+        def switched():
+            return any(
+                file.read_text().strip() == str(sdk)
+                and any(
+                    message.get("method") == "textDocument/didOpen"
+                    for message in messages(file.with_suffix(".in"))
+                )
+                for file in home.glob("rust-analyzer-*.sdk")
+                if file.with_suffix(".in").is_file()
+            )
+
+        wait_for(switched, "rust-analyzer SDK " + name, 20)
+        print("LSP SDK", name, flush=True)
+        return sdk
+
     def trace(name, suffix):
         for file in home.glob(f"{name}-*.{suffix}"):
             yield from messages(file)
@@ -99,6 +141,8 @@ exit "$result"
             label,
             20,
         )
+        if check_sdk:
+            assert invocation.with_suffix(".sdk").read_text().strip() == str(second_sdk)
         result = invocation.with_suffix(".exit")
         wait_for(lambda: result.exists() and result.read_text().strip(), label)
         output = (
@@ -194,12 +238,18 @@ exit "$result"
             "rust-analyzer",
             30,
         )
-        time.sleep(2)
-        xdo("key", "ctrl+Home", "Down", "End", *(["Left"] * 8), "ctrl+b")
+        if check_sdk:
+            first_sdk = switch_sdk("first")
+        # didOpen can precede indexing dependencies in another workspace member.
+        for attempt in range(10):
+            time.sleep(2)
+            if b"lib.rs" in xdo("getwindowname", window):
+                break
+            xdo("key", "ctrl+Home", "Down", "End", *(["Left"] * 8), "ctrl+b")
+        capture("definition")
         wait_for(
             lambda: b"lib.rs" in xdo("getwindowname", window),
             "rust-analyzer definition",
-            20,
         )
         print("Cross-package definition PASS", flush=True)
         xdo("key", "ctrl+alt+Left")
@@ -208,6 +258,10 @@ exit "$result"
         xdo("key", "ctrl+Home", "Down", "ctrl+74")
         capture("breakpoint")
         session = debugger("app", "app::main", 2)
+        if check_sdk:
+            assert session.with_suffix(".sdk").read_text().strip() == str(first_sdk)
+            second_sdk = switch_sdk("second")
+            assert not any(m.get("event") == "exited" for m in messages(session))
         xdo("key", "73")
         wait_for(
             lambda: any(
@@ -238,6 +292,9 @@ exit "$result"
         xdo("mousemove", "540", "162", "click", "1")
         xdo("key", "ctrl+Home", *(["Down"] * 6), "ctrl+74")
         session = debugger("math / doubles_input", "math::doubles_input", 7)
+        if check_sdk:
+            assert session.with_suffix(".sdk").read_text().strip() == str(second_sdk)
+            print("DAP SDK switch PASS", flush=True)
         resume(session, 101)
         xdo("mousemove", "540", "162", "click", "1")
         edit_expected("43", "42")

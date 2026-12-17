@@ -1,4 +1,4 @@
-use super::{Controls, Key, active_tree};
+use super::{Controls, Key, active_tree, templates};
 use anyhow::{Context as _, Result, ensure};
 use dap::{DapRegistry, adapters::DebugAdapterName};
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, WeakEntity};
@@ -99,6 +99,7 @@ fn words(values: impl Iterator<Item = String>) -> Option<String> {
 fn display_value(key: &str, value: Option<&Value>) -> Option<String> {
     match (key, value) {
         (_, None) => Some(String::new()),
+        ("port", Some(Value::Number(port))) => Some(port.to_string()),
         ("args", Some(Value::Array(args))) if args.iter().all(Value::is_string) => {
             words(args.iter().filter_map(Value::as_str).map(str::to_owned))
         }
@@ -119,6 +120,10 @@ fn set_field(item: &mut Value, key: &str, text: &str) -> Result<()> {
         return Ok(());
     }
     let value = match key {
+        "port" => json!(
+            text.parse::<std::num::NonZeroU16>()
+                .context("Enter a port from 1 to 65535")?
+        ),
         "args" | "env" => {
             let parts = ShellKind::Posix
                 .split(text)
@@ -206,13 +211,16 @@ struct ConfigEditor {
     index: Option<usize>,
     draft: Option<Value>,
     fields: Vec<Field>,
+    filter: Entity<InputField>,
+    _subscription: gpui::Subscription,
+    templates: Vec<templates::Template>,
     adapter: String,
     focus: FocusHandle,
     error: Option<String>,
     saving: bool,
 }
 
-fn check_buffer(project: &Project, path: &ProjectPath, cx: &App) -> Result<()> {
+pub(super) fn check_buffer(project: &Project, path: &ProjectPath, cx: &App) -> Result<()> {
     ensure!(
         project.is_local() && !project.is_read_only(cx),
         "The form requires a writable local project. Use the JSON menu for remote files."
@@ -273,7 +281,33 @@ pub(super) fn open(
         )?;
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.toggle_modal(window, cx, move |window, cx| {
+                let files = tree
+                    .read(cx)
+                    .child_entries(util::rel_path::RelPath::empty())
+                    .map(|entry| entry.path.as_unix_str().to_owned())
+                    .collect::<Vec<_>>();
+                let filter = cx.new(|cx| {
+                    let hint = settings::UiLanguage::label(cx, "Filter configurations");
+                    InputField::new(window, cx, hint)
+                });
+                let weak = cx.weak_entity();
+                let input = filter.read(cx).editor().clone();
+                let subscription = input.subscribe(
+                    Box::new(move |_, _, cx| {
+                        weak.update(cx, |_: &mut ConfigEditor, cx| cx.notify())
+                            .log_err();
+                    }),
+                    window,
+                    cx,
+                );
                 let mut editor = ConfigEditor {
+                    filter,
+                    _subscription: subscription,
+                    templates: templates::catalog(
+                        debug,
+                        &files,
+                        project.read(cx).path_style(cx).is_windows(),
+                    ),
                     controls: owner,
                     project,
                     path,
@@ -340,30 +374,51 @@ impl ConfigEditor {
             .unwrap_or_default()
             .into();
         self.fields.clear();
-        let executable = if self.debug {
+        let executable = if self.debug
+            && self.adapter == "Debugpy"
+            && item.get("module").is_some()
+            && item.get("program").is_none()
+        {
+            ("module", "Python module", "main")
+        } else if self.debug && item.get("mainClass").is_some() && item.get("program").is_none() {
+            ("mainClass", "Main class", "app.Main")
+        } else if self.debug {
             ("program", "Program", "$ZED_WORKTREE_ROOT/target/debug/app")
         } else {
             ("command", "Command", "cargo")
         };
         for (key, label, hint) in [
             ("label", "Name", "Configuration name"),
+            ("hostName", "Host", "127.0.0.1"),
+            ("port", "Port", "5005"),
             executable,
+            ("python", "Python", "python3"),
             ("args", "Arguments", "--port 8080  'two words'"),
             ("cwd", "Working directory", "$ZED_WORKTREE_ROOT"),
             ("env", "Environment variables", "RUST_LOG=info  MODE=dev"),
             ("build", "Before launch · task name", "Build storefront"),
         ] {
-            if key == "build" && !self.debug
+            if key == "python" && (!self.debug || self.adapter != "Debugpy")
+                || matches!(key, "hostName" | "port")
+                    && (!self.debug
+                        || item.get(key).is_none()
+                        || item.get("request").and_then(Value::as_str) != Some("attach"))
+                || key == "build" && !self.debug
                 || self.debug
                     && item
                         .get("request")
                         .is_some_and(|request| request == "attach")
-                    && key != "label"
+                    && !matches!(key, "label" | "hostName" | "port")
             {
                 continue;
             }
             let Some(initial) = display_value(key, item.get(key)) else {
                 continue;
+            };
+            let initial = if matches!(key, "command" | "python") && initial == templates::PYTHON {
+                settings::UiLanguage::label(cx, "Python · Project interpreter").to_owned()
+            } else {
+                initial
             };
             let tab = self.fields.len() as isize + 1;
             let input = cx.new(|cx| {
@@ -390,8 +445,20 @@ impl ConfigEditor {
         };
         for field in &self.fields {
             let text = field.input.read(cx).text(cx);
+            if text.trim().is_empty()
+                && matches!(field.key, "port" | "hostName" | "mainClass" | "module")
+            {
+                anyhow::bail!("Fill in the required field: {}", field.key);
+            }
             if text != field.initial {
-                set_field(&mut item, field.key, &text)?;
+                let text = if matches!(field.key, "command" | "python")
+                    && text == settings::UiLanguage::label(cx, "Python · Project interpreter")
+                {
+                    templates::PYTHON
+                } else {
+                    &text
+                };
+                set_field(&mut item, field.key, text)?;
             }
         }
         if self.debug {
@@ -433,8 +500,25 @@ impl ConfigEditor {
             self.load(next, window, cx);
             return Ok(());
         }
-        self.commit(cx)?;
+        let blank = self.index.is_none()
+            && self
+                .fields
+                .iter()
+                .all(|field| field.initial.is_empty() && field.input.read(cx).text(cx).is_empty())
+            && self.adapter.is_empty();
+        if !blank || matches!(action, Edit::Save | Edit::Copy) {
+            self.commit(cx)?;
+        }
         match action {
+            Edit::Template(index) => {
+                let template = self
+                    .templates
+                    .get(index)
+                    .context("Select a configuration")?;
+                let mut value = template.value.clone();
+                value["label"] = json!(templates::unique_name(template.name, &self.document.items));
+                self.populate(None, value, window, cx);
+            }
             Edit::New => self.new_entry(window, cx),
             Edit::Load(index) => self.load(index, window, cx),
             Edit::Copy => {
@@ -447,7 +531,7 @@ impl ConfigEditor {
                     .get("label")
                     .and_then(Value::as_str)
                     .context("Name required")?;
-                let name = format!("{label} copy");
+                let name = templates::unique_name(&format!("{label} copy"), &self.document.items);
                 set_field(&mut item, "label", &name)?;
                 self.populate(None, item, window, cx);
             }
@@ -531,6 +615,7 @@ impl ConfigEditor {
 
 #[derive(Clone, Copy)]
 enum Edit {
+    Template(usize),
     New,
     Copy,
     Delete,
@@ -565,6 +650,41 @@ impl Render for ConfigEditor {
         let colors = cx.theme().colors().clone();
         let border = colors.border;
         let enabled = self.draft.is_some();
+        let owner = cx.weak_entity();
+        let entries = self
+            .templates
+            .iter()
+            .map(|template| (template.name, template.recommended))
+            .collect::<Vec<_>>();
+        let menu = ContextMenu::build(window, cx, move |mut menu, _, cx| {
+            let mut group = None;
+            for (index, (name, recommended)) in entries.into_iter().enumerate() {
+                if group != Some(recommended) {
+                    menu = menu.header(settings::UiLanguage::label(
+                        cx,
+                        if recommended {
+                            "Detected in project"
+                        } else {
+                            "Other templates"
+                        },
+                    ));
+                    group = Some(recommended);
+                }
+                let owner = owner.clone();
+                menu = menu.entry(name, None, move |window, cx| {
+                    owner
+                        .update(cx, |editor, cx| {
+                            if let Err(error) = editor.transition(Edit::Template(index), window, cx)
+                            {
+                                editor.error = Some(format!("{error:#}"));
+                                cx.notify();
+                            }
+                        })
+                        .log_err();
+                });
+            }
+            menu
+        });
         let button = |title: &'static str, action: Edit| {
             Button::new(title, settings::UiLanguage::label(cx, title))
                 .disabled(self.saving || (!enabled && matches!(action, Edit::Delete | Edit::Copy)))
@@ -580,12 +700,53 @@ impl Render for ConfigEditor {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
+        let query = self.filter.read(cx).text(cx).trim().to_lowercase();
+        let mut rows = Vec::new();
         for (index, item) in self.document.items.iter().enumerate() {
+            let tool = item
+                .get(if self.debug { "adapter" } else { "command" })
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let name = item
                 .get("label")
                 .and_then(Value::as_str)
                 .unwrap_or("Unnamed")
                 .to_string();
+            if !name.to_lowercase().contains(&query) && !tool.to_lowercase().contains(&query) {
+                continue;
+            }
+            let group = match tool {
+                templates::PYTHON | "python" | "python3" => "Python",
+                "cargo" => "Cargo",
+                "gradle" | "./gradlew" | ".\\gradlew.bat" => "Gradle",
+                "mvn" => "Maven",
+                "npm" | "node" => "Node.js",
+                "go" => "Go",
+                "docker" => "Docker",
+                name if self.debug => name,
+                _ => settings::UiLanguage::label(cx, "Run"),
+            };
+            rows.push((group, index, name));
+        }
+        let grouped = rows
+            .iter()
+            .any(|(group, _, _)| rows.first().is_some_and(|first| first.0 != *group));
+        if grouped {
+            rows.sort_by_key(|row| row.0);
+        }
+        let mut previous = None;
+        for (group, index, name) in rows {
+            if grouped && previous != Some(group) {
+                list = list.child(
+                    div().px_2().pt_2().child(
+                        Label::new(group.to_owned())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                );
+                previous = Some(group);
+            }
             list = list.child(
                 ListItem::new(index)
                     .inset(true)
@@ -608,7 +769,9 @@ impl Render for ConfigEditor {
             );
         }
         let side = v_flex()
-            .w(rems(15.))
+            .w(rems(15.)
+                .to_pixels(window.rem_size())
+                .min(window.viewport_size().width * 0.39))
             .h_full()
             .bg(colors.panel_background)
             .border_r_1()
@@ -621,7 +784,18 @@ impl Render for ConfigEditor {
                     .child(button("Copy", Edit::Copy))
                     .child(button("Delete", Edit::Delete)),
             )
-            .child(list);
+            .child(list)
+            .child(
+                v_flex()
+                    .p_2()
+                    .gap_2()
+                    .child(self.filter.clone())
+                    .child(DropdownMenu::new(
+                        "templates",
+                        settings::UiLanguage::label(cx, "+ From template"),
+                        menu,
+                    )),
+            );
         let save = button("Save", Edit::Save).style(ButtonStyle::Tinted(TintColor::Accent));
         let mut form = v_flex()
             .id("configuration-form")
@@ -633,6 +807,79 @@ impl Render for ConfigEditor {
             .gap_2();
         for field in &self.fields {
             form = form.child(field.input.clone());
+            if field.key == "command"
+                && self.draft.as_ref().is_some_and(|item| {
+                    matches!(
+                        item.get("command").and_then(Value::as_str),
+                        Some("npm" | "pnpm" | "yarn")
+                    ) && matches!(
+                        item.get("args")
+                            .and_then(Value::as_array)
+                            .and_then(|args| args.first())
+                            .and_then(Value::as_str),
+                        Some("test" | "run")
+                    )
+                })
+            {
+                let input = field.input.clone();
+                let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    for name in ["npm", "pnpm", "yarn"] {
+                        let input = input.clone();
+                        menu = menu.entry(name, None, move |window, cx| {
+                            input.update(cx, |field, cx| field.set_text(name, window, cx))
+                        });
+                    }
+                    menu
+                });
+                form = form.child(h_flex().child(DropdownMenu::new(
+                    "node-package-manager",
+                    settings::UiLanguage::label(cx, "Package manager"),
+                    menu,
+                )));
+            }
+            if field.key == "python"
+                || field.key == "command"
+                    && self
+                        .draft
+                        .as_ref()
+                        .and_then(|item| item.get("command"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|command| {
+                            matches!(
+                                command,
+                                templates::PYTHON
+                                    | "python"
+                                    | "python3"
+                                    | ".venv/bin/python"
+                                    | ".venv/Scripts/python.exe"
+                            )
+                        })
+            {
+                let input = field.input.clone();
+                let windows = self.project.read(cx).path_style(cx).is_windows();
+                let menu = ContextMenu::build(window, cx, move |mut menu, _, cx| {
+                    for choice in [
+                        settings::UiLanguage::label(cx, "Python · Project interpreter"),
+                        if windows { "python" } else { "python3" },
+                        if windows {
+                            ".venv/Scripts/python.exe"
+                        } else {
+                            ".venv/bin/python"
+                        },
+                    ] {
+                        let input = input.clone();
+                        menu = menu.entry(choice, None, move |window, cx| {
+                            input.update(cx, |field, cx| field.set_text(choice, window, cx))
+                        });
+                    }
+                    menu
+                });
+                form = form.child(h_flex().child(DropdownMenu::new(
+                    "python-environment",
+                    settings::UiLanguage::label(cx, "Interpreter / SDK…"),
+                    menu,
+                )));
+            }
             if field.key == "build" {
                 let mut tasks = Vec::new();
                 if let Some(inventory) =
@@ -666,7 +913,7 @@ impl Render for ConfigEditor {
                 });
                 form = form.child(h_flex().child(DropdownMenu::new(
                     "build-task",
-                    "Choose a task",
+                    settings::UiLanguage::label(cx, "Choose a task"),
                     menu,
                 )));
             }
@@ -720,6 +967,20 @@ impl Render for ConfigEditor {
                         .child(DropdownMenu::new("adapter", title, menu)),
                 );
             }
+        }
+        if self.draft.as_ref().is_some_and(|value| {
+            value.get("command").and_then(Value::as_str) == Some(templates::PYTHON)
+                || value.get("adapter").and_then(Value::as_str) == Some("Debugpy")
+                    && value.get("python").and_then(Value::as_str) == Some(templates::PYTHON)
+        }) {
+            form = form.child(
+                Label::new(settings::UiLanguage::label(
+                    cx,
+                    "Python environment · Run / Debug → Interpreter / SDK…",
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            );
         }
         if !enabled {
             form = form.child(Label::new(settings::UiLanguage::label(
@@ -810,6 +1071,63 @@ impl Render for ConfigEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn templates_match_zed_schemas_and_round_trip() -> Result<()> {
+        for debug in [false, true] {
+            let mut document = Document::parse("[]".into())?;
+            for template in templates::catalog(debug, &["manage.py".into()], false) {
+                validate(&template.value, debug, &document.items, None)
+                    .with_context(|| template.name)?;
+                assert_eq!(template.recommended, template.name.starts_with("Python"));
+                document.change(None, Some(template.value))?;
+            }
+            assert_eq!(document.items.len(), if debug { 10 } else { 28 });
+            assert_eq!(Document::parse(document.text)?.items, document.items);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn python_and_gradle_follow_project_tools() {
+        for debug in [false, true] {
+            for template in templates::catalog(debug, &["main.py".into()], false) {
+                if template.name.starts_with("Python") {
+                    let field = if debug { "python" } else { "command" };
+                    assert_eq!(
+                        template.value.get(field).and_then(Value::as_str),
+                        Some(templates::PYTHON)
+                    );
+                }
+            }
+        }
+        for (windows, command) in [(true, ".\\gradlew.bat"), (false, "./gradlew")] {
+            let entries = templates::catalog(
+                false,
+                &[
+                    "build.gradle.kts".into(),
+                    "gradlew".into(),
+                    "gradlew.bat".into(),
+                ],
+                windows,
+            );
+            assert!(entries.iter().any(|entry| entry.recommended
+                && entry.value.get("command").and_then(Value::as_str) == Some(command)));
+        }
+    }
+
+    #[test]
+    fn copies_and_attach_ports_are_unambiguous() -> Result<()> {
+        let items = [json!({"label":"app"}), json!({"label":"app (2)"})];
+        assert_eq!(templates::unique_name("app", &items), "app (3)");
+        let mut item = json!({});
+        for invalid in ["0", "-1", "65536", "abc"] {
+            assert!(set_field(&mut item, "port", invalid).is_err());
+        }
+        set_field(&mut item, "port", "5005")?;
+        assert_eq!(item.get("port"), Some(&json!(5005)));
+        Ok(())
+    }
 
     #[test]
     fn configuration_errors_preserve_variable_names() {

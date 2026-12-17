@@ -1,3 +1,4 @@
+mod ferron;
 use crate::{
     NewFile, Open, OpenMode, PathList, RecentWorkspace, SerializedWorkspaceLocation,
     ToggleWorkspaceSidebar, Workspace, WorkspaceSettings,
@@ -256,6 +257,7 @@ pub struct WelcomePage {
     focus_handle: FocusHandle,
     fallback_to_recent_projects: bool,
     recent_workspaces: Option<Vec<RecentWorkspace>>,
+    recent_query: Option<Task<()>>,
 }
 
 impl WelcomePage {
@@ -269,34 +271,23 @@ impl WelcomePage {
         cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify())
             .detach();
 
-        if fallback_to_recent_projects {
-            let fs = workspace
-                .upgrade()
-                .map(|ws| ws.read(cx).app_state().fs.clone());
-            let db = WorkspaceDb::global(cx);
-            cx.spawn_in(window, async move |this: WeakEntity<Self>, cx| {
-                let Some(fs) = fs else { return };
-                let workspaces = db
-                    .recent_project_workspaces(fs.as_ref())
-                    .await
-                    .log_err()
-                    .unwrap_or_default();
-
-                this.update(cx, |this, cx| {
-                    this.recent_workspaces = Some(workspaces);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
-
-        WelcomePage {
+        let mut page = WelcomePage {
             workspace,
             focus_handle,
             fallback_to_recent_projects,
             recent_workspaces: None,
+            recent_query: None,
+        };
+        if fallback_to_recent_projects {
+            page.refresh_projects(cx);
+            cx.observe_window_activation(window, |page, window, cx| {
+                if window.is_window_active() {
+                    page.refresh_projects(cx);
+                }
+            })
+            .detach();
         }
+        page
     }
 
     fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,7 +423,10 @@ impl WelcomePage {
 }
 
 impl Render for WelcomePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.fallback_to_recent_projects {
+            return self.render_start(window, cx).into_any_element();
+        }
         let (first_section, second_section) = CONTENT;
         let first_section_entries = first_section.entries.len();
         let mut next_tab_index = first_section_entries + second_section.entries.len();
@@ -539,6 +533,7 @@ impl Render for WelcomePage {
                         )
                     }),
             )
+            .into_any_element()
     }
 }
 
@@ -604,7 +599,7 @@ impl crate::SerializableItem for WelcomePage {
             .is_some_and(|is_open| is_open)
         {
             Task::ready(Ok(
-                cx.new(|cx| WelcomePage::new(workspace, false, window, cx))
+                cx.new(|cx| WelcomePage::new(workspace, true, window, cx))
             ))
         } else {
             Task::ready(Err(anyhow::anyhow!("No welcome page to deserialize")))

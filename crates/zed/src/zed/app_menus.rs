@@ -14,6 +14,14 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
         settings::UiLanguage::Russian => |name| settings::UiLanguage::Russian.menu_label(name),
     });
     let mut view_items = vec![
+        MenuItem::action("Save Tool Window Layout", ferron::SaveLayout),
+        MenuItem::action("Restore Tool Window Layout", ferron::RestoreLayout),
+        MenuItem::action("Save Run Layout", ferron::SaveRunLayout),
+        MenuItem::action("Restore Run Layout", ferron::RestoreRunLayout),
+        MenuItem::action("Save Debug Layout", ferron::SaveDebugLayout),
+        MenuItem::action("Restore Debug Layout", ferron::RestoreDebugLayout),
+        MenuItem::action("Reset Tool Window Layout", ferron::ResetLayout),
+        MenuItem::separator(),
         MenuItem::action(
             "Zoom In",
             zed_actions::IncreaseBufferFontSize { persist: false },
@@ -124,6 +132,9 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             items: vec![
                 MenuItem::action("New", workspace::NewFile),
                 MenuItem::action("New Window", workspace::NewWindow),
+                MenuItem::action("New Project…", ferron::NewProject),
+                MenuItem::action("Project Structure…", ferron::ProjectStructure),
+                MenuItem::action("Reload Project", ferron::ReloadProject),
                 MenuItem::separator(),
                 #[cfg(not(target_os = "macos"))]
                 MenuItem::action("Open File...", workspace::OpenFiles),
@@ -170,6 +181,7 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
                 MenuItem::action("Find", search::buffer_search::Deploy::find()),
                 MenuItem::action("Find in Project", workspace::DeploySearch::default()),
                 MenuItem::separator(),
+                MenuItem::action("Reformat Code…", ferron::PreviewFormat),
                 MenuItem::action(
                     "Toggle Line Comment",
                     editor::actions::ToggleComments::default(),
@@ -277,6 +289,10 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
             name: "Run".into(),
             disabled: false,
             items: vec![
+                MenuItem::action("Build Project", ferron::BuildProject),
+                MenuItem::action("Run Project Tests", ferron::RunProjectTests),
+                MenuItem::action("Build Window", ferron::ToggleBuild),
+                MenuItem::separator(),
                 MenuItem::action(
                     ferron::SPAWN_TASK,
                     zed_actions::Spawn::ViaModal {

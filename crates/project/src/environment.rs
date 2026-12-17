@@ -17,7 +17,13 @@ use crate::{
     worktree_store::WorktreeStore,
 };
 
+type EnvironmentTask = Shared<Task<Option<HashMap<String, String>>>>;
+type LocalEnvironmentProvider =
+    fn(Arc<Path>, std::path::PathBuf, EnvironmentTask, &App) -> EnvironmentTask;
+
 pub struct ProjectEnvironment {
+    local_provider: Option<LocalEnvironmentProvider>,
+    local_scope: Option<fn(&Path, &Path, &App) -> Option<std::path::PathBuf>>,
     cli_environment: Option<HashMap<String, String>>,
     local_environments: HashMap<(Shell, Arc<Path>), Shared<Task<Option<HashMap<String, String>>>>>,
     remote_environments: HashMap<(Shell, Arc<Path>), Shared<Task<Option<HashMap<String, String>>>>>,
@@ -54,6 +60,8 @@ impl ProjectEnvironment {
             }
         });
         Self {
+            local_provider: None,
+            local_scope: None,
             cli_environment,
             local_environments: Default::default(),
             remote_environments: Default::default(),
@@ -90,27 +98,81 @@ impl ProjectEnvironment {
         worktree_store: &Entity<WorktreeStore>,
         cx: &mut Context<Self>,
     ) -> Shared<Task<Option<HashMap<String, String>>>> {
-        if let Some(cli_environment) = self.get_cli_environment() {
-            log::debug!("using project environment variables from CLI");
-            return Task::ready(Some(cli_environment)).shared();
-        }
-
-        let Some(worktree) = buffer
-            .read(cx)
-            .file()
-            .map(|f| f.worktree_id(cx))
-            .and_then(|worktree_id| worktree_store.read(cx).worktree_for_id(worktree_id, cx))
-        else {
-            return Task::ready(None).shared();
+        let Some(file) = buffer.read(cx).file() else {
+            return Task::ready(self.get_cli_environment()).shared();
         };
-        self.worktree_environment(worktree, cx)
+        let Some(worktree) = worktree_store
+            .read(cx)
+            .worktree_for_id(file.worktree_id(cx), cx)
+        else {
+            return Task::ready(self.get_cli_environment()).shared();
+        };
+        let root = worktree.read(cx).abs_path();
+        let directory = file
+            .path()
+            .parent()
+            .map(|path| root.join(path.as_std_path()))
+            .unwrap_or_else(|| root.to_path_buf());
+        self.scoped_environment(worktree, directory, cx)
+    }
+
+    pub fn set_local_provider(
+        &mut self,
+        provider: LocalEnvironmentProvider,
+        scope: fn(&Path, &Path, &App) -> Option<std::path::PathBuf>,
+    ) {
+        self.local_provider = Some(provider);
+        self.local_scope = Some(scope);
+    }
+
+    pub(crate) fn server_scope(
+        &self,
+        worktree: &Entity<Worktree>,
+        path: &Path,
+        cx: &App,
+    ) -> Option<std::path::PathBuf> {
+        let scope = self.local_scope?;
+        let root = worktree.read(cx);
+        if !root.is_local()
+            || crate::trusted_worktrees::TrustedWorktrees::has_restricted_worktrees(
+                &self.worktree_store.upgrade()?,
+                cx,
+            )
+        {
+            return None;
+        }
+        let base = root.abs_path();
+        scope(&base, &base.join(path), cx)
     }
 
     pub fn worktree_environment(
         &mut self,
         worktree: Entity<Worktree>,
         cx: &mut App,
-    ) -> Shared<Task<Option<HashMap<String, String>>>> {
+    ) -> EnvironmentTask {
+        let directory = worktree.read(cx).abs_path().to_path_buf();
+        self.scoped_environment(worktree, directory, cx)
+    }
+
+    pub(crate) fn scoped_environment(
+        &mut self,
+        worktree: Entity<Worktree>,
+        directory: std::path::PathBuf,
+        cx: &mut App,
+    ) -> EnvironmentTask {
+        let base = self.base_environment(worktree.clone(), cx);
+        if let Some(provider) = self.local_provider
+            && !self.is_remote_project
+            && worktree.read(cx).is_local()
+            && let Some(store) = self.worktree_store.upgrade()
+            && !crate::trusted_worktrees::TrustedWorktrees::has_restricted_worktrees(&store, cx)
+        {
+            return provider(worktree.read(cx).abs_path(), directory, base, cx);
+        }
+        base
+    }
+
+    fn base_environment(&mut self, worktree: Entity<Worktree>, cx: &mut App) -> EnvironmentTask {
         if let Some(cli_environment) = self.get_cli_environment() {
             log::debug!("using project environment variables from CLI");
             return Task::ready(Some(cli_environment)).shared();

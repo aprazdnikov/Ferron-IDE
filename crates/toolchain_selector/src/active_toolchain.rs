@@ -248,7 +248,12 @@ impl Render for ActiveToolchain {
                         });
                     }
                 }))
-                .tooltip(Tooltip::text(format!("Select {}", self.term))),
+                .tooltip(Tooltip::text(format!(
+                    "{} · {}\n{}",
+                    settings::UiLanguage::label(cx, "Interpreter / SDK…"),
+                    self.term,
+                    active_toolchain.path
+                ))),
         )
     }
 }

@@ -12,7 +12,7 @@ if [[ -e .git || -e target || "$out/" == "$PWD/"* ]]; then
 fi
 mkdir -p "$out"
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1797379200}
-export CARGO_TARGET_DIR="$out/build"
+export CARGO_TARGET_DIR="${3:-$out/build}"
 # The export may live under another checkout. Its HEAD must not become the package identity.
 export GIT_CEILING_DIRECTORIES="$PWD"
 unset ZED_RELEASE_CHANNEL ZED_COMMIT_SHA
@@ -30,15 +30,20 @@ trap 'rm -rf "$stage"' EXIT
 dist="$stage/dist"
 mkdir "$dist"
 runtime=${APPIMAGE_RUNTIME:-$stage/runtime}
+runtime_hash=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 if [[ ! -f $runtime ]]; then
     curl -fsSL --proto '=https' --proto-redir '=https' \
-        https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$runtime"
+        https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$stage/download"
+    printf '%s  %s\n' "$runtime_hash" "$stage/download" | sha256sum -c -
+    mv "$stage/download" "$runtime"
 fi
-printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 "$runtime" | sha256sum -c -
-script/generate-licenses
+printf '%s  %s\n' "$runtime_hash" "$runtime" | sha256sum -c -
+if [[ -z ${3:-} ]]; then
+    script/generate-licenses
+    cargo build --locked --release -p zed -p cli --bin ferron --bin cli
+    cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
+fi
 grep -q '### All license texts:' assets/licenses.md
-cargo build --locked --release -p zed -p cli --bin ferron --bin cli
-cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
 tarball() {
     tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
         -C "$1" -cf - "$2" | gzip -n -1 >"$3"
@@ -64,7 +69,11 @@ install -Dm644 ferron/ferron.png "$prefix/share/icons/hicolor/256x256/apps/$id.p
 cp LICENSE-APACHE LICENSE-GPL assets/licenses.md ferron/{UPSTREAM,RELEASE,DISTRIBUTION}.md ferron/release/AppImage-LICENSE "$doc/"
 python3 ferron/release/notices.py "$CARGO_TARGET_DIR/release" "$doc/NOTICE.md"
 cp LICENSE-GPL "$doc/copyright"
-cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs >"$doc/updater-licenses.md"
+if [[ -n ${3:-} ]]; then
+    cp assets/updater-licenses.md "$doc/"
+else
+    cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs >"$doc/updater-licenses.md"
+fi
 cp ferron/release/updater/public.der "$doc/update-key.der"
 cp assets/fonts/ibm-plex-sans/license.txt "$doc/IBM-Plex.txt"
 cp assets/fonts/lilex/OFL.txt "$doc/Lilex.txt"

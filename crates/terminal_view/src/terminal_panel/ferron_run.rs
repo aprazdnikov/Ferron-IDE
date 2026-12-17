@@ -222,7 +222,18 @@ impl Render for RunPanel {
                     )
                 })
                 .when_some(entry, |bar, entry| {
-                    bar.child(Label::new(entry.status(cx)).color(Color::Muted))
+                    let color = match entry.result {
+                        None => Color::Accent,
+                        Some((_, Some(status))) if status.success() => Color::Success,
+                        Some(_) => Color::Error,
+                    };
+                    bar.child(Label::new(entry.status(cx)).color(color)).child(
+                        div().min_w_0().flex_1().child(
+                            Label::new(entry.label.clone())
+                                .truncate()
+                                .color(Color::Muted),
+                        ),
+                    )
                 });
         }
         v_flex()

@@ -34,8 +34,12 @@ def names(version, linux_only):
 
 
 def describe(folder, version, linux_only):
+    return describe_files(folder, version, names(version, linux_only))
+
+
+def describe_files(folder, version, packages):
     files = {}
-    for name in names(version, linux_only):
+    for name in packages:
         path = folder / name
         if (
             not path.is_file()

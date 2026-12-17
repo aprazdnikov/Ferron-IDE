@@ -3430,6 +3430,37 @@ fn editor_page() -> SettingsPage {
 }
 
 fn languages_and_tools_page(cx: &App) -> SettingsPage {
+    fn interpreter_settings() -> [SettingsPageItem; 1] {
+        [SettingsPageItem::ActionLink(ActionLink {
+            title: "Interpreters and environments".into(),
+            description: Some(
+                "Manage Python environments and SDKs for the active project folder.".into(),
+            ),
+            button_text: "Interpreter / SDK…".into(),
+            on_click: Arc::new(|settings, window, cx| {
+                use util::ResultExt as _;
+
+                let Some(original) = settings.original_window else {
+                    return;
+                };
+                let Some(action) = cx.build_action("ferron::ManageSdks", None).log_err() else {
+                    return;
+                };
+                if original
+                    .update(cx, |_, editor, cx| {
+                        editor.activate_window();
+                        editor.dispatch_action(action, cx);
+                    })
+                    .log_err()
+                    .is_some()
+                {
+                    window.remove_window();
+                }
+            }),
+            files: USER | PROJECT,
+        })]
+    }
+
     fn file_types_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("File Types"),
@@ -3734,6 +3765,7 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
         title: "Languages & Tools",
         items: {
             concat_sections!(
+                interpreter_settings(),
                 non_editor_language_settings_data(),
                 file_types_section(),
                 diagnostics_section(),
@@ -9535,6 +9567,29 @@ fn ai_page(cx: &App) -> SettingsPage {
                     treat_missing_text_as_empty: true,
                     ..Default::default()
                 })),
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Terminal Output Limit (Bytes)",
+                description: "Maximum size in bytes of a terminal tool command's output that is sent to the agent, when the command didn't request specific head/tail lines. Output beyond this limit is truncated.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("agent.terminal_output_limit_bytes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent
+                            .as_ref()?
+                            .terminal_output_limit_bytes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent
+                            .get_or_insert_default()
+                            .terminal_output_limit_bytes = value;
+                    },
+                }),
+                metadata: None,
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
