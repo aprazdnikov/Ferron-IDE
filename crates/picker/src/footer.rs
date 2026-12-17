@@ -141,15 +141,18 @@ impl<D: PickerDelegate> Picker<D> {
 
         h_flex()
             .child(
-                Button::new("picker-preview-toggle", "Preview")
-                    .when(preview_visible, |this| this.color(Color::Accent))
-                    .key_binding(
-                        KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
-                            .size(rems_from_px(12_f32)),
-                    )
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_preview_visible(window, cx)),
-                    ),
+                Button::new(
+                    "picker-preview-toggle",
+                    settings::UiLanguage::label(cx, "Preview"),
+                )
+                .when(preview_visible, |this| this.color(Color::Accent))
+                .key_binding(
+                    KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
+                        .size(rems_from_px(12_f32)),
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_preview_visible(window, cx)),
+                ),
             )
             .when(preview_visible, |this| {
                 this.child(Divider::vertical().mx_1())
@@ -159,7 +162,7 @@ impl<D: PickerDelegate> Picker<D> {
                             .toggle_state(current == preview::Layout::Below)
                             .tooltip(move |_window, cx| {
                                 Tooltip::for_action_in(
-                                    "Preview Below",
+                                    settings::UiLanguage::label(cx, "Preview Below"),
                                     &SetPreviewBelow,
                                     &below_focus_handle,
                                     cx,
@@ -175,7 +178,7 @@ impl<D: PickerDelegate> Picker<D> {
                             .toggle_state(current == preview::Layout::Right)
                             .tooltip(move |_window, cx| {
                                 Tooltip::for_action_in(
-                                    "Preview to the Right",
+                                    settings::UiLanguage::label(cx, "Preview to the Right"),
                                     &SetPreviewRight,
                                     &right_focus_handle,
                                     cx,

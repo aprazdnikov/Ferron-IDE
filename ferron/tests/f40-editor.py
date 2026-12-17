@@ -67,6 +67,9 @@ def server():
             result = None
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1}}
+                if os.getenv("FER_NAVIGATION"):
+                    result["capabilities"].update(definitionProvider=True, implementationProvider=True,
+                                                  referencesProvider=True)
                 if os.getenv("FER_DIAGNOSTICS"):
                     result["capabilities"]["codeActionProvider"] = True
                 if os.getenv("FER_COMPLETIONS"):
@@ -101,6 +104,24 @@ def server():
                     {"label": "cart_id", "kind": 6, "sortText": "05", "detail": "int"},
                 ]
                 (Path.home() / "completion").touch()
+            elif os.getenv("FER_NAVIGATION") and method in (
+                "textDocument/definition", "textDocument/implementation", "textDocument/references"
+            ):
+                params = message["params"]
+                uri = params["textDocument"]["uri"]
+                kind = method.split("/")[-1]
+                (Path.home() / kind).write_text(json.dumps([Path(uri).name, params["position"]["line"]]))
+                base = uri.rsplit("/", 1)[0]
+                def location(name, row, column):
+                    return {"uri": f"{base}/{name}", "range": {
+                        "start": {"line": row, "character": column},
+                        "end": {"line": row, "character": column + 5},
+                    }}
+                result = [location("pricing.py", 0, 4)]
+                if kind == "implementation":
+                    result.append(location("pricing.py", 4, 8))
+                if kind == "references":
+                    result = [location("Cart.py", 0, 8), location("Cart.py", 1, 8)]
             elif method == "textDocument/references":
                 params = message["params"]
                 uri = params["textDocument"]["uri"]
@@ -157,6 +178,51 @@ def server():
                 }
             )
             (Path.home() / Path(uri).name).touch()
+
+
+def check_navigation(home, config, settings, themes, file):
+    wait_for((home / file.name).exists, "Python LSP")
+    original = file.read_bytes()
+
+    def request(keys, kind, expected):
+        marker = home / kind
+        marker.unlink(missing_ok=True)
+        xdo("key", keys)
+        wait_for(marker.exists, keys)
+        time.sleep(0.65)
+        actual = json.loads(marker.read_text())
+        assert actual == expected, (keys, actual, expected)
+        print(keys, actual)
+
+    for theme in themes["themes"]:
+        settings["theme"] = theme["name"]
+        (config / "settings.json").write_text(json.dumps(settings))
+        time.sleep(1)
+        xdo("key", "ctrl+Home", "End", "Left", "Left", "Left", "Left")
+        for keys, kind in [("ctrl+shift+i", "definition"), ("ctrl+alt+b", "implementation"),
+                           ("ctrl+alt+7", "references")]:
+            request(keys, kind, ["Cart.py", 0])
+            if Path("/screens").is_dir():
+                shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/{kind}-{theme['appearance']}")
+            xdo("key", "Escape")
+            time.sleep(0.3)
+    xdo("key", "alt+Down")
+    time.sleep(0.5)
+    request("ctrl+shift+i", "definition", ["Cart.py", 4])
+    xdo("key", "Escape", "alt+Down")
+    time.sleep(0.5)
+    request("ctrl+shift+i", "definition", ["Cart.py", 7])
+    xdo("key", "Escape", "alt+Up")
+    time.sleep(0.5)
+    request("ctrl+b", "definition", ["Cart.py", 4])
+    request("ctrl+alt+7", "references", ["pricing.py", 0])
+    xdo("type", "price")
+    time.sleep(0.5)
+    xdo("key", "Return")
+    time.sleep(0.5)
+    request("ctrl+shift+i", "definition", ["Cart.py", 1])
+    xdo("key", "Escape")
+    assert file.read_bytes() == original
 
 
 def check_diagnostics(home, config, settings, themes, file):
@@ -337,6 +403,17 @@ def check(enabled):
         (project / name).write_text(code + "\n")
         settings["languages"][language] = {"language_servers": [adapter]}
         settings["lsp"][adapter] = {"binary": {"path": str(wrapper)}}
+    if os.getenv("FER_NAVIGATION"):
+        settings["ui_language"] = "ru-RU"
+        (project / "Cart.py").write_text(
+            "gross = total(2)\nprice = total(3)\n\nclass Cart:\n"
+            "    def checkout(self):\n        return total(4)\n\n"
+            "    def subtotal(self):\n        return total(1)\n"
+        )
+        (project / "pricing.py").write_text(
+            "def total(count):\n    return count * 100\n\nclass PriceList:\n"
+            "    def total(self, count):\n        return count * 120\n"
+        )
     if os.getenv("FER_DIAGNOSTICS"):
         settings["format_on_save"] = "off"
         settings["ui_language"] = "ru-RU"
@@ -371,6 +448,11 @@ def check(enabled):
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if os.getenv("FER_NAVIGATION"):
+                check_navigation(home, config, settings, themes, project / "Cart.py")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_DIAGNOSTICS"):
                 check_diagnostics(home, config, settings, themes, project / "Cart.py")
                 quit_ferron()
@@ -436,7 +518,7 @@ def check(enabled):
 
 if sys.argv[1:] == ["server"]:
     server()
-elif any(os.getenv(key) for key in ("FER_SCOPES", "FER_FALLBACK", "FER_COMPLETIONS", "FER_DIAGNOSTICS")):
+elif any(os.getenv(key) for key in ("FER_SCOPES", "FER_FALLBACK", "FER_COMPLETIONS", "FER_DIAGNOSTICS", "FER_NAVIGATION")):
     run_desktop(lambda: check(True))
 else:
     run_desktop(lambda: (check(False), check(True)))

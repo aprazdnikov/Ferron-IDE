@@ -155,6 +155,20 @@ fn display_ranges<'a>(
         .map(move |s| s.start.to_display_point(display_map)..s.end.to_display_point(display_map))
 }
 
+fn navigation_menu(
+    menu: ui::ContextMenu,
+    _: &mut gpui::Window,
+    cx: &mut gpui::Context<ui::ContextMenu>,
+) -> ui::ContextMenu {
+    use crate::actions::*;
+    let label = |text| settings::UiLanguage::label(cx, text);
+    menu.action(label("Quick Definition"), Box::new(QuickDefinition))
+        .action(label("Show Usages"), Box::new(ShowUsages))
+        .separator()
+        .action(label("Previous Method"), Box::new(PreviousMethod))
+        .action(label("Next Method"), Box::new(NextMethod))
+}
+
 fn studio_code_menu(
     menu: ui::ContextMenu,
     _: &mut gpui::Window,
@@ -307,6 +321,7 @@ pub fn deploy_context_menu(
                 .separator()
                 .when(ui::studio::enabled(cx), |menu| {
                     menu.submenu(label("Code folding and hints"), studio_code_menu)
+                        .submenu(label("Code Navigation"), navigation_menu)
                 })
                 .action(label("Rename Symbol"), Box::new(Rename))
                 .action(label("Format Buffer"), Box::new(Format))

@@ -55,7 +55,10 @@
       "cmd-[": "pane::GoBack",
       "cmd-]": "pane::GoForward",
       "alt-f7": "editor::FindAllReferences",
-      "cmd-alt-f7": "editor::FindAllReferences",
+      "cmd-alt-f7": "ferron::ShowUsages",
+      "alt-space": "ferron::QuickDefinition",
+      "ctrl-up": "ferron::PreviousMethod",
+      "ctrl-down": "ferron::NextMethod",
       "cmd-b": "editor::GoToDefinition", // Conflicts with workspace::ToggleLeftDock
       "cmd-alt-b": "editor::GoToImplementation",
       "cmd-shift-b": "editor::GoToTypeDefinition",

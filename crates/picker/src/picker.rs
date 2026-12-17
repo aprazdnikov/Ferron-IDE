@@ -167,6 +167,9 @@ pub trait PickerDelegate: Sized + 'static {
     /// Name of the picker, this is the key for serialization. We could use the
     /// typename of the delegate but then a rename would break persistence.
     fn name() -> &'static str;
+    fn initial_preview_layout(&self, saved: Option<PreviewLayout>, _cx: &App) -> PreviewLayout {
+        saved.unwrap_or_default()
+    }
     fn match_count(&self) -> usize;
     fn selected_index(&self) -> usize;
     fn separators_after_indices(&self) -> Vec<usize> {
@@ -593,10 +596,10 @@ impl<D: PickerDelegate> Picker<D> {
     ) -> Self {
         let element_container = Self::create_element_container(container);
         if let Some(preview) = &mut preview {
-            preview.layout = persistence::load_last_preview_layout(D::name(), cx)
+            let saved = persistence::load_last_preview_layout(D::name(), cx)
                 .log_err()
-                .flatten()
-                .unwrap_or_default();
+                .flatten();
+            preview.layout = delegate.initial_preview_layout(saved, cx);
         };
         let has_preview = preview.is_some();
         let persisted_shape =
@@ -700,6 +703,15 @@ impl<D: PickerDelegate> Picker<D> {
         let height = height.into();
         self.default_shape.height = height;
         if self.live_shape_is_hidden_default() {
+            self.shape.set_initial_height(height);
+        }
+        self
+    }
+
+    pub fn initial_side_preview_height(mut self, height: gpui::Rems, window: &Window) -> Self {
+        if !self.shape_loaded_from_persistence
+            && self.preview_layout_rendered(window) == Some(PreviewLayout::Right)
+        {
             self.shape.set_initial_height(height);
         }
         self

@@ -20,6 +20,7 @@
           }
         },
         "code_lens": "on",
+        "lsp_results_location": "picker",
         "completion_menu_item_kind": "symbol",
         "completion_detail_alignment": "right",
         "show_completion_documentation": true,

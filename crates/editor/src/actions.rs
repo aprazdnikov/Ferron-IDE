@@ -395,6 +395,20 @@ pub struct InsertSnippet {
 }
 
 actions!(
+    ferron,
+    [
+        /// Previews definitions without leaving the current editor.
+        QuickDefinition,
+        /// Previews usages of the symbol at the cursor.
+        ShowUsages,
+        /// Moves to the next function or method.
+        NextMethod,
+        /// Moves to the previous function or method.
+        PreviousMethod
+    ]
+);
+
+actions!(
     debugger,
     [
         /// Runs program execution to the current cursor position.

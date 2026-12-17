@@ -2069,6 +2069,16 @@ impl Editor {
         cx: &mut Context<Self>,
         offset: i8,
     ) -> Task<Result<()>> {
+        self.go_to_outline_by_offset(window, cx, offset, false)
+    }
+
+    pub(super) fn go_to_outline_by_offset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        offset: i8,
+        methods_only: bool,
+    ) -> Task<Result<()>> {
         // We don't care about multi-buffer symbols
         if !self.buffer.read(cx).is_singleton() {
             return Task::ready(Ok(()));
@@ -2090,6 +2100,12 @@ impl Editor {
             let multi_snapshot =
                 editor.read_with(wcx, |editor, cx| editor.buffer.read(cx).snapshot(cx))?;
             let cursor_offset = cursor.to_offset(&multi_snapshot);
+            let Some(buffer) = multi_snapshot.as_singleton() else {
+                return Ok(());
+            };
+            if buffer.remote_id() != remote_id {
+                return Ok(());
+            }
             let buffer_range = |range: &Range<_>| {
                 Some(
                     multi_snapshot
@@ -2103,6 +2119,9 @@ impl Editor {
                     .iter()
                     .enumerate()
                     .filter_map(|(idx, item)| {
+                        if methods_only && !crate::ferron_navigation::is_callable(item, buffer) {
+                            return None;
+                        }
                         // Find the closest outline item by distance between outline text and cursor location
                         let source_range = buffer_range(&item.source_range_for_text)?;
                         let distance_to_closest_endpoint = cmp::min(

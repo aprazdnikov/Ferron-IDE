@@ -52,7 +52,11 @@
       "ctrl-alt-left": "pane::GoBack",
       "ctrl-alt-right": "pane::GoForward",
       "alt-f7": "editor::FindAllReferences",
-      "ctrl-alt-f7": "editor::FindAllReferences",
+      "ctrl-alt-f7": "ferron::ShowUsages",
+      "ctrl-alt-7": "ferron::ShowUsages",
+      "ctrl-shift-i": "ferron::QuickDefinition",
+      "alt-up": "ferron::PreviousMethod",
+      "alt-down": "ferron::NextMethod",
       "ctrl-b": "editor::GoToDefinition", // Conflicts with workspace::ToggleLeftDock
       "ctrl-alt-b": "editor::GoToImplementation", // Conflicts with workspace::ToggleRightDock
       "ctrl-shift-b": "editor::GoToTypeDefinition",

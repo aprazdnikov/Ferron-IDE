@@ -49,7 +49,7 @@ impl PreviewBackend for EditorPreviewHandle {
     }
 
     fn clear(&self, cx: &mut App) {
-        self.0.update(cx, |content, _| content.clear());
+        self.0.update(cx, |content, cx| content.clear(cx));
     }
 }
 
@@ -116,16 +116,16 @@ impl EditorPreview {
             pending_update: Task::ready(()),
             _multibuffer_subscription: multibuffer_subscription,
         };
-        this.clear(); // picker starts with no results.
+        this.clear(cx); // picker starts with no results.
         this
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self, cx: &App) {
         self.pending_update = Task::ready(());
         self.single_row_highlight_anchor = None;
         self._worktree = None;
         let mut message = HighlightedTextBuilder::default();
-        message.push_plain("No results to preview");
+        message.push_plain(settings::UiLanguage::label(cx, "No results to preview"));
         self.message = Some(message.build());
     }
 
@@ -585,7 +585,7 @@ mod tests {
                 .collect::<Vec<_>>()
         });
 
-        preview.update(cx, |preview, _| preview.clear());
+        preview.update(cx, |preview, cx| preview.clear(cx));
         append_text(&buffer, "one\ntwo\n", cx);
         assert!(preview.read_with(cx, |preview, _| preview.message.is_some()));
 

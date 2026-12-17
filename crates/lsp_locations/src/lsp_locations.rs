@@ -63,6 +63,32 @@ fn register(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<
     editor
         .register_action({
             let handle = handle.clone();
+            move |_: &editor::actions::QuickDefinition, window, cx| {
+                LspLocationsPicker::open_for_editor(
+                    LspPickerKind::QuickDefinition,
+                    handle.clone(),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .detach();
+    editor
+        .register_action({
+            let handle = handle.clone();
+            move |_: &editor::actions::ShowUsages, window, cx| {
+                LspLocationsPicker::open_for_editor(
+                    LspPickerKind::ShowUsages,
+                    handle.clone(),
+                    window,
+                    cx,
+                );
+            }
+        })
+        .detach();
+    editor
+        .register_action({
+            let handle = handle.clone();
             move |action: &GoToDefinition, window, cx| {
                 handle_nav_action(
                     action.open_results_in,
@@ -259,7 +285,7 @@ fn show_no_results_toast(
             workspace.show_toast(
                 Toast::new(
                     NotificationId::unique::<NoLspResults>(),
-                    kind.empty_message(),
+                    settings::UiLanguage::label(cx, kind.empty_message()),
                 )
                 .autohide(),
                 cx,
@@ -270,6 +296,8 @@ fn show_no_results_toast(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LspPickerKind {
+    QuickDefinition,
+    ShowUsages,
     References,
     Definition,
     Declaration,
@@ -278,10 +306,14 @@ pub enum LspPickerKind {
 }
 
 impl LspPickerKind {
+    fn preview_only(self) -> bool {
+        matches!(self, Self::QuickDefinition | Self::ShowUsages)
+    }
+
     fn placeholder(self) -> &'static str {
         match self {
-            LspPickerKind::References => "Filter references…",
-            LspPickerKind::Definition => "Filter definitions…",
+            LspPickerKind::References | LspPickerKind::ShowUsages => "Filter references…",
+            LspPickerKind::Definition | LspPickerKind::QuickDefinition => "Filter definitions…",
             LspPickerKind::Declaration => "Filter declarations…",
             LspPickerKind::Implementation => "Filter implementations…",
             LspPickerKind::TypeDefinition => "Filter type definitions…",
@@ -292,8 +324,8 @@ impl LspPickerKind {
     /// appear to silently do nothing.
     fn empty_message(self) -> &'static str {
         match self {
-            LspPickerKind::References => "No references found",
-            LspPickerKind::Definition => "No definitions found",
+            LspPickerKind::References | LspPickerKind::ShowUsages => "No references found",
+            LspPickerKind::Definition | LspPickerKind::QuickDefinition => "No definitions found",
             LspPickerKind::Declaration => "No declarations found",
             LspPickerKind::Implementation => "No implementations found",
             LspPickerKind::TypeDefinition => "No type definitions found",
@@ -309,8 +341,10 @@ impl LspPickerKind {
         cx: &mut Context<Editor>,
     ) -> Option<Task<anyhow::Result<Vec<Location>>>> {
         match self {
-            LspPickerKind::References => editor.find_all_references_locations(project, cx),
-            LspPickerKind::Definition => {
+            LspPickerKind::References | LspPickerKind::ShowUsages => {
+                editor.find_all_references_locations(project, cx)
+            }
+            LspPickerKind::Definition | LspPickerKind::QuickDefinition => {
                 editor.definition_locations_of_kind(GotoDefinitionKind::Symbol, cx)
             }
             LspPickerKind::Declaration => {
@@ -397,7 +431,7 @@ impl LspLocationsPicker {
                 return;
             }
 
-            if matches.len() == 1 {
+            if matches.len() == 1 && !kind.preview_only() {
                 if let Some(location_match) = matches.into_iter().next() {
                     let location = Location {
                         buffer: location_match.buffer,
@@ -434,7 +468,15 @@ impl LspLocationsPicker {
     ) -> Self {
         let preview = picker_preview::editor_preview(project.clone(), window, cx);
         let delegate = LspLocationsDelegate::new(kind, matches, project, editor, origin);
-        let picker = cx.new(|cx| Picker::list_with_preview(delegate, preview, window, cx));
+        let compact = ui::studio::enabled(cx) && delegate.entries.len() <= 7;
+        let picker = cx.new(|cx| {
+            let picker = Picker::list_with_preview(delegate, preview, window, cx);
+            if compact {
+                picker.initial_side_preview_height(rems_from_px(336_f32), window)
+            } else {
+                picker
+            }
+        });
         let subscription = cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(DismissEvent);
         });
@@ -688,8 +730,64 @@ impl PickerDelegate for LspLocationsDelegate {
         "lsp locations picker"
     }
 
-    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> std::sync::Arc<str> {
-        self.kind.placeholder().into()
+    fn initial_preview_layout(
+        &self,
+        saved: Option<picker::PreviewLayout>,
+        cx: &App,
+    ) -> picker::PreviewLayout {
+        use picker::PreviewLayout;
+        match saved {
+            Some(PreviewLayout::Below) => PreviewLayout::Below,
+            Some(PreviewLayout::Right) => PreviewLayout::Right,
+            _ if self.kind.preview_only() || (saved.is_none() && ui::studio::enabled(cx)) => {
+                PreviewLayout::Right
+            }
+            _ => PreviewLayout::Hidden,
+        }
+    }
+
+    fn placeholder_text(&self, _window: &mut Window, cx: &mut App) -> std::sync::Arc<str> {
+        settings::UiLanguage::label(cx, self.kind.placeholder()).into()
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, cx: &mut App) -> Option<SharedString> {
+        Some(settings::UiLanguage::label(cx, "No matches").into())
+    }
+
+    fn render_header(
+        &self,
+        _window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        if !ui::studio::enabled(cx) {
+            return None;
+        }
+        let title = match self.kind {
+            LspPickerKind::ShowUsages | LspPickerKind::References => "Usages",
+            LspPickerKind::QuickDefinition | LspPickerKind::Definition => "Quick Definition",
+            LspPickerKind::Implementation => "Go to Implementation",
+            LspPickerKind::Declaration => "Go to Declaration",
+            LspPickerKind::TypeDefinition => "Go to Type Definition",
+        };
+        let count = if self.matches.len() == self.all_matches.len() {
+            self.matches.len().to_string()
+        } else {
+            format!("{} / {}", self.matches.len(), self.all_matches.len())
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .justify_between()
+                .px_2()
+                .py_1()
+                .child(
+                    Label::new(settings::UiLanguage::label(cx, title))
+                        .size(LabelSize::Small)
+                        .weight(gpui::FontWeight::MEDIUM),
+                )
+                .child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+                .into_any_element(),
+        )
     }
 
     fn match_count(&self) -> usize {
@@ -823,7 +921,13 @@ impl PickerDelegate for LspLocationsDelegate {
                         .child(
                             h_flex()
                                 .gap_1()
-                                .child(Label::new(file_name).size(LabelSize::Small))
+                                .child(
+                                    Label::new(file_name)
+                                        .size(LabelSize::Small)
+                                        .when(ui::studio::enabled(cx), |label| {
+                                            label.weight(gpui::FontWeight::MEDIUM)
+                                        }),
+                                )
                                 .when(!directory.is_empty(), |this| {
                                     this.child(
                                         Label::new(directory)
@@ -843,6 +947,9 @@ impl PickerDelegate for LspLocationsDelegate {
                         .spacing(ListItemSpacing::Sparse)
                         .inset(true)
                         .toggle_state(selected)
+                        .when(ui::studio::enabled(cx), |row| {
+                            ui::studio::menu_row(row, selected, cx).height(rems_from_px(26_f32))
+                        })
                         .child(
                             h_flex()
                                 .w_full()
@@ -857,9 +964,11 @@ impl PickerDelegate for LspLocationsDelegate {
                                         .justify_end()
                                         .child(
                                             Label::new(location_match.line_number.to_string())
-                                                .color(Color::Custom(
-                                                    cx.theme().colors().text_muted.opacity(0.5),
-                                                )),
+                                                .color(Color::Custom(if ui::studio::enabled(cx) {
+                                                    cx.theme().colors().text_muted
+                                                } else {
+                                                    cx.theme().colors().text_muted.opacity(0.5)
+                                                })),
                                         ),
                                 )
                                 .child(
@@ -989,6 +1098,28 @@ mod tests {
             active_picker(&mut cx).is_some(),
             "multiple references should open the picker"
         );
+    }
+
+    #[gpui::test]
+    async fn test_show_usages_previews_one_match_without_moving(cx: &mut TestAppContext) {
+        let mut cx = rust_cx(
+            lsp::ServerCapabilities {
+                references_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state(SOURCE);
+        cx.lsp
+            .set_request_handler::<lsp::request::References, _, _>(async move |params, _| {
+                let uri = params.text_document_position.text_document.uri;
+                Ok(Some(references(uri, &[(2, 14, 17)])))
+            });
+
+        open(&mut cx, LspPickerKind::ShowUsages);
+        assert!(active_picker(&mut cx).is_some());
+        cx.assert_editor_state(SOURCE);
     }
 
     #[gpui::test]
