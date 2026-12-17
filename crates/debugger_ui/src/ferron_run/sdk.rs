@@ -1093,7 +1093,10 @@ mod tests {
     #[test]
     #[ignore = "requires local Python, uv and Poetry"]
     fn create_local_environments() -> Result<()> {
-        for provider in ["venv", "uv", "Poetry"] {
+        for provider in ["venv", "uv", "Poetry"]
+            .into_iter()
+            .chain(env::var_os("FER_CONDA").map(|_| "Conda"))
+        {
             let root =
                 env::temp_dir().join(format!("ferron sdk {} {provider}", std::process::id()));
             std::fs::create_dir(&root)?;

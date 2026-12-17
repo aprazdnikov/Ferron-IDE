@@ -19,25 +19,59 @@ def main():
     source.write_text("fn main() {}\n")
     settings = home / ".config/ferron/settings.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps(dict(base_keymap="JetBrains", auto_update=False,
-                                        session={"trust_all_worktrees": True}, enable_language_server=False, ui_language="ru-RU")))
-    (settings.parent / "keymap.json").write_text(json.dumps([
-        {"bindings": {"ctrl-alt-n": "onboarding::ImportZedSettings", "ctrl-alt-q": "zed::Quit"}}]))
+    settings.write_text(
+        json.dumps(
+            {
+                "base_keymap": "JetBrains",
+                "auto_update": False,
+                "session": {"trust_all_worktrees": True},
+                "enable_language_server": False,
+                "ui_language": "ru-RU",
+            }
+        )
+    )
+    (settings.parent / "keymap.json").write_text(
+        json.dumps(
+            [
+                {
+                    "bindings": {
+                        "ctrl-alt-n": "onboarding::ImportZedSettings",
+                        "ctrl-alt-q": "zed::Quit",
+                    }
+                }
+            ]
+        )
+    )
     zed = home / ".config/zed/settings.json"
     zed.parent.mkdir()
-    zed.write_text('// Zed preferences\n{"buffer_font_size": 19, "tab_size": 7, "auto_update": true, "terminal": {"env": {"TOKEN": "private"}}}')
+    zed.write_text(
+        '// Zed preferences\n{"buffer_font_size": 19, "tab_size": 7, "auto_update": true, "terminal": {"env": {"TOKEN": "private"}}}'
+    )
     for name in ("db", "extensions", "history", "sessions"):
         marker = home / ".local/share/zed" / name / "marker"
         marker.parent.mkdir(parents=True)
         marker.write_text(name)
+
     def snapshot():
-        return {p: p.read_bytes() for root in (zed.parent, home / ".local/share/zed")
-                for p in root.rglob("*") if p.is_file()}
+        return {
+            p: p.read_bytes()
+            for root in (zed.parent, home / ".local/share/zed")
+            for p in root.rglob("*")
+            if p.is_file()
+        }
+
     before = snapshot()
-    with subprocess.Popen(["target/debug/ferron", project, source],
-                          env=dict(os.environ, HOME=str(home), SHELL="/bin/bash")) as process:
+    with subprocess.Popen(
+        ["target/debug/ferron", project, source],
+        env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
+    ) as process:
         try:
-            window = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "example.rs", check=False), "window")
+            window = wait_for(
+                lambda: xdo(
+                    "search", "--onlyvisible", "--name", "example.rs", check=False
+                ),
+                "window",
+            )
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
             initial = settings.read_text()
