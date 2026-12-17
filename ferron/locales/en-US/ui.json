@@ -1,4 +1,8 @@
 {
+  "ui-rule-catalog": "Rule catalog",
+  "ui-rule-add": "Paste rules",
+  "ui-rule-invalid": "Invalid rule catalog",
+  "ui-rule-changed": "Overrides only",
   "ui-inspection-manage": "Manage profiles",
   "ui-inspection-search": "Search inspections",
   "ui-inspection-name": "New profile name",

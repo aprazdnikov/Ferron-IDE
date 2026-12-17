@@ -97,6 +97,8 @@ def symbols(project):
                                 **({"source": "storefront",
                                     "code": "currency" if severity == 1 else "discount"}
                                    if os.getenv("FER_INSPECTIONS") else {}),
+                                **({"source": "rustc", "code": "unused_variables"}
+                                   if severity == 2 and (project / "catalog-ready").exists() else {}),
                                 "message": message,
                             }
                             for severity, message in [
@@ -364,6 +366,26 @@ Path("checked").touch()
                 check_editor_inspection("warning")
                 click(700, 642)
                 capture("inspections")
+                if os.getenv("FER_RULES"):
+                    click(790, 642)
+                    click(1310, 675)
+                    capture("catalog")
+                    click(365, 718)
+                    xdo("type", "unused_variables")
+                    capture("catalog-search")
+                    click(1145, 741)
+                    capture("catalog-override")
+                    click(365, 718)
+                    xdo("key", "ctrl+a", "BackSpace")
+                    click(350, 749)
+                    capture("catalog-changed")
+                    check_editor_inspection("warning")
+                    process.terminate()
+                    process.wait(timeout=10)
+                    (project / "catalog-ready").touch()
+                    check_inspection_startup(home, project)
+                    print("FER-61 passed")
+                    return
                 if os.getenv("FER_MANAGER"):
                     click(790, 642)
                     capture("manager")

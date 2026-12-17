@@ -1,4 +1,5 @@
 mod manager;
+mod rules;
 use super::*;
 use db::kvp::KeyValueStore;
 use manager::Catalog;
@@ -118,6 +119,7 @@ pub(super) struct Report {
 struct RuleSummary {
     count: usize,
     message: String,
+    description: String,
     level: Option<Level>,
 }
 impl Report {
@@ -350,31 +352,52 @@ impl ProblemsPanel {
                 .px_2()
                 .py_1()
                 .hover(|row| row.bg(cx.theme().colors().element_hover))
-                .child(div().w_4().when_some(summary.level, |row, level| {
-                    let (icon, color) = match level {
-                        Level::Warning => (IconName::Warning, Color::Warning),
-                        Level::Error => (IconName::XCircle, Color::Error),
-                        Level::Hidden => (IconName::Dash, Color::Muted),
-                    };
-                    row.child(Icon::new(icon).size(IconSize::Small).color(color))
-                }))
+                .child(
+                    div()
+                        .w_4()
+                        .when_some(summary.level.or(current), |row, level| {
+                            let (icon, color) = match level {
+                                Level::Warning => (IconName::Warning, Color::Warning),
+                                Level::Error => (IconName::XCircle, Color::Error),
+                                Level::Hidden => (IconName::Dash, Color::Muted),
+                            };
+                            row.child(Icon::new(icon).size(IconSize::Small).color(color))
+                        }),
+                )
                 .child(
                     div()
                         .w_32()
                         .child(Label::new(source.clone()).color(Color::Muted).truncate()),
                 )
                 .child(
-                    div().flex_1().min_w_24().overflow_hidden().child(
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(name.to_owned()).truncate())
-                            .child(
-                                Label::new(summary.message)
+                    div()
+                        .id(("inspection-info", index))
+                        .flex_1()
+                        .min_w_24()
+                        .overflow_hidden()
+                        .tooltip(ui::Tooltip::text(format!(
+                            "{source} · {name}  {}",
+                            if summary.description.is_empty() {
+                                &summary.message
+                            } else {
+                                &summary.description
+                            }
+                        )))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(Label::new(name.to_owned()).truncate())
+                                .child(
+                                    Label::new(if summary.message.is_empty() {
+                                        summary.description
+                                    } else {
+                                        summary.message
+                                    })
                                     .size(LabelSize::Small)
                                     .color(Color::Muted)
                                     .truncate(),
-                            ),
-                    ),
+                                ),
+                        ),
                 )
                 .child(Label::new(summary.count.to_string()).color(Color::Muted))
                 .child(div().w_2());

@@ -5,6 +5,8 @@ pub(super) struct Catalog {
     active: Option<String>,
     base: Profiles,
     named: BTreeMap<String, Profiles>,
+    #[serde(default)]
+    custom: Vec<rules::Rule>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +92,8 @@ impl Catalog {
 }
 
 pub struct Manager {
+    show_catalog: bool,
+    changed_only: bool,
     search: Entity<Editor>,
     name: Entity<Editor>,
     source: Option<String>,
@@ -108,7 +112,7 @@ fn filter(report: &mut Report, query: &str) {
             return true;
         }
         rules.retain(|(source, code), summary| {
-            [source, code, &summary.message]
+            [source, code, &summary.message, &summary.description]
                 .iter()
                 .any(|value| value.to_lowercase().contains(&query))
         });
@@ -151,6 +155,8 @@ impl ProblemsPanel {
                 let subscription = cx.observe(&search, |_, _, cx| cx.notify());
                 window.focus(&search.focus_handle(cx), cx);
                 this.manager = Some(Manager {
+                    show_catalog: false,
+                    changed_only: false,
                     search,
                     name,
                     source: None,
@@ -195,6 +201,13 @@ impl ProblemsPanel {
                 }
                 Ok(())
             }
+            "Paste rules" => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                rules::merge(&catalog.custom, &text).map(|custom| catalog.custom = custom)
+            }
             "Import JSON" => catalog.import(
                 &cx.read_from_clipboard()
                     .and_then(|item| item.text())
@@ -217,9 +230,11 @@ impl ProblemsPanel {
             cx.notify();
             return;
         }
-        manager
-            .name
-            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        if action != "Paste rules" {
+            manager
+                .name
+                .update(cx, |editor, cx| editor.set_text("", window, cx));
+        }
         self.save_catalog(catalog, window, cx);
     }
 
@@ -272,6 +287,52 @@ impl ProblemsPanel {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.manage(action, window, cx))),
             );
+        }
+        let current_language = self
+            .inspection_language
+            .as_ref()
+            .filter(|language| report.languages.contains_key(*language))
+            .or_else(|| report.languages.keys().next())
+            .cloned();
+        tools = tools.child(div().flex_1());
+        if manager.show_catalog {
+            tools = tools.child(
+                Button::new("paste-rules", label("Paste rules"))
+                    .disabled(store.writing)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.manage("Paste rules", window, cx)),
+                    ),
+            );
+        }
+        tools = tools.child(
+            Button::new("rule-catalog", label("Rule catalog"))
+                .toggle_state(manager.show_catalog)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(manager) = &mut this.manager {
+                        if !manager.show_catalog {
+                            this.inspection_language = current_language.clone();
+                        }
+                        manager.show_catalog = !manager.show_catalog;
+                        manager.changed_only = false;
+                        manager.source = None;
+                        manager.notice = None;
+                        cx.notify();
+                    }
+                })),
+        );
+        if manager.show_catalog {
+            rules::populate(&mut report, &catalog.custom, UiLanguage::current(cx));
+            if manager.changed_only {
+                report.languages.retain(|language, entries| {
+                    let profile = catalog.current().get(language);
+                    entries.retain(|(source, code), _| {
+                        profile
+                            .and_then(|profile| profile.override_for(source, code))
+                            .is_some()
+                    });
+                    !entries.is_empty()
+                });
+            }
         }
         if let Some((message, color)) = manager.notice {
             tools = tools.child(Label::new(label(message)).color(color));
@@ -382,6 +443,18 @@ impl ProblemsPanel {
             .border_r_1()
             .border_color(colors.border_variant)
             .child(field(manager.search.clone()))
+            .when(manager.show_catalog, |sidebar| {
+                sidebar.child(
+                    Button::new("changed-rules", label("Overrides only"))
+                        .toggle_state(manager.changed_only)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(manager) = &mut this.manager {
+                                manager.changed_only = !manager.changed_only;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .child(tree);
         v_flex()
             .size_full()
