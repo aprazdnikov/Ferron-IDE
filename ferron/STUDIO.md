@@ -368,3 +368,15 @@ for theme in "Ferron Studio Dark" "Ferron Studio Light"; do
   ./ferron/tests/f5-desktop.sh ferron/tests/f3-studio.py -e FER_EVERYWHERE="$theme"
 done
 ```
+
+### FER-54
+
+В раскладке JetBrains откройте поиск через Ctrl+Shift+F или замену через Ctrl+Shift+R на Linux. Выберите проект или открытые файлы. Кнопка «Маска файлов» переводит фокус в поле включения, например `*.txt`. Поле исключения сужает выборку.
+
+Для проверки включите регулярные выражения (Alt+R), найдите `price([0-9]+)` и укажите замену `cost$1`. Нажмите «Просмотреть замены». В сравнении строки сгруппированы по файлам. Esc отменяет операцию, Enter применяет замены на всех страницах. Сохранение выполняется по настройкам редактора.
+
+При обновлении Zed сверяйте ProjectSearchView::replace_all и Editor::replace_all с функцией replacement_edits в editor/src/items.rs. Расчёт подстановок общий для сравнения и применения. Studio использует окно FER-51 и проверяет версии буферов, запрос и набор совпадений перед заменой.
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f54-search.py
+```

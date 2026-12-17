@@ -1,4 +1,11 @@
 {
+  "ui-search-files-find": "Найти в файлах",
+  "ui-search-files-replace": "Заменить в файлах",
+  "ui-search-open-file": "Открыть файл",
+  "ui-search-files-open": "Открытые файлы",
+  "ui-search-files-mask": "Маска файлов",
+  "ui-search-files-preview": "Просмотреть замены",
+  "ui-search-files-stale": "Поиск изменился. Проверьте замены ещё раз.",
   "ui-everywhere-files": "Файлы",
   "ui-everywhere-classes": "Классы",
   "ui-everywhere-symbols": "Символы",

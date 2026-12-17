@@ -171,30 +171,130 @@ async fn review(
                 .await?,
         );
     }
-    if rows.is_empty() {
+    let Some(workspace) = editor.read_with(cx, |editor, _| editor.workspace())? else {
         return Ok(false);
-    }
-    let (decision, receiver) = oneshot::channel();
-    editor.update_in(cx, |editor, window, cx| {
-        if let Some(workspace) = editor.workspace() {
-            workspace.update(cx, |workspace, cx| {
-                workspace.toggle_modal(window, cx, |_, cx| Review {
-                    title,
-                    rows,
-                    decision: Some(decision),
-                    focus: cx.focus_handle(),
-                    scroll: Default::default(),
-                })
-            });
-        }
-    })?;
-    if !receiver.await.unwrap_or(false) {
+    };
+    if !show_review(workspace.downgrade(), title, rows, cx).await? {
         return Ok(false);
     }
     for (buffer, version) in &versions {
         check_version(buffer, version, cx)?;
     }
     Ok(true)
+}
+
+async fn show_review(
+    workspace: WeakEntity<Workspace>,
+    title: String,
+    rows: Vec<Row>,
+    cx: &mut AsyncWindowContext,
+) -> Result<bool> {
+    if rows.is_empty() {
+        return Ok(false);
+    }
+    let (decision, receiver) = oneshot::channel();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_modal(window, cx, |_, cx| Review {
+            title,
+            rows,
+            decision: Some(decision),
+            focus: cx.focus_handle(),
+            scroll: Default::default(),
+            page: 0,
+        });
+    })?;
+    Ok(receiver.await.unwrap_or(false))
+}
+
+impl Editor {
+    pub fn review_project_replacements(
+        &self,
+        workspace: WeakEntity<Workspace>,
+        matches: Vec<Range<Anchor>>,
+        query: project::search::SearchQuery,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let mut files = std::collections::HashMap::new();
+        let mut versions = Vec::new();
+        for buffer in self.buffer.read(cx).all_buffers_iter() {
+            let source = buffer.read(cx);
+            let name = source
+                .file()
+                .map(|file| file.full_path(cx).display().to_string())
+                .unwrap_or_else(|| source.remote_id().to_string());
+            files.insert(source.remote_id(), name);
+            versions.push((buffer.clone(), source.version()));
+        }
+        let title = format!(
+            "{}  ·  {} → {}  ·  {}",
+            UiLanguage::label(cx, "Replace in Files"),
+            query.as_str(),
+            query.replacement().unwrap_or_default(),
+            matches.len()
+        );
+        let build = cx.background_spawn(async move {
+            let mut rows = Vec::new();
+            if matches
+                .iter()
+                .any(|range| !range.start.is_valid(&snapshot) || !range.end.is_valid(&snapshot))
+            {
+                anyhow::bail!("Search results changed");
+            }
+            let edits = crate::items::replacement_edits(&snapshot, &mut matches.iter(), &query);
+            let mut edits = edits.into_iter().peekable();
+            let mut previous_file = None;
+            while let Some((mut range, mut replacement)) = edits.next() {
+                let first = range.start.to_point(&snapshot);
+                let (buffer, local) = snapshot
+                    .buffer_line_for_row(multi_buffer::MultiBufferRow(first.row))
+                    .context("Missing search buffer")?;
+                let id = buffer.remote_id();
+                if previous_file != Some(id) {
+                    rows.push(Row::File(files.get(&id).context("Missing file")?.clone()));
+                    previous_file = Some(id);
+                }
+                let start = Point::new(first.row, 0);
+                let mut cursor = start;
+                let mut after = String::new();
+                loop {
+                    let from = range.start.to_point(&snapshot);
+                    anyhow::ensure!(cursor <= from, "Overlapping search matches");
+                    after.extend(snapshot.text_for_range(cursor..from));
+                    after.push_str(&replacement);
+                    cursor = range.end.to_point(&snapshot);
+                    if let Some(next) = edits
+                        .next_if(|(range, _)| range.start.to_point(&snapshot).row == cursor.row)
+                    {
+                        (range, replacement) = next;
+                    } else {
+                        break;
+                    }
+                }
+                let end = Point::new(
+                    cursor.row,
+                    snapshot.line_len(multi_buffer::MultiBufferRow(cursor.row)),
+                );
+                after.extend(snapshot.text_for_range(cursor..end));
+                rows.push(Row::Change(
+                    local.start.row + 1,
+                    snapshot.text_for_range(start..end).collect(),
+                    after,
+                ));
+            }
+            anyhow::Ok(rows)
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if !show_review(workspace, title, build.await?, cx).await? {
+                return Ok(false);
+            }
+            for (buffer, version) in &versions {
+                check_version(buffer, version, cx)?;
+            }
+            Ok(true)
+        })
+    }
 }
 
 enum Row {
@@ -258,7 +358,10 @@ fn diff(source: &str, mut edits: Vec<lsp::TextEdit>) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
+const PAGE_SIZE: usize = 60;
+
 struct Review {
+    page: usize,
     focus: FocusHandle,
     decision: Option<oneshot::Sender<bool>>,
     title: String,
@@ -273,6 +376,16 @@ impl Focusable for Review {
     }
 }
 impl Review {
+    fn change_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.page = if forward {
+            (self.page + 1).min(self.rows.len().saturating_sub(1) / PAGE_SIZE)
+        } else {
+            self.page.saturating_sub(1)
+        };
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
     fn finish(&mut self, apply: bool, cx: &mut Context<Self>) {
         if let Some(decision) = self.decision.take()
             && decision.send(apply).is_err()
@@ -292,7 +405,16 @@ impl Render for Review {
                 .headline(label("Change preview"))
                 .description(self.title.clone()),
         );
-        for row in &self.rows {
+        let start = self.page * PAGE_SIZE;
+        let page = self.rows.get(start..).unwrap_or_default();
+        let heading = if matches!(page.first(), Some(Row::Change(..))) {
+            self.rows
+                .get(..start)
+                .and_then(|rows| rows.iter().rev().find(|row| matches!(row, Row::File(_))))
+        } else {
+            None
+        };
+        for row in heading.into_iter().chain(page.iter().take(PAGE_SIZE)) {
             modal = match row {
                 Row::File(path) => {
                     height += 40.;
@@ -332,7 +454,26 @@ impl Render for Review {
                 }
             };
         }
-        let footer = ModalFooter::new().end_slot(
+        let pages = self.rows.len().div_ceil(PAGE_SIZE);
+        let mut footer = ModalFooter::new();
+        if pages > 1 {
+            footer = footer.start_slot(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        IconButton::new("previous-page", IconName::ChevronLeft)
+                            .disabled(self.page == 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.change_page(false, cx))),
+                    )
+                    .child(Label::new(format!("{} / {}", self.page + 1, pages)))
+                    .child(
+                        IconButton::new("next-page", IconName::ChevronRight)
+                            .disabled(self.page + 1 >= pages)
+                            .on_click(cx.listener(|this, _, _, cx| this.change_page(true, cx))),
+                    ),
+            );
+        }
+        let footer = footer.end_slot(
             h_flex()
                 .gap_2()
                 .child(

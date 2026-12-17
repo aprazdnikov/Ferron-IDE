@@ -1461,6 +1461,75 @@ impl ProjectSearchView {
         let query = query.clone().with_replacement(self.replacement(cx));
         self.confirm_active_search(cx);
 
+        if ui::studio::enabled(cx) {
+            self.preview_all(query, window, cx);
+            return;
+        }
+        self.apply_all(query, window, cx);
+    }
+
+    fn preview_all(&mut self, query: SearchQuery, window: &mut Window, cx: &mut Context<Self>) {
+        use workspace::notifications::NotifyTaskExt;
+        let model = self.entity.read(cx);
+        let id = model.search_id;
+        let ranges = model.match_ranges.clone();
+        let replacement = self.replacement(cx);
+        let workspace = self.workspace.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            let preview = view.update_in(cx, |view, window, cx| {
+                let signature = view.search_signature(cx);
+                let model = view.entity.read(cx);
+                if model.search_id != id
+                    || model.pending_search.is_some()
+                    || model.match_ranges != ranges
+                    || view.replacement(cx) != replacement
+                {
+                    return None;
+                }
+                if view.last_search_signature.as_ref() != Some(&signature) {
+                    view.search(SearchMode::Manual, cx);
+                    view.pending_replace_all = view.entity.read(cx).pending_search.is_some();
+                    return None;
+                }
+                Some(view.results_editor.update(cx, |editor, cx| {
+                    editor.review_project_replacements(
+                        workspace,
+                        ranges.clone(),
+                        query.clone(),
+                        window,
+                        cx,
+                    )
+                }))
+            })?;
+            let Some(preview) = preview else {
+                return Ok(());
+            };
+            if preview.await? {
+                view.update_in(cx, |view, window, cx| {
+                    let model = view.entity.read(cx);
+                    anyhow::ensure!(
+                        model.search_id == id
+                            && model.pending_search.is_none()
+                            && model.match_ranges == ranges
+                            && view.last_search_signature.as_ref()
+                                == Some(&view.search_signature(cx))
+                            && view.replacement(cx) == replacement,
+                        "{}",
+                        settings::UiLanguage::label(
+                            cx,
+                            "Search changed. Preview the replacements again."
+                        )
+                    );
+                    view.apply_all(query, window, cx);
+                    anyhow::Ok(())
+                })??;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_notify_err(self.workspace.clone(), window, cx);
+    }
+
+    fn apply_all(&mut self, query: SearchQuery, window: &mut Window, cx: &mut Context<Self>) {
         let match_ranges = self
             .entity
             .update(cx, |model, _| mem::take(&mut model.match_ranges));
@@ -3209,6 +3278,62 @@ impl Render for ProjectSearchBar {
                     }),
             );
 
+        let studio = ui::studio::enabled(cx);
+        let studio_header = studio.then(|| {
+            let label = |text| settings::UiLanguage::label(cx, text);
+            let mut row = h_flex()
+                .flex_wrap()
+                .gap_1()
+                .px_1()
+                .child(
+                    Label::new(label(if search.replace_enabled {
+                        "Replace in Files"
+                    } else {
+                        "Find in Files"
+                    }))
+                    .weight(gpui::FontWeight::MEDIUM),
+                )
+                .child(div().w_2());
+            for (opened, title) in [(false, "Project"), (true, "Open Files")] {
+                row = row.child(
+                    Button::new(title, label(title))
+                        .toggle_state(opened == search.included_opened_only)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.is_opened_only_enabled(cx) != opened {
+                                this.toggle_opened_only(window, cx);
+                            }
+                        })),
+                );
+            }
+            row = row.child(
+                Button::new("mask", label("File Mask"))
+                    .toggle_state(search.filters_enabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_filters(window, cx);
+                        if let Some(view) = &this.active_project_search {
+                            let view = view.read(cx);
+                            if view.filters_enabled {
+                                view.included_files_editor
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                            } else {
+                                view.query_editor.focus_handle(cx).focus(window, cx);
+                            }
+                        }
+                    })),
+            );
+            if search.replace_enabled {
+                row = row.child(div().flex_1()).child(
+                    Button::new("preview-all", label("Preview replacements"))
+                        .style(ButtonStyle::Tinted(ui::TintColor::Accent))
+                        .disabled(is_search_underway || project_search.match_ranges.is_empty())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.replace_all(&ReplaceAll, window, cx)
+                        })),
+                );
+            }
+            row
+        });
         let mode_column = h_flex()
             .gap_1()
             .min_w_64()
@@ -3314,7 +3439,14 @@ impl Render for ProjectSearchBar {
                     "project-search-replace-button",
                     IconName::ReplaceAll,
                     Default::default(),
-                    settings::UiLanguage::label(cx, "Replace All Matches"),
+                    settings::UiLanguage::label(
+                        cx,
+                        if studio {
+                            "Preview replacements"
+                        } else {
+                            "Replace All Matches"
+                        },
+                    ),
                     &ReplaceAll,
                     focus_handle,
                     cx,
@@ -3450,6 +3582,7 @@ impl Render for ProjectSearchBar {
             .on_action(cx.listener(Self::select_next_match))
             .on_action(cx.listener(Self::select_prev_match))
             .on_action(cx.listener(Self::open_text_finder))
+            .children(studio_header)
             .child(search_line)
             .children(query_error_line)
             .children(replace_line)

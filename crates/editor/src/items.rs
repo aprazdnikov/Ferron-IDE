@@ -1719,6 +1719,32 @@ impl SearchHitContext {
     }
 }
 
+pub(super) fn replacement_edits(
+    snapshot: &MultiBufferSnapshot,
+    matches: &mut dyn Iterator<Item = &Range<Anchor>>,
+    query: &SearchQuery,
+) -> Vec<(Range<Anchor>, Arc<str>)> {
+    let mut edits = vec![];
+
+    // A regex might have replacement variables so we cannot apply
+    // the same replacement to all matches
+    if query.replacement_requires_context() {
+        let mut context = SearchHitContext::default();
+        edits = matches
+            .filter_map(|m| {
+                let (line, hit) = context.for_hit(snapshot, m);
+                query
+                    .replacement_for(line, hit)
+                    .map(|replacement| (m.clone(), Arc::from(&*replacement)))
+            })
+            .collect();
+    } else if let Some(replacement) = query.replacement().map(Arc::<str>::from) {
+        edits = matches.map(|m| (m.clone(), replacement.clone())).collect();
+    }
+
+    edits
+}
+
 impl SearchableItem for Editor {
     type Match = Range<Anchor>;
 
@@ -1948,24 +1974,7 @@ impl SearchableItem for Editor {
         cx: &mut Context<Self>,
     ) {
         let snapshot = self.buffer.read(cx).snapshot(cx);
-        let mut edits = vec![];
-
-        // A regex might have replacement variables so we cannot apply
-        // the same replacement to all matches
-        if query.replacement_requires_context() {
-            let mut context = SearchHitContext::default();
-            edits = matches
-                .filter_map(|m| {
-                    let (line, hit) = context.for_hit(&snapshot, m);
-                    query
-                        .replacement_for(line, hit)
-                        .map(|replacement| (m.clone(), Arc::from(&*replacement)))
-                })
-                .collect();
-        } else if let Some(replacement) = query.replacement().map(Arc::<str>::from) {
-            edits = matches.map(|m| (m.clone(), replacement.clone())).collect();
-        }
-
+        let edits = replacement_edits(&snapshot, matches, query);
         if !edits.is_empty() {
             self.transact(window, cx, |this, _, cx| {
                 this.edit(edits, cx);
