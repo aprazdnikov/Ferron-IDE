@@ -8,7 +8,7 @@
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
   "base_keymap": "JetBrains",
-  "tabs": { "file_icons": true, "git_status": true, "show_close_button": "always" },
+  "tabs": { "file_icons": true, "git_status": true, "show_close_button": "hover" },
   "bottom_dock_layout": "full",
   "project_panel": {
     "dock": "left",

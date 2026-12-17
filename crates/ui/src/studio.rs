@@ -8,7 +8,17 @@ pub fn enabled(cx: &App) -> bool {
 }
 
 pub fn tab_height(cx: &App) -> Pixels {
-    DynamicSpacing::Base32.px(cx) + if enabled(cx) { px(8.) } else { px(0.) }
+    let base = DynamicSpacing::Base32.px(cx);
+    if enabled(cx) { base + px(12.) } else { base }
+}
+
+pub fn tab_label(label: Label, selected: bool, cx: &App) -> Label {
+    if !enabled(cx) {
+        return label;
+    }
+    label
+        .size(LabelSize::Custom(crate::rems_from_px(15_f32)))
+        .when(selected, |label| label.weight(gpui::FontWeight::MEDIUM))
 }
 
 pub fn tab_border(cx: &App) -> gpui::Hsla {

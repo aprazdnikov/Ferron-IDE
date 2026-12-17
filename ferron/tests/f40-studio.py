@@ -111,6 +111,62 @@ def acceptance(window, theme, file, report):
     print(json.dumps({"git_seconds": round(elapsed, 3), "gap_px": line.count(gap)}))
 
 
+def check_tabs(themes, settings, settings_path, report):
+    scale = float(os.getenv("GPUI_X11_SCALE_FACTOR", "1"))
+    screen = Path("/tmp/Xvfb_screen0")
+    wait_for(lambda: screen.read_bytes().count(bytes.fromhex("438fdf")[::-1]) > 50,
+             "Python icons in the project tree")
+    time.sleep(0.7)
+    for name in ("router.py", "models.py", report.name):
+        xdo("key", "ctrl+shift+n")
+        time.sleep(0.5)
+        xdo("type", name)
+        time.sleep(0.4)
+        xdo("key", "Return")
+        time.sleep(0.5)
+
+    for theme in themes:
+        mode = theme["appearance"]
+        settings["theme"] = theme["name"]
+        settings_path.write_text(json.dumps(settings))
+        xdo("mousemove", "10", "10")
+        time.sleep(0.6)
+        capture("tabs-" + mode)
+        xdo("key", "ctrl+End", "Return")
+        marker = "# changed-" + mode
+        xdo("type", marker)
+        capture("dirty-" + mode)
+        style = theme["style"]
+        active = bytes.fromhex(style["tab.active_background"][1:])[::-1]
+        accent = bytes.fromhex(style["text.accent"][1:])[::-1]
+
+        def active_span(pixel):
+            edge = round(48 * scale)
+            row = [x for x in range(round(380 * scale), round(1150 * scale))
+                   if pixel(x, edge) == active]
+            assert len(row) > 90 * scale, (mode, "active tab")
+            return min(row), max(row)
+
+        dirty = frame_pixel_reader(screen.read_bytes())
+        bounds = active_span(dirty)
+        indicator = (bounds[0] + round(5 * scale), round(58 * scale))
+        assert dirty(*indicator) == accent, (mode, "unsaved indicator")
+        assert not any(dirty(x, indicator[1]) == accent
+                       for x in range(round(382 * scale), bounds[0])), "Other dirty tab"
+        xdo("key", "ctrl+s")
+        wait_for(lambda: marker in report.read_text(), "save active tab")
+        capture("saved-" + mode)
+        saved = frame_pixel_reader(screen.read_bytes())
+        assert active_span(saved) == bounds, (mode, "tab moved on save")
+        assert saved(*indicator) == active, (mode, "indicator after save")
+        xdo("mousemove", str(round(436 * scale)), str(round(58 * scale)))
+        capture("hover-" + mode)
+        hovered = frame_pixel_reader(screen.read_bytes())
+        assert active_span(hovered) == bounds, (mode, "tab moved on hover")
+        hover = bytes.fromhex(style["ghost_element.hover"][1:])[::-1]
+        assert hovered(round(410 * scale), round(49 * scale)) == hover, "Inactive tab hover"
+
+
 def main():
     home = Path(tempfile.mkdtemp())
     config = home / ".config/ferron"
@@ -228,6 +284,11 @@ def create_app() -> FastAPI:
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             themes = json.loads(Path("assets/themes/ferron/ferron.json").read_text())
+            if os.getenv("FER_TABS"):
+                check_tabs(themes["themes"], settings, settings_path, report)
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if acceptance_mode:
                 theme = next(item for item in themes["themes"] if item["appearance"] == acceptance_mode)
                 acceptance(window.splitlines()[0].decode(), theme, file, report)

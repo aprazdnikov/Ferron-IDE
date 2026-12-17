@@ -2,6 +2,11 @@
   "profiles": {
     "Ferron Studio": {
       "settings": {
+        "tabs": {
+          "file_icons": true,
+          "git_status": true,
+          "show_close_button": "hover"
+        },
         "ui_font_size": 14,
         "buffer_font_size": 14,
         "buffer_line_height": {

@@ -133,3 +133,14 @@ cargo test --locked -p git_ui --lib git_graph::
 ./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_ICONS=1
 ./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_ICONS=1 -e GPUI_X11_SCALE_FACTOR=2 -e FER_SCREEN=2800x1920x24
 ```
+
+### 42.3 Типографика и вкладки
+
+При стандартном размере интерфейса 14 px полоса вкладок занимает 40 px, активная вкладка — 28 px. Имя файла занимает 15/16 rem, активное имя использует среднее начертание. Перед иконкой остаётся 7/16 rem под точку изменения или конфликта. Настройки Git, цвет конфликта, курсив предпросмотра и сторона закрытия остаются штатными. Начальные настройки и профиль Studio используют tabs.show_close_button = hover. Настройки существующих пользователей не переписываются.
+
+После обновления Zed сверить Tab::content_height и расположение слотов в ui, вызов studio::tab_label в editor/src/items.rs и размеры в ui/src/studio.rs. Сценарий открывает четыре файла и проверяет индикатор до и после сохранения, границы активной вкладки и наведение на соседнюю вкладку.
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_TABS=1
+./ferron/tests/f5-desktop.sh ferron/tests/f40-studio.py -e FER_TABS=1 -e GPUI_X11_SCALE_FACTOR=2 -e FER_SCREEN=2800x1920x24
+```

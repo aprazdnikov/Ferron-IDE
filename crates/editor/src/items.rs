@@ -829,6 +829,7 @@ impl Item for Editor {
                 })
                 .single_line()
                 .color(label_color)
+                .map(|label| ui::studio::tab_label(label, params.selected, cx))
                 .when(params.truncate_title_middle, |this| {
                     this.truncate_middle().flex_1()
                 })

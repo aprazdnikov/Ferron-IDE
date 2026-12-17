@@ -129,9 +129,13 @@ impl RenderOnce for Tab {
             ),
         };
 
+        let studio = crate::studio::enabled(cx);
         let (start_slot, end_slot) = {
             let start_slot = h_flex()
                 .size(START_TAB_SLOT_SIZE)
+                .when(studio, |slot| {
+                    slot.w(crate::rems_from_px(7_f32)).flex_none()
+                })
                 .justify_center()
                 .children(self.start_slot);
 
@@ -146,7 +150,6 @@ impl RenderOnce for Tab {
             }
         };
 
-        let studio = crate::studio::enabled(cx);
         self.div
             .h(Tab::container_height(cx))
             .bg(tab_bg)
