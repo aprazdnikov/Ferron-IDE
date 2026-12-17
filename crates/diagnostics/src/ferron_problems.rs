@@ -39,6 +39,7 @@ impl Panel for ProblemsPanel {
 struct ProblemsPanel {
     inspection_language: Option<String>,
     manager: Option<inspections::Manager>,
+    detected: BTreeSet<(String, String, String)>,
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
@@ -67,9 +68,61 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             },
         )
         .detach();
+        cx.subscribe(
+            workspace.project(),
+            |this: &mut ProblemsPanel, project, event: &project::Event, cx| {
+                if let project::Event::DiagnosticsUpdated { paths, .. } = event {
+                    let project = project.read(cx);
+                    let before = this.detected.len();
+                    for path in paths {
+                        if this.detected.len() >= 1500 {
+                            break;
+                        }
+                        let Some(buffer) = project.get_open_buffer(path, cx) else {
+                            continue;
+                        };
+                        let snapshot = buffer.read(cx).snapshot();
+                        let Some(language) = snapshot.language() else {
+                            continue;
+                        };
+                        let language = language.name().to_string();
+                        for entry in snapshot.diagnostics_in_range::<_, Point>(
+                            Point::zero()..snapshot.max_point(),
+                            false,
+                        ) {
+                            let diagnostic = &entry.diagnostic;
+                            if !diagnostic.is_primary
+                                || diagnostic.severity > lsp::DiagnosticSeverity::WARNING
+                            {
+                                continue;
+                            }
+                            if let Some(code) = diagnostic.code.as_ref() {
+                                let source = diagnostic.source.as_deref().unwrap_or("LSP");
+                                let code = code.to_string();
+                                if !code.is_empty() && code.len() <= 256 && source.len() <= 128 {
+                                    this.detected.insert((
+                                        language.clone(),
+                                        source.to_owned(),
+                                        code,
+                                    ));
+                                }
+                            }
+                            if this.detected.len() >= 1500 {
+                                break;
+                            }
+                        }
+                    }
+                    if before != this.detected.len() {
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
         ProblemsPanel {
             inspection_language: None,
             manager: None,
+            detected: Default::default(),
             builds: vec![],
             rows: vec![],
             selected: None,
@@ -127,6 +180,7 @@ impl Render for ProblemsPanel {
                 .language()
                 .map(|language| language.name().to_string())
                 .unwrap_or_else(|| "LSP".to_owned());
+            let root = language::DiagnosticPresentation::local_root(&snapshot, cx);
             for entry in snapshot
                 .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
             {
@@ -135,9 +189,13 @@ impl Render for ProblemsPanel {
                 {
                     continue;
                 }
-                let Some(warning) =
-                    report.add(&language, diagnostic, self.filter == "Inspections", cx)
-                else {
+                let Some(warning) = report.add(
+                    &language,
+                    diagnostic,
+                    self.filter == "Inspections",
+                    root.as_deref(),
+                    cx,
+                ) else {
                     continue;
                 };
                 let point = entry.range.start;

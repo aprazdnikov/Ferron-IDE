@@ -25,8 +25,14 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Catalog {
-    pub(super) fn load(json: &str) -> anyhow::Result<Self> {
+    #[cfg(test)]
+    fn load(json: &str) -> anyhow::Result<Self> {
         let catalog: Self = serde_json::from_str(json)?;
+        catalog.validate()?;
+        Ok(catalog)
+    }
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        let catalog = self;
         anyhow::ensure!(
             catalog
                 .active
@@ -35,7 +41,7 @@ impl Catalog {
                 && catalog.named.keys().all(|name| valid_name(name)),
             "Invalid inspection catalog"
         );
-        Ok(catalog)
+        Ok(())
     }
     pub(super) fn legacy(json: &str) -> anyhow::Result<Self> {
         Ok(Self {
@@ -92,7 +98,11 @@ impl Catalog {
 }
 
 pub struct Manager {
-    show_catalog: bool,
+    pub(super) show_catalog: bool,
+    pub(super) expanded: Option<(String, String, String)>,
+    detected_only: bool,
+    installed: BTreeSet<(String, String, String)>,
+    _scan: Option<Task<()>>,
     changed_only: bool,
     search: Entity<Editor>,
     name: Entity<Editor>,
@@ -122,7 +132,7 @@ fn filter(report: &mut Report, query: &str) {
 
 impl ProblemsPanel {
     pub(in crate::ferron_problems) fn manager_button(&self, cx: &Context<Self>) -> AnyElement {
-        let catalog = &cx.global::<Store>().catalog;
+        let catalog = self.catalog(cx);
         let title = UiLanguage::label(cx, "Manage profiles");
         Button::new(
             "manage-inspections",
@@ -154,8 +164,34 @@ impl ProblemsPanel {
                 let name = field("New profile name");
                 let subscription = cx.observe(&search, |_, _, cx| cx.notify());
                 window.focus(&search.focus_handle(cx), cx);
+                let scan = this.inspection_root(cx).map(|root| {
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_spawn(async move { rules::installed(&root) })
+                            .await;
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |this, cx| {
+                                if let Some(manager) = &mut this.manager {
+                                    match result {
+                                        Ok(installed) => manager.installed = installed,
+                                        Err(error) => {
+                                            log::warn!("Failed to scan ESLint rules: {error}");
+                                            manager.notice =
+                                                Some(("Cannot read ESLint rules", Color::Error));
+                                        }
+                                    }
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                });
                 this.manager = Some(Manager {
+                    installed: Default::default(),
+                    _scan: scan,
                     show_catalog: false,
+                    expanded: None,
+                    detected_only: false,
                     changed_only: false,
                     search,
                     name,
@@ -173,12 +209,13 @@ impl ProblemsPanel {
     }
 
     fn manage(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut catalog = self.catalog(cx).clone();
         let Some(manager) = &mut self.manager else {
             return;
         };
         manager.notice = None;
         let name = manager.name.read(cx).text(cx).trim().to_owned();
-        let mut catalog = cx.global::<Store>().catalog.clone();
+
         let deleting = manager.deleting.take();
         if action == "Delete" && deleting != catalog.active {
             manager.deleting = catalog.active.clone();
@@ -246,7 +283,7 @@ impl ProblemsPanel {
     ) -> AnyElement {
         let label = |text| UiLanguage::label(cx, text);
         let store = cx.global::<Store>();
-        let catalog = &store.catalog;
+        let catalog = self.catalog(cx);
         let colors = cx.theme().colors();
         let field = |editor: Entity<Editor>| {
             div()
@@ -314,6 +351,8 @@ impl ProblemsPanel {
                         }
                         manager.show_catalog = !manager.show_catalog;
                         manager.changed_only = false;
+                        manager.detected_only = false;
+                        manager.expanded = None;
                         manager.source = None;
                         manager.notice = None;
                         cx.notify();
@@ -322,6 +361,32 @@ impl ProblemsPanel {
         );
         if manager.show_catalog {
             rules::populate(&mut report, &catalog.custom, UiLanguage::current(cx));
+            for (language, source, code) in self.detected.iter().chain(&manager.installed) {
+                report
+                    .languages
+                    .entry(language.clone())
+                    .or_default()
+                    .entry((source.clone(), code.clone()))
+                    .or_default();
+            }
+            if manager.detected_only {
+                report.languages.retain(|language, entries| {
+                    entries.retain(|(source, code), summary| {
+                        summary.count > 0
+                            || manager.installed.contains(&(
+                                language.clone(),
+                                source.clone(),
+                                code.clone(),
+                            ))
+                            || self.detected.contains(&(
+                                language.clone(),
+                                source.clone(),
+                                code.clone(),
+                            ))
+                    });
+                    !entries.is_empty()
+                });
+            }
             if manager.changed_only {
                 report.languages.retain(|language, entries| {
                     let profile = catalog.current().get(language);
@@ -356,7 +421,7 @@ impl ProblemsPanel {
                 .toggle_state(name == catalog.active)
                 .disabled(store.writing)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let mut catalog = cx.global::<Store>().catalog.clone();
+                    let mut catalog = this.catalog(cx).clone();
                     catalog.active = name.clone();
                     if let Some(manager) = &mut this.manager {
                         manager.deleting = None;
@@ -434,7 +499,7 @@ impl ProblemsPanel {
                 }
             }
         }
-        let sidebar = v_flex()
+        let mut sidebar = v_flex()
             .w(px(206.))
             .flex_shrink_0()
             .h_full()
@@ -455,7 +520,46 @@ impl ProblemsPanel {
                         })),
                 )
             })
+            .when(manager.show_catalog, |sidebar| {
+                sidebar.child(
+                    Button::new("detected-only", label("Detected rules"))
+                        .toggle_state(manager.detected_only)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(manager) = &mut this.manager {
+                                manager.detected_only = !manager.detected_only;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
             .child(tree);
+        if let Some(root) = self.inspection_root(cx) {
+            let scoped = store.state.projects.contains_key(&root);
+            sidebar = sidebar.child(
+                Button::new("scope", label("Project profile"))
+                    .toggle_state(scoped)
+                    .disabled(store.writing)
+                    .tooltip(ui::Tooltip::text(root.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let mut state = cx.global::<Store>().state.clone();
+                        if let Some(local) = state.projects.remove(&root) {
+                            state.inactive.insert(root.clone(), local);
+                        } else {
+                            let local = state
+                                .inactive
+                                .remove(&root)
+                                .unwrap_or_else(|| state.catalog.clone());
+                            state.projects.insert(root.clone(), local);
+                        }
+                        if let Some(manager) = &mut this.manager {
+                            manager.deleting = None;
+                            manager.notice = None;
+                        }
+                        this.save_state(state, window, cx);
+                    })),
+            );
+        }
+
         v_flex()
             .size_full()
             .child(tools)

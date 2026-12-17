@@ -1,4 +1,11 @@
 {
+  "ui-eslint-read": "Cannot read ESLint rules",
+  "ui-scope-empty": "No matches",
+  "ui-scope-project": "Project profile",
+  "ui-scope-discovered": "Detected rules",
+  "ui-scope-before": "Problematic code",
+  "ui-scope-after": "Suggested fix",
+  "ui-scope-example": "Code example",
   "ui-rule-catalog": "Rule catalog",
   "ui-rule-add": "Paste rules",
   "ui-rule-invalid": "Invalid rule catalog",

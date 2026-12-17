@@ -6,6 +6,7 @@ type Filter = dyn Fn(&Diagnostic) -> Option<DiagnosticSeverity>;
 pub struct DiagnosticPresentation {
     revision: usize,
     filters: HashMap<String, Box<Filter>>,
+    projects: HashMap<String, HashMap<String, Box<Filter>>>,
 }
 impl gpui::Global for DiagnosticPresentation {}
 
@@ -14,12 +15,45 @@ impl DiagnosticPresentation {
     where
         F: Fn(&Diagnostic) -> Option<DiagnosticSeverity> + 'static,
     {
+        Self::install_scoped(cx, filters, std::iter::empty());
+    }
+
+    pub fn install_scoped<F, I>(
+        cx: &mut gpui::App,
+        filters: I,
+        projects: impl IntoIterator<Item = (String, I)>,
+    ) where
+        I: IntoIterator<Item = (String, F)>,
+        F: Fn(&Diagnostic) -> Option<DiagnosticSeverity> + 'static,
+    {
         let revision = Self::revision(cx) + 1;
-        let filters = filters
+        let collect = |entries: I| {
+            entries
+                .into_iter()
+                .map(|(name, filter)| (name, Box::new(filter) as Box<Filter>))
+                .collect()
+        };
+        let filters = collect(filters);
+        let projects = projects
             .into_iter()
-            .map(|(name, filter)| (name, Box::new(filter) as Box<Filter>))
+            .map(|(root, entries)| (root, collect(entries)))
             .collect();
-        cx.set_global(Self { revision, filters });
+        cx.set_global(Self {
+            revision,
+            filters,
+            projects,
+        });
+    }
+
+    pub fn local_root(snapshot: &BufferSnapshot, cx: &gpui::App) -> Option<String> {
+        let file = snapshot.file()?;
+        let mut path = file.as_local()?.abs_path(cx);
+        for _ in file.path().components() {
+            if !path.pop() {
+                return None;
+            }
+        }
+        path.into_os_string().into_string().ok()
     }
 
     pub fn revision(cx: &gpui::App) -> usize {
@@ -36,7 +70,14 @@ impl BufferSnapshot {
                 .language()
                 .map(|language| language.name().to_string())
                 .unwrap_or_else(|| "LSP".to_owned());
-            let Some(filter) = policy.filters.get(&language) else {
+            let filters = if policy.projects.is_empty() {
+                &policy.filters
+            } else {
+                DiagnosticPresentation::local_root(&self, cx)
+                    .and_then(|root| policy.projects.get(&root))
+                    .unwrap_or(&policy.filters)
+            };
+            let Some(filter) = filters.get(&language) else {
                 return self;
             };
             let mut projected = TreeMap::default();

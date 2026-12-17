@@ -1,4 +1,11 @@
 {
+  "ui-eslint-read": "Не удалось прочитать правила ESLint",
+  "ui-scope-empty": "Совпадений нет",
+  "ui-scope-project": "Для проекта",
+  "ui-scope-discovered": "Обнаруженные",
+  "ui-scope-before": "Проблемный код",
+  "ui-scope-after": "Вариант исправления",
+  "ui-scope-example": "Пример кода",
   "ui-rule-catalog": "Каталог правил",
   "ui-rule-add": "Вставить правила",
   "ui-rule-invalid": "Некорректный каталог правил",

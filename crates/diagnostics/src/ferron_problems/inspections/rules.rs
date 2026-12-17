@@ -273,6 +273,21 @@ mod tests {
     const CUSTOM: &str = r#"{"version":1,"rules":[{"language":"Rust","source":"rustc","code":"unused_variables","description":"Custom"}]}"#;
 
     #[test]
+    fn every_builtin_has_a_matching_example() {
+        for &(languages, source, rules) in BUILTINS {
+            for language in languages {
+                for (code, _, _) in rules {
+                    assert!(
+                        example(language, source, code)
+                            .is_some_and(|(before, after)| before != after),
+                        "{source} {code}"
+                    );
+                }
+            }
+        }
+        assert!(example("Rust", "other", "unused_variables").is_none());
+    }
+    #[test]
     fn catalog_is_unique_and_preserves_live_messages() -> anyhow::Result<()> {
         let mut report = Report::default();
         populate(&mut report, &[], UiLanguage::Russian);
@@ -330,4 +345,150 @@ mod tests {
         }
         Ok(())
     }
+}
+
+pub(super) fn example(
+    language: &str,
+    source: &str,
+    code: &str,
+) -> Option<(&'static str, &'static str)> {
+    if !BUILTINS
+        .iter()
+        .any(|(languages, provider, _)| languages.contains(&language) && *provider == source)
+    {
+        return None;
+    }
+    Some(match (source, code) {
+        ("rustc", "unused_imports") => ("use std::io; fn main() {}", "fn main() {}"),
+        ("rustc", "unused_variables") => ("let result = compute();", "let _result = compute();"),
+        ("rustc", "unused_mut") => (
+            "let mut x = 1; print!(\"{x}\");",
+            "let x = 1; print!(\"{x}\");",
+        ),
+        ("rustc", "dead_code") => (
+            "fn ping() {} fn main() {}",
+            "fn ping() {} fn main() { ping(); }",
+        ),
+        ("rustc", "unreachable_code") => ("return; log();", "log(); return;"),
+        ("rustc", "unused_must_use") => ("file.flush();", "file.flush()?;"),
+        ("rustc", "non_snake_case") => ("fn loadFile() {}", "fn load_file() {}"),
+        ("rustc", "E0308") => ("let n: u32 = \"5\";", "let n: u32 = 5;"),
+        ("rustc", "E0382") => (
+            "drop(name); print!(\"{name}\");",
+            "print!(\"{name}\"); drop(name);",
+        ),
+        ("rustc", "E0425") => ("let n = 1; use_id(m);", "let n = 1; use_id(n);"),
+        ("rustc", "E0502") => (
+            "let r = &v; v.push(1); show(r);",
+            "let r = &v; show(r); v.push(1);",
+        ),
+        ("clippy", "clippy::unwrap_used") => ("let file = open().unwrap();", "let file = open()?;"),
+        ("clippy", "clippy::needless_return") => {
+            ("fn one() -> i32 { return 1; }", "fn one() -> i32 { 1 }")
+        }
+        ("clippy", "clippy::redundant_clone") => (
+            "fn take(s: String) { send(s.clone()); }",
+            "fn take(s: String) { send(s); }",
+        ),
+        ("Ruff", "F401") => ("import os; print(1)", "print(1)"),
+        ("Ruff", "F811") => (
+            "from a import f; from b import f",
+            "from a import f; from b import f as g",
+        ),
+        ("Ruff", "F821") | ("Pyright", "reportUndefinedVariable") => {
+            ("count = 1; print(cout)", "count = 1; print(count)")
+        }
+        ("Ruff", "F841") => ("def run(): result = load()", "def run(): return load()"),
+        ("Ruff", "E501") => (
+            "send(first_argument, second_argument, third_argument)",
+            "send(\n    first_argument, second_argument,\n    third_argument,\n)",
+        ),
+        ("Ruff", "E722") => ("except: pass", "except ValueError: pass"),
+        ("Ruff", "I001") => ("import sys\nimport os", "import os\nimport sys"),
+        ("Ruff", "B006") => (
+            "def add(items=[]): ...",
+            "def add(items=None):\n    if items is None: items = []",
+        ),
+        ("Pyright", "reportMissingImports") => ("import pathilb", "import pathlib"),
+        ("Pyright", "reportArgumentType") => ("len(123)", "len(str(123))"),
+        ("Pyright", "reportReturnType") => {
+            ("def one() -> int: return '1'", "def one() -> int: return 1")
+        }
+        ("eslint", "no-unused-vars") => ("const value = load();", "consume(load());"),
+        ("eslint", "no-undef") | ("ts", "2304") => {
+            ("const id = 1; load(ID);", "const id = 1; load(id);")
+        }
+        ("eslint", "no-console") => ("console.log(id);", "logger.info(id);"),
+        ("eslint", "no-debugger") => ("debugger; run();", "run();"),
+        ("eslint", "eqeqeq") => ("id == 1", "id === 1"),
+        ("eslint", "prefer-const") => ("let id = 1; load(id);", "const id = 1; load(id);"),
+        ("eslint", "no-unreachable") => ("return; run();", "run(); return;"),
+        ("ts", "2307") => ("import './utlis';", "import './utils';"),
+        ("ts", "2322") => ("const n: number = '1';", "const n: number = 1;"),
+        ("ts", "2339") => ("name.lenght", "name.length"),
+        ("ts", "2345") => ("Math.floor('1')", "Math.floor(1)"),
+        ("ts", "6133") => (
+            "function f() { const n = 1; }",
+            "function f() { return 1; }",
+        ),
+        ("compiler", "UnusedImport") => ("import \"fmt\"\nfunc main() {}", "func main() {}"),
+        ("compiler", "UnusedVar") => ("func run() { n := 1 }", "func run() { n := 1; print(n) }"),
+        ("compiler", "UndeclaredName") => ("id := 1; print(ID)", "id := 1; print(id)"),
+        ("compiler", "IncompatibleAssign") => ("var n int = \"1\"", "var n int = 1"),
+        ("Java", "268435844") => ("import java.util.List; class A {}", "class A {}"),
+        ("Java", "16777218") => ("Strng name;", "String name;"),
+        ("Java", "536870973") => ("int n = read();", "int n = read(); use(n);"),
+        ("kotlin", "UNUSED_IMPORT") => ("import java.util.Date\nfun run() {}", "fun run() {}"),
+        ("kotlin", "UNUSED_VARIABLE") => (
+            "fun run() { val n = read() }",
+            "fun run() { val n = read(); print(n) }",
+        ),
+        ("kotlin", "UNRESOLVED_REFERENCE") => ("val id = 1; print(ID)", "val id = 1; print(id)"),
+        _ => return None,
+    })
+}
+
+pub(super) fn installed(root: &str) -> std::io::Result<BTreeSet<(String, String, String)>> {
+    let mut found = BTreeSet::default();
+    let modules = std::path::Path::new(root).join("node_modules");
+    for (directory, prefix) in [
+        ("eslint/lib/rules", ""),
+        (
+            "@typescript-eslint/eslint-plugin/dist/rules",
+            "@typescript-eslint/",
+        ),
+    ] {
+        let entries = match std::fs::read_dir(modules.join(directory)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries.take(600) {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(code) = name.to_str().and_then(|name| name.strip_suffix(".js")) else {
+                continue;
+            };
+            if code == "index"
+                || code.is_empty()
+                || !code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            for language in ["TypeScript", "TSX", "JavaScript"] {
+                if language == "JavaScript" && !prefix.is_empty() {
+                    continue;
+                }
+                found.insert((
+                    language.to_owned(),
+                    "eslint".to_owned(),
+                    format!("{prefix}{code}"),
+                ));
+            }
+        }
+    }
+    Ok(found)
 }

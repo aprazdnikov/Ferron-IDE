@@ -58,9 +58,32 @@ impl Profile {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct State {
+    #[serde(flatten)]
+    catalog: Catalog,
+    #[serde(default)]
+    projects: BTreeMap<String, Catalog>,
+    #[serde(default)]
+    inactive: BTreeMap<String, Catalog>,
+}
+impl State {
+    fn resolve(&self, root: Option<&str>) -> &Catalog {
+        root.and_then(|key| self.projects.get(key))
+            .unwrap_or(&self.catalog)
+    }
+    fn load(json: &str) -> anyhow::Result<Self> {
+        let state: Self = serde_json::from_str(json)?;
+        state.catalog.validate()?;
+        for catalog in state.projects.values().chain(state.inactive.values()) {
+            catalog.validate()?;
+        }
+        Ok(state)
+    }
+}
 #[derive(Default)]
 struct Store {
-    catalog: Catalog,
+    state: State,
     writing: bool,
     error: Option<String>,
 }
@@ -73,21 +96,23 @@ pub(super) fn init(cx: &mut App) {
     let mut store = Store::default();
     let database = KeyValueStore::global(cx);
     match database.read_kvp(KEY_V2).and_then(|json| match json {
-        Some(json) => Catalog::load(&json),
-        None => Catalog::legacy(database.read_kvp(KEY)?.as_deref().unwrap_or("{}")),
+        Some(json) => State::load(&json),
+        None => Ok(State {
+            catalog: Catalog::legacy(database.read_kvp(KEY)?.as_deref().unwrap_or("{}"))?,
+            ..State::default()
+        }),
     }) {
-        Ok(catalog) => store.catalog = catalog,
+        Ok(state) => store.state = state,
         Err(error) => store.error = Some(error.to_string()),
     }
-    if !store.catalog.current().is_empty() {
-        publish(store.catalog.current().clone(), cx);
+    if !store.state.catalog.current().is_empty() || !store.state.projects.is_empty() {
+        publish(&store.state, cx);
     }
     cx.set_global(store);
 }
 
-fn publish(profiles: Profiles, cx: &mut App) {
-    language::DiagnosticPresentation::install(
-        cx,
+fn publish(state: &State, cx: &mut App) {
+    let filters = |profiles: Profiles| {
         profiles.into_iter().map(|(language, profile)| {
             (language, move |diagnostic: &language::Diagnostic| {
                 let severity = diagnostic.severity;
@@ -106,7 +131,15 @@ fn publish(profiles: Profiles, cx: &mut App) {
                     Level::Hidden => None,
                 }
             })
-        }),
+        })
+    };
+    language::DiagnosticPresentation::install_scoped(
+        cx,
+        filters(state.catalog.current().clone()),
+        state
+            .projects
+            .iter()
+            .map(|(root, catalog)| (root.clone(), filters(catalog.current().clone()))),
     );
 }
 
@@ -128,10 +161,16 @@ impl Report {
         language: &str,
         diagnostic: &language::Diagnostic,
         collect_rules: bool,
+        root: Option<&str>,
         cx: &App,
     ) -> Option<bool> {
         let warning = diagnostic.severity == lsp::DiagnosticSeverity::WARNING;
-        let profile = cx.global::<Store>().catalog.current().get(language);
+        let profile = cx
+            .global::<Store>()
+            .state
+            .resolve(root)
+            .current()
+            .get(language);
         if !collect_rules && profile.is_none() {
             return Some(warning);
         }
@@ -182,6 +221,21 @@ impl Report {
 }
 
 impl ProblemsPanel {
+    fn inspection_root(&self, cx: &App) -> Option<String> {
+        let mut trees = self.project.read(cx).visible_worktrees(cx);
+        let tree = trees.next()?;
+        let tree = tree.read(cx);
+        if trees.next().is_some() || !tree.is_local() || tree.is_single_file() {
+            return None;
+        }
+        Some(tree.abs_path().to_str()?.to_owned())
+    }
+    fn catalog<'a>(&self, cx: &'a App) -> &'a Catalog {
+        cx.global::<Store>()
+            .state
+            .resolve(self.inspection_root(cx).as_deref())
+    }
+
     fn configure(
         &self,
         language: &str,
@@ -189,7 +243,7 @@ impl ProblemsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut catalog = cx.global::<Store>().catalog.clone();
+        let mut catalog = self.catalog(cx).clone();
         let profiles = catalog.current_mut();
         let profile = profiles.entry(language.to_owned()).or_default();
         edit(profile);
@@ -200,6 +254,18 @@ impl ProblemsPanel {
     }
 
     fn save_catalog(&self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
+        let mut state = cx.global::<Store>().state.clone();
+        if let Some(local) = self
+            .inspection_root(cx)
+            .and_then(|root| state.projects.get_mut(&root))
+        {
+            *local = catalog;
+        } else {
+            state.catalog = catalog;
+        }
+        self.save_state(state, window, cx);
+    }
+    fn save_state(&self, state: State, window: &mut Window, cx: &mut Context<Self>) {
         let store = cx.global_mut::<Store>();
         if store.writing || store.error.is_some() {
             return;
@@ -209,7 +275,7 @@ impl ProblemsPanel {
         let db = KeyValueStore::global(cx);
         cx.spawn(async move |_, cx| {
             let result = async {
-                db.write_kvp(KEY_V2.into(), serde_json::to_string(&catalog)?)
+                db.write_kvp(KEY_V2.into(), serde_json::to_string(&state)?)
                     .await
             }
             .await;
@@ -217,9 +283,8 @@ impl ProblemsPanel {
                 let store = cx.global_mut::<Store>();
                 store.writing = false;
                 if result.is_ok() {
-                    store.catalog = catalog;
-                    let profiles = store.catalog.current().clone();
-                    publish(profiles, cx);
+                    publish(&state, cx);
+                    cx.global_mut::<Store>().state = state;
                 }
                 cx.refresh_windows();
             });
@@ -235,7 +300,7 @@ impl ProblemsPanel {
                 .color(Color::Error)
                 .into_any_element();
         }
-        for (language, profile) in store.catalog.current() {
+        for (language, profile) in self.catalog(cx).current() {
             let rules = report.languages.entry(language.clone()).or_default();
             for (source, codes) in &profile.rules {
                 for code in codes.keys() {
@@ -273,8 +338,8 @@ impl ProblemsPanel {
                 )
                 .into_any_element();
         };
-        let profile = store
-            .catalog
+        let profile = self
+            .catalog(cx)
             .current()
             .get(&language)
             .cloned()
@@ -346,12 +411,35 @@ impl ProblemsPanel {
             } else {
                 &code
             };
+            let example = self
+                .manager
+                .as_ref()
+                .filter(|manager| manager.show_catalog)
+                .and_then(|_| rules::example(&language, &source, &code));
+            let key = (language.clone(), source.clone(), code.clone());
+            let expanded = self
+                .manager
+                .as_ref()
+                .and_then(|manager| manager.expanded.as_ref())
+                == Some(&key);
             let mut row = h_flex()
                 .flex_wrap()
                 .gap_1()
                 .px_2()
                 .py_1()
                 .hover(|row| row.bg(cx.theme().colors().element_hover))
+                .when(example.is_some(), |row| {
+                    row.child(
+                        Button::new(("show-example", index), if expanded { "▾" } else { "▸" })
+                            .tooltip(ui::Tooltip::text(label("Code example")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(manager) = &mut this.manager {
+                                    manager.expanded = (!expanded).then(|| key.clone());
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .w_4()
@@ -423,6 +511,26 @@ impl ProblemsPanel {
                 );
             }
             list = list.child(row);
+            if expanded && let Some((before, after)) = example {
+                let snippet = |title, code: &'static str, color| {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(Label::new(label(title)).size(LabelSize::Small).color(color))
+                        .child(div().font_buffer(cx).text_sm().child(code))
+                };
+                list = list.child(
+                    h_flex()
+                        .items_start()
+                        .bg(cx.theme().colors().editor_background)
+                        .px_4()
+                        .py_2()
+                        .gap_3()
+                        .child(snippet("Problematic code", before, Color::Error))
+                        .child(snippet("Suggested fix", after, Color::Success)),
+                );
+            }
         }
         v_flex()
             .size_full()
@@ -444,6 +552,28 @@ impl ProblemsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_settings_are_isolated_and_backward_compatible() -> anyhow::Result<()> {
+        let mut state = State::load(
+            r#"{"active":null,"base":{"Rust":{"mode":"Strict","rules":{}}},"named":{}}"#,
+        )?;
+        let mut local = state.catalog.clone();
+        local.current_mut().clear();
+        state.projects.insert("/work".into(), local);
+        let restored = State::load(&serde_json::to_string(&state)?)?;
+        assert!(restored.resolve(Some("/work")).current().is_empty());
+        for root in [None, Some("/work2"), Some("/work/nested")] {
+            assert_eq!(
+                restored
+                    .resolve(root)
+                    .current()
+                    .get("Rust")
+                    .map(|profile| profile.mode),
+                Some(Mode::Strict)
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn overrides_are_scoped_and_survive_reload() -> anyhow::Result<()> {
         let mut profile = Profile::default();

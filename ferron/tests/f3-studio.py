@@ -290,6 +290,10 @@ def main():
         settings.update(ui_language="ru-RU", theme=os.environ["FER_EVERYWHERE"])
         user_settings.write_text(json.dumps(settings))
         (project / "cart.rs").write_text("struct Cart {\n    total: u32,\n}\n")
+    if os.getenv("FER_SCOPE"):
+        rules = project / "node_modules/eslint/lib/rules"
+        rules.mkdir(parents=True)
+        (rules / "test-catalog-rule.js").write_text("throw Error('must not execute')")
     if os.getenv("FER_INSPECTIONS"):
         user_settings = config / "settings.json"
         settings = json.loads(user_settings.read_text())
@@ -368,11 +372,33 @@ Path("checked").touch()
                 capture("inspections")
                 if os.getenv("FER_RULES"):
                     click(790, 642)
+                    if os.getenv("FER_SCOPE"):
+                        click(355, 904)
                     click(1310, 675)
                     capture("catalog")
+                    if os.getenv("FER_SCOPE"):
+                        click(686, 711)
+                        check_editor_inspection("error")
+                        click(355, 904)
+                        check_editor_inspection("warning")
+                        click(355, 904)
+                        check_editor_inspection("error")
+                        click(600, 711)
+                        check_editor_inspection("warning")
+                        click(350, 775)
+                        capture("detected")
+                        click(365, 718)
+                        xdo("type", "test-catalog-rule")
+                        capture("eslint")
+                        xdo("key", "ctrl+a", "BackSpace")
+                        click(350, 775)
                     click(365, 718)
                     xdo("type", "unused_variables")
                     capture("catalog-search")
+                    if os.getenv("FER_SCOPE"):
+                        click(510, 741)
+                        xdo("mousemove", "900", "610")
+                        capture("example")
                     click(1145, 741)
                     capture("catalog-override")
                     click(365, 718)
@@ -384,7 +410,7 @@ Path("checked").touch()
                     process.wait(timeout=10)
                     (project / "catalog-ready").touch()
                     check_inspection_startup(home, project)
-                    print("FER-61 passed")
+                    print("FER-62 passed" if os.getenv("FER_SCOPE") else "FER-61 passed")
                     return
                 if os.getenv("FER_MANAGER"):
                     click(790, 642)
