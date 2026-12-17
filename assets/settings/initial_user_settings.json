@@ -11,8 +11,20 @@
   "tabs": { "file_icons": true, "git_status": true, "show_close_button": "always" },
   "project_panel": { "dock": "left" },
   "agent": { "dock": "right" },
-  "ui_font_size": 16,
-  "buffer_font_size": 15,
+  "ui_font_size": 14,
+  "buffer_font_size": 14,
+  "buffer_line_height": { "custom": 1.57 },
+  "gutter": { "min_line_number_digits": 2, "git_gutter_width": { "custom": 3 } },
+  "indent_guides": { "enabled": true, "line_width": 1, "active_line_width": 1 },
+  "wrap_guides": [120],
+  "minimap": {
+    "show": "always",
+    "display_in": "active_editor",
+    "thumb": "hover",
+    "thumb_border": "none",
+    "current_line_highlight": "line",
+    "max_width_columns": 88
+  },
   "theme": {
     "mode": "system",
     "light": "Ferron Studio Light",

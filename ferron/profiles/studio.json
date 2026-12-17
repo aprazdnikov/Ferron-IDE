@@ -1,0 +1,35 @@
+{
+  "profiles": {
+    "Ferron Studio": {
+      "settings": {
+        "ui_font_size": 14,
+        "buffer_font_size": 14,
+        "buffer_line_height": {
+          "custom": 1.57
+        },
+        "gutter": {
+          "min_line_number_digits": 2,
+          "git_gutter_width": {
+            "custom": 3
+          }
+        },
+        "indent_guides": {
+          "enabled": true,
+          "line_width": 1,
+          "active_line_width": 1
+        },
+        "wrap_guides": [
+          120
+        ],
+        "minimap": {
+          "show": "always",
+          "display_in": "active_editor",
+          "thumb": "hover",
+          "thumb_border": "none",
+          "current_line_highlight": "line",
+          "max_width_columns": 88
+        }
+      }
+    }
+  }
+}

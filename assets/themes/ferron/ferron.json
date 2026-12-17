@@ -91,6 +91,10 @@
         "version_control.deleted": "#c75b60",
         "version_control.word_added": "#57965c55",
         "version_control.word_deleted": "#c75b6055",
+        "minimap.thumb.background": "#9fa5b31f",
+        "minimap.thumb.hover_background": "#9fa5b338",
+        "minimap.thumb.active_background": "#9fa5b34d",
+        "editor.document_highlight.bracket_background": "#47567399",
         "syntax": {
           "keyword": {
             "color": "#cf8e6d"
@@ -299,6 +303,10 @@
         "version_control.deleted": "#bb4848",
         "version_control.word_added": "#39864a33",
         "version_control.word_deleted": "#bb484833",
+        "minimap.thumb.background": "#5968841a",
+        "minimap.thumb.hover_background": "#59688433",
+        "minimap.thumb.active_background": "#5968844d",
+        "editor.document_highlight.bracket_background": "#bed5fa99",
         "syntax": {
           "keyword": {
             "color": "#0033b3"

@@ -1,4 +1,5 @@
 mod decorated_icon;
+mod ferron_file_color;
 mod icon_decoration;
 
 use std::path::{Path, PathBuf};
@@ -247,7 +248,8 @@ impl Transformable for Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = self.color.color(cx);
+        let color = ferron_file_color::resolve(&self.source, self.color, cx)
+            .unwrap_or_else(|| self.color.color(cx));
         let svg = match self.source {
             IconSource::Embedded(path) => svg().path(path),
             IconSource::ExternalSvg(path) => svg().external_path(path),
