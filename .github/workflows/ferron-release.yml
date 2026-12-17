@@ -1,8 +1,13 @@
 name: Ferron release candidates
 on:
   workflow_dispatch:
+    inputs:
+      native_only:
+        description: Run Windows x64, macOS Intel and Apple Silicon only
+        type: boolean
+        default: false
   push:
-    branches: [main, ferron/f7-release]
+    branches: [main, ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**"]
     tags: ['v*.*.*-*']
 
@@ -18,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15-intel, macos-26]
+        os: ${{ fromJSON((inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' || '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -40,6 +45,17 @@ jobs:
           if [[ $GITHUB_REF_TYPE == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           rustc -vV
+          case "$RUNNER_OS" in
+            macOS)
+              arch=x86_64
+              if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; fi
+              [[ "$(uname -m)" == "$arch" ]]
+              [[ "${{ matrix.os }}:$arch" == macos-15-intel:x86_64 || "${{ matrix.os }}:$arch" == macos-26:arm64 ]]
+              echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
+              ;;
+            Windows) [[ "$RUNNER_ARCH" == X64 ]] ;;
+          esac
+          if [[ "$RUNNER_OS" == Windows ]]; then python ferron/tests/check_localization.py; else python3 ferron/tests/check_localization.py; fi
           cargo test --locked --manifest-path ferron/release/updater/Cargo.toml
       - name: Package Linux from clean source
         if: runner.os == 'Linux'
@@ -84,12 +100,31 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python3 ferron/release/macos.py "$RELEASE_VERSION" target/release dist
-          sudo installer -pkg dist/*.pkg -target /
-          /Applications/Ferron.app/Contents/MacOS/cli --version | grep Ferron
+          app=/Applications/Ferron.app
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && ! -e "$app" ]]
+          for attempt in 1 2; do
+            sudo installer -pkg dist/*.pkg -target /
+            python3 ferron/release/native_check.py "$app" "$FERRON_ARCH"
+          done
+          sudo rm -rf /Applications/Ferron.app
+          sudo pkgutil --forget io.github.aprazdnikov.Ferron
+          [[ ! -e "$app" ]]
       - name: Include source with native test installers
         if: runner.os != 'Linux'
         shell: bash
-        run: git archive --format=tar.gz -o "dist/ferron-$RELEASE_VERSION-${{ matrix.os }}-source.tar.gz" HEAD
+        run: |
+          git archive --format=tar.gz -o "dist/ferron-$RELEASE_VERSION-${{ matrix.os }}-source.tar.gz" HEAD
+          git rev-parse HEAD > dist/REVISION
+          cd dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            sha256sum ./* > ../SHA256SUMS
+            mv ../SHA256SUMS .
+            sha256sum -c SHA256SUMS
+          else
+            shasum -a 256 ./* > ../SHA256SUMS
+            mv ../SHA256SUMS .
+            shasum -a 256 -c SHA256SUMS
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ferron-${{ matrix.os }}

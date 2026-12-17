@@ -71,6 +71,7 @@ if (Test-Path $root) { throw 'Existing installation' }
 foreach ($attempt in 1,2) {
     $result = Start-Process -FilePath $output -ArgumentList '/S' -Wait -PassThru
     if ($result.ExitCode -ne 0) { throw "Setup failed on attempt $attempt" }
+    python "$PSScriptRoot\native_check.py" "$root" x86_64
     $reported = & "$root\bin\ferron.exe" --version
     if ($reported -notlike "*$version*") { throw "Wrong version $reported" }
     foreach ($installed in 'bin\ferron-update.exe','NOTICE.md','conpty.dll','OpenConsole.exe') {
