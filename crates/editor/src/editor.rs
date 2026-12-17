@@ -27,6 +27,7 @@ mod element;
 mod emmet_ext;
 mod ferron_diagnostics;
 mod ferron_navigation;
+mod ferron_refactoring;
 pub mod ferron_run;
 mod fold;
 mod folding_ranges;

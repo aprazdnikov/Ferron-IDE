@@ -10,6 +10,12 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let refactoring = action
+            .deployed_from
+            .as_ref()
+            .filter(|source| source.is_refactoring())
+            .cloned();
+        let selection = *self.selections.newest_anchor();
         let quick_launch = action.quick_launch;
         let mut context_menu = self.context_menu.borrow_mut();
         if let Some(CodeContextMenu::CodeActions(code_actions)) = context_menu.as_ref() {
@@ -53,6 +59,7 @@ impl Editor {
             return;
         };
         let buffer_id = buffer.read(cx).remote_id();
+        let refactor_version = refactoring.as_ref().map(|_| buffer.read(cx).version());
         let launch_version = matches!(deployed_from, Some(CodeActionSource::RunMenu(_)))
             .then(|| buffer.read(cx).version());
         let tasks = self
@@ -62,7 +69,12 @@ impl Editor {
 
         let project = self.project.clone();
         let runnable_task = match deployed_from {
-            Some(CodeActionSource::Indicator(_)) => Task::ready(Ok(Default::default())),
+            Some(
+                CodeActionSource::Indicator(_)
+                | CodeActionSource::Refactoring
+                | CodeActionSource::MethodExtraction
+                | CodeActionSource::VariableExtraction,
+            ) => Task::ready(Ok(Default::default())),
             _ => {
                 let mut task_context_task = Task::ready(Ok(None));
                 let workspace = self.workspace().map(|w| w.downgrade());
@@ -132,6 +144,26 @@ impl Editor {
             };
 
             editor.update_in(cx, |editor, window, cx| {
+                let code_actions = if let Some(source) = refactoring {
+                    if editor.selections.newest_anchor() != &selection
+                        || refactor_version != Some(buffer.read(cx).version())
+                    {
+                        return Task::ready(Ok(()));
+                    }
+                    let filtered = code_actions
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|item| source.accepts_refactoring(&item.action.lsp_action))
+                        .cloned()
+                        .collect::<Rc<[_]>>();
+                    if filtered.is_empty() {
+                        editor.no_refactorings(cx);
+                    }
+                    Some(filtered)
+                } else {
+                    code_actions
+                };
                 let spawn_straight_away = quick_launch
                     && resolved_tasks
                         .as_ref()

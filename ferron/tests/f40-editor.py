@@ -70,7 +70,7 @@ def server():
                 if os.getenv("FER_NAVIGATION"):
                     result["capabilities"].update(definitionProvider=True, implementationProvider=True,
                                                   referencesProvider=True)
-                if os.getenv("FER_DIAGNOSTICS"):
+                if os.getenv("FER_DIAGNOSTICS") or os.getenv("FER_REFACTOR"):
                     result["capabilities"]["codeActionProvider"] = True
                 if os.getenv("FER_COMPLETIONS"):
                     result["capabilities"]["completionProvider"] = {"triggerCharacters": ["."]}
@@ -78,6 +78,20 @@ def server():
                     result["capabilities"]["referencesProvider"] = True
                 if os.getenv("FER_SCOPES"):
                     result["capabilities"]["inlayHintProvider"] = True
+            elif method == "textDocument/codeAction" and os.getenv("FER_REFACTOR"):
+                uri = message["params"]["textDocument"]["uri"]
+                result = [
+                    {"title": title, "kind": kind, "edit": {"changes": {uri: [{
+                        "range": {"start": {"line": 1, "character": 0},
+                                  "end": {"line": 2, "character": 0}},
+                        "newText": text
+                    }]}}}
+                    for title, kind, text in [
+                        ("Quick fix", "quickfix", "    pass\n"),
+                        ("Extract function", "refactor.extract", "    def twice():\n        return price * 2\n    return twice()\n"),
+                        ("Extract variable", "refactor.extract.variable", "    cost = price * 2\n    return cost\n"),
+                    ]
+                ]
             elif method == "textDocument/codeAction" and os.getenv("FER_DIAGNOSTICS"):
                 params = message["params"]
                 uri = params["textDocument"]["uri"]
@@ -146,7 +160,7 @@ def server():
                     result.append({"position": {"line": 1, "character": 27},
                                    "label": " -> int", "kind": 1})
             send({"id": message["id"], "result": result})
-        if method == "textDocument/didChange" and os.getenv("FER_DIAGNOSTICS"):
+        if method == "textDocument/didChange" and (os.getenv("FER_DIAGNOSTICS") or os.getenv("FER_REFACTOR")):
             (Path.home() / "change").write_text(message["params"]["contentChanges"][-1]["text"])
         if method == "textDocument/didOpen":
             document = message["params"]["textDocument"]
@@ -395,7 +409,7 @@ def check(enabled):
         languages={},
         lsp={},
     )
-    if os.getenv("FER_FALLBACK"):
+    if os.getenv("FER_FALLBACK") or os.getenv("FER_REFACTOR"):
         settings["ui_language"] = "ru-RU"
     for name, (language, adapter, code) in SAMPLES.items():
         if name == "Cart.py" and os.getenv("FER_FALLBACK"):
@@ -448,6 +462,33 @@ def check(enabled):
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if os.getenv("FER_REFACTOR"):
+                wait_for((home / "Cart.py").exists, "Python LSP")
+                changed = home / "change"
+                for theme in themes["themes"]:
+                    settings["theme"] = theme["name"]
+                    (config / "settings.json").write_text(json.dumps(settings))
+                    time.sleep(1)
+                    for key, expected in [("ctrl+alt+shift+t", None), ("ctrl+alt+m", "def twice"), ("ctrl+alt+v", "cost =")]:
+                        xdo("key", "ctrl+End", "Up", "End", *["shift+Left"] * 9)
+                        time.sleep(0.7)
+                        changed.unlink(missing_ok=True)
+                        xdo("key", key)
+                        time.sleep(0.7)
+                        if Path("/screens").is_dir():
+                            shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/{key}-{theme['appearance']}")
+                        assert not changed.exists()
+                        if expected is None:
+                            xdo("key", "Escape")
+                            continue
+                        xdo("key", "Return")
+                        wait_for(lambda: changed.exists() and expected in changed.read_text(), key)
+                        xdo("key", "ctrl+z")
+                        wait_for(lambda: changed.read_text() == (project / "Cart.py").read_text(), "undo")
+                        print(theme["appearance"], key, expected)
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_NAVIGATION"):
                 check_navigation(home, config, settings, themes, project / "Cart.py")
                 quit_ferron()
@@ -518,7 +559,7 @@ def check(enabled):
 
 if sys.argv[1:] == ["server"]:
     server()
-elif any(os.getenv(key) for key in ("FER_SCOPES", "FER_FALLBACK", "FER_COMPLETIONS", "FER_DIAGNOSTICS", "FER_NAVIGATION")):
+elif any(os.getenv(key) for key in ("FER_SCOPES", "FER_FALLBACK", "FER_COMPLETIONS", "FER_DIAGNOSTICS", "FER_NAVIGATION", "FER_REFACTOR")):
     run_desktop(lambda: check(True))
 else:
     run_desktop(lambda: (check(False), check(True)))

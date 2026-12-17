@@ -155,6 +155,21 @@ fn display_ranges<'a>(
         .map(move |s| s.start.to_display_point(display_map)..s.end.to_display_point(display_map))
 }
 
+fn refactoring_menu(
+    menu: ui::ContextMenu,
+    _: &mut gpui::Window,
+    cx: &mut gpui::Context<ui::ContextMenu>,
+) -> ui::ContextMenu {
+    use crate::actions::*;
+    let label = |text| settings::UiLanguage::label(cx, text);
+    menu.action(label("Rename Symbol"), Box::new(Rename))
+        .separator()
+        .action(label("Extract Method"), Box::new(ExtractMethod))
+        .action(label("Extract Variable"), Box::new(ExtractVariable))
+        .separator()
+        .action(label("Refactor This"), Box::new(RefactorThis))
+}
+
 fn navigation_menu(
     menu: ui::ContextMenu,
     _: &mut gpui::Window,
@@ -322,8 +337,11 @@ pub fn deploy_context_menu(
                 .when(ui::studio::enabled(cx), |menu| {
                     menu.submenu(label("Code folding and hints"), studio_code_menu)
                         .submenu(label("Code Navigation"), navigation_menu)
+                        .submenu(label("Refactoring"), refactoring_menu)
                 })
-                .action(label("Rename Symbol"), Box::new(Rename))
+                .when(!ui::studio::enabled(cx), |menu| {
+                    menu.action(label("Rename Symbol"), Box::new(Rename))
+                })
                 .action(label("Format Buffer"), Box::new(Format))
                 .when(format_selections, |cx| {
                     cx.action(label("Format Selections"), Box::new(FormatSelections))

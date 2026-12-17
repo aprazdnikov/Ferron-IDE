@@ -294,3 +294,24 @@ Ferron использует подсказки языкового сервера
   -v "$PWD/target/junit-languages/java:/java:ro" \
   -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
 ```
+
+### FER-50
+
+Выделите фрагмент и откройте «Рефакторинг» в контекстном меню Studio. В раскладке JetBrains доступны следующие команды.
+
+| Действие | Linux и Windows | macOS |
+|---|---|---|
+| Доступные рефакторинги | Ctrl+Alt+Shift+T | Ctrl+T |
+| Извлечь метод | Ctrl+Alt+M | Cmd+Alt+M |
+| Ввести переменную | Ctrl+Alt+V | Cmd+Alt+V |
+| Переименовать символ | Shift+F6 | Shift+F6 |
+
+Стрелки меняют выбор, Enter применяет действие, Esc закрывает список. Боковая карточка показывает файл, диапазон и новый текст первых пяти правок (до 180 символов каждой). Для отложенных команд без готового WorkspaceEdit предпросмотр недоступен. Переименование выполняется штатным редактором Zed отдельно от списка LSP.
+
+После обновления ядра проверить CodeActionSource, toggle_code_actions, CodeActionsMenu::render_aside и регистрацию действий в element.rs. Фильтры и карточка находятся в ferron_refactoring.rs. Общий список принимает доступные действия семейства refactor. Если сервер не уточняет вид извлечения, быстрые команды ориентируются на английские и русские названия. Применение и отмена остаются в Zed.
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_REFACTOR=1 \
+  -v "$PWD/target/junit-languages/java:/java:ro" \
+  -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
+```

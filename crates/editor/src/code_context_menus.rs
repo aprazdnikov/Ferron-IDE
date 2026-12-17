@@ -2245,7 +2245,12 @@ impl CodeActionsMenu {
                 ContextMenuOrigin::GutterIndicator(*row)
             }
             Some(CodeActionSource::QuickActionBar) => ContextMenuOrigin::QuickActionBar,
-            None => ContextMenuOrigin::Cursor,
+            Some(
+                CodeActionSource::Refactoring
+                | CodeActionSource::MethodExtraction
+                | CodeActionSource::VariableExtraction,
+            )
+            | None => ContextMenuOrigin::Cursor,
         }
     }
 
@@ -2331,8 +2336,21 @@ impl CodeActionsMenu {
         &mut self,
         max_size: Size<Pixels>,
         window: &mut Window,
-        _cx: &mut Context<Editor>,
+        cx: &mut Context<Editor>,
     ) -> Option<AnyElement> {
+        if self
+            .deployed_from
+            .as_ref()
+            .is_some_and(CodeActionSource::is_refactoring)
+            && let Some(CodeActionsItem::CodeAction { action, .. }) =
+                self.actions.get(self.selected_item)
+        {
+            return Some(crate::ferron_refactoring::preview(
+                &action.lsp_action,
+                max_size,
+                cx,
+            ));
+        }
         let Some(action) = self.actions.get(self.selected_item) else {
             return None;
         };

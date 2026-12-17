@@ -110,6 +110,9 @@ pub enum CodeActionSource {
     Indicator(DisplayRow),
     RunMenu(DisplayRow),
     QuickActionBar,
+    Refactoring,
+    MethodExtraction,
+    VariableExtraction,
 }
 
 /// Confirms and accepts the currently selected completion suggestion.
@@ -404,7 +407,10 @@ actions!(
         /// Moves to the next function or method.
         NextMethod,
         /// Moves to the previous function or method.
-        PreviousMethod
+        PreviousMethod,
+        RefactorThis,
+        ExtractMethod,
+        ExtractVariable
     ]
 );
 
