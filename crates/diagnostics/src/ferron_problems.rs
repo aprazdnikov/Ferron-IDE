@@ -1,3 +1,4 @@
+mod inspect_code;
 mod inspections;
 
 use super::*;
@@ -38,6 +39,7 @@ impl Panel for ProblemsPanel {
 }
 struct ProblemsPanel {
     inspection_language: Option<String>,
+    scan: inspect_code::Scan,
     manager: Option<inspections::Manager>,
     detected: BTreeSet<(String, String, String)>,
     builds: Vec<Problem>,
@@ -112,7 +114,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                             }
                         }
                     }
-                    if before != this.detected.len() {
+                    if before != this.detected.len() || this.filter == "Inspect Code" {
                         cx.notify();
                     }
                 }
@@ -121,6 +123,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         .detach();
         ProblemsPanel {
             inspection_language: None,
+            scan: Default::default(),
             manager: None,
             detected: Default::default(),
             builds: vec![],
@@ -163,6 +166,7 @@ impl Render for ProblemsPanel {
                 view
             })
             .clone();
+        let mut groups = inspect_code::Groups::default();
         let mut report = inspections::Report::default();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
@@ -199,7 +203,7 @@ impl Render for ProblemsPanel {
                     continue;
                 };
                 let point = entry.range.start;
-                rows.push(Problem {
+                let problem = Problem {
                     source: "LSP",
                     message: diagnostic
                         .message
@@ -210,7 +214,14 @@ impl Render for ProblemsPanel {
                         .to_owned(),
                     warning,
                     target: Some((path.clone(), point.row, point.column)),
-                });
+                };
+                if self.filter == "Inspect Code"
+                    && self.scan.includes(&path)
+                    && (!warning || diagnostics.include_warnings)
+                {
+                    groups.add(&language, diagnostic, problem.clone());
+                }
+                rows.push(problem);
             }
         }
         let mut seen = std::collections::HashSet::new();
@@ -251,13 +262,16 @@ impl Render for ProblemsPanel {
                 Button::new(source, label)
                     .toggle_state(self.filter == source)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.scan.confirm = None;
                         this.filter = source;
                         window.focus(&this.focus, cx);
                         cx.notify();
                     })),
             );
         }
-        if self.filter == "All" {
+        if self.filter == "Inspect Code" {
+            rows = groups.rows(&mut self.scan);
+        } else if self.filter == "All" {
             rows = combined;
         } else {
             rows.retain(|row| self.filter == row.source);
@@ -268,6 +282,15 @@ impl Render for ProblemsPanel {
         if self.filter == "Inspections" {
             toolbar = toolbar.child(self.manager_button(cx));
         }
+        toolbar = toolbar.child(
+            Button::new("inspect-code", UiLanguage::label(cx, "Inspect Code"))
+                .toggle_state(self.filter == "Inspect Code")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.filter = "Inspect Code";
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                })),
+        );
         toolbar = toolbar.child(div().flex_1()).child(
             Button::new("warnings", UiLanguage::label(cx, "Warnings"))
                 .toggle_state(diagnostics.include_warnings)
@@ -290,7 +313,13 @@ impl Render for ProblemsPanel {
             );
         }
         toolbar = toolbar.child(IconButton::new("refresh", IconName::ArrowCircle).on_click(
-            move |_, window, cx| refresh.update(cx, |view, cx| view.refresh(window, cx)),
+            cx.listener(move |this, _, window, cx| {
+                if this.filter == "Inspect Code" {
+                    this.start_scan(None, cx)
+                } else {
+                    refresh.update(cx, |view, cx| view.refresh(window, cx))
+                }
+            }),
         ));
         let body = if self.filter == "Inspections" {
             self.inspections(report, cx)
@@ -307,7 +336,9 @@ impl Render for ProblemsPanel {
                 .child(
                     Label::new(UiLanguage::label(
                         cx,
-                        if report.hidden > 0 && matches!(self.filter, "All" | "LSP") {
+                        if self.filter == "Inspect Code" {
+                            self.scan.empty_label()
+                        } else if report.hidden > 0 && matches!(self.filter, "All" | "LSP") {
                             "No visible problems under this profile"
                         } else {
                             "No problems found"
@@ -398,6 +429,11 @@ impl Render for ProblemsPanel {
             .track_scroll(&self.scroll)
             .size_full()
             .into_any_element()
+        };
+        let body = if self.filter == "Inspect Code" {
+            self.inspect_body(body, groups, cx)
+        } else {
+            body
         };
         v_flex()
             .size_full()

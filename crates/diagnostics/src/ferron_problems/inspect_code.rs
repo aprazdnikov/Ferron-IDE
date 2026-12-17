@@ -1,0 +1,731 @@
+use super::*;
+use project::lsp_store::OpenLspBufferHandle;
+use std::collections::BTreeMap;
+
+const PAGE: usize = 200;
+const MAX_SIZE: u64 = 1024 * 1024;
+type Category = (String, String, String);
+#[derive(Default)]
+pub(super) struct Groups(BTreeMap<Category, Vec<Problem>>);
+
+impl Groups {
+    pub(super) fn add(
+        &mut self,
+        language: &str,
+        diagnostic: &language::Diagnostic,
+        problem: Problem,
+    ) {
+        let key = (
+            language.to_owned(),
+            diagnostic.source.as_deref().unwrap_or("LSP").to_owned(),
+            diagnostic
+                .code
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+        );
+        self.0.entry(key).or_default().push(problem);
+    }
+    pub(super) fn rows(&self, scan: &mut Scan) -> Vec<Problem> {
+        if scan
+            .category
+            .as_ref()
+            .is_some_and(|key| !self.0.contains_key(key))
+        {
+            scan.category = None;
+            scan.confirm = None;
+        }
+        let mut rows: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(key, _)| {
+                scan.category
+                    .as_ref()
+                    .is_none_or(|selected| selected == *key)
+            })
+            .flat_map(|(_, rows)| rows.iter().cloned())
+            .collect();
+        rows.sort_by(|a, b| {
+            (a.warning, &a.target, &a.message).cmp(&(b.warning, &b.target, &b.message))
+        });
+        rows.dedup();
+        rows
+    }
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    Project,
+    Tabs,
+    File,
+}
+
+#[derive(Default)]
+pub(super) struct Scan {
+    scope: Scope,
+    category: Option<Category>,
+    buffers: BTreeMap<ProjectPath, (Entity<Buffer>, OpenLspBufferHandle)>,
+    paths: Vec<ProjectPath>,
+    offset: usize,
+    processed: usize,
+    task: Option<Task<()>>,
+    started: bool,
+
+    skipped: usize,
+    failures: Vec<String>,
+    pub(super) confirm: Option<BTreeSet<ProjectPath>>,
+    fixing: bool,
+    changed: Option<usize>,
+}
+impl Scan {
+    pub(super) fn includes(&self, path: &ProjectPath) -> bool {
+        self.buffers.contains_key(path)
+    }
+    pub(super) fn empty_label(&self) -> &'static str {
+        if self.task.is_some() {
+            "Waiting for language servers"
+        } else if !self.started {
+            "Select a scope and run the inspection"
+        } else if self.paths.is_empty() {
+            "No eligible files"
+        } else {
+            "No diagnostics received"
+        }
+    }
+}
+
+impl ProblemsPanel {
+    pub(super) fn start_scan(&mut self, offset: Option<usize>, cx: &mut Context<Self>) {
+        if self.scan.fixing || self.scan.task.is_some() {
+            return;
+        }
+        let scope = self.scan.scope;
+        let project = self.project.clone();
+        let workspace = self.workspace.clone();
+        if offset.is_none() {
+            self.scan = Scan {
+                scope,
+                started: true,
+                ..Default::default()
+            };
+        }
+        self.scan.offset = offset.unwrap_or_default();
+        self.scan.processed = 0;
+        self.scan.failures.clear();
+        self.scan.buffers.clear();
+        self.scan.category = None;
+        self.scan.confirm = None;
+        self.scan.changed = None;
+        self.selected = None;
+        self.scan.task = Some(cx.spawn(async move |this, cx| {
+            if offset.is_none() {
+                let mut paths = BTreeSet::default();
+                let mut skipped = 0;
+                if scope == Scope::Project {
+                    let (trees, languages) = project.read_with(cx, |project, cx| {
+                        (
+                            project
+                                .visible_worktrees(cx)
+                                .map(|tree| {
+                                    let tree = tree.read(cx);
+                                    (tree.id(), tree.snapshot())
+                                })
+                                .collect::<Vec<_>>(),
+                            project.languages().clone(),
+                        )
+                    });
+                    (paths, skipped) = cx
+                        .background_spawn(async move {
+                            for (worktree_id, tree) in trees {
+                                for entry in tree.files(false, 0) {
+                                    if entry.is_private
+                                        || entry.is_external
+                                        || entry.is_ignored
+                                        || entry.is_hidden
+                                        || entry.canonical_path.is_some()
+                                    {
+                                        continue;
+                                    }
+                                    if languages
+                                        .language_for_file_path(entry.path.as_std_path())
+                                        .is_none()
+                                    {
+                                        continue;
+                                    }
+                                    if entry.size > MAX_SIZE {
+                                        skipped += 1;
+                                        continue;
+                                    }
+                                    paths.insert(ProjectPath {
+                                        worktree_id,
+                                        path: entry.path.clone(),
+                                    });
+                                }
+                            }
+                            (paths, skipped)
+                        })
+                        .await;
+                } else if let Some(owner) = workspace.upgrade() {
+                    paths = owner.read_with(cx, |owner, cx| {
+                        if scope == Scope::File {
+                            owner
+                                .active_item(cx)
+                                .and_then(|item| item.project_path(cx))
+                                .into_iter()
+                                .collect()
+                        } else {
+                            owner
+                                .items(cx)
+                                .flat_map(|item| item.project_paths(cx))
+                                .collect()
+                        }
+                    });
+                }
+                if this
+                    .update(cx, |panel, cx| {
+                        panel.scan.paths = paths.into_iter().collect();
+                        panel.scan.skipped = skipped;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let store = project.read_with(cx, |project, _| project.lsp_store());
+            for index in 0..PAGE {
+                let Ok(Some(path)) = this.update(cx, |panel, _| {
+                    panel.scan.paths.get(panel.scan.offset + index).cloned()
+                }) else {
+                    break;
+                };
+                let opened = project
+                    .update(cx, |project, cx| project.open_buffer(path.clone(), cx))
+                    .await;
+                let result = match opened {
+                    Ok(buffer) => {
+                        let handle = project.update(cx, |project, cx| {
+                            project.register_buffer_with_language_servers(&buffer, cx)
+                        });
+                        let task = store.update(cx, |store, cx| {
+                            store.pull_diagnostics_for_buffer(buffer.clone(), cx)
+                        });
+                        if this
+                            .update(cx, |panel, _| {
+                                panel.scan.buffers.insert(path.clone(), (buffer, handle));
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        task.await
+                    }
+                    Err(error) => Err(error),
+                };
+                if this
+                    .update(cx, |panel, cx| {
+                        panel.scan.processed += 1;
+                        if let Err(error) = result {
+                            panel
+                                .scan
+                                .failures
+                                .push(format!("{} — {error}", path.path.as_unix_str()));
+                        }
+                        if index % 10 == 0 {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if index % 10 == 0 {
+                    futures_lite::future::yield_now().await;
+                }
+            }
+            let refreshed = scope != Scope::Project
+                || store
+                    .update(cx, |store, cx| store.pull_workspace_diagnostics_once(cx))
+                    .await;
+            this.update(cx, |panel, cx| {
+                if !refreshed {
+                    panel
+                        .scan
+                        .failures
+                        .push(UiLanguage::label(cx, "Workspace diagnostics incomplete").into());
+                }
+                panel.scan.task = None;
+                cx.notify();
+            })
+            .log_err();
+        }));
+        cx.notify();
+    }
+
+    fn result_paths(&self) -> BTreeSet<ProjectPath> {
+        self.rows
+            .iter()
+            .filter_map(|row| row.target.as_ref().map(|(path, _, _)| path.clone()))
+            .collect()
+    }
+
+    fn fix_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scan.task.is_some()
+            || self.scan.fixing
+            || self.filter != "Inspect Code"
+            || !self.project.read(cx).is_local()
+            || self.project.read(cx).is_read_only(cx)
+        {
+            return;
+        }
+        let paths = self.result_paths();
+        if paths.is_empty() {
+            return;
+        }
+        if self.scan.confirm.as_ref() != Some(&paths) {
+            self.scan.confirm = Some(paths);
+            cx.notify();
+            return;
+        }
+        self.scan.confirm = None;
+        let owner = self.workspace.clone();
+        let Some(editor) = owner
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx))
+        else {
+            self.scan
+                .failures
+                .push(UiLanguage::label(cx, "Open a file in the editor first").into());
+            cx.notify();
+            return;
+        };
+        let project = self.project.clone();
+        let buffers = paths
+            .into_iter()
+            .filter_map(|path| {
+                let (buffer, _) = self.scan.buffers.get(&path)?;
+                Some((
+                    path,
+                    buffer.clone(),
+                    buffer.read(cx).snapshot().version().clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let title = UiLanguage::label(cx, "Inspect Code").to_owned();
+        self.scan.fixing = true;
+        self.scan.changed = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = async {
+                let mut transaction = project::ProjectTransaction::default();
+                for (path, buffer, version) in buffers {
+                    let result = async {
+                        let Some(absolute) =
+                            project.read_with(cx, |project, cx| project.absolute_path(&path, cx))
+                        else {
+                            return anyhow::Ok(None);
+                        };
+                        let actions = project
+                            .update(cx, |project, cx| {
+                                let end = buffer.read(cx).len();
+                                project.code_actions(
+                                    &buffer,
+                                    0..end,
+                                    Some(vec![lsp::CodeActionKind::SOURCE_FIX_ALL]),
+                                    cx,
+                                )
+                            })
+                            .await?
+                            .unwrap_or_default();
+                        let store = project.read_with(cx, |project, _| project.lsp_store());
+                        for action in actions.into_iter().filter(is_fix_all) {
+                            let action = store
+                                .update(cx, |store, cx| {
+                                    store.resolve_code_action(&buffer, action, cx)
+                                })
+                                .await?;
+                            if !is_fix_all(&action)
+                                || !action
+                                    .lsp_action
+                                    .edit()
+                                    .is_some_and(|edit| single_file_edit(edit, &absolute))
+                            {
+                                continue;
+                            }
+                            let unchanged = buffer.read_with(cx, |buffer, cx| {
+                                !buffer.has_edits_since(&version)
+                                    && buffer.file().is_some_and(|file| {
+                                        ProjectPath::from_file(file.as_ref(), cx) == path
+                                    })
+                            });
+                            anyhow::ensure!(
+                                unchanged,
+                                "{}",
+                                cx.update(|_, cx| UiLanguage::label(
+                                    cx,
+                                    "File changed during inspection"
+                                ))?
+                            );
+                            let applied = project
+                                .update(cx, |project, cx| {
+                                    project.apply_code_action(buffer.clone(), action, true, cx)
+                                })
+                                .await?;
+                            return Ok(Some(applied));
+                        }
+                        Ok(None)
+                    }
+                    .await;
+                    match result {
+                        Ok(Some(applied)) => transaction.0.extend(applied.0),
+                        Ok(None) => {}
+                        Err(error) => this.update(cx, |panel, _| {
+                            panel
+                                .scan
+                                .failures
+                                .push(format!("{} — {error}", path.path.as_unix_str()))
+                        })?,
+                    }
+                }
+                let count = transaction.0.len();
+                Editor::open_project_transaction(
+                    &editor.downgrade(),
+                    owner,
+                    transaction,
+                    title,
+                    cx,
+                )
+                .await?;
+                anyhow::Ok(count)
+            }
+            .await;
+            this.update(cx, |panel, cx| {
+                panel.scan.fixing = false;
+                match result {
+                    Ok(count) => panel.scan.changed = Some(count),
+                    Err(error) => panel.scan.failures.push(error.to_string()),
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    pub(super) fn inspect_body(
+        &self,
+        body: AnyElement,
+        groups: Groups,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let label = |text| UiLanguage::label(cx, text);
+        let scan = &self.scan;
+        let busy = scan.task.is_some() || scan.fixing;
+        let mut bar = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant);
+        for (scope, title) in [
+            (Scope::Project, "Entire project"),
+            (Scope::Tabs, "Open tabs"),
+            (Scope::File, "Active file"),
+        ] {
+            bar = bar.child(
+                Button::new(title, label(title))
+                    .toggle_state(scope == scan.scope)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.scan.scope != scope {
+                            this.scan = Scan {
+                                scope,
+                                ..Default::default()
+                            };
+                            this.selected = None;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if scan.task.is_some() {
+            bar = bar.child(Button::new("stop-scan", label("Stop inspection")).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.scan.task = None;
+                    cx.notify();
+                }),
+            ));
+        } else {
+            bar = bar.child(
+                Button::new("run-scan", label("Run inspection"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.start_scan(None, cx))),
+            );
+            if scan.offset > 0 {
+                bar = bar.child(
+                    Button::new("previous-scan", label("Previous batch"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_scan(Some(this.scan.offset.saturating_sub(PAGE)), cx)
+                        })),
+                );
+            }
+            if scan.offset + PAGE < scan.paths.len() {
+                bar = bar.child(
+                    Button::new("next-scan", label("Next batch"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_scan(Some(this.scan.offset + PAGE), cx)
+                        })),
+                );
+            }
+        }
+        if scan.started {
+            bar = bar.child(
+                Label::new(format!(
+                    "{}  {}/{}",
+                    label("Files in scope"),
+                    if scan.paths.len() > PAGE && scan.processed > 0 {
+                        format!("{}–{}", scan.offset + 1, scan.offset + scan.processed)
+                    } else {
+                        scan.processed.to_string()
+                    },
+                    scan.paths.len()
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            );
+            if scan.skipped > 0 {
+                bar = bar.child(
+                    Label::new(format!("{}  {}", label("Skipped files"), scan.skipped))
+                        .color(Color::Muted),
+                );
+            }
+            bar = bar.child(
+                Button::new("clear-scan", label("Clear inspection"))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.scan = Scan {
+                            scope: this.scan.scope,
+                            ..Default::default()
+                        };
+                        this.selected = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        let paths = self.result_paths();
+        let confirming = scan.confirm.as_ref() == Some(&paths);
+        bar = bar.child(div().flex_1()).child(
+            Button::new(
+                "fix-scan",
+                format!(
+                    "{} · {}",
+                    label(if confirming {
+                        "Confirm Fix All"
+                    } else {
+                        "Fix all in files"
+                    }),
+                    paths.len()
+                ),
+            )
+            .disabled(
+                busy || paths.is_empty()
+                    || !self.project.read(cx).is_local()
+                    || self.project.read(cx).is_read_only(cx),
+            )
+            .toggle_state(confirming)
+            .when(!confirming, |button| {
+                button.tooltip(ui::Tooltip::text(label(
+                    "Fix All may change other rules in these files",
+                )))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.fix_scan(window, cx))),
+        );
+        let mut sidebar = v_flex()
+            .id("scan-groups")
+            .w(px(235.))
+            .flex_shrink_0()
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(cx.theme().colors().border_variant)
+            .p_1()
+            .child(
+                Button::new(
+                    "all-rules",
+                    format!(
+                        "{}  {}",
+                        label("All checks"),
+                        groups.0.values().map(Vec::len).sum::<usize>()
+                    ),
+                )
+                .toggle_state(scan.category.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.scan.category = None;
+                    this.scan.confirm = None;
+                    cx.notify();
+                })),
+            );
+        for (index, (key, rows)) in groups.0.into_iter().enumerate() {
+            let (language, source, code) = &key;
+            let name = format!("{language} · {source} {code}");
+            sidebar = sidebar.child(
+                Button::new(("scan-group", index), format!("{}  {name}", rows.len()))
+                    .truncate(true)
+                    .tooltip(ui::Tooltip::text(name))
+                    .toggle_state(scan.category.as_ref() == Some(&key))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.scan.category = Some(key.clone());
+                        this.scan.confirm = None;
+                        this.selected = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut panel = v_flex().size_full().child(bar);
+        if confirming {
+            panel = panel.child(
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .child(
+                        Label::new(label("Fix All may change other rules in these files"))
+                            .color(Color::Warning),
+                    )
+                    .child(
+                        Button::new("cancel-fix", label("Cancel")).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.scan.confirm = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        } else if scan.fixing {
+            panel =
+                panel.child(Label::new(label("Waiting for language servers")).color(Color::Muted));
+        }
+        if let Some(count) = scan.changed {
+            panel = panel.child(Label::new(if count == 0 {
+                label("No changes returned by language servers").to_owned()
+            } else {
+                format!("{}  {count}", label("Changed files"))
+            }));
+        }
+        if let Some(error) = scan.failures.first() {
+            panel = panel.child(
+                Label::new(format!(
+                    "{} ({}) · {error}",
+                    label("Inspection failures"),
+                    scan.failures.len()
+                ))
+                .truncate()
+                .color(Color::Error),
+            );
+        }
+        panel
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(div().h_full().flex_1().min_w_0().child(body)),
+            )
+            .into_any_element()
+    }
+}
+
+fn is_fix_all(action: &project::CodeAction) -> bool {
+    let project::LspAction::Action(action) = &action.lsp_action else {
+        return false;
+    };
+    action.disabled.is_none()
+        && action.command.is_none()
+        && action.kind.as_ref().is_some_and(|kind| {
+            kind.as_str() == "source.fixAll" || kind.as_str().starts_with("source.fixAll.")
+        })
+}
+
+fn single_file_edit(edit: &lsp::WorkspaceEdit, path: &std::path::Path) -> bool {
+    let same = |uri: &lsp::Uri| uri.to_file_path().is_ok_and(|target| target == path);
+    let valid = |change: &lsp::TextDocumentEdit| {
+        same(&change.text_document.uri) && !change.edits.is_empty()
+    };
+    match (&edit.changes, &edit.document_changes) {
+        (Some(changes), None) => {
+            changes.len() == 1
+                && changes
+                    .iter()
+                    .all(|(uri, edits)| same(uri) && !edits.is_empty())
+        }
+        (None, Some(lsp::DocumentChanges::Edits(edits))) => {
+            edits.len() == 1 && edits.iter().all(valid)
+        }
+        (None, Some(lsp::DocumentChanges::Operations(ops))) => {
+            matches!(ops.as_slice(),[lsp::DocumentChangeOperation::Edit(change)] if valid(change))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rejects_edits_outside_the_selected_file_and_resource_operations() -> anyhow::Result<()> {
+        let path = std::env::temp_dir().join("selected.rs");
+        let other = path.with_file_name("other.rs");
+        let uri =
+            lsp::Uri::from_file_path(&path).map_err(|_| anyhow::anyhow!("invalid test path"))?;
+        let edit = json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"a"});
+        let changes: lsp::WorkspaceEdit =
+            serde_json::from_value(json!({"changes":{(uri.as_str()):[edit.clone()]}}))?;
+        assert!(single_file_edit(&changes, &path));
+        assert!(!single_file_edit(&changes, &other));
+        let text_edit = json!({"textDocument":{"uri":uri,"version":null},"edits":[edit]});
+        let document: lsp::WorkspaceEdit =
+            serde_json::from_value(json!({"documentChanges":[text_edit.clone()]}))?;
+        assert!(single_file_edit(&document, &path));
+        assert!(!single_file_edit(&document, &other));
+        let operation: lsp::WorkspaceEdit = serde_json::from_value(
+            json!({"documentChanges":[text_edit,{"kind":"delete","uri":uri}]}),
+        )?;
+        assert!(!single_file_edit(&operation, &path));
+        assert!(!single_file_edit(&lsp::WorkspaceEdit::default(), &path));
+        Ok(())
+    }
+
+    #[test]
+    fn categories_filter_and_reset_when_diagnostics_disappear() {
+        let key = ("Rust".into(), "rustc".into(), "unused".into());
+        let other = ("Rust".into(), "clippy".into(), "unused".into());
+        let mut scan = Scan {
+            category: Some(key.clone()),
+            ..Default::default()
+        };
+        let mut groups = Groups::default();
+        for category in [key.clone(), other] {
+            groups.0.insert(
+                category.clone(),
+                vec![Problem {
+                    source: "LSP",
+                    message: category.1,
+                    warning: true,
+                    target: None,
+                }],
+            );
+        }
+        let rows = groups.rows(&mut scan);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.first().map(|row| row.message.as_str()), Some("rustc"));
+        groups.0.remove(&key);
+        let rows = groups.rows(&mut scan);
+        assert_eq!(rows.first().map(|row| row.message.as_str()), Some("clippy"));
+        assert!(scan.category.is_none());
+    }
+}

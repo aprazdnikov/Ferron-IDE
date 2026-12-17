@@ -75,9 +75,15 @@ def symbols(project):
             headers[key.lower()] = value.strip()
             header = stream.readline()
         request = json.loads(stream.read(int(headers["content-length"])))
+        if os.getenv("FER_SCAN_PAGES") and request.get("method") == "textDocument/didOpen":
+            if request["params"]["textDocument"]["uri"].endswith("a199.rs"):
+                with (project / "page-opens").open("a") as log:
+                    log.write("x")
         if request.get("method") == "textDocument/didOpen" and request["params"][
             "textDocument"
-        ]["uri"].endswith("pricing.rs"):
+        ]["uri"].endswith(("pricing.rs", "extra.rs") if os.getenv("FER_SCAN") else "pricing.rs"):
+            if request["params"]["textDocument"]["uri"].endswith("extra.rs"):
+                (project / "extra-opened").touch()
             body = json.dumps(
                 {
                     "jsonrpc": "2.0",
@@ -110,6 +116,10 @@ def symbols(project):
                 }
             )
             print(f"Content-Length: {len(body)}\r\n\r\n{body}", end="", flush=True)
+        if os.getenv("FER_SCAN") and request.get("method") == "textDocument/didChange":
+            params = request["params"]
+            if any("// USD" in change["text"] for change in params["contentChanges"]):
+                (project / ("changed-" + params["textDocument"]["uri"].split("/")[-1])).touch()
         if "id" not in request:
             continue
         result = None
@@ -119,7 +129,7 @@ def symbols(project):
                     "workspaceSymbolProvider": True,
                     "textDocumentSync": 1,
                     "definitionProvider": True,
-                    "codeActionProvider": True,
+                    "codeActionProvider": {"codeActionKinds": ["source.fixAll", "quickfix"]} if os.getenv("FER_SCAN") else True,
                     "renameProvider": {"prepareProvider": True},
                     "documentFormattingProvider": True,
                 }
@@ -146,6 +156,9 @@ def symbols(project):
                         "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}},
                         "newText": "    // USD\n",
                     }]
+                if os.getenv("FER_SCAN") and "source.fixAll" in request["params"]["context"].get("only", []):
+                    result[0]["kind"] = "source.fixAll"
+                    (project / ("fix-" + request["params"]["textDocument"]["uri"].split("/")[-1])).touch()
             elif method == "formatting":
                 result = []
         elif request["method"] == "workspace/symbol":
@@ -326,6 +339,11 @@ mod tests {
     }
 }
 """)
+    if os.getenv("FER_SCAN"):
+        (project / "extra.rs").write_text((project / "pricing.rs").read_text())
+        if os.getenv("FER_SCAN_PAGES"):
+            for index in range(200):
+                (project / f"a{index:03}.rs").write_text("fn example() {}")
     (project / "check.py").write_text("""import os
 import time
 from pathlib import Path
@@ -368,6 +386,43 @@ Path("checked").touch()
                 xdo("key", "alt+6")
                 capture("problems")
                 check_editor_inspection("warning")
+                if os.getenv("FER_SCAN"):
+                    assert not (project / "extra-opened").exists()
+                    click(805, 642)
+                    capture("scan")
+                    for scope in (505, 420):
+                        click(scope, 672)
+                        click(612, 672)
+                        capture(f"scope-{scope}")
+                        assert not (project / "extra-opened").exists()
+                    click(330, 672)
+                    click(612, 672)
+                    if os.getenv("FER_SCAN_PAGES"):
+                        opens = project / "page-opens"
+                        wait_for(opens.exists, "first batch")
+                        capture("first-batch")
+                        assert not (project / "extra-opened").exists()
+                        click(711, 672)
+                    wait_for(lambda: (project / "extra-opened").exists(), "project scan")
+                    capture("results")
+                    if os.getenv("FER_SCAN_PAGES"):
+                        click(711, 672)
+                        wait_for(lambda: opens.read_text() == "xx", "return to first batch")
+                        capture("returned")
+                        print("FER-63 pages passed")
+                        return
+                    click(382, 725)
+                    capture("category")
+                    click(1280, 672)
+                    capture("confirm")
+                    assert not list(project.glob("fix-*.rs"))
+                    click(1280, 672)
+                    capture("fixed-all")
+                    for name in ("extra.rs", "pricing.rs"):
+                        wait_for(lambda: (project / ("changed-" + name)).exists(), name)
+                        assert "// USD" not in (project / name).read_text()
+                    print("FER-63 passed")
+                    return
                 click(700, 642)
                 capture("inspections")
                 if os.getenv("FER_RULES"):
