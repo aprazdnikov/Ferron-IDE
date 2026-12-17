@@ -5,7 +5,7 @@ use edit_prediction_types::{
 use futures::StreamExt;
 use gpui::{
     Entity, Focusable, KeyBinding, KeybindingKeystroke, Keystroke, Modifiers, NoAction, Pixels,
-    Task, prelude::*, size,
+    Task, UpdateGlobal as _, prelude::*, size,
 };
 use indoc::indoc;
 use language::EditPredictionsMode;
@@ -747,6 +747,13 @@ async fn test_edit_prediction_preview_does_not_hide_code_actions_on_modifier_pre
     cx: &mut gpui::TestAppContext,
 ) {
     init_test(cx, |_| {});
+    cx.update(|cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_default_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
+    });
     update_test_language_settings(cx, &|settings| {
         settings.edit_predictions.get_or_insert_default().mode = Some(EditPredictionsMode::Subtle);
     });
