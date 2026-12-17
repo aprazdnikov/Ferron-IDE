@@ -1,0 +1,464 @@
+use super::*;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct Catalog {
+    active: Option<String>,
+    base: Profiles,
+    named: BTreeMap<String, Profiles>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transfer {
+    version: u32,
+    name: String,
+    profiles: Profiles,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && name.chars().count() <= 64
+        && !name.chars().any(char::is_control)
+}
+
+impl Catalog {
+    pub(super) fn load(json: &str) -> anyhow::Result<Self> {
+        let catalog: Self = serde_json::from_str(json)?;
+        anyhow::ensure!(
+            catalog
+                .active
+                .as_ref()
+                .is_none_or(|name| catalog.named.contains_key(name))
+                && catalog.named.keys().all(|name| valid_name(name)),
+            "Invalid inspection catalog"
+        );
+        Ok(catalog)
+    }
+    pub(super) fn legacy(json: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            base: serde_json::from_str(json)?,
+            ..Self::default()
+        })
+    }
+    pub(super) fn current(&self) -> &Profiles {
+        self.active
+            .as_ref()
+            .and_then(|name| self.named.get(name))
+            .unwrap_or(&self.base)
+    }
+    pub(super) fn current_mut(&mut self) -> &mut Profiles {
+        self.active
+            .as_ref()
+            .and_then(|name| self.named.get_mut(name))
+            .unwrap_or(&mut self.base)
+    }
+    fn insert(&mut self, name: String, profiles: Profiles) -> Result<(), &'static str> {
+        if !valid_name(&name)
+            || matches!(name.as_str(), "Default" | "По умолчанию")
+            || self.named.contains_key(&name)
+        {
+            return Err("Enter a unique profile name (1–64 characters)");
+        }
+        self.named.insert(name.clone(), profiles);
+        self.active = Some(name);
+        Ok(())
+    }
+    fn export(&self) -> serde_json::Result<String> {
+        serde_json::to_string_pretty(&Transfer {
+            version: 1,
+            name: self.active.clone().unwrap_or_else(|| "Ferron".into()),
+            profiles: self.current().clone(),
+        })
+    }
+    fn import(&mut self, json: &str, name: String) -> Result<(), &'static str> {
+        let invalid = "Invalid inspection profile JSON";
+        let transfer: Transfer = serde_json::from_str(json).map_err(|_| invalid)?;
+        if transfer.version != 1
+            || transfer.profiles.iter().any(|(language, profile)| {
+                language.trim().is_empty()
+                    || profile.rules.keys().any(|source| source.trim().is_empty())
+            })
+        {
+            return Err(invalid);
+        }
+        self.insert(
+            if name.is_empty() { transfer.name } else { name },
+            transfer.profiles,
+        )
+    }
+}
+
+pub struct Manager {
+    search: Entity<Editor>,
+    name: Entity<Editor>,
+    source: Option<String>,
+    deleting: Option<String>,
+    notice: Option<(&'static str, Color)>,
+    _subscription: Subscription,
+}
+
+fn filter(report: &mut Report, query: &str) {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return;
+    }
+    report.languages.retain(|language, rules| {
+        if language.to_lowercase().contains(&query) {
+            return true;
+        }
+        rules.retain(|(source, code), summary| {
+            [source, code, &summary.message]
+                .iter()
+                .any(|value| value.to_lowercase().contains(&query))
+        });
+        !rules.is_empty()
+    });
+}
+
+impl ProblemsPanel {
+    pub(in crate::ferron_problems) fn manager_button(&self, cx: &Context<Self>) -> AnyElement {
+        let catalog = &cx.global::<Store>().catalog;
+        let title = UiLanguage::label(cx, "Manage profiles");
+        Button::new(
+            "manage-inspections",
+            catalog.active.as_ref().map_or_else(
+                || title.to_owned(),
+                |name| {
+                    format!(
+                        "{title} · {}",
+                        if name.chars().count() > 20 {
+                            format!("{}…", name.chars().take(19).collect::<String>())
+                        } else {
+                            name.clone()
+                        }
+                    )
+                },
+            ),
+        )
+        .toggle_state(self.manager.is_some())
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.manager.take().is_none() {
+                let mut field = |title| {
+                    cx.new(|cx| {
+                        let mut editor = Editor::single_line(window, cx);
+                        editor.set_placeholder_text(UiLanguage::label(cx, title), window, cx);
+                        editor
+                    })
+                };
+                let search = field("Search inspections");
+                let name = field("New profile name");
+                let subscription = cx.observe(&search, |_, _, cx| cx.notify());
+                window.focus(&search.focus_handle(cx), cx);
+                this.manager = Some(Manager {
+                    search,
+                    name,
+                    source: None,
+                    deleting: None,
+                    notice: None,
+                    _subscription: subscription,
+                });
+            } else {
+                window.focus(&this.focus, cx);
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
+    fn manage(&mut self, action: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(manager) = &mut self.manager else {
+            return;
+        };
+        manager.notice = None;
+        let name = manager.name.read(cx).text(cx).trim().to_owned();
+        let mut catalog = cx.global::<Store>().catalog.clone();
+        let deleting = manager.deleting.take();
+        if action == "Delete" && deleting != catalog.active {
+            manager.deleting = catalog.active.clone();
+            cx.notify();
+            return;
+        }
+        let result = match action {
+            "Duplicate" => catalog.insert(name, catalog.current().clone()),
+            "Rename" => {
+                let old = catalog.active.clone();
+                catalog.insert(name, catalog.current().clone()).map(|()| {
+                    if let Some(old) = old {
+                        catalog.named.remove(&old);
+                    }
+                })
+            }
+            "Delete" => {
+                if let Some(old) = catalog.active.take() {
+                    catalog.named.remove(&old);
+                }
+                Ok(())
+            }
+            "Import JSON" => catalog.import(
+                &cx.read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default(),
+                name,
+            ),
+            "Copy JSON" => match catalog.export() {
+                Ok(json) => {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                    manager.notice = Some(("Profile copied", Color::Success));
+                    cx.notify();
+                    return;
+                }
+                Err(_) => Err("Cannot export inspection profile"),
+            },
+            _ => return,
+        };
+        if let Err(message) = result {
+            manager.notice = Some((message, Color::Error));
+            cx.notify();
+            return;
+        }
+        manager
+            .name
+            .update(cx, |editor, cx| editor.set_text("", window, cx));
+        self.save_catalog(catalog, window, cx);
+    }
+
+    pub(super) fn render_manager(
+        &self,
+        manager: &Manager,
+        mut report: Report,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let label = |text| UiLanguage::label(cx, text);
+        let store = cx.global::<Store>();
+        let catalog = &store.catalog;
+        let colors = cx.theme().colors();
+        let field = |editor: Entity<Editor>| {
+            div()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.editor_background)
+                .px_2()
+                .py_0p5()
+                .child(editor)
+        };
+        let mut tools = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .child(div().w(px(190.)).child(field(manager.name.clone())));
+        for action in ["Duplicate", "Rename", "Delete", "Import JSON", "Copy JSON"] {
+            tools = tools.child(
+                Button::new(
+                    action,
+                    label(
+                        if action == "Delete"
+                            && catalog.active.is_some()
+                            && manager.deleting == catalog.active
+                        {
+                            "Confirm deletion"
+                        } else {
+                            action
+                        },
+                    ),
+                )
+                .disabled(
+                    store.writing
+                        || (catalog.active.is_none() && matches!(action, "Rename" | "Delete")),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.manage(action, window, cx))),
+            );
+        }
+        if let Some((message, color)) = manager.notice {
+            tools = tools.child(Label::new(label(message)).color(color));
+        }
+        let mut tree = v_flex()
+            .id("inspection-tree")
+            .overflow_y_scroll()
+            .flex_1()
+            .min_h_0()
+            .gap_0p5();
+        for (index, name) in std::iter::once(None)
+            .chain(catalog.named.keys().cloned().map(Some))
+            .enumerate()
+        {
+            tree = tree.child(
+                Button::new(
+                    ("inspection-profile", index),
+                    name.clone().unwrap_or_else(|| label("Default").into()),
+                )
+                .truncate(true)
+                .toggle_state(name == catalog.active)
+                .disabled(store.writing)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mut catalog = cx.global::<Store>().catalog.clone();
+                    catalog.active = name.clone();
+                    if let Some(manager) = &mut this.manager {
+                        manager.deleting = None;
+                        manager.notice = None;
+                    }
+                    this.save_catalog(catalog, window, cx);
+                })),
+            );
+        }
+        tree = tree.child(
+            div()
+                .my_1()
+                .border_b_1()
+                .border_color(colors.border_variant),
+        );
+        filter(&mut report, &manager.search.read(cx).text(cx));
+        let selected = self
+            .inspection_language
+            .as_ref()
+            .filter(|language| report.languages.contains_key(*language))
+            .or_else(|| report.languages.keys().next())
+            .cloned();
+        for (index, (language, rules)) in report.languages.iter_mut().enumerate() {
+            let expanded = selected.as_ref() == Some(language);
+            let name = language.clone();
+            let source = manager.source.as_ref().filter(|source| {
+                self.inspection_language.as_ref() == Some(language)
+                    && rules.keys().any(|(key, _)| key == *source)
+            });
+            tree = tree.child(
+                Button::new(
+                    ("inspection-group", index),
+                    format!("{language}  {}", rules.len()),
+                )
+                .start_icon(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Small),
+                )
+                .toggle_state(expanded && source.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.inspection_language = Some(name.clone());
+                    if let Some(manager) = &mut this.manager {
+                        manager.source = None;
+                    }
+                    cx.notify();
+                })),
+            );
+            if expanded {
+                let mut sources = BTreeMap::new();
+                for (key, _) in rules.keys() {
+                    *sources.entry(key.clone()).or_insert(0usize) += 1;
+                }
+                for (index, (key, count)) in sources.into_iter().enumerate() {
+                    let name = language.clone();
+                    tree = tree.child(
+                        div().pl_4().child(
+                            Button::new(("inspection-source", index), format!("{key}  {count}"))
+                                .toggle_state(source == Some(&key))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.inspection_language = Some(name.clone());
+                                    if let Some(manager) = &mut this.manager {
+                                        manager.source = Some(key.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+                if let Some(source) = source {
+                    rules.retain(|(key, _), _| key == source);
+                }
+            }
+        }
+        let sidebar = v_flex()
+            .w(px(206.))
+            .flex_shrink_0()
+            .h_full()
+            .p_2()
+            .gap_1()
+            .border_r_1()
+            .border_color(colors.border_variant)
+            .child(field(manager.search.clone()))
+            .child(tree);
+        v_flex()
+            .size_full()
+            .child(tools)
+            .child(
+                h_flex().flex_1().min_h_0().child(sidebar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.details(report, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrate_copy_switch_and_reload() -> anyhow::Result<()> {
+        let mut catalog =
+            Catalog::legacy(r#"{"Rust":{"mode":"Strict","rules":{"rustc":{"unused":"Hidden"}}}}"#)?;
+        assert!(
+            catalog
+                .insert("Team".into(), catalog.current().clone())
+                .is_ok()
+        );
+        catalog.current_mut().clear();
+        let mut restored = Catalog::load(&serde_json::to_string(&catalog)?)?;
+        assert_eq!(restored.active.as_deref(), Some("Team"));
+        assert!(restored.current().is_empty());
+        restored.active = None;
+        let rust = restored
+            .current()
+            .get("Rust")
+            .ok_or_else(|| anyhow::anyhow!("lost legacy settings"))?;
+        assert_eq!(rust.mode, Mode::Strict);
+        assert_eq!(rust.override_for("rustc", "unused"), Some(Level::Hidden));
+        assert!(Catalog::load(r#"{"active":"missing","base":{},"named":{}}"#).is_err());
+        Ok(())
+    }
+    #[test]
+    fn transfer_is_versioned_and_never_replaces_existing_profiles() -> anyhow::Result<()> {
+        let mut catalog = Catalog::legacy(r#"{"Go":{"mode":"Errors","rules":{}}}"#)?;
+        let json = catalog.export()?;
+        assert!(catalog.import(&json, String::new()).is_ok());
+        assert_eq!(
+            catalog.current().get("Go").map(|profile| profile.mode),
+            Some(Mode::Errors)
+        );
+        assert!(catalog.import(&json, String::new()).is_err());
+        assert!(catalog.import(&json, "Alternative".into()).is_ok());
+        for invalid in [
+            "{}",
+            r#"{"version":2,"name":"X","profiles":{}}"#,
+            r#"{"version":1,"name":"X","profiles":{"Go":{"mode":"Unknown","rules":{}}}}"#,
+        ] {
+            assert!(catalog.import(invalid, String::new()).is_err());
+        }
+        assert_eq!(catalog.named.len(), 2);
+        Ok(())
+    }
+    #[test]
+    fn search_matches_language_source_code_and_message() {
+        for query in ["rust", " RUSTC ", "UNUSED", "имя", "absent"] {
+            let mut report = Report::default();
+            report.languages.entry("Rust".into()).or_default().insert(
+                ("rustc".into(), "unused".into()),
+                RuleSummary {
+                    message: "Имя переменной".into(),
+                    ..Default::default()
+                },
+            );
+            filter(&mut report, query);
+            assert_eq!(report.languages.is_empty(), query == "absent");
+        }
+    }
+}

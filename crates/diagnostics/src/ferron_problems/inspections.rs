@@ -1,8 +1,12 @@
+mod manager;
 use super::*;
 use db::kvp::KeyValueStore;
+use manager::Catalog;
+pub(super) use manager::Manager;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+const KEY_V2: &str = "ferron.inspections.v2";
 const KEY: &str = "ferron.inspections.v1";
 type Profiles = BTreeMap<String, Profile>;
 
@@ -55,7 +59,7 @@ impl Profile {
 
 #[derive(Default)]
 struct Store {
-    profiles: Profiles,
+    catalog: Catalog,
     writing: bool,
     error: Option<String>,
 }
@@ -66,15 +70,16 @@ pub(super) fn init(cx: &mut App) {
         return;
     }
     let mut store = Store::default();
-    match KeyValueStore::global(cx)
-        .read_kvp(KEY)
-        .and_then(|json| Ok(serde_json::from_str(json.as_deref().unwrap_or("{}"))?))
-    {
-        Ok(profiles) => store.profiles = profiles,
+    let database = KeyValueStore::global(cx);
+    match database.read_kvp(KEY_V2).and_then(|json| match json {
+        Some(json) => Catalog::load(&json),
+        None => Catalog::legacy(database.read_kvp(KEY)?.as_deref().unwrap_or("{}")),
+    }) {
+        Ok(catalog) => store.catalog = catalog,
         Err(error) => store.error = Some(error.to_string()),
     }
-    if !store.profiles.is_empty() {
-        publish(store.profiles.clone(), cx);
+    if !store.catalog.current().is_empty() {
+        publish(store.catalog.current().clone(), cx);
     }
     cx.set_global(store);
 }
@@ -124,7 +129,7 @@ impl Report {
         cx: &App,
     ) -> Option<bool> {
         let warning = diagnostic.severity == lsp::DiagnosticSeverity::WARNING;
-        let profile = cx.global::<Store>().profiles.get(language);
+        let profile = cx.global::<Store>().catalog.current().get(language);
         if !collect_rules && profile.is_none() {
             return Some(warning);
         }
@@ -182,22 +187,27 @@ impl ProblemsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let store = cx.global_mut::<Store>();
-        if store.writing || store.error.is_some() {
-            return;
-        }
-        let mut profiles = store.profiles.clone();
+        let mut catalog = cx.global::<Store>().catalog.clone();
+        let profiles = catalog.current_mut();
         let profile = profiles.entry(language.to_owned()).or_default();
         edit(profile);
         if profile.mode == Mode::Normal && profile.rules.is_empty() {
             profiles.remove(language);
+        }
+        self.save_catalog(catalog, window, cx);
+    }
+
+    fn save_catalog(&self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
+        let store = cx.global_mut::<Store>();
+        if store.writing || store.error.is_some() {
+            return;
         }
         store.writing = true;
         cx.notify();
         let db = KeyValueStore::global(cx);
         cx.spawn(async move |_, cx| {
             let result = async {
-                db.write_kvp(KEY.into(), serde_json::to_string(&profiles)?)
+                db.write_kvp(KEY_V2.into(), serde_json::to_string(&catalog)?)
                     .await
             }
             .await;
@@ -205,7 +215,8 @@ impl ProblemsPanel {
                 let store = cx.global_mut::<Store>();
                 store.writing = false;
                 if result.is_ok() {
-                    store.profiles = profiles.clone();
+                    store.catalog = catalog;
+                    let profiles = store.catalog.current().clone();
                     publish(profiles, cx);
                 }
                 cx.refresh_windows();
@@ -216,14 +227,13 @@ impl ProblemsPanel {
     }
 
     pub(super) fn inspections(&self, mut report: Report, cx: &Context<Self>) -> AnyElement {
-        let label = |text| UiLanguage::label(cx, text);
         let store = cx.global::<Store>();
         if let Some(error) = &store.error {
             return Label::new(error.clone())
                 .color(Color::Error)
                 .into_any_element();
         }
-        for (language, profile) in &store.profiles {
+        for (language, profile) in store.catalog.current() {
             let rules = report.languages.entry(language.clone()).or_default();
             for (source, codes) in &profile.rules {
                 for code in codes.keys() {
@@ -231,6 +241,15 @@ impl ProblemsPanel {
                 }
             }
         }
+        if let Some(manager) = &self.manager {
+            return self.render_manager(manager, report, cx);
+        }
+        self.details(report, cx)
+    }
+
+    fn details(&self, mut report: Report, cx: &Context<Self>) -> AnyElement {
+        let label = |text| UiLanguage::label(cx, text);
+        let store = cx.global::<Store>();
         let Some(language) = self
             .inspection_language
             .as_ref()
@@ -242,29 +261,48 @@ impl ProblemsPanel {
                 .size_full()
                 .justify_center()
                 .items_center()
-                .child(Label::new(label("No language server diagnostics yet")).color(Color::Muted))
+                .child(
+                    Label::new(label(if self.manager.is_some() {
+                        "No matches"
+                    } else {
+                        "No language server diagnostics yet"
+                    }))
+                    .color(Color::Muted),
+                )
                 .into_any_element();
         };
-        let profile = store.profiles.get(&language).cloned().unwrap_or_default();
+        let profile = store
+            .catalog
+            .current()
+            .get(&language)
+            .cloned()
+            .unwrap_or_default();
         let mut header = h_flex()
             .gap_1()
             .px_2()
             .py_1()
             .flex_wrap()
             .bg(cx.theme().colors().element_background);
-        for (index, name) in report.languages.keys().cloned().enumerate() {
-            header = header.child(
-                Button::new(("inspection-language", index), name.clone())
-                    .toggle_state(name == language)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inspection_language = Some(name.clone());
-                        cx.notify();
-                    })),
-            );
+        if self.manager.is_none() {
+            for (index, name) in report.languages.keys().cloned().enumerate() {
+                header = header.child(
+                    Button::new(("inspection-language", index), name.clone())
+                        .toggle_state(name == language)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.inspection_language = Some(name.clone());
+                            cx.notify();
+                        })),
+                );
+            }
         }
-        header = header
-            .child(div().w_3())
-            .child(Label::new(label("Inspection profile")).color(Color::Muted));
+        header = header.child(div().w_3()).child(
+            Label::new(if self.manager.is_some() {
+                language.clone()
+            } else {
+                label("Inspection profile").to_owned()
+            })
+            .color(Color::Muted),
+        );
         for (mode, title) in [
             (Mode::Normal, "Default"),
             (Mode::Strict, "Strict"),

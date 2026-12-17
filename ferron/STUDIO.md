@@ -488,3 +488,20 @@ for theme in "Ferron Studio Dark" "Ferron Studio Light"; do
 done
 ./ferron/tests/f5-desktop.sh ferron/tests/f3-studio.py -e FER_EDITOR_INSPECTIONS=restart -e FER_INSPECTIONS="Ferron Studio Dark"
 ```
+
+### FER-60
+
+Откройте **Проблемы → Инспекции → Управление профилями**. Введите имя и нажмите **Создать копию**, чтобы скопировать настройки всех языков активного профиля. Выбор профиля слева сразу обновляет редакторы во всех окнах. Для переименования введите новое имя. Удаление требует повторного нажатия и возвращает к базовому профилю. Базовый профиль можно редактировать.
+
+Поиск учитывает язык, источник, код и первую строку примера сообщения без учёта регистра. Выберите язык или источник слева. Дерево содержит правила из полученных диагностик и сохранённых переопределений. Режим и сброс справа действуют на весь выбранный язык даже при фильтрации.
+
+**Копировать JSON** помещает в буфер имя и настройки одного профиля без текстов сообщений. **Вставить JSON** создаёт отдельную копию и активирует её. При совпадении имён укажите другое имя перед вставкой. Версия формата обмена — 1.
+
+Хранилище приложения использует ключ `ferron.inspections.v2`. До первой записи менеджер читает старый ключ `ferron.inspections.v1` как базовый профиль и сохраняет старую запись для отката. Изменения v2 в v1 не переносятся. При обновлении Zed проверьте `ProblemsPanel`, загрузку через `KeyValueStore` и передачу активного профиля в `DiagnosticPresentation` из FER-59. Код менеджера находится в `crates/diagnostics/src/ferron_problems/inspections/manager.rs`.
+
+```sh
+cargo test --offline --locked -p diagnostics --lib
+for theme in "Ferron Studio Dark" "Ferron Studio Light"; do
+  ./ferron/tests/f5-desktop.sh ferron/tests/f3-studio.py -e FER_MANAGER=1 -e FER_EDITOR_INSPECTIONS=1 -e FER_INSPECTIONS="$theme"
+done
+```

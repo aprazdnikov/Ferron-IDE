@@ -38,6 +38,7 @@ impl Panel for ProblemsPanel {
 }
 struct ProblemsPanel {
     inspection_language: Option<String>,
+    manager: Option<inspections::Manager>,
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
@@ -68,6 +69,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         .detach();
         ProblemsPanel {
             inspection_language: None,
+            manager: None,
             builds: vec![],
             rows: vec![],
             selected: None,
@@ -205,6 +207,9 @@ impl Render for ProblemsPanel {
         self.rows = rows;
         let warnings = view.clone();
         let refresh = view.clone();
+        if self.filter == "Inspections" {
+            toolbar = toolbar.child(self.manager_button(cx));
+        }
         toolbar = toolbar.child(div().flex_1()).child(
             Button::new("warnings", UiLanguage::label(cx, "Warnings"))
                 .toggle_state(diagnostics.include_warnings)
