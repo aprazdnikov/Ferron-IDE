@@ -318,7 +318,7 @@ impl ProblemsPanel {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
-                let mut transaction = project::ProjectTransaction::default();
+                let mut files = Vec::new();
                 for (path, buffer, version) in buffers {
                     let result = async {
                         let Some(absolute) =
@@ -367,18 +367,22 @@ impl ProblemsPanel {
                                     "File changed during inspection"
                                 ))?
                             );
-                            let applied = project
-                                .update(cx, |project, cx| {
-                                    project.apply_code_action(buffer.clone(), action, true, cx)
-                                })
-                                .await?;
-                            return Ok(Some(applied));
+                            let Some(edit) = action.lsp_action.edit() else {
+                                continue;
+                            };
+                            let changes = plain_edits(edit)?;
+                            return Ok(Some((
+                                buffer.clone(),
+                                absolute,
+                                buffer.read_with(cx, |buffer, _| buffer.snapshot()),
+                                changes,
+                            )));
                         }
                         Ok(None)
                     }
                     .await;
                     match result {
-                        Ok(Some(applied)) => transaction.0.extend(applied.0),
+                        Ok(Some(file)) => files.push(file),
                         Ok(None) => {}
                         Err(error) => this.update(cx, |panel, _| {
                             panel
@@ -388,6 +392,12 @@ impl ProblemsPanel {
                         })?,
                     }
                 }
+                let Some(transaction) =
+                    Editor::review_inspection_edits(owner.clone(), title.clone(), files, cx)
+                        .await?
+                else {
+                    return anyhow::Ok(None);
+                };
                 let count = transaction.0.len();
                 Editor::open_project_transaction(
                     &editor.downgrade(),
@@ -397,13 +407,13 @@ impl ProblemsPanel {
                     cx,
                 )
                 .await?;
-                anyhow::Ok(count)
+                anyhow::Ok(Some(count))
             }
             .await;
             this.update(cx, |panel, cx| {
                 panel.scan.fixing = false;
                 match result {
-                    Ok(count) => panel.scan.changed = Some(count),
+                    Ok(count) => panel.scan.changed = count,
                     Err(error) => panel.scan.failures.push(error.to_string()),
                 }
                 cx.notify();
@@ -728,4 +738,28 @@ mod tests {
         assert_eq!(rows.first().map(|row| row.message.as_str()), Some("clippy"));
         assert!(scan.category.is_none());
     }
+}
+
+fn plain_edits(edit: &lsp::WorkspaceEdit) -> anyhow::Result<Vec<lsp::TextEdit>> {
+    if let Some(changes) = &edit.changes {
+        return Ok(changes.values().flatten().cloned().collect());
+    }
+    let document = match &edit.document_changes {
+        Some(lsp::DocumentChanges::Edits(edits)) => edits.first(),
+        Some(lsp::DocumentChanges::Operations(operations)) => match operations.first() {
+            Some(lsp::DocumentChangeOperation::Edit(edit)) => Some(edit),
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| anyhow::anyhow!("Missing text edit"))?;
+    document
+        .edits
+        .iter()
+        .map(|edit| match edit {
+            lsp::Edit::Plain(edit) => Ok(edit.clone()),
+            lsp::Edit::Annotated(edit) => Ok(edit.text_edit.clone()),
+            lsp::Edit::Snippet(_) => anyhow::bail!("Cannot preview snippet edits"),
+        })
+        .collect()
 }

@@ -191,7 +191,7 @@ async fn show_review(
     title: String,
     rows: Vec<Row>,
     cx: &mut AsyncWindowContext,
-) -> Result<Option<Vec<Range<Anchor>>>> {
+) -> Result<Option<Vec<usize>>> {
     if rows.is_empty() {
         return Ok(None);
     }
@@ -275,7 +275,7 @@ impl Editor {
                     .collect()
             };
             let mut previous_file = None;
-            for (range, replacement) in edits.iter().cloned() {
+            for (index, (range, replacement)) in edits.iter().cloned().enumerate() {
                 let first = range.start.to_point(&snapshot);
                 let (buffer, local) = snapshot
                     .buffer_line_for_row(multi_buffer::MultiBufferRow(first.row))
@@ -337,7 +337,7 @@ impl Editor {
                     }
                 });
                 rows.push(Row::Hit {
-                    range,
+                    range: index,
                     scope,
                     selected: true,
                     position: format!(
@@ -363,7 +363,8 @@ impl Editor {
             let mut selected = selected.iter().peekable();
             let selected = edits
                 .into_iter()
-                .filter(|(range, _)| selected.next_if(|item| *item == range).is_some())
+                .enumerate()
+                .filter_map(|(index, edit)| selected.next_if(|item| **item == index).map(|_| edit))
                 .collect();
             if !replacing {
                 return Ok(Some(selected));
@@ -411,7 +412,7 @@ fn scope_for_kind(kind: &str) -> Option<&'static str> {
 
 enum Row {
     Hit {
-        range: Range<Anchor>,
+        range: usize,
         scope: Option<&'static str>,
         selected: bool,
         position: String,
@@ -484,7 +485,7 @@ struct Review {
     page: usize,
     focus: FocusHandle,
     scope: Option<&'static str>,
-    decision: Option<oneshot::Sender<Option<Vec<Range<Anchor>>>>>,
+    decision: Option<oneshot::Sender<Option<Vec<usize>>>>,
     title: String,
     rows: Vec<Row>,
     scroll: gpui::ScrollHandle,
@@ -579,7 +580,7 @@ impl Review {
             {
                 replacing = after.is_some();
                 if replacing && *included && (self.scope.is_none() || self.scope == *scope) {
-                    selected.push(range.clone());
+                    selected.push(*range);
                 }
             }
         }
@@ -639,6 +640,14 @@ impl Render for Review {
                 Some("Strings"),
                 Some("Comments"),
             ] {
+                if scope.is_some()
+                    && !self
+                        .rows
+                        .iter()
+                        .any(|row| matches!(row, Row::Hit { scope: Some(_), .. }))
+                {
+                    break;
+                }
                 let name = scope.unwrap_or("All");
                 filters = filters.child(
                     Button::new(name, label(name))
@@ -769,12 +778,12 @@ impl Render for Review {
                             .child(content.when(!*selected, |row| row.opacity(0.45)))
                             .id(("hit", index))
                             .when(!replacing, |row| {
-                                let range = range.clone();
+                                let range = *range;
                                 row.cursor_pointer()
                                     .hover(|row| row.bg(colors.element_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(decision) = this.decision.take()
-                                            && decision.send(Some(vec![range.clone()])).is_err()
+                                            && decision.send(Some(vec![range])).is_err()
                                         {
                                             log::warn!("Search expired");
                                         }
@@ -908,5 +917,99 @@ mod tests {
             matches!(changes.as_slice(), [Row::Change(1,before,after)] if before=="a\n b\n" && after=="a = b\n")
         );
         Ok(())
+    }
+}
+
+impl Editor {
+    pub async fn review_inspection_edits(
+        workspace: WeakEntity<Workspace>,
+        title: String,
+        files: Vec<(
+            Entity<Buffer>,
+            std::path::PathBuf,
+            language::BufferSnapshot,
+            Vec<lsp::TextEdit>,
+        )>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<Option<project::ProjectTransaction>> {
+        let (rows, edits) = cx
+            .background_spawn(async move {
+                let mut rows = Vec::new();
+                let mut edits = Vec::new();
+                for (buffer, path, snapshot, changes) in files {
+                    let source = snapshot.text();
+                    let mut starts = vec![0];
+                    starts.extend(source.match_indices('\n').map(|(index, _)| index + 1));
+                    let mut last = 0;
+                    rows.push(Row::File(path.display().to_string()));
+                    for row in diff(&source, changes)? {
+                        let Row::Change(line, before, after) = row else {
+                            continue;
+                        };
+                        let start = *starts.get(line as usize - 1).context("Invalid line")?;
+                        anyhow::ensure!(start >= last, "Overlapping edits");
+                        last = start + before.len();
+                        if before == after {
+                            continue;
+                        }
+                        rows.push(Row::Hit {
+                            range: edits.len(),
+                            scope: None,
+                            selected: true,
+                            position: line.to_string(),
+                            before,
+                            after: Some(after.clone()),
+                        });
+                        edits.push((
+                            buffer.clone(),
+                            path.clone(),
+                            snapshot.version().clone(),
+                            start..last,
+                            after,
+                        ));
+                    }
+                }
+                anyhow::Ok((rows, edits))
+            })
+            .await?;
+        if edits.is_empty() {
+            return Ok(Some(project::ProjectTransaction::default()));
+        }
+        let Some(selected) = show_review(workspace, title, rows, cx).await? else {
+            return Ok(None);
+        };
+        let mut grouped = std::collections::HashMap::<Entity<Buffer>, Vec<_>>::new();
+        for index in selected {
+            let (buffer, path, version, range, text) =
+                edits.get(index).context("Invalid selection")?;
+            check_version(buffer, version, cx)?;
+            anyhow::ensure!(
+                buffer.read_with(cx, |buffer, cx| buffer
+                    .file()
+                    .and_then(|file| file.file_system_abs_path(cx))
+                    .as_ref()
+                    == Some(path)),
+                "File moved"
+            );
+            grouped
+                .entry(buffer.clone())
+                .or_default()
+                .push((range.clone(), text.clone()));
+        }
+        let mut transaction = project::ProjectTransaction::default();
+        for (buffer, changes) in grouped {
+            let edit = buffer.update(cx, |buffer, cx| {
+                buffer.finalize_last_transaction();
+                buffer.start_transaction();
+                buffer.edit(changes, None, cx);
+                let id = buffer.end_transaction(cx)?;
+                buffer.finalize_last_transaction();
+                buffer.get_transaction(id).cloned()
+            });
+            if let Some(edit) = edit {
+                transaction.0.insert(buffer, edit);
+            }
+        }
+        Ok(Some(transaction))
     }
 }

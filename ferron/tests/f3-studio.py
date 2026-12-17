@@ -120,6 +120,8 @@ def symbols(project):
             params = request["params"]
             if any("// USD" in change["text"] for change in params["contentChanges"]):
                 (project / ("changed-" + params["textDocument"]["uri"].split("/")[-1])).touch()
+            elif (project / ("changed-" + params["textDocument"]["uri"].split("/")[-1])).exists():
+                (project / ("undo-" + params["textDocument"]["uri"].split("/")[-1])).touch()
         if "id" not in request:
             continue
         result = None
@@ -417,11 +419,27 @@ Path("checked").touch()
                     capture("confirm")
                     assert not list(project.glob("fix-*.rs"))
                     click(1280, 672)
+                    capture("preview")
+                    assert not list(project.glob("changed-*.rs"))
+                    xdo("key", "Escape")
+                    time.sleep(0.5)
+                    assert not list(project.glob("changed-*.rs"))
+                    click(1280, 672)
+                    click(1280, 672)
+                    capture("preview-reopened")
+                    click(299, 203)
+                    capture("preview-selected")
+                    click(299, 203)
+                    xdo("key", "Return")
                     capture("fixed-all")
                     for name in ("extra.rs", "pricing.rs"):
                         wait_for(lambda: (project / ("changed-" + name)).exists(), name)
                         assert "// USD" not in (project / name).read_text()
-                    print("FER-63 passed")
+                    xdo("key", "ctrl+z")
+                    capture("undo")
+                    for name in ("extra.rs", "pricing.rs"):
+                        wait_for(lambda: (project / ("undo-" + name)).exists(), name)
+                    print("FER-64 passed")
                     return
                 click(700, 642)
                 capture("inspections")
