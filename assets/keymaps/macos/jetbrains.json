@@ -147,6 +147,7 @@
       "cmd-4": "ferron::ToggleRun",
       "cmd-5": "debug_panel::ToggleFocus",
       "cmd-6": "ferron::ToggleProblems",
+      "cmd-9": "ferron::ToggleGitLog",
       "cmd-7": "outline_panel::ToggleFocus",
     },
   },
@@ -161,7 +162,7 @@
       "cmd-6": "ferron::ToggleProblems",
       "cmd-7": "outline_panel::ToggleFocus",
       "cmd-8": null, // Services (bottom dock)
-      "cmd-9": null, // Git History (bottom dock)
+      "cmd-9": "ferron::ToggleGitLog",
       "cmd-0": "git_panel::ToggleFocus",
     },
   },

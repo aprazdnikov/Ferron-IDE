@@ -9,6 +9,7 @@
 {
   "base_keymap": "JetBrains",
   "tabs": { "file_icons": true, "git_status": true, "show_close_button": "always" },
+  "bottom_dock_layout": "full",
   "project_panel": {
     "dock": "left",
     "folder_indicator": "both",

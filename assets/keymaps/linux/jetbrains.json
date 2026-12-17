@@ -139,6 +139,7 @@
       "alt-4": "ferron::ToggleRun",
       "alt-5": "debug_panel::ToggleFocus",
       "alt-6": "ferron::ToggleProblems",
+      "alt-9": "ferron::ToggleGitLog",
       "alt-7": "outline_panel::ToggleFocus",
     },
   },
@@ -153,7 +154,7 @@
       "alt-6": "ferron::ToggleProblems",
       "alt-7": "outline_panel::ToggleFocus",
       "alt-8": null, // Services (bottom dock)
-      "alt-9": null, // Git History (bottom dock)
+      "alt-9": "ferron::ToggleGitLog",
       "alt-0": "git_panel::ToggleFocus",
     },
   },

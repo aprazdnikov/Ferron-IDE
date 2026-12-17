@@ -90,6 +90,24 @@ def create_app() -> FastAPI:
     git("add", ".")
     git("-c", "user.name=Ferron", "-c", "user.email=test@localhost",
         "commit", "-qm", "Initial project")
+    if os.getenv("FER_GIT_LOG"):
+        def commit(name, title):
+            (project / name).write_text(title)
+            git("add", name)
+            git("-c", "user.name=Ferron", "-c", "user.email=test@localhost",
+                "commit", "-qm", title)
+
+        git("branch", "main")
+        git("checkout", "-qb", "fix/retry")
+        commit("queue.py", "Повторить отправку заказа при таймауте")
+        git("checkout", "-q", "feature/marketplace-admin")
+        commit("cart.py", "Рассчитать стоимость корзины")
+        git("-c", "user.name=Ferron", "-c", "user.email=test@localhost",
+            "merge", "--no-ff", "-qm", "Merge fix/retry", "fix/retry")
+        git("tag", "v1.0")
+        git("update-ref", "refs/remotes/origin/main", "main")
+        commit("api.py", "Добавить фильтр заказов по магазину и статусу доставки")
+        commit("billing.py", "Проверить оплату заказа")
     file.write_text(original)
     log = home / "log"
     with log.open("wb") as output:
@@ -124,6 +142,51 @@ def create_app() -> FastAPI:
                               "function.decorator", "keyword", "string", "comment"):
                     pixel = bytes.fromhex(syntax[token]["color"][1:])[::-1]
                     assert frame.count(pixel) > 5, (theme["name"], token)
+            if os.getenv("FER_GIT_LOG"):
+                settings["theme"] = "Ferron Studio Dark"
+                settings_path.write_text(json.dumps(settings))
+                time.sleep(1)
+                xdo("key", "alt+9")
+                time.sleep(2)
+                def graph_colors(mode):
+                    frame = Path("/tmp/Xvfb_screen0").read_bytes()
+                    style = next(t["style"] for t in themes["themes"] if t["appearance"] == mode)
+                    return tuple(
+                        frame.count(bytes.fromhex(color[1:])[::-1])
+                        for color in style["accents"][:2]
+                    )
+
+                capture("history")
+                main_lane, merge_lane = graph_colors("dark")
+                assert min(main_lane, merge_lane) > 50, "Expected two lanes after merge"
+                xdo("mousemove", "680", "730", "click", "1")
+                capture("details")
+
+                def click(x, y):
+                    xdo("mousemove", str(x), str(y), "click", "1")
+                    time.sleep(0.5)
+
+                click(93, 744)
+                capture("branch")
+                assert graph_colors("dark")[1] < merge_lane // 2, "Branch filter failed"
+                click(92, 597)
+                click(112, 571)
+                xdo("type", "retry")
+                capture("filtered")
+                assert graph_colors("dark")[1] >= merge_lane // 2, "All branches failed"
+                click(457, 572)
+                xdo("type", "Merge")
+                xdo("key", "Return")
+                capture("search")
+                settings["theme"] = "Ferron Studio Light"
+                settings_path.write_text(json.dumps(settings))
+                time.sleep(1)
+                capture("log-light")
+                assert min(graph_colors("light")) > 50, "Missing light graph"
+                assert (project / ".git/HEAD").read_text().strip() == "ref: refs/heads/feature/marketplace-admin"
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             xdo("key", "ctrl+alt+s")
             time.sleep(0.7)
             xdo("key", "ctrl+shift+n")

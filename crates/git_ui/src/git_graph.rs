@@ -1,3 +1,4 @@
+mod ferron_log;
 pub use crate::commit_context_menu::{CopyCommitSha, CopyCommitTag, OpenCommitView};
 use crate::{
     commit_context_menu::{
@@ -685,6 +686,18 @@ fn format_timestamp(timestamp: i64, date_style: GitDateStyle, cx: &App) -> Strin
         .date_format
         .format(local_datetime)
         .unwrap_or_else(|| {
+            if ui::studio::enabled(cx)
+                && settings::UiLanguage::current(cx) == settings::UiLanguage::Russian
+            {
+                return format!(
+                    "{:02}.{:02}.{:02} {:02}:{:02}",
+                    local_datetime.day(),
+                    u8::from(local_datetime.month()),
+                    local_datetime.year() % 100,
+                    local_datetime.hour(),
+                    local_datetime.minute()
+                );
+            }
             local_datetime
                 .format(timestamp_format())
                 .unwrap_or_default()
@@ -1119,6 +1132,7 @@ impl GraphData {
 }
 
 pub fn init(cx: &mut App) {
+    ferron_log::init(cx);
     workspace::register_serializable_item::<GitGraph>(cx);
 
     cx.observe_new(|workspace: &mut workspace::Workspace, _, _| {
@@ -1715,7 +1729,11 @@ impl GitGraph {
 
         let search_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search commits…", window, cx);
+            editor.set_placeholder_text(
+                settings::UiLanguage::label(cx, "Search commits…"),
+                window,
+                cx,
+            );
             editor
         });
 
@@ -3625,13 +3643,9 @@ impl GitGraph {
                                     .gap_1()
                                     .child(
                                         Label::new(format!(
-                                            "{} Changed {}",
-                                            changed_files_count,
-                                            if changed_files_count == 1 {
-                                                "File"
-                                            } else {
-                                                "Files"
-                                            }
+                                            "{}  {}",
+                                            settings::UiLanguage::label(cx, "Changed files"),
+                                            changed_files_count
                                         ))
                                         .size(LabelSize::Small)
                                         .color(Color::Muted),
@@ -3742,17 +3756,20 @@ impl GitGraph {
             .child(Divider::horizontal())
             .child(
                 h_flex().p_1p5().w_full().child(
-                    Button::new("view-commit", "View Commit")
-                        .full_width()
-                        .start_icon(
-                            Icon::new(IconName::GitCommit)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .style(ButtonStyle::OutlinedGhost)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_selected_commit_view(window, cx);
-                        })),
+                    Button::new(
+                        "view-commit",
+                        settings::UiLanguage::label(cx, "View Commit"),
+                    )
+                    .full_width()
+                    .start_icon(
+                        Icon::new(IconName::GitCommit)
+                            .size(IconSize::Small)
+                            .color(Color::Muted),
+                    )
+                    .style(ButtonStyle::OutlinedGhost)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_selected_commit_view(window, cx);
+                    })),
                 ),
             )
             .into_any_element()
@@ -4501,7 +4518,7 @@ impl GitGraph {
                             }),
                     )
                     .child(
-                        Label::new("Message")
+                        Label::new(settings::UiLanguage::label(cx, "Message"))
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
@@ -4550,7 +4567,7 @@ impl Render for GitGraph {
             } else if is_loading {
                 "Loading".to_string()
             } else {
-                "No commits found".to_string()
+                settings::UiLanguage::label(cx, "No commits found").to_string()
             };
             let label = Label::new(message)
                 .color(Color::Muted)
@@ -4626,24 +4643,24 @@ impl Render for GitGraph {
                                     if !is_path_history {
                                         TableRow::from_vec(
                                             vec![
-                                                Label::new("Refs")
+                                                Label::new(settings::UiLanguage::label(cx, "Refs"))
                                                     .color(Color::Muted)
                                                     .truncate()
                                                     .into_any_element(),
-                                                Label::new("Graph")
+                                                Label::new(settings::UiLanguage::label(cx, "Graph"))
                                                     .color(Color::Muted)
                                                     .truncate()
                                                     .into_any_element(),
-                                                Label::new("Description")
+                                                Label::new(settings::UiLanguage::label(cx, "Description"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Date")
+                                                Label::new(settings::UiLanguage::label(cx, "Date"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Author")
+                                                Label::new(settings::UiLanguage::label(cx, "Author"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Commit")
+                                                Label::new("SHA")
                                                     .color(Color::Muted)
                                                     .into_any_element(),
                                             ],
@@ -4652,16 +4669,16 @@ impl Render for GitGraph {
                                     } else {
                                         TableRow::from_vec(
                                             vec![
-                                                Label::new("Description")
+                                                Label::new(settings::UiLanguage::label(cx, "Description"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Date")
+                                                Label::new(settings::UiLanguage::label(cx, "Date"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Author")
+                                                Label::new(settings::UiLanguage::label(cx, "Author"))
                                                     .color(Color::Muted)
                                                     .into_any_element(),
-                                                Label::new("Commit")
+                                                Label::new("SHA")
                                                     .color(Color::Muted)
                                                     .into_any_element(),
                                             ],

@@ -29,6 +29,7 @@
           "current_line_highlight": "line",
           "max_width_columns": 88
         },
+        "bottom_dock_layout": "full",
         "project_panel": {
           "dock": "left",
           "folder_indicator": "both",
