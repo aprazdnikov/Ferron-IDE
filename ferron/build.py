@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 from release import publish
@@ -297,6 +298,45 @@ def verify(folder, sign=False):
         print("Verified checksums only (unsigned update manifest)")
 
 
+def check_candidate(revision):
+    head = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    if revision != head:
+        raise ValueError(f"Candidate revision must match the full HEAD commit {head}")
+    if subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT
+    ):
+        raise ValueError("Candidate requires a clean working tree")
+    with (ROOT / "crates/zed/Cargo.toml").open("rb") as manifest:
+        editor = tomllib.load(manifest)["package"]["version"]
+    if VERSION.split("-")[0] != editor:
+        raise ValueError(f"Release {VERSION} differs from editor {editor}")
+    packages()
+
+
+def candidate(revision, force):
+    check_candidate(revision)
+    package(force)
+    folder = current()
+    verify(folder)
+    check_candidate(revision)
+    record = {
+        "commit": revision,
+        "version": VERSION,
+        "platform": sys.platform,
+        "machine": platform.machine(),
+        "manifest_sha256": digest(folder / "local-manifest.json"),
+        "inputs_sha256": (folder / "inputs.sha256").read_text().strip(),
+    }
+    receipt = folder / f"candidate-{revision}.json"
+    with tempfile.TemporaryDirectory(dir=folder) as temporary:
+        staged = Path(temporary) / receipt.name
+        staged.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        staged.replace(receipt)
+    print("Candidate:", receipt)
+
+
 def package(force):
     packages()
     hashes = release()
@@ -357,14 +397,26 @@ def main():
         "command",
         nargs="?",
         default="dev",
-        choices=["gui", "dev", "release", "package", "verify", "sign", "clean"],
+        choices=[
+            "gui",
+            "dev",
+            "release",
+            "package",
+            "candidate",
+            "verify",
+            "sign",
+            "clean",
+        ],
     )
     parser.add_argument(
         "--force", action="store_true", help="Package again, keeping previous outputs"
     )
+    parser.add_argument("--revision", help="Full Git commit for FER-33")
     args = parser.parse_args()
-    if args.force and args.command != "package":
-        parser.error("--force requires package")
+    if (args.revision is not None) != (args.command == "candidate"):
+        parser.error("--revision is required exclusively for candidate")
+    if args.force and args.command not in ("package", "candidate"):
+        parser.error("--force requires package or candidate")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*", VERSION):
         parser.error("Invalid ferron/release/VERSION")
     if args.command == "gui":
@@ -398,6 +450,8 @@ def main():
         elif args.command == "release":
             release()
             print("Binaries:", BUILD / "release")
+        elif args.command == "candidate":
+            candidate(args.revision, args.force)
         elif args.command == "package":
             package(args.force)
         elif args.command == "clean":

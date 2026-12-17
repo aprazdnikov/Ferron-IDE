@@ -1012,3 +1012,16 @@ chmod 777 "$screens"
 ```
 
 Сравнить кадры panel, first, second, back, history и fixed. После исправления lib.rs и сборки должна остаться только ошибка теста в main.rs.
+
+### FER-33 · OpenSSH и сервер из текущего ядра
+
+Для Linux x86_64 с Ubuntu 26.04, Docker, клиентом OpenSSH и protoc. Серверу вне репозитория в профиле dev требуются встроенные ресурсы. Проверка использует текущие protobuf-схемы Zed. Контейнер работает без внешней сети, генерирует одноразовые ключи и проверяет ключ хоста.
+
+```sh
+cargo build --offline --locked -p remote_server --bin remote-server --features debug-embed
+mkdir -p target/fer33
+(cd target/fer33 && apt download openssh-server && dpkg-deb -x openssh-server*.deb root)
+PROTOC="$(command -v protoc)" ./ferron/tests/f33-ssh.sh
+```
+
+При остановке код прокси выводится отдельно. После отправки ShutdownRemoteServer прокси может получить EOF до ответа. Проверка завершения требует записи о выходе GPUI и отсутствия процессов сервера в контейнере. Сетевой интерфейс Ferron и автоматическая доставка бинарного файла в этом сценарии не участвуют.

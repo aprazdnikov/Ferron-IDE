@@ -43,6 +43,30 @@ CASES = {
         "UNRESOLVED_REFERENCE",
     ),
     "ruff": ("ruff server", "python", "main.py", "import os\n", "Ruff", "F401"),
+    "ruff-local": (
+        "ruff server",
+        "python",
+        "main.py",
+        "def run():\n    value = 1\n    return 2\n",
+        "Ruff",
+        "F841",
+    ),
+    "ruff-name": (
+        "ruff server",
+        "python",
+        "main.py",
+        "print(missing)\n",
+        "Ruff",
+        "F821",
+    ),
+    "rust-local": (
+        "rust-analyzer",
+        "rust",
+        "src/main.rs",
+        "fn main() { let unused = 1; }\n",
+        "rustc",
+        "unused_variables",
+    ),
     "pyright": (
         "pyright-langserver --stdio",
         "python",
@@ -76,6 +100,60 @@ CASES = {
         "unused_imports",
     ),
 }
+
+
+# Only accept edits matching a known fixture. Never execute server commands.
+FIXES = {
+    ("Ruff", "F401"): {""},
+    ("Ruff", "F841"): {"def run():\n    return 2\n"},
+    ("rustc", "unused_imports"): {"fn main() {}\n"},
+    ("rustc", "unused_variables"): {"fn main() { let _unused = 1; }\n"},
+    ("clippy", "needless_return"): {
+        "fn value() -> i32 { 1 }\nfn main() { value(); }\n",
+        "fn value() -> i32 { 1}\nfn main() { value(); }\n",
+    },
+}
+
+
+def matching_edits(actions, uri, text, expected):
+    # The fixtures are ASCII, so UTF-16 offsets also index Python strings.
+    lines = text.splitlines(keepends=True) + [""]
+
+    def offset(point):
+        row, column = point["line"], point["character"]
+        if not (0 <= row < len(lines) and 0 <= column <= len(lines[row].rstrip("\n"))):
+            raise ValueError(point)
+        return sum(map(len, lines[:row])) + column
+
+    for action in actions:
+        edit = action.get("edit") or {}
+        changes = edit.get("changes") or {}
+        documents = edit.get("documentChanges") or []
+        if set(changes) == {uri} and not documents:
+            edits = changes[uri]
+        elif (
+            not changes
+            and len(documents) == 1
+            and documents[0].get("textDocument", {}).get("uri") == uri
+        ):
+            edits = documents[0]["edits"]
+        else:
+            continue
+        result = text
+        boundary = len(text)
+        updates = []
+        for item in sorted(
+            edits, key=lambda e: offset(e["range"]["start"]), reverse=True
+        ):
+            start, end = (offset(item["range"][key]) for key in ("start", "end"))
+            if not start <= end <= boundary:
+                raise ValueError(item)
+            boundary = start
+            result = result[:start] + item["newText"] + result[end:]
+            updates.append({"range": item["range"], "text": item["newText"]})
+        if result in expected:
+            return updates, result
+    raise RuntimeError(f"No matching fix: {actions}")
 
 
 def probe(command, language, filename, text, source, code):
@@ -129,6 +207,7 @@ def probe(command, language, filename, text, source, code):
 
         seen = set()
         requested = False
+        verifying = False
         try:
             signal.alarm(90 if language in ("java", "kotlin") else 40)
             send(
@@ -160,6 +239,10 @@ def probe(command, language, filename, text, source, code):
                         break
                     key, value = line.decode().split(":", 1)
                     headers[key.lower()] = value.strip()
+                if "content-length" not in headers:
+                    raise RuntimeError(
+                        f"{command} stopped before sending a complete LSP message"
+                    )
                 message = json.loads(
                     process.stdout.read(int(headers["content-length"]))
                 )
@@ -214,6 +297,12 @@ def probe(command, language, filename, text, source, code):
                     method == "textDocument/publishDiagnostics"
                     and params["uri"] == file.as_uri()
                 ):
+                    if verifying:
+                        if params.get("version") == 2 and not params["diagnostics"]:
+                            print(source, code, "clean after quickfix")
+                            verifying = False
+                            send(id=3, method="shutdown", params=None)
+                        continue
                     for diagnostic in params["diagnostics"]:
                         pair = diagnostic.get("source", ""), str(diagnostic.get("code"))
                         seen.add(pair)
@@ -257,7 +346,26 @@ def probe(command, language, filename, text, source, code):
                         code,
                         [action["title"] for action in message["result"] or []],
                     )
-                    send(id=3, method="shutdown", params=None)
+                    expected = FIXES.get((source, code))
+                    if expected is None:
+                        send(id=3, method="shutdown", params=None)
+                    else:
+                        updates, corrected = matching_edits(
+                            message["result"] or [], file.as_uri(), text, expected
+                        )
+                        verifying = True
+                        send(
+                            method="textDocument/didChange",
+                            params={
+                                "textDocument": dict(document, version=2),
+                                "contentChanges": updates,
+                            },
+                        )
+                        file.write_text(corrected)
+                        send(
+                            method="textDocument/didSave",
+                            params={"textDocument": document},
+                        )
                 elif not method and message.get("id") == 3:
                     send(method="exit", params=None)
                     return

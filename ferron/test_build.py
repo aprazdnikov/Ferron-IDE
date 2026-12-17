@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -117,6 +118,19 @@ class LocalBuildTests(unittest.TestCase):
         self.assertFalse(build.CACHE.exists())
         self.assertTrue(build.DIST.exists())
 
+    def test_candidate_rejects_mismatched_revision_dirty_tree_and_stale_version(self):
+        manifest = build.ROOT / "crates/zed/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nversion = "0.0.0"')
+        with patch.object(
+            build.subprocess,
+            "check_output",
+            side_effect=["other", "rev", b" M file", "rev", b""],
+        ):
+            for message in ["commit", "clean", "editor"]:
+                with self.assertRaisesRegex(ValueError, message):
+                    build.check_candidate("rev")
+
     def test_package_cache_and_tamper_detection(self):
         def stage(destination):
             destination.mkdir()
@@ -148,6 +162,24 @@ class LocalBuildTests(unittest.TestCase):
             self.assertTrue(first.exists())
             (build.BUILD / "release" / ("cli" + build.EXE)).write_bytes(b"new")
             build.package(False)
+            self.assertEqual(package.call_count, 3)
+            with (
+                patch.object(
+                    build, "check_candidate", side_effect=[None, ValueError("dirty")]
+                ),
+                self.assertRaisesRegex(ValueError, "dirty"),
+            ):
+                build.candidate("rev", False)
+            receipt = build.current() / "candidate-rev.json"
+            self.assertFalse(receipt.exists())
+            with patch.object(build, "check_candidate"):
+                build.candidate("rev", False)
+            record = json.loads(receipt.read_text())
+            self.assertEqual(record["commit"], "rev")
+            self.assertEqual(
+                record["manifest_sha256"],
+                build.digest(build.current() / "local-manifest.json"),
+            )
             self.assertEqual(package.call_count, 3)
 
 
