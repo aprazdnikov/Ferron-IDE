@@ -10402,7 +10402,11 @@ impl Render for Workspace {
                             .overflow_hidden()
                             .border_t_1()
                             .border_b_1()
-                            .border_color(colors.border)
+                            .border_color(if ui::studio::enabled(cx) {
+                                colors.background
+                            } else {
+                                colors.border
+                            })
                             .child({
                                 let this = cx.entity();
                                 canvas(
