@@ -91,6 +91,9 @@ def server():
                     {"position": {"line": 5, "character": 33}, "label": "price:", "kind": 2,
                      "paddingRight": True},
                 ]
+                if os.getenv("FER_HINTS"):
+                    result.append({"position": {"line": 1, "character": 27},
+                                   "label": " -> int", "kind": 1})
             send({"id": message["id"], "result": result})
         if method == "textDocument/didOpen":
             document = message["params"]["textDocument"]
@@ -130,7 +133,7 @@ def check_scopes(home, config, settings, themes, file):
             header = struct.unpack_from(">25I", frame)
             start, stride = header[0] + 12 * header[19], header[12]
             return b"".join(frame[start + row * stride + 400 * 4:start + row * stride + 970 * 4]
-                            for row in range(118, 280))
+                            for row in range(118, 320))
 
         def pixels(area, color):
             return area.count(bytes.fromhex(color[1:])[::-1])
@@ -139,6 +142,27 @@ def check_scopes(home, config, settings, themes, file):
         scope = capture("scope")
         assert pixels(scope, style["editor.indent_guide_active"]) >= 30, "active guide"
         assert pixels(scope, hints) > 500, "inline hints"
+        if os.getenv("FER_HINTS"):
+            options = settings["languages"]["Python"].setdefault("inlay_hints", {})
+            options["show_return_type_hints"] = False
+            (config / "settings.json").write_text(json.dumps(settings))
+            without_returns = pixels(capture("without-returns"), hints)
+            totals = []
+            for key in ("show_return_type_hints", "show_type_hints", "show_parameter_hints"):
+                options.update(show_type_hints=False, show_parameter_hints=False,
+                               show_return_type_hints=False)
+                options[key] = True
+                (config / "settings.json").write_text(json.dumps(settings))
+                count = pixels(capture(key), hints)
+                assert count > 100, (key, count)
+                totals.append(count)
+            assert sum(totals) == pixels(scope, hints), (totals, pixels(scope, hints))
+            assert without_returns == sum(totals[1:]), (without_returns, totals)
+            options.clear()
+            (config / "settings.json").write_text(json.dumps(settings))
+            assert pixels(capture("restored"), hints) == sum(totals)
+            assert file.read_bytes() == original
+            continue
         xdo("key", "Menu")
         time.sleep(0.4)
         xdo("key", *["Down"] * 8, "Right")

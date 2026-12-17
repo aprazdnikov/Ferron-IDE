@@ -904,6 +904,8 @@ pub struct InlayHintSettingsContent {
     ///
     /// Default: true
     pub show_type_hints: Option<bool>,
+    /// Show inferred return types after parameter lists. Inherits show_type_hints when omitted.
+    pub show_return_type_hints: Option<bool>,
     /// Whether parameter hints should be shown.
     ///
     /// Default: true

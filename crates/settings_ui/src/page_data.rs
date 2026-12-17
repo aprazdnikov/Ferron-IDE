@@ -10755,7 +10755,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn inlay_hints_section() -> [SettingsPageItem; 10] {
+    fn inlay_hints_section() -> [SettingsPageItem; 11] {
         [
             SettingsPageItem::SectionHeader("Inlay Hints"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -10815,6 +10815,38 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
                     write: |settings_content, value, _| {
                         language_settings_field_mut(settings_content, value, |language, value| {
                             language.inlay_hints.get_or_insert_default().show_type_hints = value;
+                        })
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Show Return Type Hints",
+                description: "Show inferred return types after parameter lists when provided by the language server.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("languages.$(language).inlay_hints.show_return_type_hints"),
+                    pick: |settings_content| {
+                        language_settings_field(settings_content, |language| {
+                            language
+                                .inlay_hints
+                                .as_ref()?
+                                .show_return_type_hints
+                                .as_ref()
+                        })
+                        .or_else(|| {
+                            language_settings_field(settings_content, |language| {
+                                language.inlay_hints.as_ref()?.show_type_hints.as_ref()
+                            })
+                        })
+                    },
+                    write: |settings_content, value, _| {
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language
+                                .inlay_hints
+                                .get_or_insert_default()
+                                .show_return_type_hints = value;
                         })
                     },
                 }),

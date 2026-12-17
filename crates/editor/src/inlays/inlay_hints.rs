@@ -75,6 +75,7 @@ pub struct LspInlayHintData {
     enabled: bool,
     modifiers_override: bool,
     enabled_in_settings: bool,
+    show_return_type_hints: bool,
     allowed_hint_kinds: HashSet<Option<InlayHintKind>>,
     invalidate_debounce: Option<Duration>,
     append_debounce: Option<Duration>,
@@ -118,6 +119,7 @@ impl LspInlayHintData {
             invalidate_hints_for_buffers: HashSet::default(),
             invalidate_debounce: debounce_value(settings.edit_debounce_ms),
             append_debounce: debounce_value(settings.scroll_debounce_ms),
+            show_return_type_hints: settings.show_return_type_hints,
             allowed_hint_kinds: settings.enabled_inlay_hint_kinds(),
             hovered_command: None,
             pending_text_edit: None,
@@ -257,13 +259,16 @@ impl LspInlayHintData {
         self.invalidate_debounce = debounce_value(new_hint_settings.edit_debounce_ms);
         self.append_debounce = debounce_value(new_hint_settings.scroll_debounce_ms);
         let new_allowed_hint_kinds = new_hint_settings.enabled_inlay_hint_kinds();
+        let returns_changed =
+            self.show_return_type_hints != new_hint_settings.show_return_type_hints;
+        self.show_return_type_hints = new_hint_settings.show_return_type_hints;
         match (old_enabled, self.enabled) {
             (false, false) => {
                 self.allowed_hint_kinds = new_allowed_hint_kinds;
                 ControlFlow::Break(None)
             }
             (true, true) => {
-                if new_allowed_hint_kinds == self.allowed_hint_kinds {
+                if !returns_changed && new_allowed_hint_kinds == self.allowed_hint_kinds {
                     ControlFlow::Break(None)
                 } else {
                     self.allowed_hint_kinds = new_allowed_hint_kinds;
@@ -273,7 +278,10 @@ impl LspInlayHintData {
                                 .into_iter()
                                 .filter_map(|inlay| {
                                     let inlay_kind = self.added_hints.get(&inlay.id).copied()?;
-                                    if !self.allowed_hint_kinds.contains(&inlay_kind) {
+                                    if !self.allowed_hint_kinds.contains(&inlay_kind)
+                                        || (returns_changed
+                                            && inlay_kind == Some(InlayHintKind::Type))
+                                    {
                                         Some(inlay.id)
                                     } else {
                                         None
@@ -309,7 +317,9 @@ impl LspInlayHintData {
                             .into_iter()
                             .filter_map(|inlay| {
                                 let inlay_kind = self.added_hints.get(&inlay.id).copied()?;
-                                if !self.allowed_hint_kinds.contains(&inlay_kind) {
+                                if !self.allowed_hint_kinds.contains(&inlay_kind)
+                                    || (returns_changed && inlay_kind == Some(InlayHintKind::Type))
+                                {
                                     Some(inlay.id)
                                 } else {
                                     None
@@ -1523,8 +1533,16 @@ impl Editor {
             .into_iter()
             // Hidden kinds must not claim a dedup slot, or they could suppress a visible
             // identical hint from another server.
-            .filter(|(_, _, hint, _)| {
-                should_show && inlay_hints.allowed_hint_kinds.contains(&hint.kind)
+            .filter(|(_, _, hint, offset)| {
+                let allowed = inlay_hints.allowed_hint_kinds.contains(&hint.kind);
+                if should_show
+                    && hint.kind == Some(InlayHintKind::Type)
+                    && allowed != inlay_hints.show_return_type_hints
+                    && ferron_return_hint(&buffer_snapshot, *offset, hint)
+                {
+                    return inlay_hints.show_return_type_hints;
+                }
+                should_show && allowed
             })
             // Deduplicate identical hints from different servers by (offset, text),
             // independently of the anchor bias.
@@ -1591,6 +1609,21 @@ impl Editor {
                 .extend(rebiased_kinds.into_iter().chain(fetched));
         }
     }
+}
+
+// LSP uses Type for both binding types and inferred function results.
+fn ferron_return_hint(snapshot: &BufferSnapshot, offset: usize, hint: &InlayHint) -> bool {
+    if snapshot
+        .reversed_chars_at(offset)
+        .take(16)
+        .find(|ch| !matches!(ch, ' ' | '\t'))
+        != Some(')')
+    {
+        return false;
+    }
+    let label = hint.text().to_string();
+    let label = label.trim_start();
+    label.starts_with(':') || label.starts_with("->") || label.starts_with('→')
 }
 
 /// Makes all hints at the same buffer offset share one bias: `Right` on conflict,
@@ -1777,6 +1810,7 @@ pub mod tests {
         let mut inlay_hints = LspInlayHintData::new(InlayHintSettings {
             enabled: true,
             show_value_hints: true,
+            show_return_type_hints: true,
             show_type_hints: true,
             show_parameter_hints: true,
             show_other_hints: true,
@@ -1833,6 +1867,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(allowed_hint_kinds.contains(&Some(InlayHintKind::Type))),
                 show_parameter_hints: Some(
                     allowed_hint_kinds.contains(&Some(InlayHintKind::Parameter)),
@@ -2109,6 +2144,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -2265,6 +2301,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -2513,6 +2550,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(allowed_hint_kinds.contains(&Some(InlayHintKind::Type))),
                 show_parameter_hints: Some(
                     allowed_hint_kinds.contains(&Some(InlayHintKind::Parameter)),
@@ -2676,6 +2714,7 @@ pub mod tests {
                     enabled: Some(true),
                     edit_debounce_ms: Some(0),
                     scroll_debounce_ms: Some(0),
+                    show_return_type_hints: None,
                     show_type_hints: Some(
                         new_allowed_hint_kinds.contains(&Some(InlayHintKind::Type)),
                     ),
@@ -2723,6 +2762,7 @@ pub mod tests {
                 enabled: Some(false),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(
                     another_allowed_hint_kinds.contains(&Some(InlayHintKind::Type)),
                 ),
@@ -2796,6 +2836,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(
                     final_allowed_hint_kinds.contains(&Some(InlayHintKind::Type)),
                 ),
@@ -2874,6 +2915,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -3342,6 +3384,7 @@ pub mod tests {
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -3958,6 +4001,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(false),
                 show_parameter_hints: Some(false),
                 show_other_hints: Some(false),
@@ -4151,6 +4195,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -4190,6 +4235,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -4301,6 +4347,7 @@ let c = 3;"#
                 enabled: Some(false),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -4383,6 +4430,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -4449,6 +4497,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -4716,6 +4765,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -6565,6 +6615,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),
@@ -6779,6 +6830,7 @@ let c = 3;"#
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),
+                show_return_type_hints: None,
                 show_type_hints: Some(true),
                 show_parameter_hints: Some(true),
                 show_other_hints: Some(true),

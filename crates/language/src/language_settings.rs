@@ -442,6 +442,8 @@ pub struct InlayHintSettings {
     ///
     /// Default: true
     pub show_type_hints: bool,
+    /// Show inferred return types after parameter lists. Inherits show_type_hints when omitted.
+    pub show_return_type_hints: bool,
     /// Whether parameter hints should be shown.
     ///
     /// Default: true
@@ -887,6 +889,10 @@ impl settings::Settings for AllLanguageSettings {
                     enabled: inlay_hints.enabled.unwrap(),
                     show_value_hints: inlay_hints.show_value_hints.unwrap(),
                     show_type_hints: inlay_hints.show_type_hints.unwrap(),
+                    show_return_type_hints: inlay_hints
+                        .show_return_type_hints
+                        .or(inlay_hints.show_type_hints)
+                        .unwrap_or(true),
                     show_parameter_hints: inlay_hints.show_parameter_hints.unwrap(),
                     show_other_hints: inlay_hints.show_other_hints.unwrap(),
                     show_background: inlay_hints.show_background.unwrap(),

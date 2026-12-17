@@ -194,3 +194,36 @@ cargo test --locked -p git_ui --lib git_graph::
   -v "$PWD/target/junit-languages/java:/java:ro" \
   -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
 ```
+
+## FER-46
+
+В настройках языка откройте «Встроенные подсказки». Переключатель «Возвращаемые типы» доступен рядом с подсказками типов и параметров. Изменения применяются к открытому файлу без перезапуска. Например, чтобы для Python оставить имена параметров и результаты функций, скрыв типы переменных, используйте следующие настройки пользователя или проекта.
+
+```json
+{
+  "languages": {
+    "Python": {
+      "inlay_hints": {
+        "enabled": true,
+        "show_type_hints": false,
+        "show_return_type_hints": true,
+        "show_parameter_hints": true
+      }
+    }
+  }
+}
+```
+
+Studio включает все три категории. Если в старом профиле ключ `show_return_type_hints` отсутствует на всех уровнях, редактор следует значению `show_type_hints`.
+
+Ferron использует подсказки языкового сервера. В LSP у возвращаемых типов нет отдельной категории. Фильтр распознаёт подсказки Type после закрывающей скобки с префиксом `:`, `->` или `→`. Другая запись остаётся обычным типом. Подсказка после вызова с таким же префиксом также может попасть в эту группу.
+
+При обновлении Zed проверить `InlayHintSettingsContent`, `InlayHintSettings`, `inlay_hints_section` и фильтр `ferron_return_hint` в `crates/editor/src/inlays/inlay_hints.rs`. Фильтрация выполняется перед удалением дубликатов, запросы и кеширование остаются в Zed.
+
+Локальная проверка трёх переключателей и восстановления настроек в обеих темах с тестовым сервером Python
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_SCOPES=1 -e FER_HINTS=1 \
+  -v "$PWD/target/junit-languages/java:/java:ro" \
+  -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
+```
