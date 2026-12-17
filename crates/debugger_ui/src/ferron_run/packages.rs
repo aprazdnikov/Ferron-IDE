@@ -749,91 +749,133 @@ pub(super) fn open(
         .as_ref()
         .map(|location| location.path.clone())
         .unwrap_or_else(RelPath::empty_arc);
-    let mut targets = Vec::new();
-    for tree in workspace.visible_worktrees(cx) {
-        let tree = tree.read(cx);
-        if only
-            .as_ref()
-            .is_some_and(|location| tree.id() != location.worktree_id)
-        {
-            continue;
-        }
-        let mut directories = std::collections::BTreeSet::from([directory.clone()]);
-        if only.is_none() {
-            for entry in tree
-                .entries(false, 0)
-                .filter(|entry| !entry.is_external && !entry.is_dir())
+    let trees = workspace
+        .visible_worktrees(cx)
+        .map(|tree| tree.read(cx).snapshot())
+        .collect::<Vec<_>>();
+    let scan = cx.background_spawn(async move {
+        let mut targets = Vec::new();
+        for tree in trees {
+            if only
+                .as_ref()
+                .is_some_and(|location| tree.id() != location.worktree_id)
             {
-                let path = entry.path.as_unix_str();
-                if matches!(
-                    path.rsplit('/').next(),
-                    Some(
-                        "package.json"
-                            | "Cargo.toml"
-                            | "go.mod"
-                            | "pom.xml"
-                            | "build.gradle"
-                            | "build.gradle.kts"
-                            | "pyproject.toml"
-                            | "requirements.txt"
-                    )
-                ) && !path.split('/').any(|part| {
-                    matches!(
-                        part,
-                        "node_modules" | "target" | ".venv" | "vendor" | ".yarn"
-                    )
-                }) && let Some(parent) = entry.path.parent()
+                continue;
+            }
+            let mut directories = std::collections::BTreeSet::from([directory.clone()]);
+            if only.is_none() {
+                for entry in tree
+                    .entries(false, 0)
+                    .filter(|entry| !entry.is_external && !entry.is_dir())
                 {
-                    directories.insert(parent.to_owned().into_arc());
+                    let path = entry.path.as_unix_str();
+                    if matches!(
+                        path.rsplit('/').next(),
+                        Some(
+                            "package.json"
+                                | "Cargo.toml"
+                                | "go.mod"
+                                | "pom.xml"
+                                | "build.gradle"
+                                | "build.gradle.kts"
+                                | "pyproject.toml"
+                                | "requirements.txt"
+                        )
+                    ) && !path.split('/').any(|part| {
+                        matches!(
+                            part,
+                            "node_modules" | "target" | ".venv" | "vendor" | ".yarn"
+                        )
+                    }) && let Some(parent) = entry.path.parent()
+                    {
+                        directories.insert(parent.to_owned().into_arc());
+                    }
                 }
             }
-        }
-        for directory in directories {
-            let present = |name: &str| {
-                RelPath::from_unix_str(name)
-                    .ok()
-                    .and_then(|path| tree.entry_for_path(&directory.join(path)))
-                    .is_some()
-            };
-            let mut providers = vec![
-                Provider::Npm,
-                Provider::Pnpm,
-                Provider::Yarn,
-                Provider::Cargo,
-                Provider::Go,
-                Provider::Pip,
-                Provider::Uv,
-                Provider::Poetry,
-                Provider::Maven,
-                Provider::Gradle,
-                Provider::GradleKts,
-                Provider::Catalog,
-            ];
-            providers.sort_by_key(|provider| !match provider {
-                Provider::Pnpm => present("pnpm-lock.yaml"),
-                Provider::Yarn => present("yarn.lock"),
-                Provider::Poetry => present("poetry.lock"),
-                Provider::Uv => present("uv.lock"),
-                _ => false,
-            });
-            for provider in providers {
-                let names: &[&str] = if provider == Provider::Pip {
-                    &[".venv", "pyproject.toml", "requirements.txt"]
-                } else {
-                    &[provider.manifest()]
+            for directory in directories {
+                let present = |name: &str| {
+                    RelPath::from_unix_str(name)
+                        .ok()
+                        .and_then(|path| tree.entry_for_path(&directory.join(path)))
+                        .is_some()
                 };
-                if names.iter().any(|name| present(name)) {
-                    targets.push(Target {
-                        directory: directory.clone(),
-                        id: tree.id(),
-                        root: tree.absolutize(&directory),
-                        provider,
-                    });
+                let mut providers = vec![
+                    Provider::Npm,
+                    Provider::Pnpm,
+                    Provider::Yarn,
+                    Provider::Cargo,
+                    Provider::Go,
+                    Provider::Pip,
+                    Provider::Uv,
+                    Provider::Poetry,
+                    Provider::Maven,
+                    Provider::Gradle,
+                    Provider::GradleKts,
+                    Provider::Catalog,
+                ];
+                providers.sort_by_key(|provider| !match provider {
+                    Provider::Pnpm => present("pnpm-lock.yaml"),
+                    Provider::Yarn => present("yarn.lock"),
+                    Provider::Poetry => present("poetry.lock"),
+                    Provider::Uv => present("uv.lock"),
+                    _ => false,
+                });
+                for provider in providers {
+                    let names: &[&str] = if provider == Provider::Pip {
+                        &[".venv", "pyproject.toml", "requirements.txt"]
+                    } else {
+                        &[provider.manifest()]
+                    };
+                    if names.iter().any(|name| present(name)) {
+                        targets.push(Target {
+                            directory: directory.clone(),
+                            id: tree.id(),
+                            root: tree.absolutize(&directory),
+                            provider,
+                        });
+                    }
                 }
             }
         }
-    }
-    targets.sort_by_key(|target| Some(target.id) != active);
+        targets.sort_by_key(|target| Some(target.id) != active);
+        if let Some(first) = targets.first()
+            && first.provider == Provider::Npm
+        {
+            use super::build::System;
+            let selected = match System::node(&first.root) {
+                Ok(System::Pnpm) => Provider::Pnpm,
+                Ok(System::Yarn) => Provider::Yarn,
+                _ => Provider::Npm,
+            };
+            if let Some(index) = targets
+                .iter()
+                .position(|target| target.root == first.root && target.provider == selected)
+            {
+                targets.swap(0, index);
+            }
+        }
+        targets
+    });
+    cx.spawn_in(window, async move |workspace, cx| {
+        let targets = scan.await;
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                if sdk::trusted(project.read(cx), cx) {
+                    show_targets(workspace, project, targets, window, cx);
+                }
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+fn show_targets(
+    workspace: &mut Workspace,
+    project: Entity<Project>,
+    targets: Vec<Target>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let Some(current) = targets.first().cloned() else {
         workspace.show_error(
             anyhow::anyhow!(UiLanguage::label(cx, "No supported project found")),

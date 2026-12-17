@@ -5,6 +5,7 @@ import io
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 from f5_desktop import quit_ferron, run_desktop, wait_for, xdo
 
 token = secrets.token_hex(16)
+lookup = threading.Event()
 package = {"name": "demo-ferron", "version": "1.0.0"}
 archive = io.BytesIO()
 with tarfile.open(fileobj=archive, mode="w:gz") as tar:
@@ -31,6 +33,7 @@ class Registry(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         if self.path == "/demo-ferron":
+            lookup.set()
             version = {
                 **package,
                 "dist": {
@@ -81,7 +84,7 @@ def check(manager, lock, port):
         )
     )
     (config / "keymap.json").write_text(
-        json.dumps([{"bindings": {"ctrl-alt-n": "ferron::ReloadProject"}}])
+        json.dumps([{"bindings": {"ctrl-alt-n": "ferron::ReloadProject", "ctrl-alt-p": "ferron::ManagePackages"}}])
     )
     registry = f"127.0.0.1:{port}"
     (project / ".npmrc").write_text(
@@ -126,6 +129,20 @@ def check(manager, lock, port):
             )
             xdo("windowfocus", window)
             time.sleep(2)
+            if os.getenv("FER_LOOKUP") and manager != "npm":
+                xdo("key", "ctrl+alt+p")
+                time.sleep(1)
+                xdo("mousemove", "440", "209", "click", "1")
+                xdo("type", "demo-ferron")
+                lookup.clear()
+                xdo("mousemove", "480", "248", "click", "1")
+                found = lookup.wait(6)
+                time.sleep(1)
+                if Path("/screens").is_dir():
+                    shutil.copyfile("/tmp/Xvfb_screen0", "/screens/" + manager)
+                assert found, manager
+                xdo("key", "Escape")
+                time.sleep(0.5)
             xdo("key", "ctrl+alt+n")
             time.sleep(1)
             xdo("mousemove", "1050", "305", "click", "1")
