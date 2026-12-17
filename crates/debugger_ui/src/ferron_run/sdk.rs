@@ -772,6 +772,7 @@ impl Manager {
             }
             .await;
             this.update_in(cx, |manager, window, cx| {
+                let mut restarting = std::collections::BTreeSet::new();
                 if result.is_ok() && matches!(operation, Operation::Apply | Operation::Reset) {
                     changed(cx);
                     let buffers: Vec<_> = manager
@@ -788,6 +789,20 @@ impl Manager {
                         })
                         .collect();
                     if !buffers.is_empty() {
+                        let store = manager.project.read(cx).lsp_store();
+                        for buffer in &buffers {
+                            if let Some(ids) = store
+                                .read(cx)
+                                .language_server_ids_for_opened_buffer(buffer.read(cx).remote_id())
+                            {
+                                for id in ids {
+                                    if let Some(server) = store.read(cx).language_server_for_id(*id)
+                                    {
+                                        restarting.insert(server.name().0.to_string());
+                                    }
+                                }
+                            }
+                        }
                         manager.project.update(cx, |project, cx| {
                             project.restart_language_servers_for_buffers(
                                 buffers,
@@ -817,7 +832,22 @@ impl Manager {
                             }
                             _ => UiLanguage::label(cx, "Version"),
                         };
-                        manager.status = Ok(format!("{state} · {version}"));
+                        let mut status = format!("{state} · {version}");
+                        if matches!(operation, Operation::Apply) {
+                            if !restarting.is_empty() {
+                                status.push_str(&format!(
+                                    " · {} {}",
+                                    UiLanguage::label(cx, "Restart requested"),
+                                    restarting.into_iter().collect::<Vec<_>>().join(", ")
+                                ));
+                            }
+                            status.push_str(" · ");
+                            status.push_str(UiLanguage::label(
+                                cx,
+                                "Restart running tasks and debug sessions",
+                            ));
+                        }
+                        manager.status = Ok(status);
                     }
                     Err(error) => {
                         let message = format!("{error:#}");

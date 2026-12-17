@@ -1,4 +1,6 @@
 {
+  "ui-sdk-sync-0": "Restart requested",
+  "ui-sdk-sync-1": "Restart running tasks and debug sessions",
   "ui-scan-summary-0": "Raw diagnostics",
   "ui-scan-summary-1": "Inspection interrupted",
   "ui-scan-summary-2": "Files without a connected server",

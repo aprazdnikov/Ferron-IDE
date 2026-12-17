@@ -221,14 +221,26 @@ impl Report {
 }
 
 impl ProblemsPanel {
-    fn inspection_root(&self, cx: &App) -> Option<String> {
-        let mut trees = self.project.read(cx).visible_worktrees(cx);
-        let tree = trees.next()?;
-        let tree = tree.read(cx);
-        if trees.next().is_some() || !tree.is_local() || tree.is_single_file() {
-            return None;
-        }
-        Some(tree.abs_path().to_str()?.to_owned())
+    fn inspection_roots(&self, cx: &App) -> Vec<String> {
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .filter_map(|tree| {
+                let tree = tree.read(cx);
+                if !tree.is_local() || tree.is_single_file() {
+                    return None;
+                }
+                Some(tree.abs_path().to_str()?.to_owned())
+            })
+            .collect()
+    }
+    pub(super) fn inspection_root(&self, cx: &App) -> Option<String> {
+        let roots = self.inspection_roots(cx);
+        self.inspection_folder
+            .as_ref()
+            .filter(|root| roots.contains(root))
+            .or_else(|| roots.first())
+            .cloned()
     }
     fn catalog<'a>(&self, cx: &'a App) -> &'a Catalog {
         cx.global::<Store>()

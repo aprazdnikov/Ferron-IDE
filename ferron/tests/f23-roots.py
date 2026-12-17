@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -56,6 +57,8 @@ def main():
 const fs=require('fs');
 const name=process.env.npm_package_name;
 console.log('started '+name);
+fs.writeFileSync('runtime',process.execPath);
+fs.writeFileSync('version',process.version);
 fs.writeFileSync('running',name);
 const timer=setInterval(()=>{
     if(fs.existsSync('release')){
@@ -84,6 +87,13 @@ const timer=setInterval(()=>{
             xdo("windowfocus", window[0].decode())
             time.sleep(2)
             capture("roots")
+            if os.getenv("FER_ROOTS"):
+                database = next(path for path in home.rglob("db.sqlite") if
+                    sqlite3.connect(path).execute("select 1 from sqlite_master where name='kv_store'").fetchone())
+                with sqlite3.connect(database) as db:
+                    for root in roots:
+                        db.execute("insert or replace into kv_store (key,value) values (?,?)",
+                                   (f"ferron.sdk.node:{root}", f"/{root.name}/bin/node"))
             xdo("key", "ctrl+alt+n")
             wait_for(
                 lambda: any((root / "running").is_file() for root in roots),
@@ -106,6 +116,23 @@ const timer=setInterval(()=>{
                 assert (root / "finished").read_text() == root.name
             time.sleep(0.7)
             capture("completed")
+            if os.getenv("FER_ROOTS"):
+                for root in roots:
+                    assert (root / "runtime").read_text() == f"/{root.name}/bin/node", (root / "runtime").read_text()
+                assert len({(root / "version").read_text() for root in roots}) == 2
+                xdo("key", "alt+6")
+                time.sleep(1)
+                for x, y in [(430, 642), (520, 642), (65, 906)]:
+                    xdo("mousemove", str(x), str(y), "click", "1")
+                    time.sleep(0.6)
+                capture("first")
+                xdo("mousemove", "70", "878", "click", "1")
+                time.sleep(0.6)
+                capture("second")
+                with sqlite3.connect(database) as db:
+                    catalog = json.loads(db.execute("select value from kv_store where key='ferron.inspections.v2'").fetchone()[0])
+                    assert len(catalog["projects"]) == 1
+                print("Independent SDKs and local profile PASS")
             quit_ferron()
             assert process.wait(timeout=10) == 0
         finally:

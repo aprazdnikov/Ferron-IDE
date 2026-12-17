@@ -41,7 +41,8 @@ struct ProblemsPanel {
     inspection_language: Option<String>,
     scan: inspect_code::Scan,
     manager: Option<inspections::Manager>,
-    detected: BTreeSet<(String, String, String)>,
+    inspection_folder: Option<String>,
+    detected: BTreeSet<(Option<String>, String, String, String)>,
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
@@ -88,6 +89,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                             continue;
                         };
                         let language = language.name().to_string();
+                        let folder = language::DiagnosticPresentation::local_root(&snapshot, cx);
                         for entry in snapshot.diagnostics_in_range::<_, Point>(
                             Point::zero()..snapshot.max_point(),
                             false,
@@ -103,6 +105,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                                 let code = code.to_string();
                                 if !code.is_empty() && code.len() <= 256 && source.len() <= 128 {
                                     this.detected.insert((
+                                        folder.clone(),
                                         language.clone(),
                                         source.to_owned(),
                                         code,
@@ -125,6 +128,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             inspection_language: None,
             scan: Default::default(),
             manager: None,
+            inspection_folder: None,
             detected: Default::default(),
             builds: vec![],
             rows: vec![],
@@ -168,6 +172,9 @@ impl Render for ProblemsPanel {
             .clone();
         let mut groups = inspect_code::Groups::default();
         let mut report = inspections::Report::default();
+        let folder = (self.filter == "Inspections")
+            .then(|| self.inspection_root(cx))
+            .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
         let project = self.project.read(cx);
@@ -185,6 +192,7 @@ impl Render for ProblemsPanel {
                 .map(|language| language.name().to_string())
                 .unwrap_or_else(|| "LSP".to_owned());
             let root = language::DiagnosticPresentation::local_root(&snapshot, cx);
+            let collect = self.filter == "Inspections" && (folder.is_none() || folder == root);
             for entry in snapshot
                 .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
             {
@@ -193,13 +201,8 @@ impl Render for ProblemsPanel {
                 {
                     continue;
                 }
-                let Some(warning) = report.add(
-                    &language,
-                    diagnostic,
-                    self.filter == "Inspections",
-                    root.as_deref(),
-                    cx,
-                ) else {
+                let Some(warning) = report.add(&language, diagnostic, collect, root.as_deref(), cx)
+                else {
                     continue;
                 };
                 let point = entry.range.start;

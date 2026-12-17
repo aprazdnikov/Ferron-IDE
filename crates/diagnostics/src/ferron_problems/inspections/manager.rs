@@ -131,6 +131,28 @@ fn filter(report: &mut Report, query: &str) {
 }
 
 impl ProblemsPanel {
+    fn scan_installed(root: String, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { rules::installed(&root) })
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    if let Some(manager) = &mut this.manager {
+                        match result {
+                            Ok(installed) => manager.installed = installed,
+                            Err(error) => {
+                                log::warn!("Failed to scan ESLint rules: {error}");
+                                manager.notice = Some(("Cannot read ESLint rules", Color::Error));
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+    }
+
     pub(in crate::ferron_problems) fn manager_button(&self, cx: &Context<Self>) -> AnyElement {
         let catalog = self.catalog(cx);
         let title = UiLanguage::label(cx, "Manage profiles");
@@ -164,28 +186,9 @@ impl ProblemsPanel {
                 let name = field("New profile name");
                 let subscription = cx.observe(&search, |_, _, cx| cx.notify());
                 window.focus(&search.focus_handle(cx), cx);
-                let scan = this.inspection_root(cx).map(|root| {
-                    cx.spawn(async move |this, cx| {
-                        let result = cx
-                            .background_spawn(async move { rules::installed(&root) })
-                            .await;
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |this, cx| {
-                                if let Some(manager) = &mut this.manager {
-                                    match result {
-                                        Ok(installed) => manager.installed = installed,
-                                        Err(error) => {
-                                            log::warn!("Failed to scan ESLint rules: {error}");
-                                            manager.notice =
-                                                Some(("Cannot read ESLint rules", Color::Error));
-                                        }
-                                    }
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                });
+                let scan = this
+                    .inspection_root(cx)
+                    .map(|root| Self::scan_installed(root, cx));
                 this.manager = Some(Manager {
                     installed: Default::default(),
                     _scan: scan,
@@ -361,7 +364,14 @@ impl ProblemsPanel {
         );
         if manager.show_catalog {
             rules::populate(&mut report, &catalog.custom, UiLanguage::current(cx));
-            for (language, source, code) in self.detected.iter().chain(&manager.installed) {
+            let folder = self.inspection_root(cx);
+            let detected = self
+                .detected
+                .iter()
+                .filter(|(root, _, _, _)| folder.is_none() || root == &folder)
+                .map(|(_, language, source, code)| (language.clone(), source.clone(), code.clone()))
+                .collect::<BTreeSet<_>>();
+            for (language, source, code) in detected.iter().chain(&manager.installed) {
                 report
                     .languages
                     .entry(language.clone())
@@ -378,11 +388,7 @@ impl ProblemsPanel {
                                 source.clone(),
                                 code.clone(),
                             ))
-                            || self.detected.contains(&(
-                                language.clone(),
-                                source.clone(),
-                                code.clone(),
-                            ))
+                            || detected.contains(&(language.clone(), source.clone(), code.clone()))
                     });
                     !entries.is_empty()
                 });
@@ -534,6 +540,39 @@ impl ProblemsPanel {
             })
             .child(tree);
         if let Some(root) = self.inspection_root(cx) {
+            let roots = self.inspection_roots(cx);
+            if roots.len() > 1
+                && let Some(index) = roots.iter().position(|path| path == &root)
+            {
+                let title = std::path::Path::new(&root)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&root);
+                sidebar = sidebar.child(
+                    Button::new(
+                        "inspection-root",
+                        format!("{} / {} · {title}  ›", index + 1, roots.len()),
+                    )
+                    .truncate(true)
+                    .disabled(store.writing)
+                    .tooltip(ui::Tooltip::text(root.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(next) = roots.get((index + 1) % roots.len()) {
+                            this.inspection_folder = Some(next.clone());
+                            this.inspection_language = None;
+                            if let Some(manager) = &mut this.manager {
+                                manager.installed.clear();
+                                manager.source = None;
+                                manager.expanded = None;
+                                manager.notice = None;
+                                manager.deleting = None;
+                                manager._scan = Some(Self::scan_installed(next.clone(), cx));
+                            }
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
             let scoped = store.state.projects.contains_key(&root);
             sidebar = sidebar.child(
                 Button::new("scope", label("Project profile"))
