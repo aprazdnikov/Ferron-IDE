@@ -1058,6 +1058,16 @@ mod tests {
     ) {
         let app_state = init_test(cx);
         let (opts, _headless) = init_remote_server(cx, server_cx).await;
+        // Zed retains the local workspace only when the agent is enabled.
+        cx.update(|cx| {
+            use gpui::BorrowAppContext as _;
+            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+                store.update_default_settings(cx, |settings| {
+                    settings.project.disable_ai = Some(false.into());
+                    settings.agent.get_or_insert_default().enabled = Some(true);
+                });
+            });
+        });
         let window = open_remote_project(
             opts,
             vec![PathBuf::from(path!("/project"))],
@@ -1083,6 +1093,7 @@ mod tests {
                         .read(cx)
                         .is_via_remote_server()
                 );
+                assert!(multi_workspace.multi_workspace_enabled(cx));
                 window.activate_window();
                 multi_workspace
                     .workspaces()
