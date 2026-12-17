@@ -66,7 +66,7 @@ fn empty_cart() {
                 "Ferron window",
             )
             xdo("windowfocus", window.splitlines()[0].decode())
-            for mode, color in [("Light", "ffffff"), ("Dark", "1e1f22")]:
+            for mode, color in [("Light", "ffffff"), ("Dark", "191a1c")]:
                 settings["theme"]["mode"] = mode.lower()
                 settings_path.write_text(json.dumps(settings))
                 wait_for(
