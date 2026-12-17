@@ -311,6 +311,12 @@ impl Structure {
                     tracker.acknowledge(tree.read(cx).id(), generation)
                 });
                 this.busy = false;
+                if this.page == Page::Detection
+                    && this.tracker.read(cx).generation(tree.read(cx).id()) != generation
+                {
+                    this.select(tree, cx);
+                    return;
+                }
                 this.choose(RelPath::empty_arc(), cx)
             })
             .log_err();

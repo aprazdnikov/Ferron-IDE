@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -62,6 +63,29 @@ def main():
         path = project / file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@localhost", *args],
+                       cwd=project, check=True, env=dict(os.environ, HOME=str(home)))
+
+    def cache():
+        for path in home.rglob("db.sqlite"):
+            with sqlite3.connect(path) as database:
+                if database.execute("select 1 from sqlite_master where name='kv_store'").fetchone():
+                    row = database.execute("select value from kv_store where key=?",
+                                           (f"ferron.detection.v1:{project}",)).fetchone()
+                    if row:
+                        return json.loads(row[0])["modules"]
+        return {}
+
+    if os.getenv("FER_BRANCH"):
+        git("init", "-b", "base")
+        git("add", ".")
+        git("commit", "-m", "base")
+        git("switch", "-c", "upgrade")
+        (project / "web/.nvmrc").write_text("24.1.0")
+        git("commit", "-am", "upgrade")
+        git("switch", "base")
+
     with subprocess.Popen(
         ["target/debug/ferron", project, project / "api/server.go"],
         env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
@@ -89,6 +113,21 @@ def main():
             assert process.poll() is None
             xdo("key", "Escape")
             time.sleep(0.5)
+            if os.getenv("FER_BRANCH"):
+                before = wait_for(cache, "initial profiles")
+                xdo("key", "ctrl+alt+n")
+                time.sleep(1)
+                click(350, 370)
+                git("switch", "upgrade")
+                wait_for(lambda: "24.1.0" in json.dumps(cache().get("web")), "branch change")
+                capture("upgrade")
+                after = cache()
+                assert before["api"] == after["api"] and before["worker"] == after["worker"]
+                git("switch", "base")
+                wait_for(lambda: cache().get("web", [None, None])[1] == before["web"][1],
+                         "restored profile")
+                xdo("key", "Escape")
+                print("Git branch refresh PASS")
             quit_ferron()
             assert process.wait(timeout=10) == 0
         finally:
@@ -97,7 +136,7 @@ def main():
     assert {
         str(path.relative_to(project)): path.read_text()
         for path in project.rglob("*")
-        if path.is_file()
+        if path.is_file() and ".git" not in path.parts
     } == fixture
     print("Project files unchanged PASS")
 
