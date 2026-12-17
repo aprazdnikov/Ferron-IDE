@@ -292,6 +292,7 @@
   "ui-fold-directory": "Fold Directory",
   "ui-compare-marked-files": "Compare Marked Files",
   "ui-cut": "Cut",
+  "ui-copy-diagnostic": "Copy Diagnostic",
   "ui-copy": "Copy",
   "ui-duplicate": "Duplicate",
   "ui-download": "Download...",

@@ -1711,6 +1711,7 @@ impl DiagnosticPopover {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
+        let studio = ui::studio::enabled(cx);
         let keyboard_grace = Rc::clone(&self.keyboard_grace);
         let this = cx.entity().downgrade();
         let bounds_cell = self.last_bounds.clone();
@@ -1766,11 +1767,27 @@ impl DiagnosticPopover {
                     .border_1()
                     .border_color(self.border_color)
                     .rounded_lg()
+                    .when(studio, |card| {
+                        card.bg(cx.theme().colors().elevated_surface_background)
+                            .border_color(cx.theme().colors().border)
+                            .px_3()
+                            .py_2()
+                            .pr_8()
+                            .child(crate::ferron_diagnostics::header(
+                                self.local_diagnostic.diagnostic.severity,
+                                cx,
+                            ))
+                    })
                     .child(
                         div()
                             .id("diagnostic-content-container")
                             .max_w(max_size.width)
-                            .max_h(max_size.height)
+                            .max_h(if studio {
+                                (max_size.height - window.line_height() * 3.)
+                                    .max(window.line_height())
+                            } else {
+                                max_size.height
+                            })
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
                             .child(
@@ -1796,6 +1813,12 @@ impl DiagnosticPopover {
                                 ),
                             ),
                     )
+                    .when(studio, |card| {
+                        card.child(crate::ferron_diagnostics::actions(
+                            self.local_diagnostic.range.start,
+                            cx,
+                        ))
+                    })
                     .child(div().absolute().top_1().right_1().child({
                         let message = self
                             .local_diagnostic
@@ -1803,7 +1826,8 @@ impl DiagnosticPopover {
                             .message
                             .as_shared_string()
                             .clone();
-                        CopyButton::new("copy-diagnostic", message).tooltip_label("Copy Diagnostic")
+                        CopyButton::new("copy-diagnostic", message)
+                            .tooltip_label(settings::UiLanguage::label(cx, "Copy Diagnostic"))
                     }))
                     .custom_scrollbars(
                         Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()

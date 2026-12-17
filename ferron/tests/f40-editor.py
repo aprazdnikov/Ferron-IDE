@@ -67,12 +67,27 @@ def server():
             result = None
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1}}
+                if os.getenv("FER_DIAGNOSTICS"):
+                    result["capabilities"]["codeActionProvider"] = True
                 if os.getenv("FER_COMPLETIONS"):
                     result["capabilities"]["completionProvider"] = {"triggerCharacters": ["."]}
                 if os.getenv("FER_FALLBACK"):
                     result["capabilities"]["referencesProvider"] = True
                 if os.getenv("FER_SCOPES"):
                     result["capabilities"]["inlayHintProvider"] = True
+            elif method == "textDocument/codeAction" and os.getenv("FER_DIAGNOSTICS"):
+                params = message["params"]
+                uri = params["textDocument"]["uri"]
+                result = []
+                content = Path.home() / "change"
+                if (params["range"]["start"] == {"line": 0, "character": 8}
+                        and not params["context"].get("only")
+                        and (not content.exists() or "prcie" in content.read_text())):
+                    result = [{"title": "Заменить на price", "kind": "quickfix",
+                               "edit": {"changes": {uri: [{
+                                   "range": diagnostics[0]["range"], "newText": "price"
+                               }]}}}]
+                    (Path.home() / "fix-request").touch()
             elif method == "textDocument/completion":
                 result = [
                     {"label": "calculate", "kind": 2, "sortText": "01",
@@ -110,6 +125,8 @@ def server():
                     result.append({"position": {"line": 1, "character": 27},
                                    "label": " -> int", "kind": 1})
             send({"id": message["id"], "result": result})
+        if method == "textDocument/didChange" and os.getenv("FER_DIAGNOSTICS"):
+            (Path.home() / "change").write_text(message["params"]["contentChanges"][-1]["text"])
         if method == "textDocument/didOpen":
             document = message["params"]["textDocument"]
             uri = document["uri"]
@@ -121,13 +138,70 @@ def server():
                     "end": {"line": 0, "character": 3},
                 },
             }
+            diagnostics = [warning]
+            if os.getenv("FER_DIAGNOSTICS"):
+                diagnostics = [
+                    {"message": message, "source": "Python", "code": f"E{index + 1:03}",
+                     "severity": index + 1,
+                     "range": {"start": {"line": index, "character": 8},
+                               "end": {"line": index, "character": 13}}}
+                    for index, message in enumerate([
+                        "Имя «prcie» не определено", "Переменная не используется",
+                        "Можно упростить выражение", "Уточните тип значения"
+                    ])
+                ]
             send(
                 {
                     "method": "textDocument/publishDiagnostics",
-                    "params": {"uri": uri, "diagnostics": [warning]},
+                    "params": {"uri": uri, "diagnostics": diagnostics},
                 }
             )
             (Path.home() / Path(uri).name).touch()
+
+
+def check_diagnostics(home, config, settings, themes, file):
+    wait_for((home / file.name).exists, "Python LSP")
+    for theme in themes["themes"]:
+        settings["theme"] = theme["name"]
+        (config / "settings.json").write_text(json.dumps(settings))
+        time.sleep(1)
+        xdo("mousemove", "495", "129")
+        time.sleep(1)
+        if Path("/screens").is_dir():
+            shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/{theme['appearance']}")
+        frame = Path("/tmp/Xvfb_screen0").read_bytes()
+        header = struct.unpack_from(">25I", frame)
+        start = header[0] + 12 * header[19]
+        # The error and caret share a row. The outside edge must still show red.
+        edge = start + (header[4] - 39) * 4
+        colors = [struct.unpack_from("BBB", frame, edge + row * header[12])
+                  for row in range(118, 124)]
+        assert any(red > max(blue, green) + 35 for blue, green, red in colors), colors
+        marker = home / "fix-request"
+        marker.unlink(missing_ok=True)
+        xdo("mousemove", "550", "214", "click", "1")
+        wait_for(marker.exists, "request fix at diagnostic")
+        time.sleep(0.7)
+        if Path("/screens").is_dir():
+            shutil.copyfile("/tmp/Xvfb_screen0", f"/screens/menu-{theme['appearance']}")
+        assert file.read_text().startswith("total = prcie * 2")
+        changed = home / "change"
+        changed.unlink(missing_ok=True)
+        xdo("key", "Return")
+        wait_for(lambda: changed.exists() and changed.read_text().startswith("total = price * 2"), "apply fix")
+        original = file.read_text()
+        xdo("key", "ctrl+s")
+        wait_for(lambda: file.read_text().startswith("total = price * 2"), "save fix")
+        assert file.read_text() == original.replace("prcie", "price")
+        # A visible disk write can precede completion of the editor's save task.
+        time.sleep(0.6)
+        xdo("key", "ctrl+z")
+        wait_for(lambda: changed.read_text() == original, "undo fix")
+        time.sleep(0.3)
+        xdo("key", "ctrl+s")
+        wait_for(lambda: file.read_text() == original, "save original")
+        xdo("key", "ctrl+Home")
+        xdo("mousemove", "800", "580")
 
 
 def check_completions(home, config, settings, themes, file):
@@ -263,6 +337,13 @@ def check(enabled):
         (project / name).write_text(code + "\n")
         settings["languages"][language] = {"language_servers": [adapter]}
         settings["lsp"][adapter] = {"binary": {"path": str(wrapper)}}
+    if os.getenv("FER_DIAGNOSTICS"):
+        settings["format_on_save"] = "off"
+        settings["ui_language"] = "ru-RU"
+        (project / "Cart.py").write_text(
+            "total = prcie * 2\ncount = items.size\nprice = value + 0\nstate = ready\n"
+            + "# cart\n" * 100
+        )
     if os.getenv("FER_SCOPES"):
         settings["ui_language"] = "ru-RU"
         (project / "Cart.py").write_text(
@@ -290,6 +371,11 @@ def check(enabled):
             )
             xdo("windowfocus", window.splitlines()[0].decode())
             time.sleep(2)
+            if os.getenv("FER_DIAGNOSTICS"):
+                check_diagnostics(home, config, settings, themes, project / "Cart.py")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+                return
             if os.getenv("FER_COMPLETIONS"):
                 check_completions(home, config, settings, themes, project / "Cart.py")
                 quit_ferron()
@@ -350,7 +436,7 @@ def check(enabled):
 
 if sys.argv[1:] == ["server"]:
     server()
-elif os.getenv("FER_SCOPES") or os.getenv("FER_FALLBACK") or os.getenv("FER_COMPLETIONS"):
+elif any(os.getenv(key) for key in ("FER_SCOPES", "FER_FALLBACK", "FER_COMPLETIONS", "FER_DIAGNOSTICS")):
     run_desktop(lambda: check(True))
 else:
     run_desktop(lambda: (check(False), check(True)))

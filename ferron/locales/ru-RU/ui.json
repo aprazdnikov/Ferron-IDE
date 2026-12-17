@@ -292,6 +292,7 @@
   "ui-fold-directory": "Свернуть папку",
   "ui-compare-marked-files": "Сравнить отмеченные файлы",
   "ui-cut": "Вырезать",
+  "ui-copy-diagnostic": "Копировать сообщение",
   "ui-copy": "Копировать",
   "ui-duplicate": "Создать копию",
   "ui-download": "Скачать…",

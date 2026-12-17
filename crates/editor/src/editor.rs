@@ -19,13 +19,14 @@ pub mod code_context_menus;
 mod code_lens;
 mod debugger_hover;
 pub mod display_map;
-pub mod ferron_run;
 mod document_colors;
 mod document_links;
 mod document_symbols;
 mod editor_settings;
 mod element;
 mod emmet_ext;
+mod ferron_diagnostics;
+pub mod ferron_run;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -552,6 +553,7 @@ pub struct EditorStyle {
     pub edit_prediction_styles: EditPredictionStyles,
     pub unnecessary_code_fade: f32,
     pub show_underlines: bool,
+    pub studio_diagnostics: bool,
 }
 
 impl Default for EditorStyle {
@@ -576,6 +578,7 @@ impl Default for EditorStyle {
             },
             unnecessary_code_fade: Default::default(),
             show_underlines: true,
+            studio_diagnostics: false,
         }
     }
 }
@@ -11693,6 +11696,7 @@ impl Editor {
             edit_prediction_styles: make_suggestion_styles(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: !self.mode.is_minimap(),
+            studio_diagnostics: ui::studio::enabled(cx),
         }
     }
 

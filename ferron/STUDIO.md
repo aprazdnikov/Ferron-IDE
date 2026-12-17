@@ -251,3 +251,19 @@ Ferron использует подсказки языкового сервера
   -v "$PWD/target/junit-languages/java:/java:ro" \
   -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
 ```
+
+## FER-48
+
+В темах Studio ошибки и предупреждения отмечены волнистой линией, информационные сообщения и подсказки — прямой. Для каждого уровня используется цвет темы. На полосе прокрутки отметки занимают всю ширину. Видимость регулируется штатными настройками `diagnostics_max_severity` и `scrollbar.diagnostics`.
+
+Наведите указатель на подчёркнутый фрагмент. Карточка показывает уровень проблемы, текст и доступные сведения об источнике. Сообщение можно скопировать. «Показать действия с кодом» перемещает курсор в начало отмеченного фрагмента и запрашивает штатное меню Zed. Выбор исправления остаётся за пользователем. Если доступных действий нет, меню не открывается.
+
+При обновлении Zed проверить `EditorStyle::studio_diagnostics`, `diagnostic_underline_style`, `refresh_slow_scrollbar_markers` и `DiagnosticPopover::render`. Заголовок и обработчик кнопки вынесены в `crates/editor/src/ferron_diagnostics.rs`. Штатный рендерер Markdown сохраняет ссылки и коды диагностики. Отдельная правка `Buffer::ensure_final_newline` устраняет пустую запись в истории отмены при сохранении, когда завершающий перевод строки занимает отдельный блок текста.
+
+Локальная проверка на Python с тестовым сервером в обеих темах
+
+```sh
+./ferron/tests/f5-desktop.sh ferron/tests/f40-editor.py -e FER_DIAGNOSTICS=1 \
+  -v "$PWD/target/junit-languages/java:/java:ro" \
+  -v "$PWD/target/junit-languages/kotlin:/kotlin:ro"
+```

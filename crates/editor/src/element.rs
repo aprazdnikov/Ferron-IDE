@@ -6276,8 +6276,17 @@ impl EditorElement {
                     ));
 
                     if axis == ScrollbarAxis::Vertical {
-                        let fast_markers =
+                        let mut fast_markers =
                             self.collect_fast_scrollbar_markers(&cursor_markers, scrollbar_layout);
+                        if ui::studio::enabled(cx)
+                            && EditorSettings::get_global(cx).scrollbar.diagnostics
+                                != ScrollbarDiagnostics::None
+                        {
+                            // Leave the diagnostic visible when the caret is on the same row.
+                            for marker in &mut fast_markers {
+                                marker.bounds.size.width = (marker.bounds.size.width * 0.6).ceil();
+                            }
+                        }
                         // Refresh slow scrollbar markers in the background. Below, we
                         // paint whatever markers have already been computed.
                         self.refresh_slow_scrollbar_markers(layout, scrollbar_layout, window, cx);
@@ -6509,6 +6518,7 @@ impl EditorElement {
             let background_highlights = editor.background_highlights.clone();
             let snapshot = layout.position_map.snapshot.clone();
             let theme = cx.theme().clone();
+            let diagnostic_column = (!ui::studio::enabled(cx)).then_some(2);
 
             editor.scrollbar_marker_state.dirty = false;
             editor.scrollbar_marker_state.pending_refresh =
@@ -6652,8 +6662,10 @@ impl EditorElement {
                                     }
                                 });
                                 marker_quads.extend(
-                                    scrollbar_layout
-                                        .marker_quads_for_ranges(marker_row_ranges, Some(2)),
+                                    scrollbar_layout.marker_quads_for_ranges(
+                                        marker_row_ranges,
+                                        diagnostic_column,
+                                    ),
                                 );
                             }
 

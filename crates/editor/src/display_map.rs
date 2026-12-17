@@ -1596,7 +1596,8 @@ impl DisplaySnapshot {
             .then(|| UnderlineStyle {
                 color: Some(diagnostic_style(severity, &editor_style.status)),
                 thickness: 1.0.into(),
-                wavy: true,
+                wavy: !editor_style.studio_diagnostics
+                    || severity <= lsp::DiagnosticSeverity::WARNING,
             })
     }
 
