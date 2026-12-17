@@ -53,6 +53,24 @@ pub(super) fn actions(position: Anchor, cx: &mut Context<Editor>) -> AnyElement 
 }
 
 impl Editor {
+    pub(super) fn inspection_profile_changed(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.diagnostics_enabled() {
+            return;
+        }
+        if self.hover_state.diagnostic_popover.is_some() {
+            hide_hover(self, cx);
+        }
+        self.dismiss_diagnostics(cx);
+        self.scrollbar_marker_state.pending_refresh = None;
+        self.scrollbar_marker_state.dirty = true;
+        self.refresh_inline_diagnostics(false, window, cx);
+        cx.notify();
+    }
+
     pub fn show_diagnostic_actions(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         self.refresh_code_actions_for_selection(window, cx);
         self.toggle_code_actions(&ToggleCodeActions::default(), window, cx);

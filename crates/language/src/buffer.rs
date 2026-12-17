@@ -1,4 +1,6 @@
 mod bracket_ranges;
+mod ferron_inspections;
+pub use ferron_inspections::DiagnosticPresentation;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;

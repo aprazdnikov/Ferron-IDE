@@ -73,7 +73,35 @@ pub(super) fn init(cx: &mut App) {
         Ok(profiles) => store.profiles = profiles,
         Err(error) => store.error = Some(error.to_string()),
     }
+    if !store.profiles.is_empty() {
+        publish(store.profiles.clone(), cx);
+    }
     cx.set_global(store);
+}
+
+fn publish(profiles: Profiles, cx: &mut App) {
+    language::DiagnosticPresentation::install(
+        cx,
+        profiles.into_iter().map(|(language, profile)| {
+            (language, move |diagnostic: &language::Diagnostic| {
+                let severity = diagnostic.severity;
+                if severity > lsp::DiagnosticSeverity::WARNING {
+                    return Some(severity);
+                }
+                let source = diagnostic.source.as_deref().unwrap_or("LSP");
+                let code = diagnostic
+                    .code
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                match profile.level(source, &code, severity == lsp::DiagnosticSeverity::WARNING) {
+                    Level::Error => Some(lsp::DiagnosticSeverity::ERROR),
+                    Level::Warning => Some(lsp::DiagnosticSeverity::WARNING),
+                    Level::Hidden => None,
+                }
+            })
+        }),
+    );
 }
 
 #[derive(Default)]
@@ -177,7 +205,8 @@ impl ProblemsPanel {
                 let store = cx.global_mut::<Store>();
                 store.writing = false;
                 if result.is_ok() {
-                    store.profiles = profiles;
+                    store.profiles = profiles.clone();
+                    publish(profiles, cx);
                 }
                 cx.refresh_windows();
             });
@@ -340,9 +369,11 @@ impl ProblemsPanel {
             .child(list)
             .child(
                 div().px_2().py_1().child(
-                    Label::new(label("Severity changes apply only to the Problems list"))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    Label::new(label(
+                        "Severity changes apply to the editor and Problems list",
+                    ))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
                 ),
             )
             .into_any_element()

@@ -621,7 +621,7 @@ impl MultiBuffer {
             BufferStateSnapshot {
                 path_key: path_key.clone(),
                 path_key_index,
-                buffer_snapshot: buffer_snapshot.clone(),
+                buffer_snapshot: buffer_snapshot.clone().for_diagnostic_display(cx),
                 status: BufferStatus::new(buffer.read(cx)),
             },
         );

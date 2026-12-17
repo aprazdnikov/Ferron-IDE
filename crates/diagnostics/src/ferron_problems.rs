@@ -54,6 +54,7 @@ impl Focusable for ProblemsPanel {
     }
 }
 pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    inspections::init(cx);
     let handle = cx.weak_entity();
     let owner = cx.entity();
     let panel = cx.new(|cx| {
@@ -107,7 +108,6 @@ impl Render for ProblemsPanel {
                 view
             })
             .clone();
-        inspections::init(cx);
         let mut report = inspections::Report::default();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();

@@ -39,6 +39,28 @@ def warning_visible(*, error=False):
     return False
 
 
+def check_editor_inspection(expected, *, underline_only=False):
+    if not os.getenv("FER_EDITOR_INSPECTIONS"):
+        return
+    data = screen.read_bytes()[-1400 * 960 * 4:]
+    for name, left, top, width, height in [
+        ("underline", 388, 244, 26, 3),
+        ("scrollbar", 1351, 185, 11, 7),
+    ]:
+        if underline_only and name == "scrollbar":
+            continue
+        levels = set()
+        for y in range(top, top + height):
+            for x in range(left, left + width):
+                offset = 4 * (y * 1400 + x)
+                blue, green, red = data[offset:offset + 3]
+                if red > green + 45 and red > blue + 40 and abs(green - blue) < 30:
+                    levels.add("error")
+                elif red > green + 15 and green > blue + 30:
+                    levels.add("warning")
+        assert levels == ({expected} if expected else set()), (name, expected, levels)
+
+
 def click(x, y):
     xdo("mousemove", str(x), str(y), "click", "1")
     time.sleep(0.45)
@@ -67,6 +89,9 @@ def symbols(project):
                                 "range": {
                                     "start": {"line": 1, "character": 0},
                                     "end": {"line": 1, "character": 3},
+                                } if severity == 1 or not os.getenv("FER_EDITOR_INSPECTIONS") else {
+                                    "start": {"line": 4, "character": 0},
+                                    "end": {"line": 4, "character": 3},
                                 },
                                 "severity": severity,
                                 **({"source": "storefront",
@@ -204,6 +229,23 @@ def check_shortcuts(project):
     set_layout("us")
 
 
+def check_inspection_startup(home, project):
+    with subprocess.Popen(
+        ["target/debug/ferron", project, project / "pricing.rs"],
+        env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
+    ) as process:
+        try:
+            wait_for(lambda: xdo("search", "--onlyvisible", "--name", "storefront",
+                                 check=False), "restart with saved profile")
+            time.sleep(2)
+            capture("startup")
+            check_editor_inspection("error", underline_only=True)
+            print("FER-59 startup passed")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+
+
 def main():
     home = Path(tempfile.mkdtemp())
     project = home / "storefront"
@@ -319,22 +361,39 @@ Path("checked").touch()
             if os.getenv("FER_INSPECTIONS"):
                 xdo("key", "alt+6")
                 capture("problems")
+                check_editor_inspection("warning")
                 click(700, 642)
                 capture("inspections")
                 click(620, 672)
                 click(305, 642)
                 capture("strict")
+                check_editor_inspection("error")
                 assert warning_visible(error=True)
+                if os.getenv("FER_EDITOR_INSPECTIONS") == "restart":
+                    process.terminate()
+                    process.wait(timeout=10)
+                    check_inspection_startup(home, project)
+                    return
+                if os.getenv("FER_EDITOR_INSPECTIONS"):
+                    xdo("mousemove", "403", "238")
+                    time.sleep(0.7)
+                    capture("strict-hover")
                 click(700, 642)
                 click(1335, 735)
                 click(305, 642)
                 capture("hidden-rule")
+                check_editor_inspection(None)
                 assert not warning_visible() and not warning_visible(error=True)
                 click(700, 642)
                 click(1320, 672)
                 click(305, 642)
                 capture("reset")
+                check_editor_inspection("warning")
                 assert warning_visible()
+                if os.getenv("FER_EDITOR_INSPECTIONS"):
+                    xdo("mousemove", "403", "238")
+                    time.sleep(0.7)
+                    capture("hover")
                 click(1230, 670)
                 capture("fix")
                 assert "// USD" not in (project / "pricing.rs").read_text()
@@ -343,7 +402,7 @@ Path("checked").touch()
                 xdo("key", "ctrl+s")
                 capture("fixed")
                 wait_for(lambda: "// USD" in (project / "pricing.rs").read_text(), "selected quick fix")
-                print("FER-58 passed")
+                print("FER-59 passed" if os.getenv("FER_EDITOR_INSPECTIONS") else "FER-58 passed")
                 return
             if os.getenv("FER_EVERYWHERE"):
                 def search(query, name):

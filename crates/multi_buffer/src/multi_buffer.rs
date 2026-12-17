@@ -92,6 +92,7 @@ pub struct MultiBuffer {
     /// Ids of the buffers that changed or were added since the last sync. Buffers add their ids
     /// through [`Buffer::record_changes`].
     changed_buffers: Rc<RefCell<HashSet<BufferId>>>,
+    presentation_revision: std::cell::Cell<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1355,6 +1356,7 @@ impl MultiBuffer {
             capability,
             title: None,
             changed_buffers: Default::default(),
+            presentation_revision: Default::default(),
             history: History::default(),
         }
     }
@@ -1391,6 +1393,7 @@ impl MultiBuffer {
             history: self.history.clone(),
             title: self.title.clone(),
             changed_buffers,
+            presentation_revision: self.presentation_revision.clone(),
         }
     }
 
@@ -2558,9 +2561,19 @@ impl MultiBuffer {
         });
     }
 
+    fn take_changes(&self, cx: &App) -> (HashSet<BufferId>, bool) {
+        let mut changed = mem::take(&mut *self.changed_buffers.borrow_mut());
+        let revision = language::DiagnosticPresentation::revision(cx);
+        let refresh = self.presentation_revision.replace(revision) != revision;
+        if refresh {
+            changed.extend(self.buffers.keys().copied());
+        }
+        (changed, refresh)
+    }
+
     #[ztracing::instrument(skip_all)]
     fn sync(&self, cx: &App) {
-        let changed_buffer_ids = mem::take(&mut *self.changed_buffers.borrow_mut());
+        let (changed_buffer_ids, refresh) = self.take_changes(cx);
         if changed_buffer_ids.is_empty() {
             return;
         }
@@ -2569,6 +2582,7 @@ impl MultiBuffer {
             &self.buffers,
             &self.diffs,
             &changed_buffer_ids,
+            refresh,
             cx,
         );
         if !edits.is_empty() {
@@ -2577,8 +2591,8 @@ impl MultiBuffer {
     }
 
     fn sync_mut(&mut self, cx: &App) -> &mut MultiBufferSnapshot {
+        let (changed_buffer_ids, refresh) = self.take_changes(cx);
         let snapshot = self.snapshot.get_mut();
-        let changed_buffer_ids = mem::take(&mut *self.changed_buffers.borrow_mut());
         if changed_buffer_ids.is_empty() {
             return snapshot;
         }
@@ -2587,6 +2601,7 @@ impl MultiBuffer {
             &self.buffers,
             &self.diffs,
             &changed_buffer_ids,
+            refresh,
             cx,
         );
 
@@ -2602,6 +2617,7 @@ impl MultiBuffer {
         buffers: &BTreeMap<BufferId, BufferState>,
         diffs: &HashMap<BufferId, DiffState>,
         changed_buffer_ids: &HashSet<BufferId>,
+        refresh: bool,
         cx: &App,
     ) -> Vec<Edit<MultiBufferOffset>> {
         let MultiBufferSnapshot {
@@ -2662,8 +2678,9 @@ impl MultiBuffer {
 
             let buffer_edited =
                 current_version.changed_since(last_snapshot.buffer_snapshot.version());
-            let buffer_non_text_state_updated = non_text_state_update_count
-                > last_snapshot.buffer_snapshot.non_text_state_update_count();
+            let buffer_non_text_state_updated = refresh
+                || non_text_state_update_count
+                    > last_snapshot.buffer_snapshot.non_text_state_update_count();
             if buffer_edited
                 || buffer_non_text_state_updated
                 || BufferStatus::new(buffer) != last_snapshot.status
@@ -2700,7 +2717,7 @@ impl MultiBuffer {
             new_excerpts.append(cursor.slice(&path, Bias::Left), ());
             let buffer = buffer.read(cx);
             let buffer_id = buffer.remote_id();
-            let buffer_snapshot = buffer.snapshot();
+            let buffer_snapshot = buffer.snapshot().for_diagnostic_display(cx);
 
             buffer_snapshots.insert(
                 buffer_id,

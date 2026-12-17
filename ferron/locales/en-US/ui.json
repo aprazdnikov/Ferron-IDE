@@ -19,7 +19,7 @@
   "ui-inspection-strict": "Strict",
   "ui-inspection-errors": "Errors only",
   "ui-inspection-uncoded": "Uncoded diagnostics",
-  "ui-inspection-note": "Severity changes apply only to the Problems list",
+  "ui-inspection-note": "Severity changes apply to the editor and Problems list",
   "ui-inspection-empty": "No language server diagnostics yet",
   "ui-inspection-fix": "Quick Fix",
   "ui-template-code": "Code template",

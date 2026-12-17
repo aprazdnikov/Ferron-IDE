@@ -19,7 +19,7 @@
   "ui-inspection-strict": "Строгий",
   "ui-inspection-errors": "Только ошибки",
   "ui-inspection-uncoded": "Диагностика без кода",
-  "ui-inspection-note": "Изменения уровня важности действуют только в списке проблем",
+  "ui-inspection-note": "Уровень важности меняется в редакторе и списке проблем",
   "ui-inspection-empty": "Пока нет сообщений языковых серверов",
   "ui-inspection-fix": "Исправить…",
   "ui-template-code": "Шаблон кода",

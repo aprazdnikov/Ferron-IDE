@@ -2561,6 +2561,10 @@ impl Editor {
                         cx.observe(&blink_manager, |_, _, cx| cx.notify()),
                         cx.observe_global_in::<SettingsStore>(window, Self::settings_changed),
                         cx.observe_global_in::<GlobalTheme>(window, Self::theme_changed),
+                        cx.observe_global_in::<language::DiagnosticPresentation>(
+                            window,
+                            Self::inspection_profile_changed,
+                        ),
                         observe_buffer_font_size_adjustment(cx, |_, cx| cx.notify()),
                     ]
                 })

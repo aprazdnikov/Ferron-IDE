@@ -2556,3 +2556,143 @@ fn random_lsp_diagnostic(
         ..Default::default()
     }
 }
+
+#[gpui::test]
+async fn ferron_profile_updates_navigation_without_editing_diagnostics(cx: &mut TestAppContext) {
+    use language::{DiagnosticPresentation, DiagnosticSet};
+    const ERROR: lsp::DiagnosticSeverity = lsp::DiagnosticSeverity::ERROR;
+    const WARNING: lsp::DiagnosticSeverity = lsp::DiagnosticSeverity::WARNING;
+    init_test(cx);
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state("ˇfirst second third");
+    cx.update_buffer(|buffer, cx| {
+        let entries = [(0..5, ERROR), (6..12, WARNING), (13..18, ERROR)]
+            .into_iter()
+            .enumerate()
+            .map(|(group_id, (range, severity))| {
+                DiagnosticEntry::new(
+                    buffer.anchor_before(range.start)..buffer.anchor_after(range.end),
+                    Diagnostic {
+                        group_id,
+                        severity,
+                        is_primary: true,
+                        ..Default::default()
+                    },
+                )
+            });
+        let diagnostics = DiagnosticSet::from_sorted_entries(entries, &buffer.snapshot().text);
+        buffer.update_diagnostics(LanguageServerId(1), diagnostics, cx);
+    });
+    cx.run_until_parked();
+    let next_error = |cx: &mut EditorTestContext| {
+        cx.update_editor(|editor, window, cx| {
+            editor.go_to_diagnostic(
+                &GoToDiagnostic {
+                    severity: GoToDiagnosticSeverityFilter::Only(GoToDiagnosticSeverity::Error),
+                },
+                window,
+                cx,
+            )
+        });
+    };
+    let language = cx
+        .buffer_snapshot()
+        .language()
+        .map(|language| language.name().to_string())
+        .unwrap_or_else(|| "LSP".to_owned());
+    cx.update(|_, cx| {
+        DiagnosticPresentation::install(cx, [(language.clone(), |_: &Diagnostic| Some(ERROR))])
+    });
+    cx.run_until_parked();
+    // Zed first opens the diagnostic at the caret after the active group is dismissed.
+    next_error(&mut cx);
+    cx.assert_editor_state("ˇfirst second third");
+    next_error(&mut cx);
+    cx.assert_editor_state("first ˇsecond third");
+    cx.update(|_, cx| {
+        DiagnosticPresentation::install(
+            cx,
+            [(language, |diagnostic: &Diagnostic| {
+                (diagnostic.group_id != 2).then_some(diagnostic.severity)
+            })],
+        )
+    });
+    cx.run_until_parked();
+    next_error(&mut cx);
+    cx.assert_editor_state("ˇfirst second third");
+    cx.update(|_, cx| {
+        DiagnosticPresentation::install(cx, [("Unrelated".to_owned(), |_: &Diagnostic| None)])
+    });
+    cx.run_until_parked();
+    next_error(&mut cx);
+    cx.assert_editor_state("ˇfirst second third");
+    next_error(&mut cx);
+    cx.assert_editor_state("first second ˇthird");
+    let raw = cx.buffer_snapshot();
+    assert_eq!(
+        raw.diagnostics_in_range::<_, Point>(Point::zero()..raw.max_point(), false)
+            .map(|entry| entry.diagnostic.severity)
+            .collect::<Vec<_>>(),
+        vec![ERROR, WARNING, ERROR]
+    );
+}
+
+#[gpui::test]
+async fn ferron_hidden_groups_are_local_to_their_language_server(cx: &mut TestAppContext) {
+    init_test(cx);
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state("ˇone two three");
+    let name = cx
+        .buffer_snapshot()
+        .language()
+        .map(|language| language.name().to_string())
+        .unwrap_or_else(|| "LSP".to_owned());
+    cx.update(|_, cx| {
+        language::DiagnosticPresentation::install(
+            cx,
+            [(name, |diagnostic: &Diagnostic| {
+                (diagnostic.severity != lsp::DiagnosticSeverity::WARNING)
+                    .then_some(diagnostic.severity)
+            })],
+        );
+    });
+    cx.update_buffer(|buffer, cx| {
+        let entry = |range: Range<usize>, severity, is_primary| {
+            DiagnosticEntry::new(
+                buffer.anchor_before(range.start)..buffer.anchor_after(range.end),
+                Diagnostic {
+                    severity,
+                    is_primary,
+                    group_id: 2,
+                    ..Default::default()
+                },
+            )
+        };
+        let set = language::DiagnosticSet::from_sorted_entries(
+            [
+                entry(0..3, lsp::DiagnosticSeverity::WARNING, true),
+                entry(4..7, lsp::DiagnosticSeverity::INFORMATION, false),
+            ],
+            &buffer.snapshot().text,
+        );
+        let other = language::DiagnosticSet::from_sorted_entries(
+            [entry(8..13, lsp::DiagnosticSeverity::ERROR, true)],
+            &buffer.snapshot().text,
+        );
+        buffer.update_diagnostics(LanguageServerId(1), set, cx);
+        buffer.update_diagnostics(LanguageServerId(2), other, cx);
+    });
+    cx.run_until_parked();
+    let snapshot = cx.multibuffer(|buffer, cx| buffer.snapshot(cx));
+    let visible = snapshot
+        .diagnostics_in_range::<Point>(Point::zero()..snapshot.max_point())
+        .map(|entry| entry.diagnostic.severity)
+        .collect::<Vec<_>>();
+    assert_eq!(visible, vec![lsp::DiagnosticSeverity::ERROR]);
+    let raw = cx.buffer_snapshot();
+    assert_eq!(
+        raw.diagnostics_in_range::<_, Point>(Point::zero()..raw.max_point(), false)
+            .count(),
+        3
+    );
+}
