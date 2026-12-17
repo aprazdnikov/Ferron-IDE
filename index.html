@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ferron IDE — среда разработки на базе Zed</title>
+<meta name="description" content="Русский интерфейс, профили запуска, отладчик и базы данных в одной IDE. Посмотрите Ferron в работе и соберите из исходников.">
+<meta name="theme-color" content="#c5d6fc">
+<link rel="icon" href="ferron.svg">
+<link rel="preload" href="IBMPlexSans-SemiBold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script defer src="site.js"></script>
+</head>
+<body>
+<header><a class="brand" href="./"><img src="ferron.svg" alt="" width="34" height="34">Ferron</a>
+<nav><a href="#studio">Интерфейс</a><a href="#tools">Возможности</a><a href="#install">Установка</a></nav>
+<a class="repo" href="https://github.com/aprazdnikov/Ferron-IDE"><svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M12 1C5.9 1 1 5.9 1 12c0 4.9 3.2 9 7.5 10.4.6.1.8-.2.8-.5v-2.1c-3.1.7-3.7-1.3-3.7-1.3-.5-1.3-1.2-1.6-1.2-1.6-1-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.5 1.2 3.1.9.1-.7.4-1.2.7-1.5-2.4-.3-5-1.2-5-5.4 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.4.1-3 0 0 .9-.3 3.1 1.2a10.7 10.7 0 0 1 5.6 0C17 5 18 5.3 18 5.3c.6 1.6.2 2.7.1 3 .7.8 1.1 1.8 1.1 3 0 4.2-2.6 5.1-5 5.4.4.4.7 1 .7 2v3.2c0 .3.2.6.8.5A11 11 0 0 0 12 1Z"/></svg>GitHub</a></header>
+<main>
+<section class="hero">
+<div class="land" aria-hidden="true"></div>
+<h1>Ferron IDE</h1>
+<p>Среда разработки на базе Zed с русским интерфейсом,<br> готовыми профилями запуска и отладчиком.</p>
+<div class="actions"><a class="primary" href="#install">Как установить <span aria-hidden="true">↓</span></a><a href="#studio">Посмотреть IDE</a></div>
+</section>
+<section id="studio" aria-label="Интерфейс Ferron">
+<div class="views" aria-label="Выберите экран" role="group">
+<button aria-pressed="true" data-view="editor">Редактор</button>
+<button aria-pressed="false" data-view="map">Модули</button>
+<button aria-pressed="false" data-view="dependencies">Сборка</button>
+<button aria-pressed="false" data-view="preview">Правки</button>
+</div>
+<figure>
+<button class="screen" aria-label="Увеличить снимок интерфейса"><img src="editor.webp" width="1400" height="960" alt="Проект aurora и функция sunrise на Rust в редакторе Ferron" fetchpriority="high"><span aria-hidden="true">⤢</span></button>
+<figcaption aria-live="polite">Откройте проект и запускайте тесты прямо из редактора.</figcaption>
+</figure>
+</section>
+<section id="tools" class="content">
+<h2>От проекта <br>до коммита</h2>
+<div>
+<details open><summary>Языки и окружения</summary><p>Ferron распознаёт модули по манифестам проекта. Выберите SDK для каждого модуля и проверьте, где используются Python, Rust, Go, Java, Kotlin или TypeScript.</p></details>
+<details><summary>Запуск и отладка</summary><p>Выберите конфигурацию на верхней панели. Остановитесь на точке останова, проверьте переменные и пройдите код по шагам. Для Java и Kotlin можно запускать отдельные тесты JUnit.</p></details>
+<details><summary>Git и проверка изменений</summary><p>Смотрите историю веток и авторов строк. Перед массовым исправлением замечаний сравните файлы и отметьте только нужные изменения.</p></details>
+<details><summary>SQL и данные</summary><p>Откройте структуру базы в панели Database. Сортируйте и фильтруйте строки, редактируйте значения в таблице и применяйте правки пакетом.</p></details>
+</div>
+</section>
+<section id="install" class="content">
+<div><h2>Установка</h2><p>Идёт сборка первого выпуска Ferron 1.33.0-1. Исходный код уже доступен.</p><a href="https://github.com/aprazdnikov/Ferron-IDE/releases">Релизы на GitHub ↗</a></div>
+<div>
+<h3>Собрать из исходников</h3>
+<p>Для этой версии нужны Git, Rust, Python 3.11+ и системные зависимости. В Windows используйте Git Bash.</p>
+<pre><code>git clone --branch v1.33.0-1 https://github.com/aprazdnikov/Ferron-IDE.git
+cd Ferron-IDE
+./ferron/build.sh dev</code></pre>
+<button id="copy" aria-live="polite">Скопировать команды</button>
+<a class="guide" href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-1/ferron/RELEASE.md">Требования и сборка пакетов ↗</a>
+<ul><li>Linux x86_64 <span>Проверено в Ubuntu 26.04</span></li><li>Windows x64 <a href="https://github.com/aprazdnikov/Ferron-IDE/actions/runs/50054147491/job/154307897969">Протокол ↗</a></li><li>macOS Intel <a href="https://github.com/aprazdnikov/Ferron-IDE/actions/runs/50054661587/job/154309883705">Протокол ↗</a></li><li>macOS Apple Silicon <a href="https://github.com/aprazdnikov/Ferron-IDE/actions/runs/50054661587/job/154309884479">Протокол ↗</a></li></ul>
+</div>
+</section>
+</main>
+<footer><a class="brand" href="./"><img src="ferron.svg" width="32" height="32" alt="">Ferron</a><p>Независимый проект на базе <a href="https://zed.dev/">Zed</a>.<br>Не выпускается Zed Industries.</p><a href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-1/ferron/NOTICE.md">Лицензии</a><a href="https://github.com/aprazdnikov/Ferron-IDE/issues">Сообщить об ошибке</a></footer>
+<dialog aria-label="Снимок интерфейса"><button aria-label="Закрыть">×</button><div tabindex="0" role="region" aria-label="Снимок можно прокручивать"><img alt=""></div></dialog>
+</body></html>
