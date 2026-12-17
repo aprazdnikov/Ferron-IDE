@@ -28,6 +28,13 @@
           "thumb_border": "none",
           "current_line_highlight": "line",
           "max_width_columns": 88
+        },
+        "project_panel": {
+          "dock": "left",
+          "folder_indicator": "both",
+          "auto_fold_dirs": false,
+          "indent_size": 16,
+          "default_width": 288
         }
       }
     }

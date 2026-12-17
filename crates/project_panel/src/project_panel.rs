@@ -6476,6 +6476,9 @@ impl ProjectPanel {
             )
             .cursor_pointer()
             .rounded_none()
+            .when(ui::studio::enabled(cx), |row| {
+                row.mx(px(5.)).rounded(px(4.))
+            })
             .bg(bg_color)
             .border_1()
             .border_r_2()

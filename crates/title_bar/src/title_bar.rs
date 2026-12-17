@@ -353,6 +353,11 @@ impl Render for TitleBar {
                                 .when(title_bar_settings.show_project_items, |title_bar| {
                                     title_bar
                                         .children(self.render_project_host(cx))
+                                        .children(workspace::ferron::project_badge(
+                                            project_name.as_deref(),
+                                            window,
+                                            cx,
+                                        ))
                                         .child(self.render_project_name(project_name, window, cx))
                                 })
                                 .when_some(
@@ -886,15 +891,22 @@ impl TitleBar {
             })
             .trigger_with_tooltip(
                 Button::new("project_name_trigger", display_name)
-                    .label_size(LabelSize::Small)
-                    .tab_index(0isize)
-                    .when(self.worktree_count(cx) > 1, |this| {
-                        this.end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        )
+                    .label_size(if ui::studio::enabled(cx) {
+                        LabelSize::Default
+                    } else {
+                        LabelSize::Small
                     })
+                    .tab_index(0isize)
+                    .when(
+                        self.worktree_count(cx) > 1 || ui::studio::enabled(cx),
+                        |this| {
+                            this.end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        },
+                    )
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                     .when(!is_project_selected, |s| s.color(Color::Muted)),
                 move |_window, cx| {
@@ -1086,6 +1098,13 @@ impl TitleBar {
                     )
                 } else {
                     Button::new("project_branch_trigger", branch_name)
+                        .when(ui::studio::enabled(cx), |button| {
+                            button.end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        })
                         .selected_style(ButtonStyle::Tinted(TintColor::Accent))
                         .label_size(LabelSize::Small)
                         .color(Color::Muted)
@@ -1132,6 +1151,7 @@ impl TitleBar {
         Some(
             h_flex()
                 .gap_px()
+                .when(ui::studio::enabled(cx), |bar| bar.gap_1().ml_2())
                 .children(worktree_button)
                 .when(show_separator, |this| {
                     this.child(

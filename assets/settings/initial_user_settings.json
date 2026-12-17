@@ -9,7 +9,13 @@
 {
   "base_keymap": "JetBrains",
   "tabs": { "file_icons": true, "git_status": true, "show_close_button": "always" },
-  "project_panel": { "dock": "left" },
+  "project_panel": {
+    "dock": "left",
+    "folder_indicator": "both",
+    "auto_fold_dirs": false,
+    "indent_size": 16,
+    "default_width": 288
+  },
   "agent": { "dock": "right" },
   "ui_font_size": 14,
   "buffer_font_size": 14,

@@ -77,11 +77,16 @@ impl Tab {
     }
 
     pub fn content_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx) - px(1.)
+        Self::container_height(cx)
+            - if crate::studio::enabled(cx) {
+                px(12.)
+            } else {
+                px(1.)
+            }
     }
 
     pub fn container_height(cx: &App) -> Pixels {
-        DynamicSpacing::Base32.px(cx)
+        crate::studio::tab_height(cx)
     }
 }
 
@@ -141,11 +146,18 @@ impl RenderOnce for Tab {
             }
         };
 
+        let studio = crate::studio::enabled(cx);
         self.div
             .h(Tab::container_height(cx))
             .bg(tab_bg)
             .border_color(cx.theme().colors().border)
-            .map(|this| match self.position {
+            .when(studio, |this| {
+                this.flex()
+                    .items_center()
+                    .px(px(2.))
+                    .bg(cx.theme().colors().tab_bar_background)
+            })
+            .when(!studio, |this| match self.position {
                 TabPosition::First => {
                     if self.selected {
                         this.pl_px().border_r_1().pb_px()
@@ -164,7 +176,7 @@ impl RenderOnce for Tab {
                 TabPosition::Middle(Ordering::Less) => this.border_l_1().pr_px().border_b_1(),
                 TabPosition::Middle(Ordering::Greater) => this.border_r_1().pl_px().border_b_1(),
             })
-            .when(self.selected, |tab| {
+            .when(self.selected && !studio, |tab| {
                 tab.relative().child(
                     div()
                         .absolute()
@@ -181,6 +193,9 @@ impl RenderOnce for Tab {
                     .group("")
                     .relative()
                     .h(Tab::content_height(cx))
+                    .when(studio, |this| {
+                        crate::studio::tab_surface(this, self.selected, cx)
+                    })
                     .px(DynamicSpacing::Base04.px(cx))
                     .gap(DynamicSpacing::Base04.rems(cx))
                     .text_color(text_color)

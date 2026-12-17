@@ -9207,7 +9207,18 @@ impl Workspace {
             }
         }
 
-        Some(container)
+        Some(
+            container.when(dock_is_open && ui::studio::enabled(cx), |region| {
+                region
+                    .relative()
+                    .child(ferron::corners(cx))
+                    .map(|region| match position {
+                        DockPosition::Left => region.mr(px(5.)),
+                        DockPosition::Right => region.ml(px(5.)),
+                        DockPosition::Bottom => region.mt(px(5.)),
+                    })
+            }),
+        )
     }
 
     /// Returns the currently-visible major window regions ("parts"), in a stable
@@ -9373,6 +9384,9 @@ impl Workspace {
                 window,
                 cx,
             ))
+            .when(ui::studio::enabled(cx), |region| {
+                region.relative().child(ferron::corners(cx))
+            })
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {

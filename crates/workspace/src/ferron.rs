@@ -63,6 +63,7 @@ impl gpui::Global for RunControls {}
 pub fn toolbar(controls: Option<gpui::AnyView>, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .gap_0p5()
+        .when(ui::studio::enabled(cx), |bar| bar.gap_1().px_1())
         .children(controls)
         .children(command(
             "task::Rerun",
@@ -90,6 +91,7 @@ pub fn toolbar(controls: Option<gpui::AnyView>, cx: &App) -> impl IntoElement + 
 impl Studio {
     pub(super) fn frame<T: IntoElement>(&self, content: T, cx: &App) -> impl IntoElement + use<T> {
         let colors = cx.theme().colors();
+        let studio = ui::studio::enabled(cx);
         let rail = || {
             v_flex()
                 .flex_none()
@@ -98,8 +100,17 @@ impl Studio {
                 .h_full()
                 .py_1()
                 .gap_1()
-                .bg(colors.panel_background)
-                .border_color(colors.border)
+                .bg(if studio {
+                    colors.background
+                } else {
+                    colors.panel_background
+                })
+                .border_color(if studio {
+                    colors.background
+                } else {
+                    colors.border
+                })
+                .when(studio, |rail| rail.w(px(38.)).gap_2())
         };
         div()
             .flex()
@@ -107,6 +118,9 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .w_full()
+            .when(studio, |frame| {
+                frame.bg(colors.background).pt(px(4.)).pb(px(3.))
+            })
             .child(
                 rail()
                     .id("ferron-left")
@@ -214,3 +228,126 @@ pub struct Problem {
 
 pub struct BuildProblems(pub Vec<Problem>);
 impl gpui::EventEmitter<BuildProblems> for crate::Workspace {}
+
+// GPUI clips children to rectangular bounds, including the editor canvas.
+pub(super) fn corners(cx: &App) -> impl IntoElement + use<> {
+    let background = cx.theme().colors().background;
+    div()
+        .absolute()
+        .inset_0()
+        .children((0..4).map(move |index| {
+            gpui::svg()
+                .path("icons/ferron_corner.svg")
+                .absolute()
+                .size(px(9.))
+                .text_color(background)
+                .when(index < 2, |el| el.top_0())
+                .when(index >= 2, |el| el.bottom_0())
+                .when(index == 1 || index == 2, |el| el.right_0())
+                .when(index == 0 || index == 3, |el| el.left_0())
+                .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                    index as f32 * std::f32::consts::FRAC_PI_2,
+                )))
+        }))
+}
+
+pub(super) fn path_bar(pane: &Entity<crate::Pane>, cx: &App) -> Option<gpui::AnyElement> {
+    if !ui::studio::enabled(cx) {
+        return None;
+    }
+    let pane = pane.read(cx);
+    let path = pane.active_item()?.project_path(cx)?;
+    let owner = pane.workspace.upgrade()?;
+    let project = owner.read(cx).project().clone();
+    let tree = project.read(cx).worktree_for_id(path.worktree_id, cx)?;
+    let tree = tree.read(cx);
+    let full = path.path.as_unix_str();
+    let mut segments = Vec::new();
+    let mut current = Some(path.path.as_ref());
+    while let Some(part) = current {
+        if let Some(entry) = tree.entry_for_path(part) {
+            let name = if part.as_unix_str().is_empty() {
+                tree.root_name_str()
+            } else {
+                part.as_unix_str().rsplit('/').next()?
+            };
+            segments.push((name.to_owned(), entry.id));
+        }
+        current = part.parent();
+    }
+    if segments.is_empty() {
+        return None;
+    }
+    let count = segments.len();
+    let mut bar = h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .gap_px()
+        .id("studio-path-bar")
+        .tooltip(Tooltip::text(full.to_owned()));
+    for (index, (name, id)) in segments.into_iter().enumerate().rev() {
+        if index >= 3 && index + 1 < count {
+            if index == 3 {
+                bar = bar.child(Label::new("…").color(Color::Muted));
+            }
+            continue;
+        }
+        let project = project.clone();
+        let short = util::truncate_and_trailoff(&name, if index == 0 { 32 } else { 18 });
+        bar = bar
+            .when(index + 1 < count, |bar| {
+                bar.child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
+                )
+            })
+            .child(
+                Button::new(("studio-path", index), short)
+                    .label_size(LabelSize::Small)
+                    .color(if index == 0 {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    })
+                    .tooltip(Tooltip::text(name))
+                    .on_click(move |_, _, cx| {
+                        project.update(cx, |_, cx| {
+                            cx.emit(project::Event::RevealInProjectPanel(id))
+                        })
+                    }),
+            );
+    }
+    Some(bar.into_any_element())
+}
+
+pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gpui::AnyElement> {
+    if !ui::studio::enabled(cx) || window.viewport_size().width < px(1000.) {
+        return None;
+    }
+    let initials = name?
+        .split(['-', '_', ' '])
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    if initials.is_empty() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .ml_2()
+            .px_1()
+            .min_w(px(20.))
+            .h(px(20.))
+            .justify_center()
+            .rounded(px(4.))
+            .bg(cx.theme().colors().element_selected)
+            .child(
+                Label::new(initials)
+                    .size(LabelSize::Small)
+                    .color(Color::Accent),
+            )
+            .into_any_element(),
+    )
+}

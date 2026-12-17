@@ -557,7 +557,19 @@ impl Pane {
             None
         };
 
+        let mut width = window.viewport_size().width;
         let subscriptions = vec![
+            cx.observe_window_bounds(window, move |pane, window, cx| {
+                let previous = std::mem::replace(&mut width, window.viewport_size().width);
+                if width < previous
+                    && !pane.suppress_scroll
+                    && !pane.items.is_empty()
+                    && ui::studio::enabled(cx)
+                {
+                    pane.update_active_tab(pane.active_item_index);
+                    cx.notify();
+                }
+            }),
             cx.on_focus(&focus_handle, window, Pane::focus_in),
             cx.on_focus_in(&focus_handle, window, Pane::focus_in),
             cx.on_focus_out(&focus_handle, window, Pane::focus_out),

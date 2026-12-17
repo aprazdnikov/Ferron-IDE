@@ -34,6 +34,13 @@ def main():
     )
     settings_path = config / "settings.json"
     settings_path.write_text(json.dumps(settings))
+    (config / "keymap.json").write_text(json.dumps([
+        {"bindings": {
+            "ctrl-alt-s": "pane::SplitRight",
+            "ctrl-alt-1": ["workspace::ActivatePane", 0],
+            "ctrl-alt-2": ["workspace::ActivatePane", 1],
+        }}
+    ]))
     project = home / "marketplace"
     package = project / "app/api"
     package.mkdir(parents=True)
@@ -76,6 +83,10 @@ def create_app() -> FastAPI:
         "    # Подключаем очередь событий\n", ""
     ))
     git("init", "-q")
+    git("checkout", "-qb", "feature/marketplace-admin")
+    report = package / "private/customers/orders/checkout/long_order_report.py"
+    report.parent.mkdir(parents=True)
+    report.write_text("def calculate_total(items):\n    return sum(items)\n")
     git("add", ".")
     git("-c", "user.name=Ferron", "-c", "user.email=test@localhost",
         "commit", "-qm", "Initial project")
@@ -113,8 +124,37 @@ def create_app() -> FastAPI:
                               "function.decorator", "keyword", "string", "comment"):
                     pixel = bytes.fromhex(syntax[token]["color"][1:])[::-1]
                     assert frame.count(pixel) > 5, (theme["name"], token)
+            xdo("key", "ctrl+alt+s")
+            time.sleep(0.7)
+            xdo("key", "ctrl+shift+n")
+            time.sleep(0.4)
+            xdo("type", report.name)
+            time.sleep(0.5)
+            xdo("key", "Return")
+            capture("split-light")
+            settings["theme"] = "Ferron Studio Dark"
+            settings_path.write_text(json.dumps(settings))
+            time.sleep(0.6)
+            capture("split-dark")
+            xdo("windowsize", window.splitlines()[0].decode(), "960", "720")
+            capture("narrow")
+            for key, target, marker in [
+                ("ctrl+alt+1", file, "left_pane"),
+                ("ctrl+alt+2", report, "right_pane"),
+            ]:
+                xdo("key", key)
+                time.sleep(0.4)
+                xdo("key", "ctrl+End", "Return")
+                xdo("type", "# " + marker)
+                xdo("key", "ctrl+s")
+                wait_for(lambda: marker in target.read_text(), marker)
+            xdo("mousemove", "161", "706", "click", "1")
+            capture("reveal")
             quit_ferron()
             assert process.wait(timeout=10) == 0
+        except Exception:
+            print(log.read_text(errors="replace")[-2000:])
+            raise
         finally:
             if process.poll() is None:
                 process.terminate()
