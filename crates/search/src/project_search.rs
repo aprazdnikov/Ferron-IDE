@@ -1,3 +1,5 @@
+mod ferron_library;
+
 use crate::{
     BufferSearchBar, EXCLUDE_PLACEHOLDER, FocusSearch, HighlightKey, INCLUDE_PLACEHOLDER,
     NextHistoryQuery, PreviousHistoryQuery, REPLACE_PLACEHOLDER, ReplaceAll, ReplaceNext,
@@ -364,6 +366,7 @@ pub struct ProjectSearchView {
     query_editor: Entity<Editor>,
     replacement_editor: Entity<Editor>,
     template_editor: Option<Entity<Editor>>,
+    library: Option<ferron_library::Panel>,
     results_editor: Entity<Editor>,
     pub(crate) search_options: SearchOptions,
     panels_with_errors: HashMap<InputPanel, String>,
@@ -1506,6 +1509,9 @@ impl ProjectSearchView {
                         && view.entity.read(cx).pending_search.is_some();
                     return None;
                 }
+                if template.is_some() {
+                    view.remember_template(cx);
+                }
                 Some(view.results_editor.update(cx, |editor, cx| {
                     editor.review_project_replacements(
                         workspace,
@@ -1838,6 +1844,7 @@ impl ProjectSearchView {
             focus_handle,
             replacement_editor,
             template_editor: None,
+            library: None,
             search_id: entity.read(cx).search_id,
             entity,
             query_editor,
@@ -3397,6 +3404,7 @@ impl Render for ProjectSearchBar {
                             view.update(cx, |view, cx| {
                                 view.pending_replace_all = false;
                                 view.pending_replace_next = false;
+                                view.library = None;
                                 if view.template_editor.take().is_none() {
                                     let editor = cx.new(|cx| {
                                         let mut editor = Editor::single_line(window, cx);
@@ -3712,14 +3720,22 @@ impl Render for ProjectSearchBar {
                                     .color(Color::Muted),
                             )
                             .child(
-                                input_base_styles(InputPanel::Replacement).child(
+                                crate::search_bar::input_base_styles(
+                                    search.border_color_for(InputPanel::Replacement, cx),
+                                    |row| row.flex_1(),
+                                )
+                                .child(
                                     div()
                                         .flex_1()
                                         .py_1()
                                         .child(render_text_input(editor, None, cx)),
                                 ),
-                            ),
+                            )
+                            .child(self.library_button(search, cx)),
                     )
+                })
+                .when_some(search.library.as_ref(), |row, panel| {
+                    row.child(self.render_library(panel, cx))
                 })
             })
             .children(filter_line)

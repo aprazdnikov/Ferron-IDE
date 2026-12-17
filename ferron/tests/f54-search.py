@@ -15,6 +15,63 @@ def capture(name):
         shutil.copyfile("/tmp/Xvfb_screen0", Path("/screens") / name)
 
 
+def check_library(home, project, files, original):
+    with subprocess.Popen(["target/debug/ferron", project, files[0]],
+                          env=dict(os.environ, HOME=str(home), SHELL="/bin/bash")) as process:
+        try:
+            window = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Checkout", check=False), "restart")
+            xdo("windowfocus", window.splitlines()[0].decode())
+            time.sleep(2)
+            xdo("key", "ctrl+shift+r")
+            time.sleep(0.6)
+            xdo("mousemove", "560", "100", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "1040", "215", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "185", "265", "click", "1")
+            capture("persisted")
+            xdo("mousemove", "350", "300", "click", "1")
+            capture("loaded")
+            xdo("mousemove", "1010", "100", "click", "1")
+            capture("preview")
+            xdo("key", "Escape")
+            time.sleep(0.4)
+            xdo("mousemove", "1040", "215", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "335", "300", "click", "1")
+            capture("example")
+            xdo("mousemove", "1040", "215", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "285", "265", "click", "1")
+            capture("history")
+            xdo("mousemove", "350", "300", "click", "1")
+            capture("recalled")
+            xdo("mousemove", "1010", "100", "click", "1")
+            time.sleep(0.8)
+            xdo("key", "Return")
+            time.sleep(0.6)
+            xdo("key", "ctrl+s")
+            capture("result")
+            expected = original.replace("price(42);", "cost(42);")
+            wait_for(lambda: all(path.read_text() == expected for path in files[:2]), "number constraint")
+            assert files[2].read_text() == original
+            xdo("mousemove", "1040", "215", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "285", "265", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "110", "330", "click", "1")
+            capture("cleared")
+            xdo("mousemove", "185", "265", "click", "1")
+            time.sleep(0.35)
+            xdo("mousemove", "1060", "300", "click", "1")
+            capture("deleted")
+            print("FER-57 passed")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+
+
 def main():
     home = Path(tempfile.mkdtemp())
     project = home / "Checkout"
@@ -34,7 +91,7 @@ def main():
         original = 'fn price12() {}\nfn run() { price12(); price34(); }\n// price12\nconst NAME: &str = "price12";\n'
     if structural == "pages":
         original = "fn run() {\n" + "    price12();\n" * 70 + "}\n"
-    if structural in ("template", "template-find"):
+    if structural in ("template", "template-find", "library"):
         original = ('fn run() { price(pair(a, b)); price(a, b); price(42); }\n'
                     '// price(42)\nconst NAME: &str = "price(42)";\n')
     for path in files:
@@ -75,6 +132,24 @@ def main():
                 return
             xdo("key", "ctrl+shift+r")
             time.sleep(0.6)
+            if structural == "library":
+                xdo("type", "price")
+                xdo("key", "Tab")
+                xdo("type", "cost($x$)")
+                xdo("mousemove", "560", "100", "click", "1")
+                time.sleep(0.35)
+                xdo("type", "price($x:number$)")
+                capture("template")
+                xdo("mousemove", "1040", "215", "click", "1")
+                capture("library")
+                xdo("mousemove", "900", "265", "click", "1")
+                xdo("type", "Numbers")
+                xdo("mousemove", "1060", "265", "click", "1")
+                capture("saved")
+                process.terminate()
+                process.wait(timeout=10)
+                check_library(home, project, files, original)
+                return
             if structural == "template":
                 xdo("type", "price")
                 xdo("key", "Tab")
