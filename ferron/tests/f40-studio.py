@@ -351,8 +351,20 @@ def create_app() -> FastAPI:
                 xdo("type", "# " + marker)
                 xdo("key", "ctrl+s")
                 wait_for(lambda: marker in target.read_text(), marker)
-            xdo("mousemove", "161", "706", "click", "1")
+            xdo("mousemove", "82", "706", "click", "1")
+            capture("folders")
+            xdo("key", "Down", "Down", "Return")
             capture("reveal")
+            pixel = frame_pixel_reader(Path("/tmp/Xvfb_screen0").read_bytes())
+            assert pixel(290, 111) == bytes.fromhex("548af7")[::-1], "Expected focus on api"
+            settings["theme"] = "Ferron Studio Light"
+            settings_path.write_text(json.dumps(settings))
+            time.sleep(0.8)
+            xdo("mousemove", "82", "706", "click", "1")
+            capture("folders-light")
+            pixel = frame_pixel_reader(Path("/tmp/Xvfb_screen0").read_bytes())
+            assert pixel(200, 580) == bytes.fromhex("d5d8de")[::-1], "Expected parent menu"
+            xdo("key", "Escape")
             quit_ferron()
             assert process.wait(timeout=10) == 0
         except Exception:

@@ -251,12 +251,17 @@ pub(super) fn corners(cx: &App) -> impl IntoElement + use<> {
         }))
 }
 
-pub(super) fn path_bar(pane: &Entity<crate::Pane>, cx: &App) -> Option<gpui::AnyElement> {
+pub(super) fn path_bar(
+    pane: &Entity<crate::Pane>,
+    window: &Window,
+    cx: &App,
+) -> Option<gpui::AnyElement> {
     if !ui::studio::enabled(cx) {
         return None;
     }
     let pane = pane.read(cx);
-    let path = pane.active_item()?.project_path(cx)?;
+    let item = pane.active_item()?;
+    let path = item.project_path(cx)?;
     let owner = pane.workspace.upgrade()?;
     let project = owner.read(cx).project().clone();
     let tree = project.read(cx).worktree_for_id(path.worktree_id, cx)?;
@@ -283,17 +288,49 @@ pub(super) fn path_bar(pane: &Entity<crate::Pane>, cx: &App) -> Option<gpui::Any
         .min_w_0()
         .overflow_hidden()
         .gap_px()
-        .id("studio-path-bar")
-        .tooltip(Tooltip::text(full.to_owned()));
+        .id("studio-path-bar");
+    let compact = window.viewport_size().width < px(1000.);
+    let visible_tail = if compact { 2 } else { 3 };
+    let hidden = segments
+        .iter()
+        .skip(visible_tail)
+        .rev()
+        .skip(1)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut hidden = Some(hidden);
     for (index, (name, id)) in segments.into_iter().enumerate().rev() {
-        if index >= 3 && index + 1 < count {
-            if index == 3 {
-                bar = bar.child(Label::new("…").color(Color::Muted));
+        if index >= visible_tail && index + 1 < count {
+            if let Some(folders) = hidden.take() {
+                let project = project.clone();
+                bar = bar.child(
+                    ui::PopoverMenu::new("studio-path-folders")
+                        .trigger(Button::new("studio-path-more", "…").color(Color::Muted))
+                        .anchor(gpui::Anchor::BottomLeft)
+                        .menu(move |window, cx| {
+                            Some(ui::ContextMenu::build(window, cx, |mut menu, _, _| {
+                                for (name, id) in &folders {
+                                    let project = project.clone();
+                                    let id = *id;
+                                    menu = menu.entry(name.clone(), None, move |_, cx| {
+                                        project.update(cx, |_, cx| {
+                                            cx.emit(project::Event::RevealInProjectPanel(id))
+                                        })
+                                    });
+                                }
+                                menu
+                            }))
+                        }),
+                );
             }
             continue;
         }
         let project = project.clone();
-        let short = util::truncate_and_trailoff(&name, if index == 0 { 32 } else { 18 });
+        let short = if index == 0 {
+            util::truncate_and_remove_front(&name, if compact { 26 } else { 36 })
+        } else {
+            util::truncate_and_trailoff(&name, if compact { 12 } else { 18 })
+        };
         bar = bar
             .when(index + 1 < count, |bar| {
                 bar.child(
@@ -304,13 +341,23 @@ pub(super) fn path_bar(pane: &Entity<crate::Pane>, cx: &App) -> Option<gpui::Any
             })
             .child(
                 Button::new(("studio-path", index), short)
+                    .when(index == 0, |button| {
+                        button.start_icon(
+                            item.tab_icon(window, cx)
+                                .map(|icon| icon.size(IconSize::Small)),
+                        )
+                    })
                     .label_size(LabelSize::Small)
                     .color(if index == 0 {
                         Color::Default
                     } else {
                         Color::Muted
                     })
-                    .tooltip(Tooltip::text(name))
+                    .tooltip(Tooltip::text(if index == 0 {
+                        full.to_owned()
+                    } else {
+                        name
+                    }))
                     .on_click(move |_, _, cx| {
                         project.update(cx, |_, cx| {
                             cx.emit(project::Event::RevealInProjectPanel(id))

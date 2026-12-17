@@ -180,7 +180,7 @@ impl Render for StatusBar {
                     .border_b(px(1.0))
                     .border_color(cx.theme().colors().status_bar_background),
             })
-            .child(self.render_left_tools(&sidebar, cx))
+            .child(self.render_left_tools(&sidebar, window, cx))
             .child(self.render_right_tools(&sidebar, cx))
     }
 }
@@ -189,6 +189,7 @@ impl StatusBar {
     fn render_left_tools(
         &self,
         sidebar: &SidebarStatus,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         h_flex()
@@ -199,7 +200,7 @@ impl StatusBar {
                 sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Left,
                 |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
             )
-            .children(crate::ferron::path_bar(&self.active_pane, cx))
+            .children(crate::ferron::path_bar(&self.active_pane, window, cx))
             .children(self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
             }))
