@@ -1,3 +1,4 @@
+pub(super) mod restart;
 mod status;
 use super::{Launch, active_tree};
 use anyhow::{Context as _, Result, ensure};
@@ -6,6 +7,7 @@ use db::kvp::KeyValueStore;
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable};
 use project::{Project, ProjectItem, ProjectPath, trusted_worktrees::TrustedWorktrees};
 use settings::UiLanguage;
+pub(super) use status::SdkChanged;
 use std::{
     env,
     path::{Path, PathBuf},
@@ -71,7 +73,10 @@ impl Kind {
         Ok(format!(
             "ferron.sdk.{}:{}",
             self.binary(),
-            root.to_str().context("Invalid project path")?
+            root.components()
+                .as_path()
+                .to_str()
+                .context("Invalid project path")?
         ))
     }
     pub(super) fn read(self, root: &Path, cx: &App) -> Result<Option<PathBuf>> {
@@ -159,20 +164,25 @@ pub(super) fn assignment<'a>(
     Ok(None)
 }
 
-fn configure_task(
-    task: &mut task::TaskTemplate,
-    root: &Path,
-    project_path: Option<&str>,
-    cx: &App,
-) -> Result<()> {
-    let kind = match task.command.as_str() {
+fn command_kind(command: &str) -> Option<Kind> {
+    Some(match command {
         "java" | "javac" | "mvn" | "gradle" | "./gradlew" | ".\\gradlew.bat" | "kotlin" => {
             Kind::Java
         }
         "npm" | "npx" | "node" | "pnpm" | "yarn" => Kind::Node,
         "go" => Kind::Go,
         "rustc" | "cargo" => Kind::Rust,
-        _ => return Ok(()),
+        _ => return None,
+    })
+}
+fn configure_task(
+    task: &mut task::TaskTemplate,
+    root: &Path,
+    project_path: Option<&str>,
+    cx: &App,
+) -> Result<()> {
+    let Some(kind) = command_kind(&task.command) else {
+        return Ok(());
     };
     if let Some(path) = configured(kind, root, task.cwd.as_deref(), cx)? {
         ensure!(path.is_file(), "SDK unavailable: {}", path.display());
@@ -281,8 +291,14 @@ pub(super) fn discover(root: &Path, kind: Kind) -> Vec<PathBuf> {
                 PathBuf::from("/usr/lib/jvm"),
                 PathBuf::from("/Library/Java/JavaVirtualMachines"),
             ]);
-            if let Some(home) = home {
-                parents.push(home.join(".sdkman/candidates/java"));
+            if let Some(dir) = env::var_os("SDKMAN_CANDIDATES_DIR")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    env::var_os("SDKMAN_DIR").map(|dir| PathBuf::from(dir).join("candidates"))
+                })
+                .or_else(|| home.map(|home| home.join(".sdkman/candidates")))
+            {
+                parents.push(dir.join("java"));
             }
         }
         Kind::Go => {
@@ -301,8 +317,16 @@ pub(super) fn discover(root: &Path, kind: Kind) -> Vec<PathBuf> {
             }
         }
         Kind::Node => {
-            if let Some(home) = home {
-                parents.push(home.join(".nvm/versions/node"));
+            for (variable, fallback, versions) in [
+                ("NVM_DIR", ".nvm", "versions/node"),
+                ("VOLTA_HOME", ".volta", "tools/image/node"),
+            ] {
+                if let Some(dir) = env::var_os(variable)
+                    .map(PathBuf::from)
+                    .or_else(|| home.as_ref().map(|home| home.join(fallback)))
+                {
+                    parents.push(dir.join(versions));
+                }
             }
         }
         Kind::Python => {
@@ -530,6 +554,7 @@ pub(super) fn changed(cx: &mut App) {
 }
 
 pub(super) fn init(cx: &mut App) {
+    cx.set_global(restart::Runs::default());
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         if let Some(window) = window {
             status::install(workspace, window, cx);
@@ -704,6 +729,14 @@ impl Manager {
         let location = self.location.clone();
         let workspace = self.workspace.clone();
         let store = KeyValueStore::global(cx);
+        let snapshot = matches!(operation, Operation::Apply | Operation::Reset).then(|| {
+            restart::Snapshot::capture(
+                project.read(cx),
+                location.worktree_id,
+                |candidate, path| kind == candidate && path.starts_with(&location.path),
+                cx,
+            )
+        });
         let db = WorkspaceDb::global(cx);
         self.busy = true;
         self.status = Ok(UiLanguage::label(cx, "Working…").into());
@@ -775,41 +808,8 @@ impl Manager {
                 let mut restarting = std::collections::BTreeSet::new();
                 if result.is_ok() && matches!(operation, Operation::Apply | Operation::Reset) {
                     changed(cx);
-                    let buffers: Vec<_> = manager
-                        .project
-                        .read(cx)
-                        .opened_buffers(cx)
-                        .into_iter()
-                        .filter(|buffer| {
-                            buffer.read(cx).project_path(cx).is_some_and(|path| {
-                                path.worktree_id == manager.location.worktree_id
-                                    && path.path.starts_with(&manager.location.path)
-                                    && kind.handles(path.path.as_unix_str())
-                            })
-                        })
-                        .collect();
-                    if !buffers.is_empty() {
-                        let store = manager.project.read(cx).lsp_store();
-                        for buffer in &buffers {
-                            if let Some(ids) = store
-                                .read(cx)
-                                .language_server_ids_for_opened_buffer(buffer.read(cx).remote_id())
-                            {
-                                for id in ids {
-                                    if let Some(server) = store.read(cx).language_server_for_id(*id)
-                                    {
-                                        restarting.insert(server.name().0.to_string());
-                                    }
-                                }
-                            }
-                        }
-                        manager.project.update(cx, |project, cx| {
-                            project.restart_language_servers_for_buffers(
-                                buffers,
-                                Default::default(),
-                                cx,
-                            )
-                        });
+                    if let Some(snapshot) = snapshot {
+                        restarting = snapshot.apply(&manager.project, cx);
                     }
                 }
                 manager.busy = false;
@@ -841,11 +841,6 @@ impl Manager {
                                     restarting.into_iter().collect::<Vec<_>>().join(", ")
                                 ));
                             }
-                            status.push_str(" · ");
-                            status.push_str(UiLanguage::label(
-                                cx,
-                                "Restart running tasks and debug sessions",
-                            ));
                         }
                         manager.status = Ok(status);
                     }
@@ -990,6 +985,12 @@ impl Render for Manager {
                         .child(button("Create .venv", Operation::Create(self.provider))),
                 )
             })
+            .children(restart::buttons(
+                &self.workspace,
+                &self.root,
+                Some(self.kind),
+                cx,
+            ))
             .child(match &self.status {
                 Ok(status) => Label::new(status.clone()).color(Color::Muted),
                 Err(error) => Label::new(error.clone()).color(Color::Error),
@@ -1060,6 +1061,7 @@ mod tests {
     fn sdk_settings_are_scoped_by_root_and_kind() -> Result<()> {
         let first = Path::new("/projects/one");
         let second = Path::new("/projects/two");
+        assert_eq!(Kind::Node.key(first)?, Kind::Node.key(&first.join(""))?);
         assert_ne!(Kind::Go.key(first)?, Kind::Go.key(second)?);
         assert_ne!(Kind::Node.key(first)?, Kind::Go.key(first)?);
         assert!(normalize(Kind::Python, "relative/bin/python".into()).is_err());

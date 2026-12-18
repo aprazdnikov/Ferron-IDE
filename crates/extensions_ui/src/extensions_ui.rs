@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::{any::TypeId, ops::Range, sync::Arc};
 
-use anyhow::Context as _;
 use cloud_api_types::{ExtensionMetadata, ExtensionProvides};
 use collections::{BTreeMap, BTreeSet};
 use command_palette_hooks::CommandPaletteFilter;
@@ -702,11 +701,11 @@ impl ExtensionsPage {
                         .update(cx, |store, cx| store.fetch_extension_versions(id, cx));
                     cx.foreground_executor().spawn(async move {
                         let versions = versions.await?;
-                        let latest = versions
+                        Ok(versions
                             .into_iter()
                             .max_by_key(|version| version.published_at)
-                            .context("no extension found")?;
-                        Ok(vec![latest])
+                            .into_iter()
+                            .collect())
                     })
                 } else {
                     extension_store.update(cx, |store, cx| {

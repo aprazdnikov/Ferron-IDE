@@ -55,6 +55,7 @@
       "ctrl-t": "ferron::RefactorThis",
       "cmd-alt-m": "ferron::ExtractMethod",
       "cmd-alt-v": "ferron::ExtractVariable",
+      "cmd-alt-c": "ferron::ExtractConstant",
       "cmd-[": "pane::GoBack",
       "cmd-]": "pane::GoForward",
       "alt-f7": "editor::FindAllReferences",

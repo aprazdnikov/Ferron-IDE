@@ -43,6 +43,9 @@ struct Entry {
     elapsed: f32,
     status: &'static str,
     stop: Option<Stop>,
+    sdk_changed: bool,
+    restart: bool,
+    pending_trees: VecDeque<String>,
     output: VecDeque<String>,
     stages: Vec<String>,
     tests: std::collections::BTreeMap<String, Vec<(String, bool)>>,
@@ -107,24 +110,86 @@ impl Panel for Builds {
 }
 
 fn dependency_history(workspace: &Workspace, cx: &App) -> workspace::ferron::DependencyPaths {
+    workspace
+        .panel::<Builds>(cx)
+        .map(|panel| reports_for(&panel.read(cx).history))
+        .unwrap_or_default()
+}
+
+fn refresh_after_sync(entry: &Entry, history: &[Entry]) -> VecDeque<String> {
+    if entry.spec.mode != Mode::Sync || entry.status != "Succeeded" {
+        return VecDeque::new();
+    }
+    let mut modules = history
+        .iter()
+        .filter(|previous| {
+            previous.id < entry.id
+                && previous.tree == entry.tree
+                && previous.spec.system == entry.spec.system
+                && previous.spec.root.starts_with(&entry.spec.root)
+                && entry.spec.root.join(&previous.spec.module) == previous.spec.root
+                && previous.spec.mode == Mode::Tree
+                && previous.status == "Succeeded"
+        })
+        .map(|previous| previous.spec.module.clone())
+        .collect::<Vec<_>>();
+    modules.sort();
+    modules.dedup();
+    modules.into()
+}
+
+fn pending_after_build(
+    history: &mut [Entry],
+    id: usize,
+    root: &std::path::Path,
+) -> VecDeque<String> {
+    let Some(entry) = history.iter().find(|entry| entry.id == id) else {
+        return VecDeque::new();
+    };
+    if root.join(&entry.spec.module) != entry.spec.root || entry.status == "Stopped" {
+        return VecDeque::new();
+    }
+    match entry.spec.mode {
+        Mode::Sync => refresh_after_sync(entry, history),
+        Mode::Tree => history
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(|entry| std::mem::take(&mut entry.pending_trees))
+            .unwrap_or_default(),
+        _ => VecDeque::new(),
+    }
+}
+
+fn reports_for(history: &[Entry]) -> workspace::ferron::DependencyPaths {
     let mut reports = workspace::ferron::DependencyPaths::new();
-    if let Some(panel) = workspace.panel::<Builds>(cx) {
-        for entry in &panel.read(cx).history {
-            if entry.spec.mode != Mode::Tree || entry.status != "Succeeded" {
-                continue;
-            }
-            let module = entry.spec.root.join(&entry.spec.module);
-            let name = match entry.spec.system {
-                System::Cargo => "Cargo.toml",
-                System::Maven => "pom.xml",
-                System::Gradle => "build.gradle",
-                System::Npm | System::Pnpm | System::Yarn => "package.json",
-                System::Go => "go.mod",
-                System::Python => "pyproject.toml",
-            };
-            reports
-                .entry((module, name))
-                .or_insert_with(|| match entry.spec.system {
+    for (index, entry) in history.iter().enumerate() {
+        if entry.spec.mode != Mode::Tree || entry.status != "Succeeded" {
+            continue;
+        }
+        // Spec.root is already the working directory of the selected module.
+        let module = entry.spec.root.clone();
+        let stale = history.iter().take(index).any(|newer| {
+            newer.tree == entry.tree
+                && newer.spec.system == entry.spec.system
+                && match newer.spec.mode {
+                    Mode::Sync => module.starts_with(&newer.spec.root),
+                    Mode::Tree => module == newer.spec.root,
+                    _ => false,
+                }
+        });
+        let name = match entry.spec.system {
+            System::Cargo => "Cargo.toml",
+            System::Maven => "pom.xml",
+            System::Gradle => "build.gradle",
+            System::Npm | System::Pnpm | System::Yarn => "package.json",
+            System::Go => "go.mod",
+            System::Python => "pyproject.toml",
+        };
+        reports
+            .entry((module, name))
+            .or_insert_with(|| workspace::ferron::DependencyReport {
+                stale,
+                paths: match entry.spec.system {
                     System::Go => entry
                         .output
                         .iter()
@@ -145,8 +210,8 @@ fn dependency_history(workspace: &Workspace, cx: &App) -> workspace::ferron::Dep
                         .map(|line| Arc::from(line.as_str()))
                         .collect(),
                     _ => entry.paths.iter().flatten().cloned().collect(),
-                });
-        }
+                },
+            });
     }
     reports
 }
@@ -171,6 +236,34 @@ pub(super) fn init(cx: &mut App) {
             module: String::new(),
             error: String::new(),
         });
+        cx.observe_global::<sdk::SdkChanged>({
+            let panel = panel.downgrade();
+            move |_, cx| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        let project = panel.project.read(cx);
+                        if !sdk::trusted(project, cx) {
+                            return;
+                        }
+                        for entry in &mut panel.history {
+                            if entry.stop.is_some() && entry.spec.mode != Mode::Sync {
+                                entry.sdk_changed = sdk::restart::effective(
+                                    project,
+                                    entry.tree,
+                                    entry.spec.system.kind(),
+                                    &entry.spec.root,
+                                    cx,
+                                )
+                                .log_err()
+                                .is_some_and(|sdk| sdk != entry.spec.selected);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
         cx.subscribe(workspace.project(), {
             let panel = panel.downgrade();
             move |_, _, event, cx| {
@@ -399,6 +492,16 @@ impl Builds {
         rerun: Option<(WorktreeId, System, Vec<String>, String)>,
         cx: &mut Context<Self>,
     ) {
+        self.start_with_pending(mode, rerun, &mut VecDeque::new(), cx);
+    }
+
+    fn start_with_pending(
+        &mut self,
+        mode: Mode,
+        rerun: Option<(WorktreeId, System, Vec<String>, String)>,
+        pending: &mut VecDeque<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.error.clear();
         let result = (|| -> Result<_> {
             let project = self.project.read(cx);
@@ -430,25 +533,10 @@ impl Builds {
                 .read(cx)
                 .abs_path()
                 .to_path_buf();
-            let selected = sdk::configured(system.kind(), &root, Some(&module), cx)?;
-            let python = if system == System::Python
-                && matches!(mode, Mode::Build | Mode::Test | Mode::Tree)
-            {
-                Some(project.active_toolchain(
-                    project::ProjectPath {
-                        worktree_id: tree,
-                        path: RelPath::from_unix_str(&module)?.into_arc(),
-                    },
-                    "Python".into(),
-                    cx,
-                ))
-            } else {
-                None
-            };
             let root = root.join(&module);
+            let selected = sdk::restart::effective(project, tree, system.kind(), &root, cx)?;
             Ok((
                 tree,
-                python,
                 Spec {
                     module,
                     root,
@@ -459,7 +547,7 @@ impl Builds {
                 },
             ))
         })();
-        let (tree, python, mut spec) = match result {
+        let (tree, spec) = match result {
             Err(error) => {
                 self.error = error.to_string();
                 cx.notify();
@@ -471,21 +559,64 @@ impl Builds {
         let id = self.append(tree, spec.clone());
         let stop = Arc::new(AtomicBool::new(false));
         if let Some(entry) = self.history.first_mut() {
+            entry.pending_trees = std::mem::take(pending);
             entry.stop = Some(Stop(stop.clone()));
         }
         let (mut tx, rx) = futures::channel::mpsc::channel(256);
         cx.background_spawn(async move {
-            if let Some(python) = python
-                && let Some(toolchain) = python.await
-            {
-                spec.selected = Some(std::path::PathBuf::from(toolchain.path.to_string()));
-            }
             let result = runner::run(spec, tx.clone(), stop).await;
             tx.send(Message::Done(result)).await.log_err();
         })
         .detach();
         self.listen(id, rx, cx);
     }
+    fn completed(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.publish_problems(cx);
+        let Some(entry) = self.history.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        if entry.restart && entry.status == "Stopped" {
+            let spec = &entry.spec;
+            self.start(
+                spec.mode,
+                Some((
+                    entry.tree,
+                    spec.system,
+                    spec.failed.clone(),
+                    spec.module.clone(),
+                )),
+                cx,
+            );
+            return;
+        }
+        if !matches!(entry.spec.mode, Mode::Sync | Mode::Tree) {
+            return;
+        }
+        let owner = self.owner.clone();
+        cx.defer(move |cx| {
+            if let Some(owner) = owner.upgrade() {
+                owner.update(cx, |_, cx| {
+                    cx.emit(workspace::ferron::DependencyReportsChanged)
+                });
+            }
+        });
+        let tree = entry.tree;
+        let system = entry.spec.system;
+        let Some(worktree) = self.project.read(cx).worktree_for_id(tree, cx) else {
+            return;
+        };
+        let root = worktree.read(cx).abs_path();
+        let mut pending = pending_after_build(&mut self.history, id, &root);
+        while let Some(module) = pending.pop_front() {
+            self.start_with_pending(
+                Mode::Tree,
+                Some((tree, system, vec![], module)),
+                &mut pending,
+                cx,
+            );
+        }
+    }
+
     fn listen(
         &self,
         id: usize,
@@ -502,7 +633,7 @@ impl Builds {
                                 entry.update(message);
                             }
                             if entry.stop.is_none() {
-                                this.publish_problems(cx);
+                                this.completed(id, cx);
                             }
                             cx.notify();
                         }
@@ -661,6 +792,7 @@ impl Entry {
     fn update(&mut self, message: Message) {
         self.elapsed = self.started.elapsed().as_secs_f32();
         match message {
+            Message::TreeSystem(system) => self.spec.system = system,
             Message::Stage(title) => self.stages.push(title),
             Message::Finished(title, seconds) => {
                 if let Some(stage) = self.stages.iter_mut().find(|stage| **stage == title) {
@@ -1021,6 +1153,23 @@ impl Render for Builds {
             }
             bar = bar.child(div().flex_1());
             if let Some(stop) = &entry.stop {
+                if entry.sdk_changed && !stop.0.load(Ordering::Acquire) {
+                    bar = bar.child(
+                        Button::new("restart-sdk-build", lang.translate("Restart with new SDK"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(entry) = this
+                                    .history
+                                    .iter_mut()
+                                    .find(|entry| entry.id == id && entry.sdk_changed)
+                                    && let Some(stop) = &entry.stop
+                                {
+                                    entry.restart = true;
+                                    stop.0.store(true, Ordering::Release);
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
                 let flag = stop.0.clone();
                 bar = bar.child(
                     Button::new("stop-build", lang.translate("Stop"))
@@ -1231,6 +1380,9 @@ impl Entry {
             elapsed: 0.,
             status: "Running",
             stop: None,
+            sdk_changed: false,
+            restart: false,
+            pending_trees: VecDeque::new(),
             output: VecDeque::new(),
             stages: vec![],
             tests: Default::default(),
@@ -1359,4 +1511,192 @@ fn build_problems_preserve_module_and_panic_location() {
     assert!(rows.iter().any(|row| row.source == "Build"
         && row.warning
         && row.message == "warning: unused import"));
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+
+    async fn cargo_report(root: &std::path::Path, id: usize, mode: Mode, module: &str) -> Entry {
+        let mut entry = finished(id, mode, module, "Running");
+        entry.spec.root = root.join(module);
+        entry.paths.clear();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sender, mut receiver) = futures::channel::mpsc::channel(16);
+        let spec = entry.spec.clone();
+        let work = async move {
+            if mode == Mode::Sync {
+                let step = Step {
+                    program: "cargo".into(),
+                    args: vec!["fetch".into(), "--offline".into()],
+                    env: Default::default(),
+                    cwd: Default::default(),
+                };
+                runner::execute(root, step, sender, stop, None).await
+            } else {
+                runner::run(spec, sender, stop).await
+            }
+        };
+        let collect = async {
+            while let Some(message) = receiver.next().await {
+                entry.update(message);
+            }
+        };
+        let (result, ()) = futures::join!(work, collect);
+        entry.update(Message::Done(result));
+        entry
+    }
+
+    #[test]
+    fn cargo_sync_refreshes_nested_transitive_versions() -> Result<()> {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("ferron-tree-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = smol::block_on(async {
+            let manifest = |name: &str, version: &str, dependency: &str| {
+                fs::write(
+                    root.join(name).join("Cargo.toml"),
+                    format!(
+                        "[package]\nname='{name}'\nversion='{version}'\nedition='2021'\n[dependencies]\n{dependency}\n"
+                    ),
+                )
+            };
+            for module in ["app", "middle", "leaf"] {
+                fs::create_dir_all(root.join(module).join("src"))?;
+                fs::write(root.join(module).join("src/lib.rs"), "")?;
+            }
+            fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nmembers=['app','middle','leaf']\nresolver='2'\n",
+            )?;
+            manifest("app", "1.0.0", "middle={path='../middle'}")?;
+            manifest("middle", "1.0.0", "leaf={path='../leaf'}")?;
+            let mut history = Vec::new();
+            for (id, version) in [(1, "1.0.0"), (4, "2.0.0")] {
+                manifest("leaf", version, "")?;
+                let sync = cargo_report(&root, id, Mode::Sync, "").await;
+                ensure!(sync.status == "Succeeded", "{:?}", sync.output);
+                history.insert(0, sync);
+                let mut modules = pending_after_build(&mut history, id, &root);
+                if id == 1 {
+                    assert!(modules.is_empty());
+                    modules.extend([String::new(), "app".into()]);
+                } else {
+                    assert_eq!(modules, ["", "app"]);
+                    assert!(reports_for(&history).values().all(|report| report.stale));
+                }
+                while let Some(module) = modules.pop_front() {
+                    let next = history.len() + 1;
+                    let mut entry = cargo_report(&root, next, Mode::Tree, &module).await;
+                    entry.pending_trees = modules;
+                    ensure!(entry.status == "Succeeded", "{:?}", entry.output);
+                    history.insert(0, entry);
+                    modules = pending_after_build(&mut history, next, &root);
+                }
+                let reports = reports_for(&history);
+                assert_eq!(reports.len(), 2);
+                for module in ["", "app"] {
+                    let report = reports
+                        .get(&(root.join(module), "Cargo.toml"))
+                        .context("missing tree")?;
+                    assert!(!report.stale);
+                    assert!(
+                        report
+                            .paths
+                            .iter()
+                            .any(|path| path.contains("middle v1.0.0")
+                                && path.contains(&format!("leaf v{version}"))),
+                        "{:?}",
+                        report.paths
+                    );
+                }
+            }
+            Ok(())
+        });
+        fs::remove_dir_all(root)?;
+        result
+    }
+
+    fn finished(id: usize, mode: Mode, module: &str, status: &'static str) -> Entry {
+        let mut entry = Entry::new(
+            id,
+            WorktreeId::from_usize(1),
+            Spec {
+                module: module.to_owned(),
+                root: std::path::Path::new("root").join(module),
+                system: System::Cargo,
+                mode,
+                failed: vec![],
+                selected: None,
+            },
+        );
+        entry.status = status;
+        entry.paths.push_back(Some(Arc::from("demo → example")));
+        entry
+    }
+
+    #[test]
+    fn tree_failure_continues_but_stop_or_changed_root_cancels() {
+        let root = std::path::Path::new("root");
+        for (status, directory, continues) in [
+            ("Stopped", root, false),
+            ("Failed", root, true),
+            ("Succeeded", std::path::Path::new("different"), false),
+        ] {
+            let mut entry = finished(2, Mode::Tree, "lib", status);
+            entry.pending_trees.push_back("app".into());
+            let mut history = [entry];
+            let modules = pending_after_build(&mut history, 2, directory);
+            assert_eq!(modules.len(), usize::from(continues));
+            assert!(pending_after_build(&mut history, 2, directory).is_empty());
+        }
+    }
+
+    #[test]
+    fn refresh_requires_a_matching_previous_tree() {
+        let mut sync = finished(3, Mode::Sync, "", "Succeeded");
+        let mut tree = finished(1, Mode::Tree, "", "Succeeded");
+        assert!(refresh_after_sync(&sync, &[]).is_empty());
+        assert_eq!(refresh_after_sync(&sync, std::slice::from_ref(&tree)), [""]);
+        sync.status = "Failed";
+        assert!(refresh_after_sync(&sync, std::slice::from_ref(&tree)).is_empty());
+        sync.status = "Succeeded";
+        tree.tree = WorktreeId::from_usize(2);
+        let mut other = finished(2, Mode::Tree, "other", "Succeeded");
+        other.spec.system = System::Gradle;
+        let history = [
+            tree,
+            other,
+            finished(4, Mode::Tree, "later", "Succeeded"),
+            finished(1, Mode::Tree, "failed", "Failed"),
+            finished(1, Mode::Tree, "lib", "Succeeded"),
+            finished(2, Mode::Tree, "lib", "Succeeded"),
+        ];
+        assert_eq!(refresh_after_sync(&sync, &history), ["lib"]);
+    }
+
+    #[test]
+    fn nested_report_keeps_its_path_and_recovers_after_failure() -> Result<()> {
+        let key = (std::path::Path::new("root").join("lib"), "Cargo.toml");
+        let mut history = vec![finished(1, Mode::Tree, "lib", "Succeeded")];
+        assert!(
+            !reports_for(&history)
+                .get(&key)
+                .context("missing module")?
+                .stale
+        );
+        history.insert(0, finished(2, Mode::Sync, "", "Failed"));
+        let reports = reports_for(&history);
+        let report = reports.get(&key).context("lost previous report")?;
+        assert!(report.stale);
+        assert_eq!(report.paths.len(), 1);
+        history.insert(0, finished(3, Mode::Tree, "lib", "Succeeded"));
+        assert!(
+            !reports_for(&history)
+                .get(&key)
+                .context("missing new report")?
+                .stale
+        );
+        Ok(())
+    }
 }

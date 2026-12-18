@@ -1,12 +1,12 @@
 mod build;
 mod editor;
-mod new_project;
-mod modules;
-mod packages;
-mod structure;
-mod sdk;
 mod formatting;
 mod from_code;
+mod modules;
+mod new_project;
+mod packages;
+mod sdk;
+mod structure;
 mod templates;
 
 use crate::debugger_panel::DebugPanel;
@@ -326,13 +326,13 @@ impl Controls {
     }
 }
 
-fn start_configuration(
-    key: Key,
-    contexts: TaskContexts,
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Result<()> {
+fn prepare_configuration(
+    key: &Key,
+    contexts: &TaskContexts,
+    workspace: &Workspace,
+    cx: &Context<Workspace>,
+) -> Result<(Configuration, Option<sdk::restart::Run>)> {
+    let mut run = None;
     ensure!(
         workspace.can_schedule_tasks(cx),
         settings::UiLanguage::label(cx, "Project is disconnected")
@@ -346,7 +346,7 @@ fn start_configuration(
     );
     let mut matches = configurations(workspace, cx)
         .into_iter()
-        .filter(|entry| entry.key == key);
+        .filter(|entry| entry.key == *key);
     let mut config = matches.next().context(settings::UiLanguage::label(
         cx,
         "Configuration unavailable in this project. Select a configuration again.",
@@ -374,6 +374,7 @@ fn start_configuration(
             .task_context_for_worktree_id(tree.read(cx).id())
             .and_then(|context| context.project_env.get("PATH"))
             .map(String::as_str);
+        run = sdk::restart::track(key, &config.launch, tree.read(cx), workspace, cx);
         sdk::configure(
             &mut config.launch,
             &tree.read(cx).abs_path(),
@@ -381,6 +382,17 @@ fn start_configuration(
             cx,
         )?;
     }
+    Ok((config, run))
+}
+
+fn start_configuration(
+    key: Key,
+    contexts: TaskContexts,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let (config, run) = prepare_configuration(&key, &contexts, workspace, cx)?;
     match config.launch {
         Launch::Run(task) => {
             let resolved = contexts.resolve_task(&config.source, &task).context(
@@ -389,7 +401,28 @@ fn start_configuration(
                     "Open a file that provides the variables required by this task.",
                 ),
             )?;
-            workspace.schedule_resolved_task(config.source, resolved, false, window, cx);
+            if let Some(run) = run {
+                use futures::FutureExt as _;
+                let (finished, done) = futures::channel::oneshot::channel();
+                run.remember(
+                    sdk::restart::Process::Task(resolved.resolved.id.clone(), done.shared()),
+                    cx,
+                );
+                workspace.schedule_resolved_task_with_completion(
+                    config.source,
+                    resolved,
+                    false,
+                    move |_, _| {
+                        if finished.send(()).is_err() {
+                            log::debug!("Run configuration released");
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            } else {
+                workspace.schedule_resolved_task(config.source, resolved, false, window, cx);
+            }
         }
         Launch::Debug(scenario) => {
             ensure!(
@@ -405,9 +438,23 @@ fn start_configuration(
                 .cloned()
                 .unwrap_or_default()
                 .into();
+            let store = workspace.project().read(cx).dap_store();
+            let previous: Vec<_> = store
+                .read(cx)
+                .sessions()
+                .map(|session| session.entity_id())
+                .collect();
             panel.update(cx, |panel, cx| {
                 panel.start_session(scenario, context, None, contexts.worktree(), window, cx)
             });
+            let created = store
+                .read(cx)
+                .sessions()
+                .find(|session| !previous.contains(&session.entity_id()))
+                .map(|session| session.downgrade());
+            if let (Some(run), Some(id)) = (run, created) {
+                run.remember(sdk::restart::Process::Debug(id), cx);
+            }
         }
     }
     Ok(())

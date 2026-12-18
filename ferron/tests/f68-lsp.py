@@ -18,6 +18,14 @@ CASES = {
         "eslint",
         "no-unused-vars",
     ),
+    "eslint-fix-all": (
+        "vscode-eslint-language-server --stdio",
+        "javascript",
+        "index.js",
+        "console.log(1)\nconsole.log(2)\n",
+        "eslint",
+        "semi",
+    ),
     "clippy": (
         "rust-analyzer",
         "rust",
@@ -104,6 +112,7 @@ CASES = {
 
 # Only accept edits matching a known fixture. Never execute server commands.
 FIXES = {
+    ("eslint", "semi"): {"console.log(1);\nconsole.log(2);\n"},
     ("Ruff", "F401"): {""},
     ("Ruff", "F841"): {"def run():\n    return 2\n"},
     ("rustc", "unused_imports"): {"fn main() {}\n"},
@@ -126,6 +135,8 @@ def matching_edits(actions, uri, text, expected):
         return sum(map(len, lines[:row])) + column
 
     for action in actions:
+        if action.get("disabled") or action.get("command"):
+            continue
         edit = action.get("edit") or {}
         changes = edit.get("changes") or {}
         documents = edit.get("documentChanges") or []
@@ -135,6 +146,7 @@ def matching_edits(actions, uri, text, expected):
             not changes
             and len(documents) == 1
             and documents[0].get("textDocument", {}).get("uri") == uri
+            and documents[0]["textDocument"].get("version") in (None, 1)
         ):
             edits = documents[0]["edits"]
         else:
@@ -162,6 +174,7 @@ def probe(command, language, filename, text, source, code):
         file = root / filename
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
+        kind = "source.fixAll.eslint" if code == "semi" else "quickfix"
         options = {}
         if source == "clippy":
             options = {"check": {"command": "clippy"}}
@@ -170,7 +183,7 @@ def probe(command, language, filename, text, source, code):
             (root / "node_modules").mkdir()
             (root / "node_modules/eslint").symlink_to(package, target_is_directory=True)
             (root / "eslint.config.js").write_text(
-                'module.exports = [{rules: {"no-unused-vars": "error"}}];'
+                'module.exports = [{rules: {"no-unused-vars": "error", "semi": "error"}}];'
             )
         if language == "java":
             (root / "pom.xml").write_text(
@@ -238,7 +251,7 @@ def probe(command, language, filename, text, source, code):
                             "publishDiagnostics": {"relatedInformation": True},
                             "codeAction": {
                                 "codeActionLiteralSupport": {
-                                    "codeActionKind": {"valueSet": ["quickfix"]}
+                                    "codeActionKind": {"valueSet": ["quickfix", "source.fixAll.eslint"]}
                                 }
                             },
                         },
@@ -263,6 +276,11 @@ def probe(command, language, filename, text, source, code):
                     if "error" in message:
                         raise RuntimeError(message["error"])
                     items = (message.get("result") or {}).get("items", [])
+                    if verifying and not items:
+                        print(source, code, "clean after", kind)
+                        verifying = False
+                        send(id=3, method="shutdown", params=None)
+                        continue
                     if not items:
                         time.sleep(1)
                         send(
@@ -300,6 +318,7 @@ def probe(command, language, filename, text, source, code):
                                 "packageManager": "npm",
                                 "options": {},
                                 "problems": {"shortenToSingleLine": False},
+                                "codeActionOnSave": {"mode": "all"},
                                 "codeAction": {
                                     "disableRuleComment": {
                                         "enable": True,
@@ -335,7 +354,7 @@ def probe(command, language, filename, text, source, code):
                                     "range": diagnostic["range"],
                                     "context": {
                                         "diagnostics": [diagnostic],
-                                        "only": ["quickfix"],
+                                        "only": [kind],
                                     },
                                 },
                             )
@@ -369,9 +388,10 @@ def probe(command, language, filename, text, source, code):
                     if expected is None:
                         send(id=3, method="shutdown", params=None)
                     else:
-                        updates, corrected = matching_edits(
-                            message["result"] or [], file.as_uri(), text, expected
-                        )
+                        actions = [action for action in message["result"] or []
+                                   if action.get("kind", "").split(".")[0] == kind.split(".")[0]
+                                   and (kind == "quickfix" or action.get("kind") == kind)]
+                        updates, corrected = matching_edits(actions, file.as_uri(), text, expected)
                         verifying = True
                         send(
                             method="textDocument/didChange",
@@ -394,6 +414,8 @@ def probe(command, language, filename, text, source, code):
                             method="textDocument/didSave",
                             params={"textDocument": document},
                         )
+                        if source == "eslint":
+                            send(id=4, method="textDocument/diagnostic", params={"textDocument": document})
                 elif not method and message.get("id") == 3:
                     send(method="exit", params=None)
                     return

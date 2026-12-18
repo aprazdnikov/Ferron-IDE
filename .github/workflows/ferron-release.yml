@@ -87,6 +87,13 @@ jobs:
           version=$(tr -d '\r\n' < ferron/release/VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]]
           if [[ $GITHUB_REF_TYPE == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_REF" == refs/heads/ferron/fer33-native ]]; then
+            [[ "$version" == 1.33.0-1 ]]
+            version=1.33.0-2
+            echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
+            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+            echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=s" >> "$GITHUB_ENV"
+          fi
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           rustc -vV
           case "$RUNNER_OS" in
@@ -181,6 +188,15 @@ jobs:
           sudo rm -rf /Applications/Ferron.app
           sudo pkgutil --forget io.github.aprazdnikov.Ferron
           [[ ! -e "$app" ]]
+      - name: Verify upgrade from published installer and rollback
+        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python ferron/release/native_cycle.py
+          else
+            python3 ferron/release/native_cycle.py
+          fi
       - name: Include source with native test installers
         if: runner.os != 'Linux'
         shell: bash

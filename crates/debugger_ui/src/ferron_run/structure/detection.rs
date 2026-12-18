@@ -52,6 +52,7 @@ pub(super) fn marker(file: &str) -> bool {
             | "gradle.lockfile"
             | ".java-version"
             | ".tool-versions"
+            | ".sdkmanrc"
     )
 }
 
@@ -83,6 +84,46 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
 }
 
 impl Profile {
+    pub(super) fn preferred_sdk<'a>(
+        &self,
+        kind: sdk::Kind,
+        paths: &'a [PathBuf],
+    ) -> Option<&'a PathBuf> {
+        let tool = match kind {
+            sdk::Kind::Node => "Node.js",
+            sdk::Kind::Java => "JDK",
+            _ => return paths.first(),
+        };
+        let Some(pins) = self.pins.get(tool) else {
+            return paths.first();
+        };
+        // Project opening must not execute a discovered binary to probe its version.
+        paths.iter().find(|path| {
+            let Some(bin) = path.parent() else {
+                return false;
+            };
+            let root = if bin.ends_with("bin") {
+                bin.parent()
+            } else {
+                Some(bin)
+            };
+            let Some(version) = root
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+            else {
+                return false;
+            };
+            let version = version.trim_start_matches('v');
+            pins.iter().all(|pin| {
+                pin == version
+                    || version.strip_prefix(pin.as_str()).is_some_and(|suffix| {
+                        suffix.starts_with('.')
+                            && compare_versions(pin, version).is_some_and(|order| order.is_eq())
+                    })
+            })
+        })
+    }
+
     fn record(&mut self, name: &'static str, file: &str, value: &str) {
         let value = value.trim();
         let reason = if value.is_empty() {
@@ -176,6 +217,12 @@ impl Profile {
                     .and_then(|value| value.strip_prefix(">="))
                 {
                     self.minimum("Node.js", version);
+                }
+                if let Some(node) = manifest
+                    .pointer("/volta/node")
+                    .and_then(|value| value.as_str())
+                {
+                    self.pin("Node.js", file, node);
                 }
                 if let Some(manager) = manifest.get("packageManager") {
                     let (name, version) = manager
@@ -290,6 +337,22 @@ impl Profile {
             | "build.gradle"
             | "build.gradle.kts"
             | "gradle.lockfile" => self.manager("JVM", "Gradle", file, ""),
+            ".sdkmanrc" => {
+                for line in read()?.lines() {
+                    let Some((key, value)) =
+                        line.split('#').next().and_then(|line| line.split_once('='))
+                    else {
+                        continue;
+                    };
+                    let key = key.trim();
+                    if matches!(key, "java" | "gradle" | "maven")
+                        && let Some(tool) = tool(key)
+                        && !value.trim().is_empty()
+                    {
+                        self.pin(tool, file, value.trim());
+                    }
+                }
+            }
             ".tool-versions" => {
                 for line in read()?.lines() {
                     let mut words = line.split_whitespace();
@@ -323,8 +386,18 @@ impl Profile {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Cache {
+    #[serde(default)]
+    pub(super) manifests: modules::ManifestCache,
+    #[serde(default)]
+    initialized: bool,
     modules: BTreeMap<String, (Vec<String>, Profile)>,
 }
+impl Cache {
+    pub(super) fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+}
+
 pub(super) fn cache_key(root: &Path) -> String {
     format!("ferron.detection.v1:{}", root.display())
 }
@@ -352,34 +425,37 @@ pub(super) fn detect<I: Iterator<Item = Arc<RelPath>>>(
     incremental(root, entries, Cache::default()).0
 }
 
-pub(super) fn incremental<I: Iterator<Item = Arc<RelPath>>>(
+fn included(path: &RelPath) -> bool {
+    !path.as_unix_str().split('/').any(|part| {
+        matches!(
+            part,
+            ".git" | ".gradle" | "node_modules" | ".venv" | "target" | "__pycache__"
+        )
+    })
+}
+
+pub(super) fn scan_markers(
     root: &Path,
-    entries: impl Fn() -> I,
+    entries: impl Iterator<Item = Arc<RelPath>>,
     mut previous: Cache,
-) -> (BTreeMap<Arc<RelPath>, Profile>, Cache, Vec<String>) {
-    let mut profiles = BTreeMap::<Arc<RelPath>, Profile>::new();
-    let mut cache = Cache::default();
-    let baseline = !previous.modules.is_empty();
+) -> (Cache, Vec<String>) {
+    let mut cache = Cache {
+        initialized: true,
+        manifests: previous.manifests,
+        ..Cache::default()
+    };
+    let baseline = previous.initialized || !previous.modules.is_empty();
     let mut changes = Vec::new();
     let canonical = root.canonicalize();
-    let files = || {
-        entries().filter(|path| {
-            !path.as_unix_str().split('/').any(|part| {
-                matches!(
-                    part,
-                    ".git" | ".gradle" | "node_modules" | ".venv" | "target" | "__pycache__"
-                )
-            })
-        })
-    };
     let mut modules = BTreeMap::<Arc<RelPath>, Vec<Arc<RelPath>>>::new();
-    for path in files().filter(|path| path.file_name().is_some_and(marker)) {
+    for path in entries.filter(|path| path.file_name().is_some_and(marker) && included(path)) {
         modules
             .entry(Arc::from(path.parent().unwrap_or(RelPath::empty())))
             .or_default()
             .push(path);
     }
-    for (directory, paths) in modules {
+    for (directory, mut paths) in modules {
+        paths.sort();
         let name = directory.as_unix_str();
         let stamps = paths
             .iter()
@@ -394,12 +470,41 @@ pub(super) fn incremental<I: Iterator<Item = Arc<RelPath>>>(
                 {
                     return None;
                 }
-                Some(format!(
-                    "{}:{}:{:?}",
-                    path.as_unix_str(),
-                    metadata.len(),
-                    metadata.modified().ok()?
-                ))
+                // A checkout can preserve both size and mtime of a changed SDK pin.
+                let file_name = path.file_name()?;
+                if matches!(
+                    file_name,
+                    "package.json"
+                        | "pyproject.toml"
+                        | "Cargo.toml"
+                        | "rust-toolchain.toml"
+                        | "rust-toolchain"
+                        | "go.mod"
+                        | "go.work"
+                        | "pom.xml"
+                        | ".tool-versions"
+                        | ".sdkmanrc"
+                        | ".java-version"
+                        | ".go-version"
+                        | ".nvmrc"
+                        | ".node-version"
+                        | ".python-version"
+                ) {
+                    use std::hash::{DefaultHasher, Hasher as _};
+                    if metadata.len() > 2 * 1024 * 1024 {
+                        return None;
+                    }
+                    let mut hash = DefaultHasher::new();
+                    hash.write(&std::fs::read(file).ok()?);
+                    Some(format!("{}:{:016x}", path.as_unix_str(), hash.finish()))
+                } else {
+                    Some(format!(
+                        "{}:{}:{:?}",
+                        path.as_unix_str(),
+                        metadata.len(),
+                        metadata.modified().ok()?
+                    ))
+                }
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
@@ -421,23 +526,41 @@ pub(super) fn incremental<I: Iterator<Item = Arc<RelPath>>>(
                 }
             }
             if baseline {
+                let added = old.is_none();
                 let before = old.map(|(_, saved)| saved.summary()).unwrap_or_default();
                 let after = profile.summary();
-                if before != after {
+                if added {
+                    changes.push(format!("+ {name}/   {after}"));
+                } else if before != after {
                     changes.push(format!("{name}/   {before} → {after}"));
                 }
             }
         }
-        cache.modules.insert(name.into(), (stamps, profile.clone()));
-        profiles.insert(directory, profile);
+        cache.modules.insert(name.into(), (stamps, profile));
     }
     for (name, (_, old)) in previous.modules {
         changes.push(format!("− {name}/   {}", old.summary()));
     }
-    profiles.retain(|_, profile| {
-        !profile.tools.is_empty() || !profile.languages.is_empty() || !profile.invalid.is_empty()
-    });
-    for path in files() {
+    (cache, changes)
+}
+
+pub(super) fn incremental<I: Iterator<Item = Arc<RelPath>>>(
+    root: &Path,
+    entries: impl Fn() -> I,
+    previous: Cache,
+) -> (BTreeMap<Arc<RelPath>, Profile>, Cache, Vec<String>) {
+    let (cache, changes) = scan_markers(root, entries(), previous);
+    let mut profiles = BTreeMap::<Arc<RelPath>, Profile>::new();
+    for (name, (_, profile)) in &cache.modules {
+        if (!profile.tools.is_empty()
+            || !profile.languages.is_empty()
+            || !profile.invalid.is_empty())
+            && let Ok(path) = RelPath::from_unix_str(name)
+        {
+            profiles.insert(path.into_arc(), profile.clone());
+        }
+    }
+    for path in entries().filter(|path| included(path)) {
         let Some((_, extension)) = path.as_unix_str().rsplit_once('.') else {
             continue;
         };
@@ -653,13 +776,19 @@ mod tests {
             fs::write(root.join("lib/.nvmrc"), "20")?;
             let (_, cache, _) = incremental(&root, || paths.iter().cloned(), Cache::default());
             let previous = serde_json::from_str(&serde_json::to_string(&cache)?)?;
-            fs::write(root.join(".nvmrc"), "22.0")?;
+            let pin = root.join(".nvmrc");
+            let modified = pin.metadata()?.modified()?;
+            fs::write(&pin, "22")?;
+            fs::File::options()
+                .write(true)
+                .open(&pin)?
+                .set_modified(modified)?;
             let (_, cache, changes) = incremental(&root, || paths.iter().cloned(), previous);
             assert_eq!(changes.len(), 1);
             assert!(
                 changes
                     .iter()
-                    .any(|change| change.contains("18") && change.contains("22.0"))
+                    .any(|change| change.contains("18") && change.contains("22"))
             );
             assert!(
                 incremental(&root, || paths.iter().cloned(), cache)
@@ -672,6 +801,59 @@ mod tests {
         result
     }
     #[test]
+    fn reopen_after_removing_the_last_module() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("ferron-empty-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            let path = RelPath::from_unix_str("package.json")?.into_arc();
+            let files = || std::iter::once(path.clone());
+            fs::write(
+                root.join("package.json"),
+                r#"{"packageManager":"npm@10.0.0"}"#,
+            )?;
+            let (_, base, _) = incremental(&root, files, Cache::default());
+            fs::write(
+                root.join("package.json"),
+                r#"{"packageManager":"pnpm@9.0.0"}"#,
+            )?;
+            let (_, next, changes) = incremental(&root, files, base);
+            assert!(changes.iter().any(|change| change.contains("npm")
+                && change.contains("pnpm")
+                && change.contains("10.0.0")));
+            let (_, empty, removed) = incremental(&root, std::iter::empty, next);
+            assert_eq!(removed.len(), 1);
+            let restored = serde_json::from_str(&serde_json::to_string(&empty)?)?;
+            let (_, _, added) = incremental(&root, files, restored);
+            assert!(
+                added
+                    .iter()
+                    .any(|line| line.starts_with("+ ") && line.contains("pnpm"))
+            );
+            anyhow::Ok(())
+        })();
+        fs::remove_dir_all(&root)?;
+        result
+    }
+
+    #[test]
+    fn module_sdk_selection_respects_version_boundaries() {
+        let paths = [
+            PathBuf::from("v20.1.0/bin/node"),
+            PathBuf::from("v22.1.0/bin/node"),
+        ];
+        for (pin, expected) in [
+            ("20", paths.first()),
+            ("22.1", paths.last()),
+            ("2", None),
+            ("22.2", None),
+        ] {
+            let mut profile = Profile::default();
+            profile.pin("Node.js", ".nvmrc", pin);
+            assert_eq!(profile.preferred_sdk(sdk::Kind::Node, &paths), expected);
+        }
+    }
+
+    #[test]
     fn mixed_project_explains_local_choices_without_running_scripts() -> Result<()> {
         let root = std::env::temp_dir().join(format!("ferron-analysis-{}", std::process::id()));
         fs::create_dir(&root)?;
@@ -681,7 +863,7 @@ mod tests {
                 ("rust-toolchain.toml", "[toolchain]\nchannel='1.90.0'"),
                 (
                     "web/package.json",
-                    r#"{"scripts":{"postinstall":"touch executed"},"packageManager":"pnpm@10.0.0","engines":{"node":">=20"}}"#,
+                    r#"{"volta":{"node":"20"},"scripts":{"postinstall":"touch executed"},"packageManager":"pnpm@10.0.0","engines":{"node":">=20"}}"#,
                 ),
                 ("web/yarn.lock", ""),
                 ("web/.nvmrc", "v20"),
@@ -702,6 +884,7 @@ mod tests {
                 ("jvm/build.gradle.kts", "error(\"must not execute\")"),
                 ("jvm/src/main/kotlin/Foo.kt", ""),
                 ("jvm/src/main/java/Bar.java", ""),
+                ("jvm/.sdkmanrc", "java=21.0.2-tem # local\ngradle=8.9"),
                 (
                     "jvm/pom.xml",
                     "<project><properties><java.version>21</java.version></properties></project>",
@@ -732,6 +915,7 @@ mod tests {
             );
             let web = get("web")?;
             assert_eq!(web.conflicts().len(), 2);
+            assert!(web.tools["Node.js"].contains("package.json · 20"));
             assert!(web.languages.contains_key("TypeScript"));
             assert!(
                 get("api")?
@@ -743,6 +927,7 @@ mod tests {
             let jvm = get("jvm")?;
             assert!(jvm.languages.contains_key("Kotlin") && jvm.languages.contains_key("Java"));
             assert_eq!(jvm.conflicts().len(), 1);
+            assert!(jvm.pins["JDK"].contains("21.0.2-tem"));
             assert!(get("bad")?.invalid.contains("package.json"));
             assert!(!root.join("web/executed").exists());
             for (file, text) in fixture {

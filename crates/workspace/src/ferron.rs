@@ -24,8 +24,15 @@ gpui::actions!(
     ]
 );
 
+pub struct DependencyReportsChanged;
+impl gpui::EventEmitter<DependencyReportsChanged> for crate::Workspace {}
+
+pub struct DependencyReport {
+    pub paths: Vec<std::sync::Arc<str>>,
+    pub stale: bool,
+}
 pub type DependencyPaths =
-    std::collections::BTreeMap<(std::path::PathBuf, &'static str), Vec<std::sync::Arc<str>>>;
+    std::collections::BTreeMap<(std::path::PathBuf, &'static str), DependencyReport>;
 pub struct DependencyHistory(pub fn(&crate::Workspace, &App) -> DependencyPaths);
 impl gpui::Global for DependencyHistory {}
 

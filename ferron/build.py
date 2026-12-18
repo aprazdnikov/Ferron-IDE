@@ -176,6 +176,48 @@ def licenses(hashes):
         shutil.copy2(folder / name, SOURCE / "assets" / name)
 
 
+EDITOR_PROFILES = ("compact", "mixed", "thin")
+
+
+def compact_editor(profile="compact"):
+    if profile not in EDITOR_PROFILES:
+        raise ValueError(f"Unknown editor profile: {profile}")
+    target = ROOT / f"target/ferron-{profile}"
+    if target.is_symlink():
+        raise ValueError("Unexpected symlink in editor build directory")
+    env = dict(
+        os.environ,
+        CARGO_TARGET_DIR=str(target),
+        CARGO_PROFILE_RELEASE_DEBUG="0",
+        CARGO_PROFILE_RELEASE_LTO="thin" if profile == "thin" else "off",
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16",
+        CARGO_PROFILE_RELEASE_OPT_LEVEL="s",
+    )
+    overrides = []
+    if profile in ("mixed", "thin"):
+        for package in ("editor", "search", "gpui"):
+            overrides.extend(
+                ["--config", f"profile.release.package.{package}.opt-level=2"]
+            )
+    # Only strip the final executable, keeping dependencies reusable across relinks.
+    run(
+        "cargo",
+        "rustc",
+        "--locked",
+        "--release",
+        "-p",
+        "zed",
+        "--bin",
+        "ferron",
+        *overrides,
+        "--",
+        "-C",
+        "strip=symbols",
+        env=env,
+    )
+    return target / "release" / ("ferron" + EXE)
+
+
 def compile_binaries(release):
     cwd = SOURCE if release else ROOT
     flags = ["--release"] if release else []
@@ -403,10 +445,11 @@ def main():
     parser.add_argument(
         "command",
         nargs="?",
-        default="dev",
+        default="compact",
         choices=[
             "gui",
             "dev",
+            *EDITOR_PROFILES,
             "release",
             "package",
             "candidate",
@@ -454,6 +497,9 @@ def main():
             os.environ.setdefault("CARGO_PROFILE_DEV_DEBUG", "0")
             compile_binaries(False)
             print("Editor:", ROOT / "target/debug" / ("ferron" + EXE))
+        elif args.command in EDITOR_PROFILES:
+            editor = compact_editor(args.command)
+            print(f"Editor: {editor} ({editor.stat().st_size / 2**20:.1f} MiB)")
         elif args.command == "release":
             release()
             print("Binaries:", BUILD / "release")

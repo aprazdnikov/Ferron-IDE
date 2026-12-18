@@ -75,15 +75,27 @@ def symbols(project):
             headers[key.lower()] = value.strip()
             header = stream.readline()
         request = json.loads(stream.read(int(headers["content-length"])))
-        if os.getenv("FER_SCAN_PAGES") and request.get("method") == "textDocument/didOpen":
-            if request["params"]["textDocument"]["uri"].endswith("a199.rs"):
-                with (project / "page-opens").open("a") as log:
-                    log.write("x")
+        if (os.getenv("FER_SCAN_PAGES") and request.get("method") == "textDocument/didOpen"
+                and request["params"]["textDocument"]["uri"].endswith("a199.rs")):
+            with (project / "page-opens").open("a") as log:
+                log.write("x")
         if request.get("method") == "textDocument/didOpen" and request["params"][
             "textDocument"
         ]["uri"].endswith(("pricing.rs", "extra.rs") if os.getenv("FER_SCAN") else "pricing.rs"):
             if request["params"]["textDocument"]["uri"].endswith("extra.rs"):
                 (project / "extra-opened").touch()
+                if os.getenv("FER_SCAN_PAGES"):
+                    late = json.dumps({
+                        "jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+                        "params": {"uri": (project / "a199.rs").as_uri(), "diagnostics": [{
+                            "range": {"start": {"line": 0, "character": 0},
+                                      "end": {"line": 0, "character": 2}},
+                            "severity": 1, "source": "storefront",
+                            "code": "delayed", "message": "Late diagnostic"
+                        }]},
+                    })
+                    print(f"Content-Length: {len(late)}\r\n\r\n{late}", end="", flush=True)
+                    (project / "late-sent").touch()
             body = json.dumps(
                 {
                     "jsonrpc": "2.0",
@@ -160,6 +172,12 @@ def symbols(project):
                     }]
                 if os.getenv("FER_SCAN") and "source.fixAll" in request["params"]["context"].get("only", []):
                     result[0]["kind"] = "source.fixAll"
+                    uri = request["params"]["textDocument"]["uri"]
+                    if os.getenv("FER_OLD_VERSION") and uri.endswith("pricing.rs"):
+                        result[0]["edit"] = {"documentChanges": [{
+                            "textDocument": {"uri": uri, "version": 9999},
+                            "edits": result[0]["edit"]["changes"][uri],
+                        }]}
                     (project / ("fix-" + request["params"]["textDocument"]["uri"].split("/")[-1])).touch()
             elif method == "formatting":
                 result = []
@@ -406,10 +424,13 @@ Path("checked").touch()
                     wait_for(lambda: (project / "extra-opened").exists(), "project scan")
                     capture("results")
                     if os.getenv("FER_SCAN_PAGES"):
+                        wait_for((project / "late-sent").exists, "late first-batch event")
                         click(711, 672)
                         wait_for(lambda: opens.read_text() == "xx", "return to first batch")
                         capture("returned")
-                        print("FER-63 pages passed")
+                        xdo("mousemove", "680", "719", "click", "--repeat", "2", "1")
+                        wait_for(lambda: b"a199.rs" in xdo("getwindowname", window), "late result navigation")
+                        print("FER-65 pages passed")
                         return
                     click(382, 725)
                     capture("category")
@@ -418,6 +439,13 @@ Path("checked").touch()
                     assert not list(project.glob("fix-*.rs"))
                     click(1280, 672)
                     capture("preview")
+                    if os.getenv("FER_OLD_VERSION"):
+                        wait_for((project / "fix-pricing.rs").exists, "versioned action")
+                        xdo("key", "Return")
+                        time.sleep(1)
+                        assert not list(project.glob("changed-*.rs"))
+                        print("FER-64 invalid LSP version rejected PASS")
+                        return
                     assert not list(project.glob("changed-*.rs"))
                     xdo("key", "Escape")
                     time.sleep(0.5)
@@ -425,18 +453,29 @@ Path("checked").touch()
                     click(1280, 672)
                     click(1280, 672)
                     capture("preview-reopened")
+                    if os.getenv("FER_STALE"):
+                        path = project / "pricing.rs"
+                        external = path.read_text().replace("total", "costs")
+                        path.write_text(external)
+                        xdo("key", "Return")
+                        time.sleep(1)
+                        capture("rejected")
+                        assert path.read_text() == external
+                        assert not list(project.glob("changed-*.rs"))
+                        print("FER-64 stale group rejected PASS")
+                        return
                     click(299, 203)
                     capture("preview-selected")
                     click(299, 203)
                     xdo("key", "Return")
                     capture("fixed-all")
                     for name in ("extra.rs", "pricing.rs"):
-                        wait_for(lambda: (project / ("changed-" + name)).exists(), name)
+                        wait_for(lambda name=name: (project / ("changed-" + name)).exists(), name)
                         assert "// USD" not in (project / name).read_text()
                     xdo("key", "ctrl+z")
                     capture("undo")
                     for name in ("extra.rs", "pricing.rs"):
-                        wait_for(lambda: (project / ("undo-" + name)).exists(), name)
+                        wait_for(lambda name=name: (project / ("undo-" + name)).exists(), name)
                     print("FER-64 passed")
                     return
                 click(700, 642)

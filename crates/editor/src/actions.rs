@@ -113,6 +113,7 @@ pub enum CodeActionSource {
     Refactoring,
     MethodExtraction,
     VariableExtraction,
+    ConstantExtraction,
 }
 
 /// Confirms and accepts the currently selected completion suggestion.
@@ -410,7 +411,8 @@ actions!(
         PreviousMethod,
         RefactorThis,
         ExtractMethod,
-        ExtractVariable
+        ExtractVariable,
+        ExtractConstant
     ]
 );
 

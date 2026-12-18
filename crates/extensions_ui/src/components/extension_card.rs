@@ -283,10 +283,10 @@ impl ExtensionCard {
         }
     }
 
-    fn install_button(extension_id: &Arc<str>) -> Button {
+    fn install_button(extension_id: &Arc<str>, cx: &App) -> Button {
         Button::new(
             Self::button_id(extension_id, ExtensionOperation::Install),
-            "Install",
+            settings::UiLanguage::current(cx).text("extension-install", "Install"),
         )
         .style(ButtonStyle::Tinted(ui::TintColor::Accent))
         .start_icon(
@@ -296,11 +296,45 @@ impl ExtensionCard {
         )
         .on_click({
             let extension_id = extension_id.clone();
-            move |_, _, cx| {
-                telemetry::event!("Extension Installed");
-                ExtensionStore::global(cx).update(cx, |store, cx| {
-                    store.install_latest_extension(extension_id.clone(), cx)
+            move |_, window, cx| {
+                let id = extension_id.clone();
+                let language = settings::UiLanguage::current(cx);
+                let store = ExtensionStore::global(cx);
+                let task = store.update(cx, |store, cx| {
+                    store.install_latest_extension_task(id.clone(), cx)
                 });
+                window
+                    .spawn(cx, async move |cx| {
+                        let error = match task.await {
+                            Ok(())
+                                if store.read_with(cx, |store, _| {
+                                    store.installed_extensions().contains_key(&id)
+                                }) =>
+                            {
+                                telemetry::event!("Extension Installed");
+                                return;
+                            }
+                            Ok(()) => None,
+                            Err(error) => {
+                                log::error!("Installing {id}: {error:#}");
+                                Some(format!("{error:#}"))
+                            }
+                        };
+                        let failure = language.text("extension-failed", "Installation failed");
+                        if cx
+                            .prompt(
+                                gpui::PromptLevel::Critical,
+                                &format!("{failure} · {id}"),
+                                error.as_deref(),
+                                &["OK"],
+                            )
+                            .await
+                            .is_err()
+                        {
+                            log::debug!("Extension installation prompt closed");
+                        }
+                    })
+                    .detach();
             }
         })
     }
@@ -320,7 +354,7 @@ impl ExtensionCard {
                 return [
                     None,
                     None,
-                    Some(Self::install_button(&extension.id).disabled(true)),
+                    Some(Self::install_button(&extension.id, cx).disabled(true)),
                 ];
             }
             PublishedExtensionState::Store(status) => status,
@@ -330,7 +364,10 @@ impl ExtensionCard {
             ExtensionStatus::NotInstalled | ExtensionStatus::Installing => [
                 None,
                 None,
-                Some(Self::install_button(&extension.id).disabled(Self::disables_actions(status))),
+                Some(
+                    Self::install_button(&extension.id, cx)
+                        .disabled(Self::disables_actions(status)),
+                ),
             ],
             ExtensionStatus::Upgrading | ExtensionStatus::Removing => {
                 let uninstall = Self::uninstall_button(&extension.id, false)

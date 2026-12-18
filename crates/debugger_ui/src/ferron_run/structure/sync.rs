@@ -237,7 +237,7 @@ impl Structure {
     pub(super) fn sync_updated(&mut self, cx: &mut Context<Self>) {
         let id = self.tree.read(cx).id();
         let tracker = self.tracker.read(cx);
-        if (self.page == Page::Detection
+        if (matches!(self.page, Page::Detection | Page::Setup)
             || (self.page == Page::Sync && tracker.results.contains_key(&id)))
             && !self.busy
             && tracker.running.is_none()

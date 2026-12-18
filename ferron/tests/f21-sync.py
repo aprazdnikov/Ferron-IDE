@@ -16,6 +16,24 @@ def click(x, y):
     time.sleep(0.5)
 
 
+def run_command(index):
+    # The change preview shifts command rows vertically. Sample the left
+    # padding of each button in the fixed 1400x960 Ferron Studio Dark fixture.
+    pixels = Path("/tmp/Xvfb_screen0").read_bytes()[-960 * 5600 :]
+    rows = []
+    height = 0
+    for y in range(270, 490):
+        offset = y * 5600 + 994 * 4
+        if pixels[offset : offset + 3] == bytes.fromhex("3b3533"):
+            height += 1
+        else:
+            if 16 <= height <= 26:
+                rows.append(y - height // 2)
+            height = 0
+    assert len(rows) > index, f"Missing command {index} in rows {rows}"
+    click(1050, rows[index])
+
+
 def capture(name):
     if Path("/screens").is_dir():
         shutil.copyfile("/tmp/Xvfb_screen0", "/screens/" + name)
@@ -84,7 +102,7 @@ def main():
             assert not lockfile.exists()
             click(1030, 192)
             capture("sync-reloaded")
-            click(1050, 305)
+            run_command(0)
             wait_for(lockfile.exists, "npm lockfile")
             time.sleep(1)
             capture("sync-result")
@@ -101,7 +119,8 @@ def main():
             assert not (project / "completed").exists()
             xdo("key", "ctrl+alt+n")
             time.sleep(0.7)
-            click(1050, 356)
+            capture("sync-commands")
+            run_command(1)
             capture("sync-running")
             xdo("key", "Escape")
             time.sleep(0.4)

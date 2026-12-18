@@ -727,7 +727,15 @@ impl ProjectPanel {
         let project = workspace.project().clone();
         let git_store = project.read(cx).git_store().clone();
         let path_style = project.read(cx).path_style(cx);
+        let owner = cx.entity();
         let project_panel = cx.new(|cx| {
+            cx.subscribe(
+                &owner,
+                |panel: &mut Self, _, _: &workspace::ferron::DependencyReportsChanged, cx| {
+                    panel.refresh_dependencies(cx);
+                },
+            )
+            .detach();
             let focus_handle = cx.focus_handle();
             cx.on_focus(&focus_handle, window, Self::focus_in).detach();
 
@@ -8547,6 +8555,9 @@ impl Panel for ProjectPanel {
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, move |panel, _, cx| {
+            panel.dependencies_active(active, cx)
+        });
         if active {
             cx.defer_in(window, |panel, window, cx| {
                 panel.preload_initial_entry_icons(window, cx);

@@ -3496,6 +3496,21 @@ impl LocalLspStore {
         })
     }
 
+    pub fn matches_document_version(
+        &self,
+        buffer: &Buffer,
+        server_id: LanguageServerId,
+        version: i32,
+    ) -> bool {
+        self.buffer_snapshots
+            .get(&buffer.remote_id())
+            .and_then(|servers| servers.get(&server_id))
+            .and_then(|snapshots| snapshots.last())
+            .is_some_and(|latest| {
+                latest.version == version && !buffer.has_edits_since(latest.snapshot.version())
+            })
+    }
+
     fn buffer_snapshot_for_lsp_version(
         &mut self,
         buffer: &Entity<Buffer>,

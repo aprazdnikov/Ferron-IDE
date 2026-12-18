@@ -283,10 +283,10 @@ mod tests {
         } else {
             "deb"
         };
-        let name = package_name("1.32.0-3", mode)?;
+        let name = package_name("1.33.0-2", mode)?;
         let payload = b"installer";
         let message = serde_json::to_vec(
-            &serde_json::json!({"schema":1,"version":"1.32.0-3","files":{
+            &serde_json::json!({"schema":1,"version":"1.33.0-2","files":{
                 (name.clone()):{"size":payload.len(),"sha256":hex(digest::digest(&digest::SHA256,payload).as_ref())}
             }}),
         )?;
@@ -301,12 +301,12 @@ mod tests {
             }
             Ok(())
         };
-        for (current, install) in [("1.32.0-2", false), ("1.32.0-3", true), ("1.32.0-4", true)] {
+        for (current, install) in [("1.33.0-1", false), ("1.33.0-2", true), ("1.33.0-3", true)] {
             assert!(update(current, mode, key, install, fetch)?.is_none());
         }
         for content in [b"bad".as_slice(), b"malicious", payload] {
-            let result = update("1.32.0-2", mode, key, true, |relative, path, limit| {
-                if relative == format!("download/v1.32.0-3/{name}") {
+            let result = update("1.33.0-1", mode, key, true, |relative, path, limit| {
+                if relative == format!("download/v1.33.0-2/{name}") {
                     assert_eq!(limit, payload.len() as u64);
                     fs::write(path, content)?;
                     return Ok(());

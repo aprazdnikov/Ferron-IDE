@@ -61,6 +61,29 @@ enum Scope {
     File,
 }
 
+#[derive(Clone, Copy, Default)]
+enum FileResult {
+    #[default]
+    Waiting,
+    Missing,
+    Reported(usize),
+}
+
+#[derive(Default)]
+struct Batch {
+    count: usize,
+    missing: usize,
+    waiting: usize,
+    failed: bool,
+    pending: Vec<lsp::LanguageServerId>,
+}
+
+impl Batch {
+    fn incomplete(&self) -> bool {
+        self.failed || !self.pending.is_empty() || self.missing > 0 || self.waiting > 0
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scan {
     scope: Scope,
@@ -69,7 +92,9 @@ pub(super) struct Scan {
     paths: Vec<ProjectPath>,
     offset: usize,
     processed: usize,
-    summaries: BTreeMap<usize, (usize, usize)>,
+    summaries: BTreeMap<usize, Batch>,
+    results: Vec<FileResult>,
+    subscriptions: Vec<gpui::Subscription>,
     interrupted: bool,
     task: Option<Task<()>>,
     started: bool,
@@ -84,15 +109,84 @@ impl Scan {
     pub(super) fn includes(&self, path: &ProjectPath) -> bool {
         self.buffers.contains_key(path)
     }
+    fn finish_page(&mut self, offset: usize, failed: bool) {
+        let mut batch = Batch {
+            failed,
+            ..Default::default()
+        };
+        for result in self
+            .results
+            .get(offset..)
+            .unwrap_or_default()
+            .iter()
+            .take(PAGE)
+        {
+            match result {
+                FileResult::Reported(count) => batch.count += count,
+                FileResult::Missing => batch.missing += 1,
+                FileResult::Waiting => batch.waiting += 1,
+            }
+        }
+        self.summaries.insert(offset, batch);
+    }
+
+    fn report(&mut self, index: usize, count: usize) {
+        let Some(result) = self.results.get_mut(index) else {
+            return;
+        };
+        let previous = std::mem::replace(result, FileResult::Reported(count));
+        let offset = index / PAGE * PAGE;
+        if let Some(batch) = self.summaries.get_mut(&offset) {
+            match previous {
+                FileResult::Reported(old) => batch.count = batch.count.saturating_sub(old),
+                FileResult::Waiting => batch.waiting = batch.waiting.saturating_sub(1),
+                FileResult::Missing => batch.missing = batch.missing.saturating_sub(1),
+            }
+            batch.count += count;
+        }
+    }
+
+    pub(super) fn diagnostics_finished(&mut self, id: lsp::LanguageServerId, failed: bool) -> bool {
+        let mut changed = false;
+        for batch in self.summaries.values_mut() {
+            if batch.pending.contains(&id) {
+                batch.pending.retain(|server| *server != id);
+                batch.failed |= failed;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn diagnostics_updated(
+        &mut self,
+        path: &ProjectPath,
+        project: &project::Project,
+        cx: &App,
+    ) {
+        if let Ok(index) = self.paths.binary_search(path) {
+            let summary = project.diagnostic_summary_for_path(path, cx);
+            self.report(index, summary.error_count + summary.warning_count);
+        }
+    }
+
     pub(super) fn empty_label(&self) -> &'static str {
         if self.task.is_some() {
             "Waiting for language servers"
         } else if !self.started {
             "Select a scope and run the inspection"
+        } else if self.interrupted {
+            "Inspection interrupted"
+        } else if self
+            .summaries
+            .get(&self.offset)
+            .is_some_and(Batch::incomplete)
+        {
+            "Workspace diagnostics incomplete"
         } else if self.paths.is_empty() {
             "No eligible files"
         } else {
-            "No diagnostics received"
+            "No errors or warnings reported"
         }
     }
 }
@@ -116,6 +210,7 @@ impl ProblemsPanel {
         self.scan.interrupted = false;
         self.scan.processed = 0;
         self.scan.failures.clear();
+        self.scan.subscriptions.clear();
         self.scan.buffers.clear();
         self.scan.category = None;
         self.scan.confirm = None;
@@ -187,6 +282,7 @@ impl ProblemsPanel {
                 }
                 if this
                     .update(cx, |panel, cx| {
+                        panel.scan.results = vec![FileResult::Waiting; paths.len()];
                         panel.scan.paths = paths.into_iter().collect();
                         panel.scan.skipped = skipped;
                         cx.notify();
@@ -198,6 +294,7 @@ impl ProblemsPanel {
             }
             let store = project.read_with(cx, |project, _| project.lsp_store());
             loop {
+                let mut failed = false;
                 for index in 0..PAGE {
                     let Ok(Some(path)) = this.update(cx, |panel, _| {
                         panel.scan.paths.get(panel.scan.offset + index).cloned()
@@ -209,6 +306,30 @@ impl ProblemsPanel {
                         .await;
                     let result = match opened {
                         Ok(buffer) => {
+                            if this
+                                .update(cx, |panel, cx| {
+                                    let position = panel.scan.offset + index;
+                                    if let Some(result) = panel.scan.results.get_mut(position) {
+                                        *result = FileResult::Waiting;
+                                    }
+                                    panel.scan.subscriptions.push(cx.subscribe(
+                                        &buffer,
+                                        move |panel, buffer, event, cx| {
+                                            if matches!(
+                                                event,
+                                                language::BufferEvent::DiagnosticsUpdated
+                                            ) {
+                                                let count = diagnostic_count(buffer.read(cx));
+                                                panel.scan.report(position, count);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ));
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
                             let handle = project.update(cx, |project, cx| {
                                 project.register_buffer_with_language_servers(&buffer, cx)
                             });
@@ -231,6 +352,7 @@ impl ProblemsPanel {
                         .update(cx, |panel, cx| {
                             panel.scan.processed += 1;
                             if let Err(error) = result {
+                                failed = true;
                                 panel
                                     .scan
                                     .failures
@@ -259,41 +381,67 @@ impl ProblemsPanel {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(350))
                     .await;
+                // Keep this page registered while its servers report disk diagnostics.
+                let mut pending = Vec::new();
+                for attempt in 0..=20 {
+                    let Ok(active) = this.read_with(cx, |panel, cx| {
+                        let store = store.read(cx);
+                        store
+                            .language_server_statuses()
+                            .filter_map(|(id, status)| {
+                                (status.has_pending_diagnostic_updates
+                                    && panel.scan.buffers.values().any(|(buffer, _)| {
+                                        store
+                                            .language_server_ids_for_opened_buffer(
+                                                buffer.read(cx).remote_id(),
+                                            )
+                                            .is_some_and(|ids| ids.contains(&id))
+                                    }))
+                                .then_some(id)
+                            })
+                            .collect::<Vec<_>>()
+                    }) else {
+                        return;
+                    };
+                    pending = active;
+                    if pending.is_empty() || attempt == 20 {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                }
                 let Ok(more) = this.update(cx, |panel, cx| {
                     let scan = &mut panel.scan;
-                    if !refreshed {
-                        scan.failures
-                            .push(UiLanguage::label(cx, "Workspace diagnostics incomplete").into());
-                    }
-                    let mut count = 0;
-                    let mut missing = 0;
-                    for (buffer, _) in scan.buffers.values() {
+                    let store = store.read(cx);
+                    for (path, (buffer, _)) in &scan.buffers {
                         let buffer = buffer.read(cx);
-                        if store.read(cx).as_local().is_some()
+                        let Ok(index) = scan.paths.binary_search(path) else {
+                            continue;
+                        };
+                        let Some(result) = scan.results.get_mut(index) else {
+                            continue;
+                        };
+                        let count = diagnostic_count(buffer);
+                        if store.as_local().is_some()
                             && store
-                                .read(cx)
                                 .language_server_ids_for_opened_buffer(buffer.remote_id())
                                 .is_none_or(|ids| ids.is_empty())
                         {
-                            missing += 1;
+                            *result = FileResult::Missing;
+                        } else if count > 0 || matches!(result, FileResult::Reported(_)) {
+                            *result = FileResult::Reported(count);
                         }
-                        let snapshot = buffer.snapshot();
-                        count += snapshot
-                            .diagnostics_in_range::<_, Point>(
-                                Point::zero()..snapshot.max_point(),
-                                false,
-                            )
-                            .filter(|entry| {
-                                entry.diagnostic.is_primary
-                                    && entry.diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
-                            })
-                            .count();
                     }
-                    scan.summaries.insert(scan.offset, (count, missing));
+                    scan.finish_page(scan.offset, failed || !refreshed);
+                    if let Some(batch) = scan.summaries.get_mut(&scan.offset) {
+                        batch.pending = pending;
+                    }
                     let more = offset.is_none() && scan.offset + PAGE < scan.paths.len();
                     if more {
                         scan.offset += PAGE;
                         scan.processed = 0;
+                        scan.subscriptions.clear();
                         scan.buffers.clear();
                     } else {
                         scan.task = None;
@@ -418,6 +566,27 @@ impl ProblemsPanel {
                             let Some(edit) = action.lsp_action.edit() else {
                                 continue;
                             };
+                            if let Some(version) =
+                                document_edit(edit).and_then(|edit| edit.text_document.version)
+                            {
+                                let current = store.read_with(cx, |store, cx| {
+                                    store.as_local().is_some_and(|local| {
+                                        local.matches_document_version(
+                                            buffer.read(cx),
+                                            action.server_id,
+                                            version,
+                                        )
+                                    })
+                                });
+                                anyhow::ensure!(
+                                    current,
+                                    "{}",
+                                    cx.update(|_, cx| UiLanguage::label(
+                                        cx,
+                                        "File changed during inspection"
+                                    ))?
+                                );
+                            }
                             let changes = plain_edits(edit)?;
                             return Ok(Some((
                                 buffer.clone(),
@@ -432,12 +601,7 @@ impl ProblemsPanel {
                     match result {
                         Ok(Some(file)) => files.push(file),
                         Ok(None) => {}
-                        Err(error) => this.update(cx, |panel, _| {
-                            panel
-                                .scan
-                                .failures
-                                .push(format!("{} — {error}", path.path.as_unix_str()))
-                        })?,
+                        Err(error) => anyhow::bail!("{} — {error}", path.path.as_unix_str()),
                     }
                 }
                 let Some(transaction) =
@@ -629,23 +793,28 @@ impl ProblemsPanel {
                 })),
             );
         if scan.paths.len() > PAGE {
-            let total: usize = scan.summaries.values().map(|(count, _)| count).sum();
+            let total: usize = scan.summaries.values().map(|batch| batch.count).sum();
             sidebar = sidebar.child(
                 Label::new(format!("{} · {total}", label("Raw diagnostics")))
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
-            for (&offset, (count, _)) in &scan.summaries {
+            for (&offset, batch) in &scan.summaries {
+                let count = batch.count;
                 sidebar = sidebar.child(
                     Button::new(
                         ("scan-page", offset),
                         format!(
-                            "{}–{}  ·  {count}",
+                            "{}–{}  ·  {count}{}",
                             offset + 1,
-                            (offset + PAGE).min(scan.paths.len())
+                            (offset + PAGE).min(scan.paths.len()),
+                            if batch.incomplete() { " …" } else { "" }
                         ),
                     )
                     .disabled(busy)
+                    .when(batch.incomplete(), |button| {
+                        button.tooltip(ui::Tooltip::text(label("Workspace diagnostics incomplete")))
+                    })
                     .toggle_state(scan.offset == offset)
                     .on_click(cx.listener(move |this, _, _, cx| this.start_scan(Some(offset), cx))),
                 );
@@ -668,7 +837,7 @@ impl ProblemsPanel {
             );
         }
         let mut panel = v_flex().size_full().child(bar);
-        let missing: usize = scan.summaries.values().map(|(_, missing)| missing).sum();
+        let missing: usize = scan.summaries.values().map(|batch| batch.missing).sum();
         if scan.interrupted {
             panel = panel.child(Label::new(label("Inspection interrupted")).color(Color::Warning));
         } else if missing > 0 {
@@ -679,6 +848,22 @@ impl ProblemsPanel {
                 ))
                 .size(LabelSize::Small)
                 .color(Color::Muted),
+            );
+        }
+        let incomplete = scan
+            .summaries
+            .values()
+            .filter(|batch| batch.incomplete())
+            .count();
+        if incomplete > 0 {
+            panel = panel.child(
+                Label::new(format!(
+                    "{} · {}",
+                    label("Workspace diagnostics incomplete"),
+                    incomplete
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Warning),
             );
         }
         if confirming {
@@ -733,6 +918,17 @@ impl ProblemsPanel {
     }
 }
 
+fn diagnostic_count(buffer: &Buffer) -> usize {
+    buffer
+        .buffer_diagnostics(None)
+        .into_iter()
+        .filter(|entry| {
+            entry.diagnostic.is_primary
+                && entry.diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
+        })
+        .count()
+}
+
 fn is_fix_all(action: &project::CodeAction) -> bool {
     let project::LspAction::Action(action) = &action.lsp_action else {
         return false;
@@ -770,6 +966,60 @@ fn single_file_edit(edit: &lsp::WorkspaceEdit, path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn incomplete_pages_are_replaced_independently_on_retry() -> anyhow::Result<()> {
+        let path: ProjectPath = (
+            project::WorktreeId::from_usize(1),
+            util::rel_path::RelPath::from_unix_str("src/main.rs")?.into_arc(),
+        )
+            .into();
+        let mut scan = Scan {
+            started: true,
+            ..Default::default()
+        };
+        scan.paths = vec![path; PAGE + 1];
+        scan.results = vec![FileResult::Reported(0); PAGE + 1];
+        *scan
+            .results
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("missing file"))? = FileResult::Waiting;
+        scan.finish_page(0, false);
+        assert_eq!(scan.empty_label(), "Workspace diagnostics incomplete");
+        scan.offset = PAGE;
+        *scan
+            .results
+            .last_mut()
+            .ok_or_else(|| anyhow::anyhow!("missing file"))? = FileResult::Missing;
+        scan.finish_page(PAGE, false);
+        assert_eq!(
+            scan.summaries
+                .values()
+                .filter(|page| page.incomplete())
+                .count(),
+            2
+        );
+        let server = lsp::LanguageServerId(8);
+        if let Some(page) = scan.summaries.get_mut(&0) {
+            page.pending.push(server);
+        }
+        scan.report(0, 3);
+        assert!(scan.summaries.get(&0).is_some_and(Batch::incomplete));
+        assert!(scan.diagnostics_finished(server, false));
+        assert!(!scan.summaries.get(&0).is_some_and(Batch::incomplete));
+        scan.report(0, 2);
+        assert_eq!(scan.summaries.get(&0).map(|page| page.count), Some(2));
+        assert_eq!(scan.empty_label(), "Workspace diagnostics incomplete");
+        scan.report(PAGE, 0);
+        assert_eq!(scan.empty_label(), "No errors or warnings reported");
+        scan.finish_page(0, true);
+        scan.report(0, 0);
+        assert!(scan.summaries.get(&0).is_some_and(Batch::incomplete));
+        scan.finish_page(0, false);
+        assert!(scan.summaries.values().all(|page| !page.incomplete()));
+        assert_eq!(scan.summaries.len(), 2);
+        Ok(())
+    }
 
     #[test]
     fn rejects_edits_outside_the_selected_file_and_resource_operations() -> anyhow::Result<()> {
@@ -825,11 +1075,8 @@ mod tests {
     }
 }
 
-fn plain_edits(edit: &lsp::WorkspaceEdit) -> anyhow::Result<Vec<lsp::TextEdit>> {
-    if let Some(changes) = &edit.changes {
-        return Ok(changes.values().flatten().cloned().collect());
-    }
-    let document = match &edit.document_changes {
+fn document_edit(edit: &lsp::WorkspaceEdit) -> Option<&lsp::TextDocumentEdit> {
+    match &edit.document_changes {
         Some(lsp::DocumentChanges::Edits(edits)) => edits.first(),
         Some(lsp::DocumentChanges::Operations(operations)) => match operations.first() {
             Some(lsp::DocumentChangeOperation::Edit(edit)) => Some(edit),
@@ -837,7 +1084,13 @@ fn plain_edits(edit: &lsp::WorkspaceEdit) -> anyhow::Result<Vec<lsp::TextEdit>> 
         },
         _ => None,
     }
-    .ok_or_else(|| anyhow::anyhow!("Missing text edit"))?;
+}
+
+fn plain_edits(edit: &lsp::WorkspaceEdit) -> anyhow::Result<Vec<lsp::TextEdit>> {
+    if let Some(changes) = &edit.changes {
+        return Ok(changes.values().flatten().cloned().collect());
+    }
+    let document = document_edit(edit).ok_or_else(|| anyhow::anyhow!("Missing text edit"))?;
     document
         .edits
         .iter()

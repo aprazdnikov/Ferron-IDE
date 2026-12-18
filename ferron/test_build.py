@@ -110,6 +110,73 @@ class LocalBuildTests(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 build.verify(folder)
 
+    @unittest.skipUnless(Path("/proc/self/smaps").is_file(), "Linux memory accounting")
+    def test_benchmark_counts_resident_executable_pages(self):
+        from release.benchmark import memory_sample
+
+        metrics = memory_sample(os.getpid())
+        self.assertGreater(metrics["binary_mib"], 0)
+        self.assertGreater(metrics["binary_rss_mib"], 0)
+        self.assertLessEqual(metrics["binary_rss_mib"], metrics["rss_mib"])
+
+    def test_no_arguments_selects_only_compact_editor(self):
+        editor = build.ROOT / "ferron"
+        editor.touch()
+        with (
+            patch("sys.argv", ["build.py"]),
+            patch.object(build, "compact_editor", return_value=editor) as compact,
+            patch.object(build, "compile_binaries") as binaries,
+            patch.object(build, "release") as release,
+        ):
+            build.main()
+        compact.assert_called_once_with("compact")
+        binaries.assert_not_called()
+        release.assert_not_called()
+
+    def test_compact_build_isolated_from_release(self):
+        with patch.dict(os.environ, CARGO_PROFILE_RELEASE_OPT_LEVEL="2"):
+            with patch.object(build, "run") as run:
+                editor = build.compact_editor()
+            self.assertEqual(os.environ["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "2")
+        run.assert_called_once()
+        args = run.call_args.args
+        self.assertEqual(args[args.index("--bin") + 1], "ferron")
+        self.assertEqual(args.count("--bin"), 1)
+        self.assertIn("strip=symbols", args)
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "s")
+        self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
+        target = build.ROOT / "target/ferron-compact"
+        self.assertEqual(Path(env["CARGO_TARGET_DIR"]), target)
+        self.assertEqual(editor, target / "release" / ("ferron" + build.EXE))
+
+    def test_editor_profiles_keep_separate_caches_and_match_hot_packages(self):
+        for profile in build.EDITOR_PROFILES:
+            with self.subTest(profile=profile), patch.object(build, "run") as run:
+                editor = build.compact_editor(profile)
+                env = run.call_args.kwargs["env"]
+                self.assertEqual(
+                    editor.parent.parent, build.ROOT / f"target/ferron-{profile}"
+                )
+                self.assertEqual(
+                    env["CARGO_PROFILE_RELEASE_LTO"],
+                    "thin" if profile == "thin" else "off",
+                )
+                packages = [] if profile == "compact" else ["editor", "search", "gpui"]
+                self.assertEqual(
+                    [
+                        arg
+                        for arg in run.call_args.args
+                        if arg.startswith("profile.release.package.")
+                    ],
+                    [
+                        f"profile.release.package.{package}.opt-level=2"
+                        for package in packages
+                    ],
+                )
+        with self.assertRaises(ValueError):
+            build.compact_editor("../other")
+
     def test_clean_preserves_packages(self):
         build.CACHE.mkdir()
         build.DIST.mkdir()

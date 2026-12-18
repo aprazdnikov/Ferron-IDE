@@ -2248,7 +2248,8 @@ impl CodeActionsMenu {
             Some(
                 CodeActionSource::Refactoring
                 | CodeActionSource::MethodExtraction
-                | CodeActionSource::VariableExtraction,
+                | CodeActionSource::VariableExtraction
+                | CodeActionSource::ConstantExtraction,
             )
             | None => ContextMenuOrigin::Cursor,
         }

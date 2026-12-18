@@ -83,6 +83,8 @@ def main():
         git("commit", "-m", "base")
         git("switch", "-c", "upgrade")
         (project / "web/.nvmrc").write_text("24.1.0")
+        package = project / "web/package.json"
+        package.write_text(package.read_text().replace("pnpm@10.0.0", "yarn@4.1.0"))
         git("commit", "-am", "upgrade")
         git("switch", "base")
 
@@ -122,6 +124,7 @@ def main():
                 wait_for(lambda: "24.1.0" in json.dumps(cache().get("web")), "branch change")
                 capture("upgrade")
                 after = cache()
+                assert "4.1.0" in json.dumps(after["web"])
                 assert before["api"] == after["api"] and before["worker"] == after["worker"]
                 git("switch", "base")
                 wait_for(lambda: cache().get("web", [None, None])[1] == before["web"][1],
@@ -133,6 +136,41 @@ def main():
         finally:
             if process.poll() is None:
                 process.terminate()
+    if os.getenv("FER_BRANCH"):
+        sdk = f"ferron.sdk.node:{project}/web"
+        manual = str(home / "manual/bin/node")
+        database = next(path for path in home.rglob("db.sqlite")
+                        if sqlite3.connect(path).execute(
+                            "SELECT 1 FROM kv_store WHERE key=?",
+                            (f"ferron.detection.v1:{project}",)).fetchone())
+        with sqlite3.connect(database) as db:
+            db.execute("INSERT OR REPLACE INTO kv_store VALUES (?,?)", (sdk, manual))
+        git("switch", "upgrade")
+        with subprocess.Popen(
+            ["target/debug/ferron", project, project / "api/server.go"],
+            env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
+        ) as process:
+            try:
+                window = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "storefront",
+                                              check=False), "reopened project").splitlines()[0]
+                xdo("windowfocus", window.decode())
+                time.sleep(2)
+                xdo("key", "ctrl+alt+n")
+                time.sleep(1)
+                assert cache()["web"][1] == before["web"][1]
+                click(350, 370)
+                wait_for(lambda: cache()["web"][1] == after["web"][1], "reopened preview")
+                capture("reopened")
+                with sqlite3.connect(database) as db:
+                    assert db.execute("SELECT value FROM kv_store WHERE key=?", (sdk,)).fetchone() == (manual,)
+                xdo("key", "Escape")
+                quit_ferron()
+                assert process.wait(timeout=10) == 0
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+        git("switch", "base")
+        print("Reopen and manual SDK PASS")
     assert {
         str(path.relative_to(project)): path.read_text()
         for path in project.rglob("*")

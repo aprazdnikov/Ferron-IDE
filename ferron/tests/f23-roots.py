@@ -38,6 +38,7 @@ def main():
                 {
                     "bindings": {
                         "ctrl-alt-n": "ferron::BuildProject",
+                        "ctrl-alt-s": "ferron::ManageSdks",
                         "ctrl-alt-p": "pane::ActivateNextItem",
                     }
                 }
@@ -59,6 +60,7 @@ const name=process.env.npm_package_name;
 console.log('started '+name);
 fs.writeFileSync('runtime',process.execPath);
 fs.writeFileSync('version',process.version);
+fs.appendFileSync('pids',process.pid+'\\n');
 fs.writeFileSync('running',name);
 const timer=setInterval(()=>{
     if(fs.existsSync('release')){
@@ -89,7 +91,7 @@ const timer=setInterval(()=>{
             capture("roots")
             if os.getenv("FER_ROOTS"):
                 database = next(path for path in home.rglob("db.sqlite") if
-                    sqlite3.connect(path).execute("select 1 from sqlite_master where name='kv_store'").fetchone())
+                    sqlite3.connect(path).execute("select 1 from kv_store where key='session_id'").fetchone())
                 with sqlite3.connect(database) as db:
                     for root in roots:
                         db.execute("insert or replace into kv_store (key,value) values (?,?)",
@@ -109,6 +111,34 @@ const timer=setInterval(()=>{
                 lambda: all((root / "running").is_file() for root in roots),
                 "parallel builds",
             )
+            if os.getenv("FER_RESTART_BUILD"):
+                previous = {root: (root / "pids").read_text() for root in roots}
+                assert len({(root / "version").read_text() for root in roots}) == 2
+                xdo("key", "ctrl+alt+s")
+                time.sleep(1)
+                xdo("mousemove", "333", "202", "click", "1")
+                time.sleep(0.5)
+                xdo("mousemove", "606", "580", "click", "1")
+                xdo("key", "ctrl+a")
+                xdo("type", "/node/bin/node")
+                xdo("mousemove", "1086", "654", "click", "1")
+                time.sleep(1)
+                xdo("key", "Escape")
+                time.sleep(0.6)
+                capture("offer")
+                assert all((root / "pids").read_text() == previous[root] for root in roots)
+                xdo("mousemove", "915", "634", "click", "1")
+                time.sleep(1)
+                capture("resumed")
+                changed = wait_for(lambda: next((root for root in roots
+                    if (root / "pids").read_text() != previous[root]), None), "restart build")
+                assert (changed / "runtime").read_text() == "/node/bin/node"
+                assert len((changed / "pids").read_text().splitlines()) == 2
+                for root in roots:
+                    if root != changed:
+                        assert (root / "pids").read_text() == previous[root]
+                        assert Path("/proc", previous[root].strip()).exists()
+                print("Independent build restart PASS")
             for root in roots:
                 assert (root / "running").read_text() == root.name
                 (root / "release").touch()
@@ -116,7 +146,7 @@ const timer=setInterval(()=>{
                 assert (root / "finished").read_text() == root.name
             time.sleep(0.7)
             capture("completed")
-            if os.getenv("FER_ROOTS"):
+            if os.getenv("FER_ROOTS") and not os.getenv("FER_RESTART_BUILD"):
                 for root in roots:
                     assert (root / "runtime").read_text() == f"/{root.name}/bin/node", (root / "runtime").read_text()
                 assert len({(root / "version").read_text() for root in roots}) == 2

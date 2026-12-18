@@ -74,12 +74,22 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         cx.subscribe(
             workspace.project(),
             |this: &mut ProblemsPanel, project, event: &project::Event, cx| {
+                if let project::Event::DiskBasedDiagnosticsFinished { language_server_id }
+                | project::Event::LanguageServerRemoved(language_server_id) = event
+                    && this.scan.diagnostics_finished(
+                        *language_server_id,
+                        matches!(event, project::Event::LanguageServerRemoved(_)),
+                    )
+                {
+                    cx.notify();
+                }
                 if let project::Event::DiagnosticsUpdated { paths, .. } = event {
                     let project = project.read(cx);
                     let before = this.detected.len();
                     for path in paths {
+                        this.scan.diagnostics_updated(path, project, cx);
                         if this.detected.len() >= 1500 {
-                            break;
+                            continue;
                         }
                         let Some(buffer) = project.get_open_buffer(path, cx) else {
                             continue;
@@ -227,14 +237,12 @@ impl Render for ProblemsPanel {
                 rows.push(problem);
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        rows.retain(|row| {
-            seen.insert(row.clone()) && (!row.warning || diagnostics.include_warnings)
-        });
-        rows.sort_by(|a, b| {
+        rows.retain(|row| !row.warning || diagnostics.include_warnings);
+        rows.sort_unstable_by(|a, b| {
             (a.warning, &a.target, a.source, &a.message)
                 .cmp(&(b.warning, &b.target, b.source, &b.message))
         });
+        rows.dedup();
         let combined = combined_rows(&rows);
         let mut toolbar = h_flex()
             .flex_wrap()

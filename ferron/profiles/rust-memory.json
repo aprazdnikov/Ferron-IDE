@@ -1,0 +1,11 @@
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "cachePriming": { "enable": false },
+        "lru": { "capacity": 64 },
+        "numThreads": 4
+      }
+    }
+  }
+}

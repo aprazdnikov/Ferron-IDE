@@ -17,6 +17,21 @@ ACTIONS = {
         "Собрать",
         "Редактор, CLI и обновлятор в target/debug. Используется кэш Cargo.",
     ),
+    "compact": (
+        "Компактная",
+        "Собрать",
+        "Только редактор в target/ferron-compact/release. Отдельный кэш, без установщиков.",
+    ),
+    "mixed": (
+        "Смешанная",
+        "Собрать",
+        "Оптимизация скорости для редактора, поиска и GPUI. Остальные компоненты оптимизированы по размеру.",
+    ),
+    "thin": (
+        "ThinLTO",
+        "Собрать",
+        "Для замеров и подготовки релиза. Межмодульная оптимизация увеличивает время сборки.",
+    ),
     "release": (
         "Релиз",
         "Собрать",
@@ -157,7 +172,7 @@ class Manager:
         )
         self.log.pack(fill="both", expand=True)
         scroll.configure(command=self.log.yview)
-        self.select("dev")
+        self.select("compact")
         self.append(
             "Выберите операцию и нажмите кнопку запуска. Здесь появится вывод сборки.\n"
         )
@@ -204,6 +219,9 @@ class Manager:
             self.check.pack(side="left")
         self.output = {
             "dev": self.root / "target/debug",
+            "compact": self.root / "target/ferron-compact/release",
+            "mixed": self.root / "target/ferron-mixed/release",
+            "thin": self.root / "target/ferron-thin/release",
             "release": self.dist.parent / "cache/build/release",
             "clean": self.dist.parent,
         }.get(name, self.dist)

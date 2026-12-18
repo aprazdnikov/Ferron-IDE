@@ -73,7 +73,8 @@ impl Editor {
                 CodeActionSource::Indicator(_)
                 | CodeActionSource::Refactoring
                 | CodeActionSource::MethodExtraction
-                | CodeActionSource::VariableExtraction,
+                | CodeActionSource::VariableExtraction
+                | CodeActionSource::ConstantExtraction,
             ) => Task::ready(Ok(Default::default())),
             _ => {
                 let mut task_context_task = Task::ready(Ok(None));

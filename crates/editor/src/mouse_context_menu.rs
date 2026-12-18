@@ -166,6 +166,7 @@ fn refactoring_menu(
         .separator()
         .action(label("Extract Method"), Box::new(ExtractMethod))
         .action(label("Extract Variable"), Box::new(ExtractVariable))
+        .action(label("Extract Constant"), Box::new(ExtractConstant))
         .separator()
         .action(label("Refactor This"), Box::new(RefactorThis))
 }

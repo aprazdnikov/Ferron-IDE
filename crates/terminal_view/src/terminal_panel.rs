@@ -1860,6 +1860,11 @@ impl Panel for TerminalPanel {
 }
 
 mod ferron_run;
+
+pub fn ferron_run_panel(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalPanel>> {
+    Some(workspace.panel::<ferron_run::RunPanel>(cx)?.read(cx).panel.clone())
+}
+
 struct TerminalProvider {
     terminal: Entity<TerminalPanel>,
     run: Entity<ferron_run::RunPanel>,
