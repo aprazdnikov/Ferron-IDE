@@ -92,16 +92,19 @@ def credentials():
                     "Type": win32cred.CRED_TYPE_GENERIC,
                     "TargetName": name,
                     "UserName": "fixture",
-                    "CredentialBlob": value,
+                    "CredentialBlob": value.decode("ascii"),
                     "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
                 },
                 0,
             )
 
         def read(name):
-            return win32cred.CredRead(name, win32cred.CRED_TYPE_GENERIC)[
+            blob = win32cred.CredRead(name, win32cred.CRED_TYPE_GENERIC)[
                 "CredentialBlob"
             ]
+            if isinstance(blob, bytes):
+                blob = blob.decode("utf-16-le")
+            return blob.rstrip("\x00").encode("ascii")
 
         def delete(name):
             win32cred.CredDelete(name, win32cred.CRED_TYPE_GENERIC)

@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from f72_isolation import credentials
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 from native_cycle import BASELINE, DIGESTS, check, require, run
 
@@ -109,5 +111,12 @@ def main(directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temporary:
+    require(
+        os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+        "Disposable runner required",
+    )
+    if sys.platform == "win32":
+        run(sys.executable, "-m", "pip", "install", "pywin32==311")
+    with tempfile.TemporaryDirectory() as temporary, credentials() as verify:
         main(Path(temporary))
+        verify()

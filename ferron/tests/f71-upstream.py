@@ -40,6 +40,15 @@ def audit_gpui(candidate, expected):
         git("apply", "--cached", env=env, data=patch)
         if git("write-tree", env=env).decode().strip() != tree:
             raise ValueError("GPUI patch does not reproduce vendor/gpui")
+    for source, operation, count in (
+        ("gpui_windows/src/util.rs", 'format!("ferron:url={url}")', 1),
+        ("gpui_windows/src/platform.rs", "windows_credentials_target_name(url)", 3),
+        ("gpui_macos/src/platform.rs", 'format!("ferron:{url}")', 4),
+        ("gpui_linux/src/linux/platform.rs", "let url = credential_key(url);", 3),
+    ):
+        contents = git("show", candidate + ":vendor/gpui/crates/" + source).decode()
+        if contents.count(operation) != count:
+            raise ValueError(f"Check credential isolation after updating {source}")
     return tree
 
 
@@ -47,6 +56,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", default="HEAD")
     parser.add_argument("--previous", required=True)
+    parser.add_argument(
+        "--gpui-tree", help="For historical commits without a GPUI tree in UPSTREAM.md"
+    )
     parser.add_argument("--main", default="origin/main")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -56,7 +68,10 @@ def main():
     docs = git("show", candidate + ":ferron/UPSTREAM.md").decode()
     tag = re.search(r"`(ferron-base/zed-v[0-9.]+)`", docs)[1]
     expected = re.search(r"Исходное дерево Git \| `([a-f0-9]{40})`", docs)[1]
-    gpui = re.search(r"Исходное дерево GPUI \| `([a-f0-9]{40})`", docs)[1]
+    gpui = (
+        args.gpui_tree
+        or re.search(r"Исходное дерево GPUI \| `([a-f0-9]{40})`", docs)[1]
+    )
     if resolve(tag + "^{tree}") != expected:
         raise ValueError("Zed base tag does not match UPSTREAM.md")
     git("merge-base", "--is-ancestor", mainline, candidate)
