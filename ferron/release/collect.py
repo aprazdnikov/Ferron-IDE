@@ -109,12 +109,13 @@ def main():
         }
         for artifact in api(f"{path}/artifacts?per_page=100")["artifacts"]:
             platform = artifact["name"].removeprefix("ferron-")
+            target = "macos-26" if platform == "macos-15" else platform
             if (
-                platform in platforms
+                target in platforms
                 and f"package ({platform})" in passed
                 and not artifact["expired"]
             ):
-                selected[platform] = artifact
+                selected[target] = artifact
     missing = platforms.keys() - selected.keys()
     if missing:
         raise ValueError(f"Missing successful jobs: {sorted(missing)}")
