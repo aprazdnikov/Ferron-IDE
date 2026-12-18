@@ -103,7 +103,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           docker build -t ferron-build - < ferron/release/Dockerfile
-          mkdir -p "$RUNNER_TEMP/work/src" "$RUNNER_TEMP/tools"
+          # Create parent directories as the runner before Docker creates nested mount points as root.
+          mkdir -p "$RUNNER_TEMP/work"/{src,cache,out/build/release} "$RUNNER_TEMP/tools"
           mkdir -p "$HOME/.cargo/git" "$HOME/.cargo/registry" "$GITHUB_WORKSPACE/target/release"
           git archive HEAD | tar -xf - -C "$RUNNER_TEMP/work/src"
           cd "$RUNNER_TEMP"
