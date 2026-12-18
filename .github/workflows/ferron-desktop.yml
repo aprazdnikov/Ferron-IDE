@@ -81,6 +81,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             python -m venv .acceptance
             python=.acceptance/Scripts/python.exe
+            "$python" -m pip install pywin32==311
           else
             python3 -m venv .acceptance
             python=.acceptance/bin/python
