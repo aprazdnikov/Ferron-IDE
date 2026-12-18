@@ -1,8 +1,8 @@
 """One Cargo profile for packaged Ferron binaries and local editor builds."""
 
 import json
-import re
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -70,7 +70,9 @@ def package_version(ref):
         encoding="utf-8"
     )
     if not re.search(
-        r'^version\s*=\s*"' + re.escape(version.split("-")[0]) + r'"', manifest, re.M
+        r'^version\s*=\s*"' + re.escape(version.split("-")[0]) + r'"',
+        manifest,
+        re.MULTILINE,
     ):
         raise ValueError("Release version does not match Zed")
     return version
@@ -83,6 +85,11 @@ def main():
     if sys.argv[1:]:
         raise SystemExit("Expected no arguments or version")
     env = {**os.environ, **environment()}
+    ref = env.get("GITHUB_REF", "")
+    if ref.startswith("refs/tags/") or ref == "refs/heads/ferron/fer33-native":
+        expected = package_version(ref)
+        if env.setdefault("RELEASE_VERSION", expected) != expected:
+            raise ValueError("RELEASE_VERSION disagrees with the build reference")
     env.setdefault("CARGO_TARGET_DIR", str(Path("target").resolve()))
     for command in commands(sys.platform == "linux"):
         subprocess.run(command, env=env, check=True)

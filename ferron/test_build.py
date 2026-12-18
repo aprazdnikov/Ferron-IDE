@@ -213,6 +213,16 @@ class LocalBuildTests(unittest.TestCase):
             self.assertEqual(profile.package_version("refs/tags/v1.2.3-7"), "1.2.3-7")
             with self.assertRaisesRegex(ValueError, "Tag"):
                 profile.package_version("refs/tags/v1.2.3-8")
+            with (
+                patch.dict(
+                    os.environ,
+                    GITHUB_REF="refs/tags/v1.2.3-7",
+                    RELEASE_VERSION="1.2.3-8",
+                ),
+                patch.object(profile.sys, "argv", ["build_profile.py"]),
+                self.assertRaisesRegex(ValueError, "RELEASE_VERSION"),
+            ):
+                profile.main()
             for candidate in ("1.2.3-6", "1.2.3-7", "1.2.3-8", "1.2.4-1"):
                 (directory / "acceptance.json").write_text(
                     json.dumps({"previous": "1.2.3-7", "candidate": candidate})

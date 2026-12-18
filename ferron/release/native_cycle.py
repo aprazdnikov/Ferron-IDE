@@ -7,12 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from build_profile import acceptance
 from native_check import check, require
 
-from build_profile import acceptance
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from f72_isolation import markers, credentials
+from f72_isolation import credentials, markers
 
 VERSIONS = acceptance()
 BASELINE = VERSIONS["previous"]

@@ -180,16 +180,6 @@ jobs:
           sudo rm -rf /Applications/Ferron.app
           sudo pkgutil --forget io.github.aprazdnikov.Ferron
           [[ ! -e "$app" ]]
-      - name: Verify upgrade from published installer and rollback
-        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            python -m pip install pywin32==311
-            python ferron/release/native_cycle.py
-          else
-            python3 ferron/release/native_cycle.py
-          fi
       - name: Include source with native test installers
         if: runner.os != 'Linux'
         shell: bash
@@ -212,6 +202,16 @@ jobs:
           path: dist/
           if-no-files-found: error
           compression-level: 0
+      - name: Verify upgrade from published installer and rollback
+        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m pip install pywin32==311
+            python ferron/release/native_cycle.py
+          else
+            python3 ferron/release/native_cycle.py
+          fi
       - name: Exercise installed trial alongside Zed
         if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
         env:
@@ -221,6 +221,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             python -m venv .acceptance
             python=.acceptance/Scripts/python.exe
+            "$python" -m pip install pywin32==311
           else
             python3 -m venv .acceptance
             python=.acceptance/bin/python
