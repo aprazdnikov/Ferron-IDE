@@ -142,7 +142,7 @@ class LocalBuildTests(unittest.TestCase):
         args = run.call_args.args
         self.assertEqual(args[args.index("--bin") + 1], "ferron")
         self.assertEqual(args.count("--bin"), 1)
-        self.assertIn("strip=symbols", args)
+        self.assertEqual(run.call_args.kwargs["env"]["CARGO_PROFILE_RELEASE_STRIP"], "symbols")
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "s")
         self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")

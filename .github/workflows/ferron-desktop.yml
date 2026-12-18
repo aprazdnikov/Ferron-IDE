@@ -62,13 +62,18 @@ jobs:
           [[ "$(cat REVISION)" == "$revision" ]]
           if [[ "$RUNNER_OS" == Windows ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
           echo "FERRON_TRIAL=1" >> "$GITHUB_ENV"
-          echo "RELEASE_VERSION=1.33.0-2" >> "$GITHUB_ENV"
+          cd ..
+          interpreter=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+          version=$("$interpreter" ferron/release/build_profile.py version | tr -d '\r')
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; else arch=x86_64; fi
           echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
       - name: Verify install, upgrade, rollback and removal
         if: env.FERRON_TRIAL == '1'
         shell: bash
         run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then python -m pip install pywin32==311; fi
           if [[ "$RUNNER_OS" == Windows ]]; then python ferron/release/native_cycle.py; else python3 ferron/release/native_cycle.py; fi
       - name: Install Ferron and Zed, exercise Python DAP
         shell: bash

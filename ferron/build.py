@@ -14,7 +14,7 @@ import time
 import tomllib
 from pathlib import Path
 
-from release import publish
+from release import build_profile, publish
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / "target/ferron-local"
@@ -49,6 +49,7 @@ def snapshot():
             Path("ferron/build_gui.py"),
             Path("ferron/build.sh"),
             Path("ferron/build.py"),
+            Path("ferron/release/build_profile.py"),
             Path("ferron/test_build.py"),
         ]
     )
@@ -176,7 +177,7 @@ def licenses(hashes):
         shutil.copy2(folder / name, SOURCE / "assets" / name)
 
 
-EDITOR_PROFILES = ("compact", "mixed", "thin")
+EDITOR_PROFILES = build_profile.PROFILES
 
 
 def compact_editor(profile="compact"):
@@ -185,21 +186,7 @@ def compact_editor(profile="compact"):
     target = ROOT / f"target/ferron-{profile}"
     if target.is_symlink():
         raise ValueError("Unexpected symlink in editor build directory")
-    env = dict(
-        os.environ,
-        CARGO_TARGET_DIR=str(target),
-        CARGO_PROFILE_RELEASE_DEBUG="0",
-        CARGO_PROFILE_RELEASE_LTO="thin" if profile == "thin" else "off",
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="16",
-        CARGO_PROFILE_RELEASE_OPT_LEVEL="s",
-    )
-    overrides = []
-    if profile in ("mixed", "thin"):
-        for package in ("editor", "search", "gpui"):
-            overrides.extend(
-                ["--config", f"profile.release.package.{package}.opt-level=2"]
-            )
-    # Only strip the final executable, keeping dependencies reusable across relinks.
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target), **build_profile.environment(profile))
     run(
         "cargo",
         "rustc",
@@ -209,39 +196,19 @@ def compact_editor(profile="compact"):
         "zed",
         "--bin",
         "ferron",
-        *overrides,
-        "--",
-        "-C",
-        "strip=symbols",
+        *build_profile.overrides(profile),
         env=env,
     )
     return target / "release" / ("ferron" + EXE)
 
 
 def compile_binaries(release):
-    cwd = SOURCE if release else ROOT
-    flags = ["--release"] if release else []
-    run(
-        "cargo",
-        "build",
-        "--locked",
-        *flags,
-        "-p",
-        "zed",
-        "-p",
-        "cli",
-        "--bin",
-        "ferron",
-        "--bin",
-        "cli",
-        *(
-            ["-p", "remote_server", "--bin", "remote-server"]
-            if release and "remote-server" in BINARIES
-            else []
-        ),
-        cwd=cwd,
-    )
-    run("cargo", "build", "--locked", *flags, "--manifest-path", UPDATER, cwd=cwd)
+    if release:
+        for command in build_profile.commands("remote-server" in BINARIES):
+            run(*command, cwd=SOURCE)
+        return
+    run("cargo", "build", "--locked", "-p", "zed", "-p", "cli", "--bin", "ferron", "--bin", "cli")
+    run("cargo", "build", "--locked", "--manifest-path", UPDATER)
 
 
 def release():
@@ -249,12 +216,9 @@ def release():
     os.environ.update(
         CARGO_TARGET_DIR=str(BUILD),
         GIT_CEILING_DIRECTORIES=str(SOURCE),
-        CARGO_PROFILE_RELEASE_DEBUG="0",
-        CARGO_PROFILE_RELEASE_LTO="off",
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS="256",
+        **build_profile.environment(),
         RELEASE_CHANNEL="stable",
     )
-    os.environ.setdefault("CARGO_PROFILE_RELEASE_OPT_LEVEL", "2")
     for name in ("ZED_RELEASE_CHANNEL", "ZED_COMMIT_SHA"):
         os.environ.pop(name, None)
     if (SOURCE / "crates/zed/RELEASE_CHANNEL").read_text().strip() != "stable":
@@ -400,11 +364,12 @@ def package(force):
         "APPLE_INSTALLER_IDENTITY",
         "APPLE_NOTARY_PROFILE",
         "SOURCE_DATE_EPOCH",
-        "CARGO_PROFILE_RELEASE_OPT_LEVEL",
+        *build_profile.environment(),
     ):
         inputs[name] = os.getenv(name)
     if os.getenv("LK_CUSTOM_WEBRTC"):
         inputs["webrtc"] = digest(Path(os.environ["LK_CUSTOM_WEBRTC"]) / "LICENSE.md")
+    inputs["profile-overrides"] = build_profile.overrides()
     identity = fingerprint(inputs)
     DIST.mkdir(parents=True, exist_ok=True)
     pointer = DIST / f"{VERSION}-{sys.platform}-{platform.machine()}.txt"

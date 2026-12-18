@@ -18,8 +18,6 @@ export GIT_CEILING_DIRECTORIES="$PWD"
 unset ZED_RELEASE_CHANNEL ZED_COMMIT_SHA
 [[ $(cat crates/zed/RELEASE_CHANNEL) == stable ]]
 export RELEASE_VERSION="$version"
-export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256
-export CARGO_PROFILE_RELEASE_OPT_LEVEL=${CARGO_PROFILE_RELEASE_OPT_LEVEL:-2}
 name=ferron-${version}-linux-x86_64
 if [[ -e "$out/$name" ]]; then
     echo "Release directory already exists: $out/$name" >&2
@@ -40,8 +38,7 @@ fi
 printf '%s  %s\n' "$runtime_hash" "$runtime" | sha256sum -c -
 if [[ -z ${3:-} ]]; then
     script/generate-licenses
-    cargo build --locked --release -p zed -p cli -p remote_server --bin ferron --bin cli --bin remote-server
-    cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
+    python3 ferron/release/build_profile.py
 fi
 grep -q '### All license texts:' assets/licenses.md
 tarball() {
@@ -81,7 +78,8 @@ fi
 cp ferron/release/updater/public.der "$doc/update-key.der"
 cp assets/fonts/ibm-plex-sans/license.txt "$doc/IBM-Plex.txt"
 cp assets/fonts/lilex/OFL.txt "$doc/Lilex.txt"
-printf 'Ferron IDE %s\n%s\nopt-level=%s\n' "$version" "$(rustc --version)" "$CARGO_PROFILE_RELEASE_OPT_LEVEL" >"$doc/build.txt"
+printf 'Ferron IDE %s\n%s\n' "$version" "$(rustc --version)" >"$doc/build.txt"
+python3 -c 'from ferron.release.build_profile import environment, overrides; print(environment(), overrides())' >>"$doc/build.txt"
 cp -r "$doc" "$dist/notices"
 tarball "$app" usr "$dist/$name.tar.gz"
 touch "$doc/installed-by-dpkg"

@@ -41,10 +41,6 @@ jobs:
     env:
       PYTHONUTF8: "1"
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
       RELEASE_CHANNEL: stable
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -66,7 +62,7 @@ jobs:
       - name: Restore expensive release dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ferron-deps-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'ferron/release/Dockerfile') }}
+          key: ferron-deps-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'ferron/release/Dockerfile', 'ferron/release/build_profile.py') }}
           path: |
             target/release/build/aws-*
             target/release/build/cranelift-*
@@ -84,16 +80,9 @@ jobs:
       - name: Validate release version
         shell: bash
         run: |
-          version=$(tr -d '\r\n' < ferron/release/VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]]
-          if [[ $GITHUB_REF_TYPE == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
-          if [[ "$GITHUB_REF" == refs/heads/ferron/fer33-native ]]; then
-            [[ "$version" == 1.33.0-1 ]]
-            version=1.33.0-2
-            echo "CARGO_PROFILE_RELEASE_LTO=thin" >> "$GITHUB_ENV"
-            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
-            echo "CARGO_PROFILE_RELEASE_OPT_LEVEL=s" >> "$GITHUB_ENV"
-          fi
+          interpreter=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+          version=$("$interpreter" ferron/release/build_profile.py version | tr -d '\r')
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           rustc -vV
           case "$RUNNER_OS" in
@@ -167,8 +156,11 @@ jobs:
           cargo about --version
           bash script/generate-licenses
           cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs > assets/updater-licenses.md
-          cargo build --locked --release -p zed -p cli --bin ferron --bin cli
-          cargo build --locked --release --manifest-path ferron/release/updater/Cargo.toml --target-dir target
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python ferron/release/build_profile.py
+          else
+            python3 ferron/release/build_profile.py
+          fi
       - name: Install, upgrade and remove Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -193,6 +185,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m pip install pywin32==311
             python ferron/release/native_cycle.py
           else
             python3 ferron/release/native_cycle.py

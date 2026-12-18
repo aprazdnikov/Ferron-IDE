@@ -19,12 +19,12 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
 +fn credential_key(url: &str) -> String {
 +    format!("ferron:{url}")
 +}
- 
+
  #[cfg(any(feature = "wayland", feature = "x11"))]
  const FILE_PICKER_PORTAL_MISSING: &str =
 @@ -1080,7 +1087,7 @@ impl Platform for LinuxPlatform {
      }
- 
+
      fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
 -        let url = url.to_string();
 +        let url = credential_key(url);
@@ -33,7 +33,7 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
          self.background_executor().spawn(async move {
 @@ -1099,7 +1106,7 @@ impl Platform for LinuxPlatform {
      }
- 
+
      fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
 -        let url = url.to_string();
 +        let url = credential_key(url);
@@ -42,7 +42,7 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
              keyring.unlock().await?;
 @@ -1127,7 +1134,7 @@ impl Platform for LinuxPlatform {
      }
- 
+
      fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
 -        let url = url.to_string();
 +        let url = credential_key(url);
@@ -50,13 +50,19 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
              let keyring = oo7::Keyring::new().await?;
              keyring.unlock().await?;
 diff --git a/crates/gpui_macos/src/platform.rs b/crates/gpui_macos/src/platform.rs
-index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1c5b826a1 100644
+index 218b296d0f03627a32cd06b7a574188c600b94d6..f363f614331a0a8a385a88542f992e5b21a435b8 100644
 --- a/crates/gpui_macos/src/platform.rs
 +++ b/crates/gpui_macos/src/platform.rs
-@@ -215,7 +215,20 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-18 under Apache-2.0.
++
+ use crate::{
+     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
+     MacWindow, events::key_to_menu_equivalent, main_thread_marker, ns_string,
+@@ -215,7 +217,20 @@ fn native_activation_policy(policy: ActivationPolicy) -> NSApplicationActivation
      }
  }
- 
+
 +thread_local! {
 +    static MENU_TRANSLATOR: std::cell::Cell<fn(&str) -> &str> = const { std::cell::Cell::new(|name| name) };
 +}
@@ -74,17 +80,17 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1
      pub fn new(headless: bool) -> Self {
          let marker = main_thread_marker().expect("Mac platform not created on main thread");
          let dispatcher = Arc::new(AppleDispatcher::new());
-@@ -283,7 +296,7 @@ impl MacPlatform {
- 
+@@ -283,7 +298,7 @@ impl MacPlatform {
+
              for menu_config in menus {
                  let menu = NSMenu::new(self.1);
 -                let menu_title = NSString::from_str(&menu_config.name);
 +                let menu_title = menu_title(&menu_config.name);
                  menu.setTitle(&menu_title);
                  let _: () = msg_send![&menu, setDelegate: delegate];
- 
-@@ -402,7 +415,7 @@ impl MacPlatform {
- 
+
+@@ -402,7 +417,7 @@ impl MacPlatform {
+
                              item = NSMenuItem::initWithTitle_action_keyEquivalent(
                                  NSMenuItem::alloc(self.1),
 -                                &NSString::from_str(name),
@@ -92,7 +98,7 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1
                                  Some(selector),
                                  &NSString::from_str(
                                      key_to_menu_equivalent(keystroke.key()).as_ref(),
-@@ -415,7 +428,7 @@ impl MacPlatform {
+@@ -415,7 +430,7 @@ impl MacPlatform {
                          } else {
                              item = NSMenuItem::initWithTitle_action_keyEquivalent(
                                  NSMenuItem::alloc(self.1),
@@ -101,7 +107,7 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1
                                  Some(selector),
                                  &NSString::from_str(""),
                              );
-@@ -423,7 +436,7 @@ impl MacPlatform {
+@@ -423,7 +438,7 @@ impl MacPlatform {
                      } else {
                          item = NSMenuItem::initWithTitle_action_keyEquivalent(
                              NSMenuItem::alloc(self.1),
@@ -110,7 +116,7 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1
                              Some(selector),
                              &NSString::from_str(""),
                          );
-@@ -452,7 +465,7 @@ impl MacPlatform {
+@@ -452,7 +467,7 @@ impl MacPlatform {
                      }
                      item.setSubmenu(Some(&submenu));
                      item.setEnabled(!disabled);
@@ -119,29 +125,82 @@ index 218b296d0f03627a32cd06b7a574188c600b94d6..3376753b86d464ffd944dd51628250c1
                      item
                  }
                  MenuItem::SystemMenu(OsMenu { name, menu_type }) => {
-@@ -460,7 +473,7 @@ impl MacPlatform {
+@@ -460,7 +475,7 @@ impl MacPlatform {
                      let submenu = NSMenu::new(self.1);
                      let _: () = msg_send![&submenu, setDelegate: delegate];
                      item.setSubmenu(Some(&submenu));
 -                    item.setTitle(&NSString::from_str(name));
 +                    item.setTitle(&menu_title(name));
- 
+
                      match menu_type {
                          SystemMenuType::Services => {
+@@ -1272,7 +1287,7 @@ impl Platform for MacPlatform {
+     }
+
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+-        let url = url.to_string();
++        let url = format!("ferron:{url}");
+         let username = username.to_string();
+         let password = password.to_vec();
+         self.background_executor()
+@@ -1285,7 +1300,7 @@ impl Platform for MacPlatform {
+         username: &str,
+         password: &[u8],
+     ) -> Task<Result<bool>> {
+-        let url = url.to_string();
++        let url = format!("ferron:{url}");
+         let username = username.to_string();
+         let password = password.to_vec();
+         self.background_executor().spawn(async move {
+@@ -1296,13 +1311,13 @@ impl Platform for MacPlatform {
+     }
+
+     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+-        let url = url.to_string();
++        let url = format!("ferron:{url}");
+         self.background_executor()
+             .spawn(async move { Ok(keychain::read_credentials(&url)?) })
+     }
+
+     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+-        let url = url.to_string();
++        let url = format!("ferron:{url}");
+         self.background_executor()
+             .spawn(async move { Ok(keychain::delete_credentials(&url)?) })
+     }
 diff --git a/crates/gpui_platform/src/gpui_platform.rs b/crates/gpui_platform/src/gpui_platform.rs
 index 98ab00bbcaaa2f7f13511a2ee976c309ec5c62f3..797c572cb5f9bf86589e4de7278a2b29064e1600 100644
 --- a/crates/gpui_platform/src/gpui_platform.rs
 +++ b/crates/gpui_platform/src/gpui_platform.rs
 @@ -3,6 +3,9 @@
- 
+
  pub use gpui::Platform;
- 
+
 +#[cfg(target_os = "macos")]
 +pub use gpui_macos::MacPlatform;
 +
  #[cfg(target_family = "wasm")]
  pub use gpui_web::WebBackendPreference;
- 
+
+diff --git a/crates/gpui_windows/src/util.rs b/crates/gpui_windows/src/util.rs
+index 10e9034ffc7300aadf977849a86e0067823d8d18..35610e073baac18fc873b75c4638a2cb86086eef 100644
+--- a/crates/gpui_windows/src/util.rs
++++ b/crates/gpui_windows/src/util.rs
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-18 under Apache-2.0.
++
+ use std::sync::OnceLock;
+
+ use gpui_util::ResultExt;
+@@ -86,7 +88,7 @@ pub(crate) unsafe fn set_window_long(
+ }
+
+ pub(crate) fn windows_credentials_target_name(url: &str) -> String {
+-    format!("zed:url={}", url)
++    format!("ferron:url={url}")
+ }
+
+ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
 diff --git a/crates/http_client/src/http_client.rs b/crates/http_client/src/http_client.rs
 index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9efee7635e8 100644
 --- a/crates/http_client/src/http_client.rs
@@ -150,7 +209,7 @@ index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9ef
 +// Modified by the Ferron IDE project on 2026-12-15 under Apache-2.0.
 +
  mod async_body;
- 
+
  use anyhow::Result;
 @@ -228,6 +230,7 @@ impl HttpClient for HttpClientWithProxy {
  /// An [`HttpClient`] that has a base URL.
@@ -159,9 +218,9 @@ index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9ef
 +    zed_services_enabled: bool,
      client: HttpClientWithProxy,
  }
- 
+
 @@ -242,6 +245,7 @@ impl HttpClientWithUrl {
- 
+
          Self {
              base_url: Mutex::new(base_url.into()),
 +            zed_services_enabled: true,
@@ -169,14 +228,14 @@ index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9ef
          }
      }
 @@ -255,10 +259,22 @@ impl HttpClientWithUrl {
- 
+
          Self {
              base_url: Mutex::new(base_url.into()),
 +            zed_services_enabled: true,
              client,
          }
      }
- 
+
 +    /// Keep URL construction usable for local UI without resolving an upstream endpoint.
 +    pub fn without_zed_services(mut self) -> Self {
 +        self.zed_services_enabled = false;
@@ -192,7 +251,7 @@ index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9ef
      pub fn base_url(&self) -> String {
          self.base_url.lock().clone()
 @@ -266,6 +282,9 @@ impl HttpClientWithUrl {
- 
+
      /// Sets the base URL.
      pub fn set_base_url(&self, base_url: impl Into<String>) {
 +        if !self.zed_services_enabled {

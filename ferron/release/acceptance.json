@@ -1,0 +1,9 @@
+{
+  "previous": "1.33.0-1",
+  "candidate": "1.33.0-2",
+  "sha256": {
+    "macos-aarch64.pkg": "106d9445d95da0bfc39ce100c6b248b2dec99510e27ba1b391afa84b180d2ba4",
+    "macos-x86_64.pkg": "f088de4773a833701931166f71ef23afa3686cc6fe0cba935080879ede9e5605",
+    "windows-x86_64.exe": "2e95c435521571df2bc833aeb0897aae8d26407801c7ef5893dcf21731fd2cdc"
+  }
+}

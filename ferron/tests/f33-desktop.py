@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from f72_isolation import verify_sessions, markers
 from f5_desktop import run_desktop, wait_for, xdo
 
 linux = sys.platform == "linux"
@@ -21,7 +22,16 @@ def keys(*names):
     elif sys.platform == "darwin":
         import Quartz
 
-        codes = {"down": 125, "b": 11, "j": 38, "g": 5, "q": 12, "enter": 36}
+        codes = {
+            "down": 125,
+            "b": 11,
+            "j": 38,
+            "g": 5,
+            "q": 12,
+            "enter": 36,
+            "esc": 53,
+            "i": 34,
+        }
         modifiers = {
             "ctrl": Quartz.kCGEventFlagMaskControl,
             "shift": Quartz.kCGEventFlagMaskShift,
@@ -45,6 +55,23 @@ def write_json(path, value):
         json.dump(value, file)
 
 
+def check_instances(editor, project, process, zed, sibling, neighbor, env):
+    for binary, folder, name in [(zed, sibling, "Zed"), (editor, project, "Ferron")]:
+        result = subprocess.run(
+            [binary, folder],
+            env=env,
+            timeout=30,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        if not windows and f"{name.lower()} is already running" not in result.stdout.lower():
+            raise RuntimeError(f"Second {name} launch was not detected")
+        if process.poll() is not None or neighbor.poll() is not None:
+            raise RuntimeError("Original editor exited")
+    print("Both single-instance checks PASS")
+
+
 def main():
     if not linux and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Run on a disposable hosted runner")
@@ -53,6 +80,8 @@ def main():
     project.mkdir()
     sibling = home / "zed-probe"
     sibling.mkdir()
+    neighbor_file = sibling / "neighbor.txt"
+    neighbor_file.write_text("Zed")
     env = os.environ.copy()
     if linux:
         env.update(HOME=str(home), SHELL="/bin/bash")
@@ -77,6 +106,10 @@ def main():
     }
     config = base / ("Ferron" if windows else "ferron")
     zed_config = base / ("Zed" if windows else "zed")
+    profile_home = home if linux else Path.home()
+    sentinels = markers(profile_home)
+    for path, value in sentinels.items():
+        write_json(path, value)
     write_json(config / "settings.json", settings)
     write_json(
         config / "keymap.json",
@@ -86,6 +119,7 @@ def main():
                     "ctrl-shift-b": "editor::ToggleBreakpoint",
                     "ctrl-shift-j": "debugger::Start",
                     "ctrl-shift-g": "debugger::Continue",
+                    "ctrl-shift-i": "onboarding::ImportZedSettings",
                     "ctrl-shift-q": "zed::Quit",
                 }
             }
@@ -121,7 +155,7 @@ def main():
     )
     for args in [["py_compile", "probe.py"], ["unittest", "test_probe"]]:
         subprocess.run([sdk, "-m", *args], cwd=project, check=True)
-    with subprocess.Popen([zed, sibling], env=env) as neighbor:
+    with subprocess.Popen([zed, sibling, neighbor_file], env=env) as neighbor:
         try:
             time.sleep(5)
             assert neighbor.poll() is None
@@ -163,18 +197,6 @@ def main():
                             )
                         import AppKit
 
-                        duplicate = subprocess.run(
-                            [editor, project],
-                            env=env,
-                            timeout=30,
-                            check=True,
-                            stdout=subprocess.PIPE,
-                            text=True,
-                        )
-                        assert "Ferron is already running" in duplicate.stdout, (
-                            duplicate.stdout
-                        )
-                        print("Second Ferron launch detected while Zed is running PASS")
                         app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
                             process.pid
                         )
@@ -192,6 +214,23 @@ def main():
                             flush=True,
                         )
                         assert focus.processIdentifier() == process.pid
+                    settings_file = config / "settings.json"
+                    before = settings_file.read_bytes()
+                    keys("ctrl", "shift", "i")
+                    time.sleep(1)
+                    keys("Escape" if linux else "esc")
+                    assert settings_file.read_bytes() == before
+                    keys("ctrl", "shift", "i")
+                    time.sleep(1)
+                    keys("Return" if linux else "enter")
+                    wait_for(
+                        lambda: "buffer_font_size" in settings_file.read_text(),
+                        "confirmed import",
+                    )
+                    assert (
+                        json.loads(settings_file.read_text())["buffer_font_size"] == 17
+                    )
+                    print("Import cancellation and confirmation PASS")
                     if linux:
                         xdo("key", "ctrl+Home")
                     for _ in range(3):
@@ -229,6 +268,9 @@ def main():
                         )
                     else:
                         wait_for(lambda: not psutil.pid_exists(pid), "debuggee exit")
+                    check_instances(
+                        editor, project, process, zed, sibling, neighbor, env
+                    )
                     keys("ctrl", "shift", "q")
                     assert process.wait(timeout=15) == 0
                     if not linux:
@@ -274,6 +316,37 @@ def main():
                         process.terminate()
         finally:
             neighbor.terminate()
+    verify_sessions(profile_home, project, sibling)
+    with subprocess.Popen([editor], env=env) as process:
+        try:
+            time.sleep(6)
+            with subprocess.Popen([zed], env=env) as neighbor:
+                try:
+                    time.sleep(6)
+                    if linux:
+                        for title in ("probe.py", "neighbor.txt"):
+                            wait_for(
+                                lambda: xdo(
+                                    "search",
+                                    "--onlyvisible",
+                                    "--name",
+                                    title,
+                                    check=False,
+                                ),
+                                title,
+                            )
+                    check_instances(
+                        editor, project, process, zed, sibling, neighbor, env
+                    )
+                finally:
+                    neighbor.terminate()
+        finally:
+            process.terminate()
+    verify_sessions(profile_home, project, sibling)
+    for path, value in sentinels.items():
+        if json.loads(path.read_text()) != value:
+            raise RuntimeError(f"Profile marker modified: {path.name}")
+    print("Independent profiles PASS")
 
 
 if __name__ == "__main__":

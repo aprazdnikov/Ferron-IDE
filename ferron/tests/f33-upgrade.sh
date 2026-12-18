@@ -15,8 +15,12 @@ mkdir -p .config/{ferron,zed} sample
 echo '{"auto_update":false,"buffer_font_size":16}' > .config/ferron/settings.json
 echo '{"buffer_font_size":17}' > .config/zed/settings.json
 echo 'print("Ferron")' > sample/main.py
-chown -R ubuntu:ubuntu .config sample
-sha256sum .config/{ferron,zed}/settings.json sample/main.py > /tmp/expected
+for dir in .local/share/{zed,ferron}/{db,extensions,history,sessions,logs} .local/state/{zed,ferron} .cache/{zed,ferron}; do
+    mkdir -p "$dir"
+    head -c 16 /dev/urandom > "$dir/fer72-marker"
+done
+chown -R ubuntu:ubuntu .config .local .cache sample
+sha256sum .local/share/*/*/fer72-marker .local/state/*/fer72-marker .cache/*/fer72-marker .config/{ferron,zed}/settings.json sample/main.py > /tmp/expected
 for file in /old.deb /new.deb /old.deb; do
     dpkg -i "$file"
     version=$(dpkg-deb -f "$file" Version)

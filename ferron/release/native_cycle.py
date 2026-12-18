@@ -9,19 +9,21 @@ from pathlib import Path
 
 from native_check import check, require
 
-BASELINE = "1.33.0-1"
-DIGESTS = {
-    "macos-aarch64.pkg": "106d9445d95da0bfc39ce100c6b248b2dec99510e27ba1b391afa84b180d2ba4",
-    "macos-x86_64.pkg": "f088de4773a833701931166f71ef23afa3686cc6fe0cba935080879ede9e5605",
-    "windows-x86_64.exe": "2e95c435521571df2bc833aeb0897aae8d26407801c7ef5893dcf21731fd2cdc",
-}
+from build_profile import acceptance
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from f72_isolation import markers, credentials
+
+VERSIONS = acceptance()
+BASELINE = VERSIONS["previous"]
+DIGESTS = VERSIONS["sha256"]
 
 
 def run(*args):
     subprocess.run(args, check=True, timeout=300)
 
 
-def cycle(directory):
+def cycle(directory, verify_credentials):
     require(
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
         "Disposable runner required",
@@ -31,7 +33,7 @@ def cycle(directory):
         "Trial branch only",
     )
     candidate = os.environ["RELEASE_VERSION"]
-    require(candidate == "1.33.0-2", candidate)
+    require(candidate == VERSIONS["candidate"], candidate)
     windows = sys.platform == "win32"
     require(windows or sys.platform == "darwin", sys.platform)
     arch = "x86_64" if windows else os.environ["FERRON_ARCH"]
@@ -56,6 +58,7 @@ def cycle(directory):
         / "settings.json": '{"buffer_font_size":17}',
         directory / "sample/main.py": 'print("Ferron")\n',
     }
+    files.update(markers(Path.home()))
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8", newline="") as stream:
@@ -79,6 +82,7 @@ def cycle(directory):
     require(digest.hexdigest() == DIGESTS[suffix], old)
 
     def verify_files():
+        verify_credentials()
         for path, content in files.items():
             require(path.read_bytes() == content.encode(), path)
 
@@ -104,5 +108,8 @@ def cycle(directory):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as temporary:
-        cycle(Path(temporary))
+    with (
+        tempfile.TemporaryDirectory() as temporary,
+        credentials() as verify_credentials,
+    ):
+        cycle(Path(temporary), verify_credentials)
