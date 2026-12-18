@@ -55,30 +55,43 @@ def write_json(path, value):
         json.dump(value, file)
 
 
-def check_instances(editor, project, process, zed, sibling, neighbor, env, phase):
-    for binary, folder, name, owner in [
-        (zed, sibling, "zed", neighbor),
-        (editor, project, "ferron", process),
-    ]:
-        if linux and Path("/zed-cli").is_file():
-            request = folder / f"{name}-{phase}.txt"
-            request.write_text(name)
-            subprocess.run(
-                [f"/{name}-cli", "--zed", binary, request],
-                env=env,
-                check=True,
-                timeout=30,
-            )
-            window = wait_for(
-                lambda request=request: xdo(
-                    "search", "--onlyvisible", "--name", request.name, check=False
-                ),
-                request.name,
-            ).splitlines()[0]
-            if int(xdo("getwindowpid", window.decode())) != owner.pid:
-                raise RuntimeError(f"Wrong PID for {name} CLI request")
-            xdo("windowfocus", window.decode())
+def owns_window(pid, title):
+    if linux:
+        for window in xdo(
+            "search", "--onlyvisible", "--name", title, check=False
+        ).splitlines():
+            if xdo("getwindowpid", window.decode(), check=False) == str(pid).encode():
+                return True
+        return False
+    if windows:
+        import win32gui
+        import win32process
 
+        matches = []
+
+        def check(window, _):
+            if (
+                win32gui.IsWindowVisible(window)
+                and win32process.GetWindowThreadProcessId(window)[1] == pid
+                and title in win32gui.GetWindowText(window)
+            ):
+                matches.append(window)
+            return True
+
+        win32gui.EnumWindows(check, None)
+        return bool(matches)
+    import Quartz
+
+    return any(
+        window.get("kCGWindowOwnerPID") == pid
+        and title in (window.get("kCGWindowName") or "")
+        for window in Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
+        )
+    )
+
+
+def check_instances(editor, project, process, zed, sibling, neighbor, env, phase):
     for binary, folder, name in [(zed, sibling, "Zed"), (editor, project, "Ferron")]:
         result = subprocess.run(
             [binary, folder],
@@ -95,6 +108,34 @@ def check_instances(editor, project, process, zed, sibling, neighbor, env, phase
             raise RuntimeError(f"Second {name} launch was not detected")
         if process.poll() is not None or neighbor.poll() is not None:
             raise RuntimeError("Original editor exited")
+    for binary, folder, name, owner in [
+        (zed, sibling, "zed", neighbor),
+        (editor, project, "ferron", process),
+    ]:
+        if linux and not Path("/zed-cli").is_file():
+            continue
+        request = folder / f"{name}-{phase}.txt"
+        request.write_text(name)
+        if linux:
+            command = [f"/{name}-cli", "--zed", binary, request]
+        elif windows:
+            command = [binary, request]
+        else:
+            command = ["/usr/bin/open", "-a", binary.parents[2], request]
+        subprocess.run(command, env=env, check=True, timeout=30)
+        wait_for(
+            lambda owner=owner, request=request: owns_window(owner.pid, request.name),
+            request.name,
+            25,
+        )
+        if linux:
+            window = xdo(
+                "search", "--onlyvisible", "--name", request.name
+            ).splitlines()[0]
+            xdo("windowfocus", window.decode())
+    if not linux or Path("/zed-cli").is_file():
+        print("Verified window ownership", phase, flush=True)
+
     print("Both single-instance checks PASS")
 
 
@@ -240,23 +281,6 @@ def main():
                             flush=True,
                         )
                         assert focus.processIdentifier() == process.pid
-                    settings_file = config / "settings.json"
-                    before = settings_file.read_bytes()
-                    keys("ctrl", "shift", "i")
-                    time.sleep(1)
-                    keys("Escape" if linux else "esc")
-                    assert settings_file.read_bytes() == before
-                    keys("ctrl", "shift", "i")
-                    time.sleep(1)
-                    keys("Return" if linux else "enter")
-                    wait_for(
-                        lambda: "buffer_font_size" in settings_file.read_text(),
-                        "confirmed import",
-                    )
-                    assert (
-                        json.loads(settings_file.read_text())["buffer_font_size"] == 17
-                    )
-                    print("Import cancellation and confirmation PASS")
                     if linux:
                         xdo("key", "ctrl+Home")
                     for _ in range(3):
@@ -284,6 +308,11 @@ def main():
                         import psutil
 
                         children = psutil.Process(process.pid).children(recursive=True)
+                    if sys.platform == "darwin":
+                        app.activateWithOptions_(
+                            AppKit.NSApplicationActivateIgnoringOtherApps
+                        )
+                        time.sleep(1)
                     keys("ctrl", "shift", "g")
                     wait_for(done.exists, "continue", 20)
                     assert done.read_text() == "42|" + str(sdk), done.read_text()
@@ -294,9 +323,31 @@ def main():
                         )
                     else:
                         wait_for(lambda: not psutil.pid_exists(pid), "debuggee exit")
+                    settings_file = config / "settings.json"
+                    before = settings_file.read_bytes()
+                    keys("ctrl", "shift", "i")
+                    time.sleep(1)
+                    keys("Escape" if linux else "esc")
+                    assert settings_file.read_bytes() == before
+                    keys("ctrl", "shift", "i")
+                    time.sleep(1)
+                    keys("Return" if linux else "enter")
+                    wait_for(
+                        lambda: "buffer_font_size" in settings_file.read_text(),
+                        "confirmed import",
+                    )
+                    assert (
+                        json.loads(settings_file.read_text())["buffer_font_size"] == 17
+                    )
+                    print("Import cancellation and confirmation PASS")
                     check_instances(
                         editor, project, process, zed, sibling, neighbor, env, "first"
                     )
+                    if sys.platform == "darwin":
+                        app.activateWithOptions_(
+                            AppKit.NSApplicationActivateIgnoringOtherApps
+                        )
+                        time.sleep(1)
                     keys("ctrl", "shift", "q")
                     assert process.wait(timeout=15) == 0
                     if not linux:
@@ -349,22 +400,21 @@ def main():
             with subprocess.Popen([zed], env=env) as neighbor:
                 try:
                     time.sleep(6)
-                    if linux:
-                        for title in (
-                            ("ferron-first.txt", "zed-first.txt")
-                            if Path("/zed-cli").is_file()
-                            else ("probe.py", "neighbor.txt")
-                        ):
-                            wait_for(
-                                lambda title=title: xdo(
-                                    "search",
-                                    "--onlyvisible",
-                                    "--name",
-                                    title,
-                                    check=False,
-                                ),
-                                title,
-                            )
+                    first = not linux or Path("/zed-cli").is_file()
+                    wait_for(
+                        lambda: owns_window(
+                            process.pid, "ferron-first.txt" if first else "probe.py"
+                        ),
+                        "Ferron restored window",
+                        25,
+                    )
+                    wait_for(
+                        lambda: owns_window(
+                            neighbor.pid, "zed-first.txt" if first else "neighbor.txt"
+                        ),
+                        "Zed restored window",
+                        25,
+                    )
                     check_instances(
                         editor, project, process, zed, sibling, neighbor, env, "reverse"
                     )
