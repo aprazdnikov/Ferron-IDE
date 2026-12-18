@@ -50,12 +50,18 @@ def main(directory):
     zed = fetch(
         directory, "zed-industries/zed/releases/download/v1.33.0", name, ZED[name]
     )
-    ferron = fetch(
-        directory,
-        f"aprazdnikov/Ferron-IDE/releases/download/v{BASELINE}",
-        f"Ferron-{BASELINE}-{suffix}",
-        DIGESTS[suffix],
-    )
+    if os.environ.get("FERRON_TRIAL") == "1":
+        version = os.environ["RELEASE_VERSION"]
+        ferron = Path("dist").resolve() / f"Ferron-{version}-{suffix}"
+        require(ferron.is_file(), ferron)
+    else:
+        version = BASELINE
+        ferron = fetch(
+            directory,
+            f"aprazdnikov/Ferron-IDE/releases/download/v{BASELINE}",
+            f"Ferron-{BASELINE}-{suffix}",
+            DIGESTS[suffix],
+        )
     if windows:
         root = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ferron"
         require(not root.exists(), root)
@@ -75,7 +81,7 @@ def main(directory):
         run("sudo", "installer", "-pkg", ferron, "-target", "/")
         editor = root / "Contents/MacOS/ferron"
         upstream = directory / "Zed.app/Contents/MacOS/zed"
-    check(root, BASELINE, machine)
+    check(root, version, machine)
     require(upstream.is_file(), upstream)
     subprocess.run(
         [sys.executable, Path(__file__).with_name("f33-desktop.py")],

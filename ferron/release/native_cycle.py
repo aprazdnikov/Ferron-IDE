@@ -98,6 +98,8 @@ def cycle(directory):
         run("sudo", "pkgutil", "--forget", "io.github.aprazdnikov.Ferron")
         require(not root.exists(), root)
     verify_files()
+    for path in files:
+        path.unlink()
     print("Install, upgrade, rollback and removal passed", suffix)
 
 

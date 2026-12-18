@@ -1,8 +1,5 @@
 name: Ferron installed desktop acceptance
 on:
-  push:
-    branches: [ferron/fer33-native]
-    paths: [".github/workflows/ferron-desktop.yml", "ferron/tests/f33-desktop.py", "ferron/tests/f33-install.py"]
   workflow_dispatch:
 
 permissions:

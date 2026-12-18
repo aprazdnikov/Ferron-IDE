@@ -219,3 +219,18 @@ jobs:
           path: dist/
           if-no-files-found: error
           compression-level: 0
+      - name: Exercise installed trial alongside Zed
+        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        env:
+          FERRON_TRIAL: "1"
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m venv .acceptance
+            python=.acceptance/Scripts/python.exe
+          else
+            python3 -m venv .acceptance
+            python=.acceptance/bin/python
+          fi
+          "$python" -m pip install pyautogui==0.9.54 psutil==7.1.3
+          "$python" ferron/tests/f33-install.py
