@@ -1,23 +1,66 @@
 name: Ferron installed desktop acceptance
 on:
+  push:
+    branches: [ferron/fer33-native]
+    paths: [".github/workflows/ferron-desktop.yml", "ferron/tests/f33-*.py"]
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Native build run ID, or empty for the published baseline
+        type: string
+      platform:
+        description: Native runner
+        type: choice
+        options: [windows-2022, macos-15-intel, macos-26]
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-2022, macos-15-intel, macos-26]
-    runs-on: ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[desktop ')
+    runs-on: ${{ inputs.platform || (startsWith(github.event.head_commit.message, '[desktop macos-26 ') && 'macos-26') || (startsWith(github.event.head_commit.message, '[desktop macos-15-intel ') && 'macos-15-intel') || 'windows-2022' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
-      - name: Install published Ferron and Zed, exercise Python DAP
+      - name: Reuse the native installer and verify its origin
+        if: github.event_name == 'push' || inputs.candidate != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$COMMIT_MESSAGE" =~ ^\[desktop\ (macos-26|macos-15-intel|windows-2022)\ ([0-9]+)\] ]]
+            CANDIDATE="${BASH_REMATCH[2]}"
+          fi
+          [[ "$CANDIDATE" =~ ^[0-9]+$ ]]
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" --jq 'select(.head_branch=="ferron/fer33-native" and .event=="push" and .path==".github/workflows/ferron-release.yml") | .head_sha')
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          case "$RUNNER_OS:$RUNNER_ARCH" in
+            Windows:X64) platform=windows-2022 ;;
+            macOS:X64) platform=macos-15-intel ;;
+            macOS:ARM64) platform=macos-26 ;;
+            *) exit 1 ;;
+          esac
+          gh run download "$CANDIDATE" -n "ferron-$platform" -D dist
+          cd dist
+          [[ "$(cat REVISION)" == "$revision" ]]
+          if [[ "$RUNNER_OS" == Windows ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
+          echo "FERRON_TRIAL=1" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=1.33.0-2" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; else arch=x86_64; fi
+          echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
+      - name: Verify install, upgrade, rollback and removal
+        if: env.FERRON_TRIAL == '1'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then python ferron/release/native_cycle.py; else python3 ferron/release/native_cycle.py; fi
+      - name: Install Ferron and Zed, exercise Python DAP
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then

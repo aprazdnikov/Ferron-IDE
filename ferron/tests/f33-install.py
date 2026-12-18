@@ -64,7 +64,14 @@ def main(directory):
         )
     if windows:
         root = Path(os.environ["LOCALAPPDATA"]) / "Programs/Ferron"
-        require(not root.exists(), root)
+        if root.exists():
+            remaining = sorted(item.name for item in root.iterdir())
+            print("After NSIS /S _?=:", remaining, flush=True)
+            require(
+                os.environ.get("FERRON_TRIAL") == "1"
+                and remaining in ([], ["Uninstall.exe"]),
+                remaining,
+            )
         run(zed, "/VERYSILENT", "/NORESTART", "/SP-", f"/DIR={directory / 'Zed'}")
         run(ferron, "/S")
         editor = root / "Ferron.exe"
@@ -89,6 +96,16 @@ def main(directory):
         env=dict(os.environ, FERRON_BIN=str(editor), ZED_BIN=str(upstream)),
         timeout=240,
     )
+    if windows:
+        import time
+
+        run(root / "Uninstall.exe", "/S")
+        for _ in range(100):
+            if not root.exists():
+                break
+            time.sleep(0.1)
+        require(not root.exists(), root)
+        print("NSIS complete directory removal PASS")
 
 
 if __name__ == "__main__":
