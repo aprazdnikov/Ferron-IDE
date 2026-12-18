@@ -2,12 +2,17 @@ name: Ferron release candidates
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Build one platform or the full matrix
+        type: choice
+        default: all
+        options: [all, ubuntu-24.04, windows-2022, macos-15-intel, macos-26]
       native_only:
         description: Run Windows x64, macOS Intel and Apple Silicon only
         type: boolean
         default: false
   push:
-    branches: [main, ferron/f7-release, ferron/fer33-native]
+    branches: [ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**"]
     tags: ['v*.*.*-*']
 
@@ -25,6 +30,7 @@ jobs:
       matrix:
         os: >-
           ${{ fromJSON(
+            inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[macos]') && '["macos-15-intel","macos-26"]' ||
             (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' ||
@@ -44,6 +50,33 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
+      - name: Restore Cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ferron-cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'ferron/release/updater/Cargo.lock') }}
+          restore-keys: |
+            ferron-cargo-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Identify release toolchain
+        id: rust
+        shell: bash
+        run: echo "compiler=$(rustc -V | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+      - name: Restore expensive release dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ferron-deps-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'ferron/release/Dockerfile') }}
+          path: |
+            target/release/build/aws-*
+            target/release/build/cranelift-*
+            target/release/build/wasmtime*
+            target/release/build/webrtc-*
+            target/release/build/tree-sitter*
+            target/release/build/openssl-sys
+            target/release/build/libgit2-sys
+            target/release/build/ring
+            target/release/build/zstd-sys
       - name: Check Windows dependency against Zed before compiling
         if: runner.os == 'Windows'
         shell: pwsh
@@ -73,6 +106,7 @@ jobs:
         run: |
           docker build -t ferron-build - < ferron/release/Dockerfile
           mkdir -p "$RUNNER_TEMP/work/src" "$RUNNER_TEMP/tools"
+          mkdir -p "$HOME/.cargo/git" "$HOME/.cargo/registry" "$GITHUB_WORKSPACE/target/release"
           git archive HEAD | tar -xf - -C "$RUNNER_TEMP/work/src"
           cd "$RUNNER_TEMP"
           curl -fsSL https://github.com/EmbarkStudios/cargo-about/releases/download/0.8.2/cargo-about-0.8.2-x86_64-unknown-linux-musl.tar.gz -o about.tgz
@@ -83,6 +117,8 @@ jobs:
           unzip -q rtc.zip -d rtc
           cd "$GITHUB_WORKSPACE"
           docker run --rm --user "$(id -u):$(id -g)" -v "$(rustc --print sysroot):/rust:ro" \
+            -v "$HOME/.cargo/git:/work/cache/git" -v "$HOME/.cargo/registry:/work/cache/registry" \
+            -v "$GITHUB_WORKSPACE/target/release:/work/out/build/release" \
             -v "$RUNNER_TEMP/tools:/tools:ro" -v "$RUNNER_TEMP/work:/work" \
             -v "$RUNNER_TEMP/rtc/linux-x64-release:/rtc:ro" -e LK_CUSTOM_WEBRTC=/rtc \
             ferron-build /work/src/ferron/release/linux.sh "$RELEASE_VERSION" /work/out
@@ -96,7 +132,32 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: |
-          cargo install --locked cargo-about --version 0.8.2
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          binary=cargo-about
+          case "$host" in
+            x86_64-pc-windows-msvc)
+              binary=cargo-about.exe
+              digest=15aa6e7b7475e6aeb7498fffdb0034fc322b2023beac14b123c36c5a641a8826 ;;
+            x86_64-apple-darwin)
+              digest=6b6b6efc3cd15c89424020b16907790ba3677f2fee9d9973f1ffa6c9e530a7f2 ;;
+            aarch64-apple-darwin)
+              digest=b6f84a64e8be177b7ae61251388cee50349cfb195acb493b37d036a2525f4dd0 ;;
+            *) exit 1 ;;
+          esac
+          archive="cargo-about-0.8.2-$host"
+          tools=$(mktemp -d)
+          (
+            cd "$tools"
+            curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-about/releases/download/0.8.2/$archive.tar.gz" -o about.tgz
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              echo "$digest  about.tgz" | sha256sum -c -
+            else
+              echo "$digest  about.tgz" | shasum -a 256 -c -
+            fi
+            tar -xzf about.tgz "$archive/$binary"
+          )
+          export PATH="$tools/$archive:$PATH"
+          cargo about --version
           bash script/generate-licenses
           cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs > assets/updater-licenses.md
           cargo build --locked --release -p zed -p cli --bin ferron --bin cli

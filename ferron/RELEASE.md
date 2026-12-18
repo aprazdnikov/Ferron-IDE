@@ -35,6 +35,24 @@ export CARGO_NET_OFFLINE=true
 
 Закрытый ключ обновлений храните вне репозитория. По умолчанию используется `~/.local/share/ferron-release/updates-ed25519.pem`, другой путь задаётся через FERRON_UPDATE_KEY. Подпись установщика настраивается отдельно на этапе `package` через FERRON_SIGN_THUMBPRINT в Windows или APPLE_APPLICATION_IDENTITY, APPLE_INSTALLER_IDENTITY и APPLE_NOTARY_PROFILE в macOS. Без настроек доступны тестовые пакеты без доверенной подписи издателя. Нотаризация Apple и служба меток времени Windows требуют сети.
 
+## GitHub Actions и повторное использование пакетов
+
+Публикация тега вида `v1.33.0-1` запускает матрицу Ferron release candidates. Обычная отправка в main не должна дублировать её. На странице Actions можно вручную выбрать `platform` для одной системы. Параметр имеет приоритет над `native_only`. Для уже запущенной матрицы начните с **Re-run failed jobs**. Это сохраняет успешно собранные пакеты. Для старых тегов действуют файлы workflow из той ревизии.
+
+В версиях с параметром `platform` можно запустить одну задачу и собрать комплект из нескольких запусков. Используйте один и тот же тег для всех запусков. Первый номер в команде ниже указывает на основную матрицу, второй на повтор Apple Silicon.
+
+```sh
+tag="v$(cat ferron/release/VERSION)"
+gh workflow run ferron-release.yml -R aprazdnikov/Ferron-IDE --ref "$tag" -f platform=macos-26
+python3 ferron/release/collect.py target/release-set "$matrix_run" "$arm_run"
+python3 ferron/release/publish.py sign target/release-set
+python3 ferron/release/publish.py verify target/release-set
+```
+
+Сборщик сверяет репозиторий, коммит тега, успешность каждой задачи, SHA-256 архивов GitHub и контрольные суммы установщиков. Последний указанный запуск имеет приоритет для повторяющихся платформ. Скачанные ZIP хранятся в `target/ferron-local/artifacts`. Если GitHub удалил артефакт, понадобится повторная сборка этой платформы.
+
+Кеш загрузок Cargo разделён по ОС и архитектуре. Для релизных зависимостей учитываются компилятор, образ, Cargo.lock и конфигурация Cargo. Полный каталог target и готовые установщики в этот кеш не входят. Кеши тегов изолированы между версиями. Для прогрева общей базы можно вручную собрать нужную платформу на main. При обновлении Rust проверьте структуру `target/release/build` и статистику восстановления в Actions.
+
 ## Повторная сборка
 
 В Ubuntu 26.04 x86_64 подготовьте Rust через rustup в соответствии с rust-toolchain.toml. Зависимости сборки описаны в script/linux. Дополнительно нужны pkg-config, libclang-dev, protobuf-compiler, dpkg-dev, binutils, patchelf, squashfs-tools, gzip, curl и cargo-about 0.8.2. Для WebRTC можно задать LK_CUSTOM_WEBRTC с путём к распакованному SDK соответствующей версии. При первой сборке нужны сеть и место для зависимостей. Для AppImage можно передать APPIMAGE_RUNTIME с путём к runtime-x86_64 из AppImage/type2-runtime (fedfad51acc2860b2916a1eef32ba4a500ff31ef). Скрипт проверяет SHA-256 и останавливается при смене runtime.
