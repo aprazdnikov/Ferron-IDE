@@ -10,6 +10,7 @@
 | Релиз | [v1.33.0, 16 декабря 2026](https://github.com/zed-industries/zed/releases/tag/v1.33.0) |
 | Исходный коммит | [3b41dc26161f439597e42a189131869c46775d8c](https://github.com/zed-industries/zed/commit/3b41dc26161f439597e42a189131869c46775d8c) |
 | Исходное дерево Git | `683069a081798400b2446c40c25aa31a317ee1f4` |
+| Исходное дерево GPUI | `f00c2ba69b47bb9f760daf68223ad4c93bff9318` |
 | Импорт Ferron | `fd51d94ef2266b30e602d8d1bf2ed8de413f0c4b`, локальный тег `ferron-base/zed-v1.33.0` |
 | Инструменты | [rust-toolchain.toml](../rust-toolchain.toml) закрепляет Rust 1.100.0 |
 | Лицензии | [Приложение](../crates/zed/Cargo.toml) — GPL-3.0-or-later, [GPUI](../vendor/gpui/crates/gpui/Cargo.toml) — Apache-2.0. Сверять также файлы конкретных компонентов. |
@@ -867,7 +868,7 @@ FER-31 использует временный HOME и программный р
     export GIT_INDEX_FILE="$scratch/index"
     git read-tree 72729192efec27c9f1072f5fba3c272dc38ee2fa
     git apply --cached "$FERRON_ROOT/ferron/gpui-1.33.patch"
-    test "$(git write-tree)" = 1f6d0efa15f181a95a14270cc0443c02b181b296
+    test "$(git write-tree)" = ff7bc073164189eed253c390015d87fb0d516657
 )
 ```
 
@@ -1067,3 +1068,13 @@ cargo test --offline -p debugger_ui -p project_panel --lib ferron
 - Отдельная матрица ferron-desktop.yml проверяет установленный выпуск. Проверка интерфейса требует графического сеанса, вывода окна и разрешения на ввод. Успешная проверка CLI не подтверждает работу отладчика.
 
 В mac_only_instance.rs сохраните отдельную базу портов 33737 и ответ RELEASE_CHANNEL.app_id(). Исходный порт 43737 и приветствие Zed приводили к выходу Ferron с нулевым кодом при уже открытом Zed. После переноса изменений проверьте одновременно два разных редактора, повторный запуск Ferron и действительный выход отладчика. На macOS тест активирует окно через AppKit и отправляет клавиши через Quartz. На Windows проверьте обычное удаление NSIS после тестового режима _?=, в котором остаётся Uninstall.exe.
+
+## FER-69–72. Проверка переноса
+
+Из корня полной копии с локальным тегом из таблицы происхождения выполните
+`python3 ferron/tests/f71-upstream.py --previous f685961 --candidate HEAD --main origin/main --output target/upstream.json`.
+Передайте SHA основной ветки на момент сверки, если она уже ушла вперёд. Для нового ядра обновите в таблице тег и оба исходных дерева, сверив их с чистыми исходниками. Скрипт проверяет происхождение ветки и пробельные ошибки, выводит списки изменений относительно main, предыдущей приёмки и файлов исходного Zed. Для GPUI отдельно снимает и накладывает патч во временном индексе. Сравнение не требует переключения веток.
+
+Для слитой версии проверьте `python3 -m unittest discover -s ferron -p test_build.py`, `python3 ferron/tests/check_localization.py` и сценарии [FER-33](PLAN.md). На Linux к аргументам f33-desktop.py для f5-desktop.sh добавьте `-v "$ZED_CLI:/zed-cli:ro" -v "$FERRON_CLI:/ferron-cli:ro"`. Тогда оба CLI открывают файлы в обоих порядках запуска и тест сверяет PID окон.
+
+При обновлении GPUI сохраняйте разделение хранилищ во всех операциях. Windows использует `ferron:url=`, macOS добавляет `ferron:` к имени сервера в Keychain. Linux сохраняет собственный ключ Secret Service. Записи прошлых сборок, общие с Zed, нельзя безопасно приписать Ferron. Не читать, не переносить и не удалять их автоматически. При первом запуске после обновления Windows и macOS может потребоваться вход заново. При откате на старую версию снова действует её прежняя схема.

@@ -9,8 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from f72_isolation import verify_sessions, markers
 from f5_desktop import run_desktop, wait_for, xdo
+from f72_isolation import markers, verify_sessions
 
 linux = sys.platform == "linux"
 windows = sys.platform == "win32"
@@ -55,7 +55,30 @@ def write_json(path, value):
         json.dump(value, file)
 
 
-def check_instances(editor, project, process, zed, sibling, neighbor, env):
+def check_instances(editor, project, process, zed, sibling, neighbor, env, phase):
+    for binary, folder, name, owner in [
+        (zed, sibling, "zed", neighbor),
+        (editor, project, "ferron", process),
+    ]:
+        if linux and Path("/zed-cli").is_file():
+            request = folder / f"{name}-{phase}.txt"
+            request.write_text(name)
+            subprocess.run(
+                [f"/{name}-cli", "--zed", binary, request],
+                env=env,
+                check=True,
+                timeout=30,
+            )
+            window = wait_for(
+                lambda request=request: xdo(
+                    "search", "--onlyvisible", "--name", request.name, check=False
+                ),
+                request.name,
+            ).splitlines()[0]
+            if int(xdo("getwindowpid", window.decode())) != owner.pid:
+                raise RuntimeError(f"Wrong PID for {name} CLI request")
+            xdo("windowfocus", window.decode())
+
     for binary, folder, name in [(zed, sibling, "Zed"), (editor, project, "Ferron")]:
         result = subprocess.run(
             [binary, folder],
@@ -65,7 +88,10 @@ def check_instances(editor, project, process, zed, sibling, neighbor, env):
             stdout=subprocess.PIPE,
             text=True,
         )
-        if not windows and f"{name.lower()} is already running" not in result.stdout.lower():
+        if (
+            not windows
+            and f"{name.lower()} is already running" not in result.stdout.lower()
+        ):
             raise RuntimeError(f"Second {name} launch was not detected")
         if process.poll() is not None or neighbor.poll() is not None:
             raise RuntimeError("Original editor exited")
@@ -269,7 +295,7 @@ def main():
                     else:
                         wait_for(lambda: not psutil.pid_exists(pid), "debuggee exit")
                     check_instances(
-                        editor, project, process, zed, sibling, neighbor, env
+                        editor, project, process, zed, sibling, neighbor, env, "first"
                     )
                     keys("ctrl", "shift", "q")
                     assert process.wait(timeout=15) == 0
@@ -324,9 +350,13 @@ def main():
                 try:
                     time.sleep(6)
                     if linux:
-                        for title in ("probe.py", "neighbor.txt"):
+                        for title in (
+                            ("ferron-first.txt", "zed-first.txt")
+                            if Path("/zed-cli").is_file()
+                            else ("probe.py", "neighbor.txt")
+                        ):
                             wait_for(
-                                lambda: xdo(
+                                lambda title=title: xdo(
                                     "search",
                                     "--onlyvisible",
                                     "--name",
@@ -336,7 +366,7 @@ def main():
                                 title,
                             )
                     check_instances(
-                        editor, project, process, zed, sibling, neighbor, env
+                        editor, project, process, zed, sibling, neighbor, env, "reverse"
                     )
                 finally:
                     neighbor.terminate()

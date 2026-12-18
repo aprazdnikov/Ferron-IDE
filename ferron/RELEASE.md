@@ -132,3 +132,9 @@ patchelf --remove-rpath /tmp/zed-base
 - **macOS**. Выберите pkg для aarch64 (Apple Silicon) или x86_64 (Intel). Программа размещается в /Applications/Ferron.app. Команда `/Applications/Ferron.app/Contents/MacOS/cli --update` открывает проверенный пакет в Installer.
 
 Подробности проверки подписи, подготовки установщиков и публикации приведены в [регламенте F7](DISTRIBUTION.md).
+
+## FER-70. Единый профиль пакетов
+
+Локальный менеджер, Linux и нативный workflow используют [build_profile.py](release/build_profile.py). Пакеты собираются с ThinLTO, opt-level=s, 16 единицами генерации кода, debug=0, strip=symbols и opt-level=2 для editor, search и gpui. Режим compact остаётся локальным. Профиль входит в ключи кеша. Сторонние примеры сборки исходного Zed выше к профилю Ferron не относятся.
+
+Ветка приёмки берёт пару версий из [acceptance.json](release/acceptance.json). Перед выпуском сверьте хеши предыдущих пакетов и версию ядра. При сборке тега команда `python3 ferron/release/build_profile.py version` сверяет GITHUB_REF с VERSION и Cargo.toml. Для репетиции используйте отдельный экспорт исходников, запишите в его VERSION тестовую версию, задайте GITHUB_REF=refs/tags/v<версия>, экспортируйте результат команды как RELEASE_VERSION. Запустите `python3 ferron/release/build_profile.py` дважды с тем же внешним CARGO_TARGET_DIR, пустым в начале. Для замера без повторной компоновки используйте временный .git/logs/HEAD с постоянным временем, как в build.py, и уберите его перед упаковкой. Сравнивайте на одной машине и отдельно записывайте время проверки готовых установщиков. Тег и публикация для такой проверки не нужны.

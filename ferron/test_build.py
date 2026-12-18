@@ -142,7 +142,9 @@ class LocalBuildTests(unittest.TestCase):
         args = run.call_args.args
         self.assertEqual(args[args.index("--bin") + 1], "ferron")
         self.assertEqual(args.count("--bin"), 1)
-        self.assertEqual(run.call_args.kwargs["env"]["CARGO_PROFILE_RELEASE_STRIP"], "symbols")
+        self.assertEqual(
+            run.call_args.kwargs["env"]["CARGO_PROFILE_RELEASE_STRIP"], "symbols"
+        )
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["CARGO_PROFILE_RELEASE_OPT_LEVEL"], "s")
         self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "16")
@@ -198,6 +200,50 @@ class LocalBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     build.check_candidate("rev")
 
+    def test_package_version_and_upgrade_direction(self):
+        profile = build.build_profile
+        directory = build.ROOT / "ferron/release"
+        directory.mkdir(parents=True)
+        (directory / "VERSION").write_text("1.2.3-7")
+        manifest = build.ROOT / "crates/zed/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nversion = "1.2.3"\n')
+        branch = "refs/heads/ferron/fer33-native"
+        with patch.object(profile, "DIRECTORY", directory):
+            self.assertEqual(profile.package_version("refs/tags/v1.2.3-7"), "1.2.3-7")
+            with self.assertRaisesRegex(ValueError, "Tag"):
+                profile.package_version("refs/tags/v1.2.3-8")
+            for candidate in ("1.2.3-6", "1.2.3-7", "1.2.3-8", "1.2.4-1"):
+                (directory / "acceptance.json").write_text(
+                    json.dumps({"previous": "1.2.3-7", "candidate": candidate})
+                )
+                if candidate == "1.2.3-8":
+                    self.assertEqual(profile.package_version(branch), candidate)
+                else:
+                    with self.assertRaises(ValueError):
+                        profile.package_version(branch)
+
+    def test_package_commands(self):
+        profile = build.build_profile
+        self.assertEqual(
+            profile.environment(),
+            {
+                "CARGO_PROFILE_RELEASE_LTO": "thin",
+                "CARGO_PROFILE_RELEASE_OPT_LEVEL": "s",
+                "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16",
+                "CARGO_PROFILE_RELEASE_DEBUG": "0",
+                "CARGO_PROFILE_RELEASE_STRIP": "symbols",
+            },
+        )
+        for linux in (True, False):
+            editor, updater = profile.commands(linux)
+            self.assertEqual("remote-server" in editor, linux)
+            self.assertEqual(editor[-6:], profile.overrides("thin"))
+            for command in (editor, updater):
+                self.assertEqual(
+                    command[:4], ["cargo", "build", "--locked", "--release"]
+                )
+
     def test_package_cache_and_tamper_detection(self):
         def stage(destination):
             destination.mkdir()
@@ -248,6 +294,12 @@ class LocalBuildTests(unittest.TestCase):
                 build.digest(build.current() / "local-manifest.json"),
             )
             self.assertEqual(package.call_count, 3)
+            with patch.dict(os.environ, CARGO_PROFILE_RELEASE_LTO="test-change"):
+                build.package(False)
+                self.assertEqual(package.call_count, 4)
+            with patch.object(build.build_profile, "overrides", return_value=[]):
+                build.package(False)
+                self.assertEqual(package.call_count, 5)
 
 
 if __name__ == "__main__":

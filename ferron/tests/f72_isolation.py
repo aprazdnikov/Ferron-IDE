@@ -88,13 +88,13 @@ def credentials():
 
         def create(name, value):
             win32cred.CredWrite(
-                dict(
-                    Type=win32cred.CRED_TYPE_GENERIC,
-                    TargetName=name,
-                    UserName="fixture",
-                    CredentialBlob=value,
-                    Persist=win32cred.CRED_PERSIST_LOCAL_MACHINE,
-                ),
+                {
+                    "Type": win32cred.CRED_TYPE_GENERIC,
+                    "TargetName": name,
+                    "UserName": "fixture",
+                    "CredentialBlob": value,
+                    "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
+                },
                 0,
             )
 
