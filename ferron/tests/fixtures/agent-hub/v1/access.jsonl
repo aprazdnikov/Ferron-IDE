@@ -1,0 +1,20 @@
+{"jsonrpc":"2.0","id":"3","method":"access.request","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-000000000003","actions":["tasks.read"]}}
+{"jsonrpc":"2.0","id":"3","result":{"request_id":"desktop_required","state":"desktop_required","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"4","method":"access.request","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-000000000004","actions":["tasks.read"]}}
+{"jsonrpc":"2.0","id":"4","result":{"request_id":"denied","state":"pending","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"5","method":"access.status","params":{"request_id":"denied"}}
+{"jsonrpc":"2.0","id":"5","result":{"request_id":"denied","state":"denied","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"6","method":"access.request","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-000000000006","actions":["tasks.read"]}}
+{"jsonrpc":"2.0","id":"6","result":{"request_id":"expired","state":"pending","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"7","method":"access.status","params":{"request_id":"expired"}}
+{"jsonrpc":"2.0","id":"7","result":{"request_id":"expired","state":"expired","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"8","method":"access.request","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-000000000008","actions":["tasks.read"]}}
+{"jsonrpc":"2.0","id":"8","result":{"request_id":"granted","state":"pending","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"9","method":"access.status","params":{"request_id":"granted"}}
+{"jsonrpc":"2.0","id":"9","result":{"request_id":"granted","state":"granted","deadline":"2026-12-18T12:00:00Z","actions":["tasks.read"],"project_id":"p1","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"10","method":"access.bind","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-00000000000a","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"10","result":{"request_id":"granted","state":"granted","deadline":"2026-12-18T12:00:00Z","actions":["tasks.read"],"project_id":"p1","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"11","method":"access.revoke","params":{"project_id":"p1","operation_id":"00000000-0000-4000-8000-00000000000b","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"11","result":{"request_id":"granted","state":"revoked","actions":[]}}
+{"jsonrpc":"2.0","id":"12","method":"access.bind","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-00000000000c","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"12","error":{"code":-32000,"message":"Request rejected","data":{"kind":"access_denied"}}}

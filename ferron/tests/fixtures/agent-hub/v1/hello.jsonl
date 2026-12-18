@@ -1,0 +1,2 @@
+{"jsonrpc":"2.0","id":"1","method":"system.hello","params":{"client":"ferron","min_version":"1.0","max_version":"1.0"}}
+{"jsonrpc":"2.0","id":"1","result":{"version":"1.0","app_version":"0.0.0-test","capabilities":["tasks.read"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}}

@@ -1,0 +1,124 @@
+"""Run the F00 in-memory transport offline, without user settings or Hub."""
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+
+def verify_package(package):
+    source = json.loads((package / "SOURCE.json").read_bytes())
+    version = package / "v1"
+    manifest = (version / "SHA256SUMS").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != source["manifest_sha256"]:
+        raise ValueError("Unexpected H00 manifest")
+    files = {"SHA256SUMS"}
+    for entry in manifest.decode().splitlines():
+        digest, name = entry.split()
+        if hashlib.sha256((version / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Incorrect SHA-256 for {name}")
+        files.add(name)
+    if files != {path.name for path in version.iterdir()}:
+        raise ValueError("Unexpected H00 package contents")
+    schemas = json.loads((version / "schemas.json").read_bytes())
+    if schemas["version"] != source["version"]:
+        raise ValueError("Unexpected IPC version")
+    count = 0
+    for path in sorted(version.glob("*.jsonl")):
+        pending = {}
+        for line in path.read_bytes().splitlines():
+            message = json.loads(line)
+            method = message.get("method")
+            if method == "events.changed":
+                schema = schemas[method]
+            elif method:
+                pending[message["id"]] = method
+                schema = schemas["methods"][method]["request"]
+            elif "error" in message:
+                if path.name != "errors.jsonl":
+                    pending.pop(message["id"])
+                schema = schemas["error"]
+            else:
+                schema = schemas["methods"][pending.pop(message["id"])]["response"]
+            Draft202012Validator.check_schema(schema)
+            Draft202012Validator(schema).validate(message)
+            count += 1
+        if pending:
+            raise ValueError(f"Unanswered request in {path}")
+    print(f"H00 IPC {source['version']}: {count} frames validated", flush=True)
+    script = package / "ferron.py"
+    if hashlib.sha256(script.read_bytes()).hexdigest() != source["executor_sha256"]:
+        raise ValueError("Unexpected executor")
+    return script
+
+
+def run_executor(script, decision, code, expected):
+    with tempfile.TemporaryDirectory(prefix="ferron-executor-") as directory:
+        profile = Path(directory)
+        repo = profile / "repo"
+        repo.mkdir()
+        target = repo / "sample.txt"
+        target.write_bytes(b"before\n")
+        (profile / "release").touch()
+        result = subprocess.run(
+            [sys.executable, "-I", str(script), str(code)],
+            cwd=repo, env={"HOME": directory, "FERRON_TEST_PROFILE": directory},
+            input=f"yes\n{decision}\n", text=True, capture_output=True, timeout=10,
+        )
+        expected_text = b"after\n" if decision == "allow" else b"before\n"
+        if (result.returncode != expected or target.read_bytes() != expected_text
+                or not all((profile / marker).is_file() for marker in ("started", "finished"))
+                or result.stdout.splitlines() != ["fixture-start", "question: edit?", "permission: sample.txt"]):
+            raise RuntimeError(f"Unexpected fixture outcome: {result}")
+
+
+def main():
+    root = Path(__file__).resolve().parents[2]
+    script = verify_package(root / "ferron/tests/fixtures/agent-hub")
+    run_executor(script, "allow", 0, 0)
+    run_executor(script, "allow", 7, 7)
+    run_executor(script, "deny", 0, 3)
+    print("Executor: 3 scenarios passed", flush=True)
+    build = subprocess.run(
+        [
+            "cargo", "test", "--locked", "--offline", "-p", "agent_hub",
+            "--lib", "--no-run", "--message-format=json-render-diagnostics",
+        ],
+        cwd=root,
+        text=True,
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    executable, = (
+        message["executable"]
+        for message in map(json.loads, build.stdout.splitlines())
+        if message.get("executable") and message["target"]["name"] == "agent_hub"
+    )
+    with tempfile.TemporaryDirectory(prefix="ferron-hub-") as directory:
+        env = {"HOME": directory, "ZED_HEADLESS": "1"}
+        for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
+            path = Path(directory, name)
+            path.mkdir(mode=0o700)
+            env["XDG_" + name] = str(path)
+        result = subprocess.run(
+            [executable, "--format=pretty", "--color=never"],
+            cwd=directory, env=env, text=True, stdout=subprocess.PIPE, check=False,
+        )
+        print(result.stdout, end="")
+        result.check_returncode()
+        for case in (
+            "disabled_never_spawns", "forbidden_project_never_probes",
+            "late_reply_ignored", "trust_revoked_while_pending", "simulated_stream",
+            "hub_not_installed", "contract::replay_through_window",
+            "contract::stable_errors", "contract::shared_replay_keeps_other_window_connected",
+        ):
+            if f"test test_support::{case} ... ok" not in result.stdout.splitlines():
+                raise SystemExit(f"Missing F00 case: {case}")
+
+
+if __name__ == "__main__":
+    main()

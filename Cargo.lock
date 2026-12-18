@@ -374,6 +374,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent_hub"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "util",
+]
+
+[[package]]
 name = "agent_servers"
 version = "0.1.0"
 dependencies = [
@@ -23075,6 +23088,7 @@ dependencies = [
  "activity_indicator",
  "agent",
  "agent-client-protocol",
+ "agent_hub",
  "agent_servers",
  "agent_settings",
  "agent_skills",

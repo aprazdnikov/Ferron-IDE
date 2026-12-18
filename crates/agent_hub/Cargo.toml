@@ -1,0 +1,25 @@
+[package]
+name = "agent_hub"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/agent_hub.rs"
+doctest = false
+
+[dependencies]
+chrono.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+gpui = { workspace = true, optional = true }
+project = { workspace = true, optional = true }
+settings = { workspace = true, optional = true }
+util = { workspace = true, optional = true }
+
+[features]
+ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]

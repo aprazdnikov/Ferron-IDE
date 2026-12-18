@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":"13","method":"projects.resolve","params":{"root":"/a/demo"}}
+{"jsonrpc":"2.0","id":"13","result":{"project_id":"p1","canonical_root":"/a/demo","actual_root":"/a/demo","repository_id":"r1","confirmed":true}}
+{"jsonrpc":"2.0","id":"14","method":"projects.resolve","params":{"root":"/b/demo"}}
+{"jsonrpc":"2.0","id":"14","result":{"project_id":"p2","canonical_root":"/b/demo","actual_root":"/b/demo","repository_id":"r2","confirmed":true}}
+{"jsonrpc":"2.0","id":"15","method":"results.get","params":{"project_id":"p2","task_id":"t","run":1}}
+{"jsonrpc":"2.0","id":"15","error":{"code":-32000,"message":"Request rejected","data":{"kind":"wrong_project"}}}
