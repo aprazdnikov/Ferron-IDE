@@ -163,6 +163,18 @@ def main():
                             )
                         import AppKit
 
+                        duplicate = subprocess.run(
+                            [editor, project],
+                            env=env,
+                            timeout=30,
+                            check=True,
+                            stdout=subprocess.PIPE,
+                            text=True,
+                        )
+                        assert "Ferron is already running" in duplicate.stdout, (
+                            duplicate.stdout
+                        )
+                        print("Second Ferron launch detected while Zed is running PASS")
                         app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
                             process.pid
                         )
