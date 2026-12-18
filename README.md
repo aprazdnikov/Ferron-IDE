@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> Remove this line to confirm you've reviewed this PR before submitting.
+
 # Ferron-IDE
 
 **Ferron IDE** — независимая среда разработки на Rust и GPUI. В основе лежит [Zed 1.33.0](https://github.com/zed-industries/zed/releases/tag/v1.33.0). Первый целевой сценарий — открыть проект на Ubuntu, выбрать русский или английский интерфейс, найти код привычными сочетаниями IntelliJ IDEA, внести правку и запустить тест из редактора.
