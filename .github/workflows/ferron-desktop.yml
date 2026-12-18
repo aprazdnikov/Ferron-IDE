@@ -11,7 +11,7 @@ on:
       platform:
         description: Native runner
         type: choice
-        options: [windows-2022, macos-15-intel, macos-26]
+        options: [all, windows-2022, macos-15-intel, macos-26]
 
 permissions:
   contents: read
@@ -20,7 +20,17 @@ permissions:
 jobs:
   desktop:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[desktop ')
-    runs-on: ${{ inputs.platform || (startsWith(github.event.head_commit.message, '[desktop macos-26 ') && 'macos-26') || (startsWith(github.event.head_commit.message, '[desktop macos-15-intel ') && 'macos-15-intel') || 'windows-2022' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: >-
+          ${{ fromJSON(
+            (inputs.platform == 'all' || startsWith(github.event.head_commit.message, '[desktop all ')) && '["windows-2022","macos-15-intel","macos-26"]' ||
+            (inputs.platform == 'macos-26' || startsWith(github.event.head_commit.message, '[desktop macos-26 ')) && '["macos-26"]' ||
+            (inputs.platform == 'macos-15-intel' || startsWith(github.event.head_commit.message, '[desktop macos-15-intel ')) && '["macos-15-intel"]' ||
+            '["windows-2022"]'
+          ) }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -35,7 +45,7 @@ jobs:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$COMMIT_MESSAGE" =~ ^\[desktop\ (macos-26|macos-15-intel|windows-2022)\ ([0-9]+)\] ]]
+            [[ "$COMMIT_MESSAGE" =~ ^\[desktop\ (all|macos-26|macos-15-intel|windows-2022)\ ([0-9]+)\] ]]
             CANDIDATE="${BASH_REMATCH[2]}"
           fi
           [[ "$CANDIDATE" =~ ^[0-9]+$ ]]
