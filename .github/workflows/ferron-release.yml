@@ -32,7 +32,7 @@ jobs:
           ${{ fromJSON(
             inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' ||
-            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[arm64]') && '["macos-26"]' ||
+            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[arm64]') && '["macos-15"]' ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[macos]') && '["macos-15-intel","macos-26"]' ||
             (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' ||
             '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]'
@@ -91,7 +91,7 @@ jobs:
               arch=x86_64
               if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; fi
               [[ "$(uname -m)" == "$arch" ]]
-              [[ "${{ matrix.os }}:$arch" == macos-15-intel:x86_64 || "${{ matrix.os }}:$arch" == macos-26:arm64 ]]
+              [[ "${{ matrix.os }}:$arch" == macos-15-intel:x86_64 || "${{ matrix.os }}:$arch" == macos-26:arm64 || "${{ matrix.os }}:$arch" == macos-15:arm64 ]]
               echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
               ;;
             Windows) [[ "$RUNNER_ARCH" == X64 ]] ;;
