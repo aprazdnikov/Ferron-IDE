@@ -18,6 +18,20 @@ windows = sys.platform == "win32"
 def keys(*names):
     if linux:
         xdo("key", "+".join(names))
+    elif sys.platform == "darwin":
+        import Quartz
+
+        codes = {"down": 125, "b": 11, "j": 38, "g": 5, "q": 12, "enter": 36}
+        modifiers = {
+            "ctrl": Quartz.kCGEventFlagMaskControl,
+            "shift": Quartz.kCGEventFlagMaskShift,
+        }
+        flags = sum(modifiers[key] for key in names[:-1])
+        for pressed in (True, False):
+            event = Quartz.CGEventCreateKeyboardEvent(None, codes[names[-1]], pressed)
+            Quartz.CGEventSetFlags(event, flags)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+            time.sleep(0.1)
     else:
         import pyautogui
 
@@ -34,7 +48,7 @@ def write_json(path, value):
 def main():
     if not linux and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise RuntimeError("Run on a disposable hosted runner")
-    home = Path(tempfile.mkdtemp())
+    home = Path(tempfile.mkdtemp()).resolve()
     project = home / "ferron-probe"
     project.mkdir()
     sibling = home / "zed-probe"
@@ -147,6 +161,25 @@ def main():
                             raise RuntimeError(
                                 "macOS runner lacks Accessibility permission for keyboard events"
                             )
+                        import AppKit
+
+                        app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                            process.pid
+                        )
+                        app.activateWithOptions_(
+                            AppKit.NSApplicationActivateIgnoringOtherApps
+                        )
+                        time.sleep(2)
+                        focus = (
+                            AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+                        )
+                        print(
+                            "Foreground",
+                            focus.localizedName(),
+                            focus.processIdentifier(),
+                            flush=True,
+                        )
+                        assert focus.processIdentifier() == process.pid
                     if linux:
                         xdo("key", "ctrl+Home")
                     for _ in range(3):
@@ -199,6 +232,31 @@ def main():
                     print(
                         "Ferron + Zed, Python SDK, build, test, breakpoint, continue and exit PASS"
                     )
+                except Exception:
+                    if sys.platform == "darwin":
+                        import Quartz
+
+                        log = Path.home() / "Library/Logs/Ferron/Ferron.log"
+                        if log.exists():
+                            for line in log.read_text(errors="replace").splitlines()[
+                                -100:
+                            ]:
+                                if any(
+                                    key in line
+                                    for key in ("ERROR", "WARN", "dap::", "toolchain")
+                                ):
+                                    print(line[:300], flush=True)
+                        for window in Quartz.CGWindowListCopyWindowInfo(
+                            Quartz.kCGWindowListOptionOnScreenOnly, 0
+                        ):
+                            if window.get("kCGWindowOwnerPID") == process.pid:
+                                print(
+                                    "Ferron window",
+                                    window.get("kCGWindowName"),
+                                    window.get("kCGWindowBounds"),
+                                    flush=True,
+                                )
+                    raise
                 finally:
                     if process.poll() is None:
                         process.terminate()
