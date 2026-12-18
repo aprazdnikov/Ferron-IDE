@@ -1,0 +1,66 @@
+name: Publish Ferron 1.33.0-2
+on:
+  push:
+    branches: [ferron/publish-1.33.0-2]
+    paths: ['.github/workflows/ferron-publish.yml', 'signed/**']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'aprazdnikov/Ferron-IDE'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: aprazdnikov/Ferron-IDE
+      TAG: v1.33.0-2
+      SOURCE: 1daba4d4ab6145529438a31b4fdf1821ce737ee4
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - name: Verify locally signed update manifest and release packages
+        run: |
+          set -euo pipefail
+          run=50334041130
+          test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .conclusion)" = success
+          for platform in ubuntu-24.04 windows-2022 macos-15-intel macos-15; do
+            gh api "repos/$GH_REPO/actions/runs/$run/jobs" --jq '.jobs[]|select(.conclusion=="success")|.name' | grep -Fx "package ($platform)"
+          done
+          gh run download "$run" -D artifacts
+          for folder in artifacts/ferron-*; do
+            (cd "$folder" && sha256sum -c SHA256SUMS)
+            if [[ "$folder" != artifacts/ferron-ubuntu-24.04 ]]; then
+              test "$(cat "$folder/REVISION")" = "$SOURCE"
+            fi
+          done
+          mkdir dist
+          cp signed/ferron-update.{json,sig} dist/
+          cp artifacts/ferron-ubuntu-24.04/*.deb artifacts/ferron-ubuntu-24.04/*.tar.gz artifacts/ferron-ubuntu-24.04/*.AppImage dist/
+          cp artifacts/ferron-windows-2022/*.exe artifacts/ferron-macos-*/*.pkg dist/
+          python3 ferron/release/publish.py verify dist
+          cd dist
+          test "$(ls -1 | wc -l)" = 9
+          sha256sum ./* > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --target "$SOURCE" --title "Ferron IDE 1.33.0-2" --notes-file ../ferron/RELEASE-NOTES.md
+          fi
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          test "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" = "$SOURCE"
+          gh release upload "$TAG" ./* --clobber
+          rid=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.draft and .tag_name=="v1.33.0-2") | .id')
+          test -n "$rid"
+          gh api "repos/$GH_REPO/releases/$rid" > ../assets.json
+          python3 - <<'PY'
+          import json,hashlib,pathlib
+          assets=json.load(open('../assets.json'))['assets']
+          assert len(assets)==10
+          for item in assets:
+              with pathlib.Path(item['name']).open('rb') as f:
+                  assert 'sha256:'+hashlib.file_digest(f,'sha256').hexdigest()==item['digest']
+          PY
+          gh release edit "$TAG" --draft=false --latest --target "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)" = "$SOURCE"

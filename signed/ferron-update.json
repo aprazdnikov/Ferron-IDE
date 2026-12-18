@@ -1,0 +1,34 @@
+{
+  "files": {
+    "Ferron-1.33.0-2-macos-aarch64.pkg": {
+      "sha256": "70330854e83ca041a288669945abc2df484a9efa348f11625285d853566e558d",
+      "size": 121217834
+    },
+    "Ferron-1.33.0-2-macos-x86_64.pkg": {
+      "sha256": "aba0ff8fd239c2b1653d005c10ed298d119ed59a290936a76ab62ab8233358aa",
+      "size": 127714441
+    },
+    "Ferron-1.33.0-2-windows-x86_64.exe": {
+      "sha256": "cc4037be88b4cfdfcb5636ddd5d1099a516c6acd90c3e1b01cf1bd84e7cf73ad",
+      "size": 98588316
+    },
+    "ferron-1.33.0-2-linux-x86_64-source.tar.gz": {
+      "sha256": "3d0cee550a97c5e4b3897bf4d8070b73e4a4d21fdcbded7e1c9815dcd6190288",
+      "size": 33382858
+    },
+    "ferron-1.33.0-2-linux-x86_64.AppImage": {
+      "sha256": "733f32fb6fd701a976c3663e8af81e58d9f3afc5a35974caeaa25ed5f8d19400",
+      "size": 138566136
+    },
+    "ferron-1.33.0-2-linux-x86_64.tar.gz": {
+      "sha256": "a799d06f227f337551f41884319036307a585e9b8bf3cea712f79ae189f34db8",
+      "size": 158484364
+    },
+    "ferron_1.33.0-2_amd64.deb": {
+      "sha256": "b1d4dd8d5b5ee0bd5a37b8ee01c197e3859d287987a6a7a2b87e1f06ba16a5c9",
+      "size": 158403222
+    }
+  },
+  "schema": 1,
+  "version": "1.33.0-2"
+}
