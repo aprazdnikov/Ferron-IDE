@@ -48,3 +48,9 @@ python3 ferron/release/test_update.py candidate target/update-test/debug/ferron-
 Обновляйте дату и описание изменений в NOTICE.md. Перед выпуском проверьте лицензионные условия новых компонентов, отдельные требования к модифицированным файлам Apache-2.0, марки, ресурсы и условия внешних сервисов. В приложении откройте «Справка → Лицензии и уведомления». Проверьте также файлы пакета LICENSE-GPL, LICENSE-APACHE, NOTICE.md, licenses.md и updater-licenses.md. На Linux это usr/share/doc/ferron, на macOS — Contents/Resources, на Windows — каталог установки. При смене Microsoft ConPTY сверяйте ConPTY-LICENSE с лицензией пакета. Для WebRTC при нестандартной сборке задайте LK_CUSTOM_WEBRTC с точным SDK и LICENSE.md.
 
 См. [условия Zed](https://zed.dev/software-overview), [GPLv3](https://opensource.org/license/gpl-3-0), [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+## Повторная приёмка готовых установщиков
+
+Сборка в ветке `ferron/fer33-native` сохраняет пакеты и исходники перед тестом интерфейса. Если менялся только тест, используйте Ferron installed desktop acceptance с параметрами `candidate` (ID запуска Ferron release candidates) и `platform` (один runner или `all`). Запускать с ветки `ferron/fer33-native`. До появления workflow в основной ветке предусмотрен запуск при изменении теста или workflow в этой ветке с префиксом сообщения коммита `[desktop all 50286694581]`. Замените ID на нужный запуск. Перед запуском проверяются ветка, событие, путь workflow, REVISION и SHA256SUMS. Если изменился код редактора или упаковки, нужна новая сборка.
+
+Базовая версия и SHA-256 опубликованных файлов закреплены в `native_cycle.py`. Тестовая ревизия 1.33.0-2 задаётся только для проверки. При смене базовой версии согласуйте её с обоими workflow и обновите хеши. Проверка отката устанавливает старый пакет вручную. Клиент обновлений по-прежнему принимает только более новые версии.
