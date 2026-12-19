@@ -14,7 +14,7 @@ use rustix::{
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, BufReader, Read},
+    io::{self, BufRead, BufReader, Read},
     os::unix::{
         fs::{FileTypeExt, MetadataExt},
         net::UnixStream,
@@ -48,12 +48,39 @@ pub struct Endpoint {
     startup: Arc<Mutex<()>>,
 }
 
+#[derive(Debug)]
+pub(super) struct Incompatible;
+impl std::fmt::Display for Incompatible {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Incompatible Agent Hub IPC version. Update Agent Hub or Ferron.")
+    }
+}
+impl std::error::Error for Incompatible {}
+
 pub struct Connection {
-    _client: hub_client::Client<BufReader<Reader>, UnixStream>,
+    pub(super) client: hub_client::Client<Frames, UnixStream>,
+    buffered: Arc<AtomicBool>,
     welcome: Welcome,
+    events: UnixStream,
 }
 
 impl Connection {
+    pub(super) fn readable(&self) -> io::Result<bool> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        // The socket may be empty when subscribe and the first event arrived in one read.
+        if self.buffered.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        let mut sockets = [PollFd::new(&self.events, PollFlags::IN)];
+        Ok(poll(
+            &mut sockets,
+            Some(&Timespec {
+                tv_sec: 0,
+                tv_nsec: 50_000_000,
+            }),
+        )? != 0)
+    }
+
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
     }
@@ -73,7 +100,14 @@ impl Connection {
             cancelled: cancelled.clone(),
             deadline,
         };
-        let mut client = hub_client::Client::new(BufReader::new(reader), stream);
+        let events = stream.try_clone()?;
+        let buffered = Arc::new(AtomicBool::new(false));
+        let frames = Frames {
+            inner: BufReader::new(reader),
+            buffered: buffered.clone(),
+            starting: true,
+        };
+        let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
         let welcome = client.hello().map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -83,9 +117,7 @@ impl Connection {
                         kind: Kind::IncompatibleVersion,
                     },
                 ..
-            }) => {
-                anyhow::anyhow!("Incompatible Agent Hub IPC version. Update Agent Hub or Ferron.")
-            }
+            }) => anyhow::Error::new(Incompatible),
             hub_client::Error::Io(error) => anyhow::Error::new(error).context("Hub hello failed"),
             _ => anyhow::anyhow!("Invalid Hub hello response"),
         })?;
@@ -99,13 +131,48 @@ impl Connection {
         );
         negotiated.store(true, Ordering::Release);
         Ok(Self {
-            _client: client,
+            client,
+            buffered,
+            events,
             welcome,
         })
     }
 }
 
-// A per-read socket timeout alone allows a slow peer to extend hello indefinitely.
+pub(super) struct Frames {
+    inner: BufReader<Reader>,
+    buffered: Arc<AtomicBool>,
+    starting: bool,
+}
+
+impl Read for Frames {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        let size = self.fill_buf()?.read(data)?;
+        self.consume(size);
+        Ok(size)
+    }
+}
+
+impl BufRead for Frames {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        let reader = self.inner.get_mut();
+        if self.starting && reader.negotiated.load(Ordering::Acquire) {
+            reader.deadline = Instant::now() + TIMEOUT;
+        }
+        check(&reader.cancelled, reader.deadline)?;
+        self.inner.fill_buf()
+    }
+    fn consume(&mut self, size: usize) {
+        if size != 0 {
+            self.starting = self.inner.buffer().get(size - 1) == Some(&b'\n');
+        }
+        self.inner.consume(size);
+        self.buffered
+            .store(!self.inner.buffer().is_empty(), Ordering::Release);
+    }
+}
+
+// A per-read socket timeout alone allows a slow peer to extend a frame indefinitely.
 struct Reader {
     negotiated: Arc<AtomicBool>,
     stream: UnixStream,
@@ -115,11 +182,7 @@ struct Reader {
 
 impl Read for Reader {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        let deadline = if self.negotiated.load(Ordering::Acquire) {
-            Instant::now() + TIMEOUT
-        } else {
-            self.deadline
-        };
+        let deadline = self.deadline;
         loop {
             check(&self.cancelled, deadline)?;
             self.stream.set_read_timeout(Some(
@@ -192,12 +255,31 @@ impl Endpoint {
     }
 
     fn socket(&self) -> PathBuf {
-        self.home.join("ferron.sock")
+        self.home.join("data/agent-hub/run/ferron.sock")
     }
 
     fn attach(&self) -> Result<Option<UnixStream>> {
         self.validate()?;
         let path = self.socket();
+        let runtime = path.parent().context("Missing Hub runtime")?;
+        for component in [
+            self.home.join("data"),
+            self.home.join("data/agent-hub"),
+            runtime.to_owned(),
+        ] {
+            let metadata = match fs::symlink_metadata(&component) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            ensure!(
+                metadata.is_dir()
+                    && metadata.uid() == geteuid().as_raw()
+                    && (component != runtime || metadata.mode() & 0o7777 == 0o700),
+                "Unsafe Hub runtime directory"
+            );
+        }
+        let directory = Directory::capture(runtime)?;
         let metadata = match fs::symlink_metadata(&path) {
             Ok(value) => value,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -228,7 +310,8 @@ impl Endpoint {
         self.validate()?;
         let current = fs::symlink_metadata(&path)?;
         ensure!(
-            current.dev() == metadata.dev()
+            directory.matches(runtime)
+                && current.dev() == metadata.dev()
                 && current.ino() == metadata.ino()
                 && current.mode() == metadata.mode()
                 && current.uid() == metadata.uid(),
@@ -389,7 +472,7 @@ mod tests {
     use super::*;
     use crate::{discovery::discover, policy::Consent};
     use std::{
-        io::{BufRead, Write},
+        io::Write,
         os::unix::{
             fs::{PermissionsExt, symlink},
             net::UnixListener,
@@ -421,7 +504,15 @@ mod tests {
         Ok((home, endpoint, access, selection))
     }
 
+    fn prepare_runtime(endpoint: &Endpoint) -> Result<()> {
+        let runtime = endpoint.home.join("data/agent-hub/run");
+        fs::create_dir_all(&runtime)?;
+        fs::set_permissions(runtime, fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+
     fn listen(endpoint: &Endpoint) -> Result<UnixListener> {
+        prepare_runtime(endpoint)?;
         let listener = UnixListener::bind(endpoint.socket())?;
         fs::set_permissions(endpoint.socket(), fs::Permissions::from_mode(0o600))?;
         Ok(listener)
@@ -566,6 +657,7 @@ mod tests {
         let (home, endpoint, access, selection) = stand()?;
         let program = installation(home.path())?;
         let path = endpoint.socket();
+        prepare_runtime(&endpoint)?;
         fs::write(&path, "keep")?;
         assert!(
             endpoint
@@ -595,6 +687,12 @@ mod tests {
         assert!(endpoint.attach().is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         assert!(endpoint.attach()?.is_none() && path.exists());
+        fs::set_permissions(
+            home.path().join("data/agent-hub/run"),
+            fs::Permissions::from_mode(0o755),
+        )?;
+        assert!(endpoint.attach().is_err());
+        prepare_runtime(&endpoint)?;
         fs::set_permissions(home.path(), fs::Permissions::from_mode(0o755))?;
         assert!(endpoint.attach().is_err());
         assert!(!home.path().join("calls").exists());
@@ -743,12 +841,19 @@ mod tests {
             Launch::SavedConsent(&program),
             &token,
         );
+        let supports_ipc = program
+            .probe_in(&token, Some(home.path()), Instant::now() + TIMEOUT)?
+            .service;
         let connected = endpoint.connect(
             &access,
             &selection,
             Launch::Explicit(&program),
             Arc::default(),
         );
+        let negotiated = connected
+            .as_ref()
+            .is_ok_and(|connection| connection.supports("events.subscribe"));
+        drop(connected);
         let (status, _) = program.run(
             "--stop-idle-service",
             Instant::now() + Duration::from_secs(7),
@@ -757,7 +862,17 @@ mod tests {
         )?;
         ensure!(status.success(), "Could not clean up isolated owner");
         assert_eq!(first, next?);
-        assert!(connected.is_err());
+        assert_eq!(negotiated, supports_ipc);
+        Ok(())
+    }
+
+    #[test]
+    fn buffered_event_is_visible_without_another_socket_write() -> Result<()> {
+        let (stream, mut peer) = UnixStream::pair()?;
+        let data = format!("{}\n{}\n", reply()?, "{}");
+        peer.write_all(data.as_bytes())?;
+        let connection = Connection::hello(stream, Arc::default(), Instant::now() + TIMEOUT)?;
+        assert!(connection.readable()?);
         Ok(())
     }
 

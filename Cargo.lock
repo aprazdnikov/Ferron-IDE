@@ -378,6 +378,7 @@ name = "agent_hub"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel 2.5.0",
  "chrono",
  "gpui",
  "hub-client",
@@ -390,6 +391,7 @@ dependencies = [
  "settings",
  "tempfile",
  "util",
+ "uuid",
 ]
 
 [[package]]

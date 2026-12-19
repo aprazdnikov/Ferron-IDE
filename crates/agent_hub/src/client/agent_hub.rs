@@ -1,0 +1,815 @@
+use super::connection::{Connection, Endpoint, Launch};
+use crate::discovery::Installation;
+use crate::{
+    Selection,
+    memory::Directory,
+    policy::{Access, Channel},
+};
+use anyhow::{Context, Result, ensure};
+use hub_protocol::{
+    AccessRequest, AccessState, AccessStatus, Bind, Kind, OperationId, Resolve, Revoke,
+};
+pub use hub_protocol::{Resolved, View};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Disconnected,
+    Connecting,
+    DesktopRequired,
+    Pending,
+    Denied,
+    Expired,
+    Revoked,
+    Incompatible,
+    Ready,
+    Stale,
+    Failed,
+    Forgetting,
+    RevokeFailed,
+}
+
+#[derive(Clone)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub project: Resolved,
+    pub view: View,
+}
+
+#[derive(Clone)]
+pub struct State {
+    pub phase: Phase,
+    pub snapshot: Option<Arc<Snapshot>>,
+}
+
+impl State {
+    fn new(phase: Phase) -> Self {
+        Self {
+            phase,
+            snapshot: None,
+        }
+    }
+}
+
+pub fn select(
+    profile: &str,
+    roots: &[PathBuf],
+    chosen: Option<&std::path::Path>,
+) -> Result<Selection> {
+    let root = match (roots, chosen) {
+        ([root], None) => root,
+        (_, Some(path)) => roots
+            .iter()
+            .find(|item| item.as_path() == path)
+            .context("Unknown project root")?,
+        _ => anyhow::bail!("Select one project root"),
+    };
+    ensure!(!profile.trim().is_empty(), "Select a Hub profile");
+    Directory::capture(root)?;
+    Ok(Selection {
+        profile: profile.into(),
+        machine: "local".into(),
+        canonical_root: root.clone(),
+    })
+}
+
+struct Shared {
+    state: State,
+    binding: Option<(String, hub_protocol::ProjectId)>,
+    generation: u64,
+}
+
+pub struct Session {
+    changes: async_channel::Sender<()>,
+    receiver: async_channel::Receiver<()>,
+    endpoint: Endpoint,
+    selection: Selection,
+    root: Directory,
+    shared: Arc<Mutex<Shared>>,
+    cancelled: Arc<AtomicBool>,
+    forget: Arc<AtomicBool>,
+}
+
+impl Session {
+    pub fn new(endpoint: Endpoint, selection: Selection) -> Result<Self> {
+        let root = Directory::capture(&selection.canonical_root)?;
+        let (changes, receiver) = async_channel::bounded(1);
+        Ok(Self {
+            changes,
+            receiver,
+            endpoint,
+            selection,
+            root,
+            shared: Arc::new(Mutex::new(Shared {
+                state: State::new(Phase::Disconnected),
+                binding: None,
+                generation: 0,
+            })),
+            cancelled: Arc::default(),
+            forget: Arc::default(),
+        })
+    }
+    pub fn changes(&self) -> async_channel::Receiver<()> {
+        self.receiver.clone()
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+    pub fn state(&self) -> State {
+        if !self.root.matches(&self.selection.canonical_root) {
+            return State::new(Phase::Denied);
+        }
+        self.shared
+            .lock()
+            .map(|shared| shared.state.clone())
+            .unwrap_or_else(|_| State::new(Phase::Failed))
+    }
+
+    pub fn is_current(&self, snapshot: &Snapshot) -> bool {
+        self.state()
+            .snapshot
+            .is_some_and(|active| std::ptr::eq(active.as_ref(), snapshot))
+    }
+
+    pub fn disconnect(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.generation += 1;
+            shared.state = State::new(Phase::Disconnected);
+        }
+    }
+
+    pub fn has_binding(&self) -> bool {
+        self.shared
+            .lock()
+            .is_ok_and(|shared| shared.binding.is_some())
+    }
+
+    pub fn forget(&mut self) {
+        if let Ok(mut shared) = self.shared.lock() {
+            let live = shared.state.phase == Phase::Ready;
+            shared.binding = None;
+            shared.state = State::new(if live {
+                Phase::Forgetting
+            } else {
+                Phase::RevokeFailed
+            });
+            if live {
+                self.forget.store(true, Ordering::Release)
+            } else {
+                shared.generation += 1;
+                self.cancelled.store(true, Ordering::Release)
+            }
+        }
+    }
+
+    pub fn connect(&mut self, access: Access) -> Result<()> {
+        self.connect_with(access, None)
+    }
+
+    pub fn connect_with(
+        &mut self,
+        access: Access,
+        installation: Option<Installation>,
+    ) -> Result<()> {
+        self.disconnect();
+        if !access.permits(&self.selection, Channel::Hub)
+            || !self.root.matches(&self.selection.canonical_root)
+        {
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.binding = None;
+                shared.state = State::new(Phase::Denied);
+            }
+            anyhow::bail!("Project access denied");
+        }
+        self.cancelled = Arc::default();
+        self.forget = Arc::default();
+        let mut shared = self
+            .shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
+        shared.state = State::new(Phase::Connecting);
+        let worker = Worker {
+            changes: self.changes.clone(),
+            installation,
+            endpoint: self.endpoint.clone(),
+            selection: self.selection.clone(),
+            root: self.root.clone(),
+            access,
+            shared: self.shared.clone(),
+            cancelled: self.cancelled.clone(),
+            forget: self.forget.clone(),
+            generation: shared.generation,
+        };
+        thread::Builder::new()
+            .name("hub-subscription".into())
+            .spawn(move || worker.run())?;
+        Ok(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.disconnect()
+    }
+}
+
+struct Worker {
+    changes: async_channel::Sender<()>,
+    installation: Option<Installation>,
+    endpoint: Endpoint,
+    selection: Selection,
+    root: Directory,
+    access: Access,
+    shared: Arc<Mutex<Shared>>,
+    cancelled: Arc<AtomicBool>,
+    forget: Arc<AtomicBool>,
+    generation: u64,
+}
+
+fn operation() -> OperationId {
+    OperationId(uuid::Uuid::new_v4())
+}
+
+fn failure(error: hub_client::Error) -> Phase {
+    let kind = match error {
+        hub_client::Error::Protocol(kind) => kind,
+        hub_client::Error::Remote(error) => error.data.kind,
+        hub_client::Error::Io(_) => return Phase::Stale,
+    };
+    match kind {
+        Kind::AccessDenied | Kind::WrongProject => Phase::Denied,
+        Kind::Expired => Phase::Expired,
+        Kind::Unsupported | Kind::IncompatibleVersion => Phase::Incompatible,
+        _ => Phase::Stale,
+    }
+}
+
+fn phase(state: AccessState) -> Phase {
+    match state {
+        AccessState::Pending => Phase::Pending,
+        AccessState::DesktopRequired => Phase::DesktopRequired,
+        AccessState::Denied => Phase::Denied,
+        AccessState::Expired => Phase::Expired,
+        AccessState::Revoked => Phase::Revoked,
+        AccessState::Granted => Phase::Ready,
+        AccessState::Unknown => Phase::Incompatible,
+    }
+}
+
+type Step<T> = std::result::Result<T, Phase>;
+
+impl Worker {
+    fn notify(&self) {
+        // A pending wakeup already covers the latest snapshot. Never queue project data.
+        if let Err(async_channel::TrySendError::Closed(())) = self.changes.try_send(()) {
+            self.cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    fn check(&self) -> Step<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(Phase::Disconnected);
+        }
+        if !self.root.matches(&self.selection.canonical_root) {
+            return Err(Phase::Denied);
+        }
+        Ok(())
+    }
+
+    fn current(&self) -> Step<std::sync::MutexGuard<'_, Shared>> {
+        let shared = self.shared.lock().map_err(|_| Phase::Failed)?;
+        if shared.generation != self.generation || self.cancelled.load(Ordering::Acquire) {
+            return Err(Phase::Disconnected);
+        }
+        Ok(shared)
+    }
+
+    fn wait(&self, delay: Duration) -> Step<()> {
+        let end = Instant::now() + delay;
+        while Instant::now() < end {
+            self.check()?;
+            thread::sleep(
+                Duration::from_millis(25).min(end.saturating_duration_since(Instant::now())),
+            );
+        }
+        Ok(())
+    }
+
+    fn run(mut self) {
+        for attempt in 0..=4 {
+            let Err(mut status) = self.subscribe(attempt == 0) else {
+                return;
+            };
+            let Ok(mut shared) = self.current() else {
+                return;
+            };
+            if self.forget.load(Ordering::Acquire) && status != Phase::Revoked {
+                status = Phase::RevokeFailed
+            }
+            if status == Phase::Denied && shared.binding.is_some() {
+                status = Phase::Revoked
+            }
+            if status != Phase::Stale {
+                shared.binding = None;
+            }
+            let retry = status == Phase::Stale && attempt < 4;
+            if status == Phase::Stale && !retry {
+                status = Phase::Failed
+            }
+            shared.state = State::new(status);
+            if retry {
+                shared.generation += 1;
+            }
+            drop(shared);
+            self.notify();
+            self.generation += 1;
+            if !retry {
+                return;
+            }
+            if let Err(status) = self.wait(Duration::from_millis(250 << attempt)) {
+                if let Ok(mut shared) = self.current() {
+                    shared.binding = None;
+                    shared.state = State::new(status);
+                    drop(shared);
+                    self.notify();
+                }
+                return;
+            }
+        }
+    }
+
+    fn subscribe(&self, initial: bool) -> Step<()> {
+        self.check()?;
+        let mut connection = self
+            .endpoint
+            .connect(
+                &self.access,
+                &self.selection,
+                if initial {
+                    self.installation
+                        .as_ref()
+                        .map(Launch::Explicit)
+                        .unwrap_or_default()
+                } else {
+                    Launch::AttachOnly
+                },
+                self.cancelled.clone(),
+            )
+            .map_err(|error| {
+                if error.is::<super::connection::Incompatible>() {
+                    Phase::Incompatible
+                } else {
+                    Phase::Stale
+                }
+            })?;
+        if !connection.supports("events.subscribe") {
+            return Err(Phase::Incompatible);
+        }
+        self.check()?;
+        let root = self
+            .selection
+            .canonical_root
+            .to_str()
+            .ok_or(Phase::Denied)?
+            .to_owned();
+        let previous = self.current()?.binding.clone();
+        let mut grant = if let Some((binding_id, _)) = &previous {
+            connection.client.call(Bind {
+                root: root.clone(),
+                operation_id: operation(),
+                binding_id: binding_id.clone(),
+            })
+        } else {
+            connection.client.call(AccessRequest {
+                root: root.clone(),
+                operation_id: operation(),
+                actions: vec!["tasks.read".into()],
+            })
+        }
+        .map_err(failure)?;
+        while grant.state == AccessState::Pending {
+            self.current()?.state = State::new(Phase::Pending);
+            self.notify();
+            self.wait(Duration::from_millis(250))?;
+            grant = connection
+                .client
+                .call(AccessStatus {
+                    request_id: grant.request_id,
+                })
+                .map_err(failure)?;
+        }
+        if grant.state != AccessState::Granted {
+            return Err(phase(grant.state));
+        }
+        self.check()?;
+        let project_id = grant.project_id.ok_or(Phase::Denied)?;
+        let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
+        if previous.is_some_and(|(_, old)| old != project_id)
+            || !grant.actions.iter().any(|a| a == "tasks.read")
+        {
+            return Err(Phase::Denied);
+        }
+        self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
+        let project = connection.client.call(Resolve { root }).map_err(failure)?;
+        self.check()?;
+        connection
+            .client
+            .subscribe(project_id.clone())
+            .map_err(failure)?;
+        self.publish(&connection, &project)?;
+        let mut heartbeat = Instant::now();
+        loop {
+            self.check()?;
+            if self.forget.load(Ordering::Acquire) {
+                let reply = connection
+                    .client
+                    .call(Revoke {
+                        project_id,
+                        binding_id,
+                        operation_id: operation(),
+                    })
+                    .map_err(failure)?;
+                return Err(if reply.state == AccessState::Revoked {
+                    Phase::Revoked
+                } else {
+                    Phase::RevokeFailed
+                });
+            }
+            // The grant can change even on an idle subscription with no task events.
+            if heartbeat.elapsed() >= Duration::from_secs(1) {
+                let reply = connection
+                    .client
+                    .call(AccessStatus {
+                        request_id: grant.request_id.clone(),
+                    })
+                    .map_err(failure)?;
+                if reply.state != AccessState::Granted {
+                    return Err(phase(reply.state));
+                }
+                if !reply.actions.iter().any(|a| a == "tasks.read") {
+                    return Err(Phase::Revoked);
+                }
+                heartbeat = Instant::now();
+                self.publish(&connection, &project)?;
+            } else if connection.readable().map_err(|_| Phase::Stale)?
+                && connection.client.changed().map_err(failure)?
+            {
+                self.publish(&connection, &project)?;
+            }
+        }
+    }
+
+    fn publish(&self, connection: &Connection, project: &Resolved) -> Step<()> {
+        self.check()?;
+        let view = connection.client.view().ok_or(Phase::Stale)?;
+        let mut shared = self.current()?;
+        if self.forget.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if shared.state.snapshot.as_ref().is_some_and(|old| {
+            old.view.cursor.epoch == view.cursor.epoch && old.view.cursor.seq.0 == view.cursor.seq.0
+        }) {
+            return Ok(());
+        }
+        shared.state = State {
+            phase: Phase::Ready,
+            snapshot: Some(Arc::new(Snapshot {
+                generation: self.generation,
+                project: project.clone(),
+                view: view.clone(),
+            })),
+        };
+        drop(shared);
+        self.notify();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::Consent;
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        io::{BufReader, Write},
+        os::unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+        path::Path,
+    };
+
+    fn access(selection: &Selection) -> Access {
+        Access {
+            user_enabled: true,
+            trusted: true,
+            local: true,
+            consent: Some(Consent {
+                selection: selection.clone(),
+                channel: Channel::Hub,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn stand() -> Result<(tempfile::TempDir, Endpoint, UnixListener, Selection)> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join("demo");
+        fs::create_dir(&root)?;
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))?;
+        let runtime = home.path().join("data/agent-hub/run");
+        fs::create_dir_all(&runtime)?;
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+        let socket = runtime.join("ferron.sock");
+        let listener = UnixListener::bind(&socket)?;
+        fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
+        let endpoint = Endpoint::isolated("test", home.path())?;
+        Ok((home, endpoint, listener, select("test", &[root], None)?))
+    }
+
+    struct Server(BufReader<UnixStream>);
+    impl Server {
+        fn hello(listener: &UnixListener) -> Result<Self> {
+            listener.set_nonblocking(true)?;
+            let end = Instant::now() + Duration::from_secs(5);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < end =>
+                    {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+            let mut server = Self(BufReader::new(stream));
+            let reply: Value = serde_json::from_str(
+                include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/hello.jsonl")
+                    .lines()
+                    .nth(1)
+                    .context("hello")?,
+            )?;
+            server.reply("system.hello", reply["result"].clone())?;
+            Ok(server)
+        }
+        fn reply(&mut self, method: &str, result: Value) -> Result<Value> {
+            let request: Value = hub_protocol::read(&mut self.0)?;
+            assert_eq!(request["method"], method);
+            writeln!(
+                self.0.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )?;
+            Ok(request["params"].clone())
+        }
+        fn grant(&mut self, root: &Path, bind: bool, epoch: &str) -> Result<()> {
+            let grant = json!({"request_id":"r","state":"granted","actions":["tasks.read"],"project_id":"A","binding_id":"handle"});
+            if bind {
+                let request = self.reply("access.bind", grant)?;
+                assert_eq!(request["binding_id"], "handle");
+                assert_eq!(request["root"], json!(root));
+            } else {
+                let request=self.reply("access.request",json!({"request_id":"r","state":"pending","actions":[],"deadline":"2099-01-01T00:00:00Z"}))?;
+                assert_eq!(request["root"], json!(root));
+                assert_eq!(request["actions"], json!(["tasks.read"]));
+                assert_eq!(
+                    self.reply("access.status", grant)?,
+                    json!({"request_id":"r"})
+                );
+            }
+            self.reply("projects.resolve",json!({"project_id":"A","canonical_root":root,"actual_root":root,"repository_id":"repo","confirmed":true}))?;
+            assert_eq!(
+                self.reply("events.subscribe", view(epoch, 1))?,
+                json!({"project_id":"A"})
+            );
+            Ok(())
+        }
+        fn event(&mut self, epoch: &str, seq: u64) -> Result<()> {
+            writeln!(
+                self.0.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0","method":"events.changed","params":view(epoch,seq)})
+            )?;
+            Ok(())
+        }
+    }
+
+    fn view(epoch: &str, seq: u64) -> Value {
+        json!({"project_id":"A","tasks":[{"task_id":"task","title":"A","status":"planned","revision":seq.to_string(),"archived":false,"allowed_actions":[]}],"active":[],"pending":[],"results":[],"queue":[],"cursor":{"epoch":epoch,"seq":seq.to_string()}})
+    }
+    fn wait(session: &Session, phase: Phase) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(4);
+        while session.state().phase != phase {
+            ensure!(
+                Instant::now() < end,
+                "expected {phase:?}, got {:?}",
+                session.state().phase
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn event_gap_requires_snapshot() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "one")?;
+        wait(&session, Phase::Ready)?;
+        let first = session.state().snapshot.context("first")?;
+        server.event("one", 1)?;
+        server.event("one", 2)?;
+        let end = Instant::now() + Duration::from_secs(2);
+        while session.is_current(&first) {
+            ensure!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            session
+                .state()
+                .snapshot
+                .context("second")?
+                .view
+                .cursor
+                .seq
+                .0,
+            2
+        );
+        for (epoch, seq) in [("one", 4), ("two", 2)] {
+            server.event(epoch, seq)?;
+            wait(&session, Phase::Stale)?;
+            assert!(session.state().snapshot.is_none());
+            server = Server::hello(&listener)?;
+            server.grant(&selection.canonical_root, true, epoch)?;
+            wait(&session, Phase::Ready)?;
+            let current = session.state().snapshot.context("new snapshot")?;
+            assert_eq!(current.view.cursor.epoch, epoch);
+            assert!(current.generation > first.generation);
+        }
+        drop(server);
+        wait(&session, Phase::Stale)?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, true, "third")?;
+        wait(&session, Phase::Ready)?;
+        server.reply(
+            "access.status",
+            json!({"request_id":"r","state":"revoked","actions":[]}),
+        )?;
+        wait(&session, Phase::Revoked)?;
+        assert!(!session.has_binding());
+        assert!(session.state().snapshot.is_none());
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.reply(
+            "access.request",
+            json!({"request_id":"new","state":"denied","actions":[]}),
+        )?;
+        wait(&session, Phase::Denied)
+    }
+
+    #[test]
+    fn reconnect_invalidates_old_ticket_and_forget_revokes() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "one")?;
+        wait(&session, Phase::Ready)?;
+        let ticket = session.state().snapshot.context("missing view")?;
+        assert!(session.is_current(&ticket));
+        session.disconnect();
+        assert!(!session.is_current(&ticket));
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, true, "one")?;
+        wait(&session, Phase::Ready)?;
+        assert!(!session.is_current(&ticket));
+        session.forget();
+        assert!(session.state().snapshot.is_none());
+        let params = server.reply(
+            "access.revoke",
+            json!({"request_id":"r","state":"revoked","actions":[]}),
+        )?;
+        assert_eq!(params["binding_id"], "handle");
+        wait(&session, Phase::Revoked)
+    }
+
+    #[test]
+    fn late_grant_cannot_replace_new_session() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut old = Server::hello(&listener)?;
+        let request: Value = hub_protocol::read(&mut old.0)?;
+        assert_eq!(request["method"], "access.request");
+        session.connect(access(&selection))?;
+        let mut current = Server::hello(&listener)?;
+        current.grant(&selection.canonical_root, false, "current")?;
+        wait(&session, Phase::Ready)?;
+        let state = session.state().snapshot.context("snapshot")?;
+        if let Err(error) = writeln!(
+            old.0.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"request_id":"old","state":"granted","actions":["tasks.read"],"project_id":"old","binding_id":"old"}})
+        ) {
+            ensure!(matches!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ));
+        }
+        assert!(session.is_current(&state));
+        Ok(())
+    }
+
+    #[test]
+    fn foreign_event_discards_binding_and_projection() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "start")?;
+        wait(&session, Phase::Ready)?;
+        let mut next = view("start", 2);
+        next["project_id"] = json!("B");
+        writeln!(
+            server.0.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","method":"events.changed","params":next})
+        )?;
+        wait(&session, Phase::Revoked)?;
+        assert!(session.state().snapshot.is_none() && !session.has_binding());
+        Ok(())
+    }
+
+    #[test]
+    fn retry_budget_requires_manual_reconnect() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        for attempt in 0..=4 {
+            let started = Instant::now();
+            let server = Server::hello(&listener)?;
+            if attempt > 0 {
+                assert!(started.elapsed() >= Duration::from_millis(200 << (attempt - 1)));
+            }
+            drop(server);
+        }
+        wait(&session, Phase::Failed)?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "manual")?;
+        wait(&session, Phase::Ready)
+    }
+
+    #[test]
+    fn same_folder_name_different_project() -> Result<()> {
+        let (home, endpoint, listener, selection) = stand()?;
+        let neighbor = home.path().join("other/demo");
+        fs::create_dir_all(&neighbor)?;
+        let roots = [selection.canonical_root.clone(), neighbor.clone()];
+        assert!(select("test", &roots, None).is_err());
+        let other = select("test", &roots, Some(&neighbor))?;
+        let mut first = Session::new(endpoint.clone(), selection.clone())?;
+        let mut second = Session::new(endpoint, other.clone())?;
+        assert!(second.connect(access(&selection)).is_err());
+        let different = select("other", &roots, Some(&neighbor))?;
+        assert!(second.connect(access(&different)).is_err());
+        first.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "one")?;
+        wait(&first, Phase::Ready)?;
+        for (status, expected) in [
+            ("desktop_required", Phase::DesktopRequired),
+            ("expired", Phase::Expired),
+            ("denied", Phase::Denied),
+        ] {
+            second.connect(access(&other))?;
+            let mut other_server = Server::hello(&listener)?;
+            let request = other_server.reply(
+                "access.request",
+                json!({"request_id":"b","state":status,"actions":[]}),
+            )?;
+            assert_eq!(request["root"], json!(neighbor));
+            wait(&second, expected)?;
+            assert!(second.state().snapshot.is_none());
+            assert_eq!(first.state().phase, Phase::Ready);
+        }
+        Ok(())
+    }
+}

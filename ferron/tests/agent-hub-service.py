@@ -28,8 +28,10 @@ elif sys.argv[1:] == ["--service"]:
     time.sleep(0.1)
     with socket.socket(socket.AF_UNIX) as server:
         server.settimeout(4)
+        runtime = home / "data/agent-hub/run"
+        runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.umask(0o177)
-        server.bind(str(home / "ferron.sock"))
+        server.bind(str(runtime / "ferron.sock"))
         server.listen()
         for _ in range(2):
             stream, _ = server.accept()

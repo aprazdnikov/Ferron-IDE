@@ -588,6 +588,24 @@ fn write_requires_both_grant_and_current_revision() -> Result<(), Failure> {
 }
 
 #[test]
+fn stale_write_blocked() -> Result<(), Failure> {
+    let mut client = connected(true)?;
+    let snapshot = event("5")?["params"].clone();
+    client.subscribe(&snapshot)?;
+    let params = request(TASKS, "26")?["params"].clone();
+    client.check_request("tasks.rework", &params, now()?)?;
+    let mut gap = event("6")?;
+    gap["params"]["cursor"]["seq"] = json!("7");
+    assert_eq!(client.changed(&gap), Err(Failure::Disconnected));
+    assert_eq!(
+        client.check_request("tasks.rework", &params, now()?),
+        Err(Failure::NotReady)
+    );
+    client.subscribe(&snapshot)?;
+    client.check_request("tasks.rework", &params, now()?)
+}
+
+#[test]
 fn old_duplicate_keeps_latest_snapshot() -> Result<(), Failure> {
     let mut client = connected(true)?;
     client.changed(&event("2")?)?;
