@@ -30,6 +30,8 @@ pub(super) struct Subscription {
     session: Option<Session>,
     failed: bool,
     profile_error: bool,
+    profile_picker: Option<Task<()>>,
+    apply_profile_settings: bool,
     revoke_unconfirmed: bool,
     _subscriptions: Vec<gpui::Subscription>,
     refresh_task: Option<Task<()>>,
@@ -67,10 +69,22 @@ impl Focusable for Subscription {
     }
 }
 
+fn configured_profile(settings: &AgentHubSettingsContent) -> Option<PathBuf> {
+    settings
+        .profile
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 fn update_profile(
     profile: &mut Option<PathBuf>,
+    phase: Option<Phase>,
     choice: anyhow::Result<Option<Vec<PathBuf>>>,
 ) -> anyhow::Result<bool> {
+    if phase == Some(Phase::Forgetting) {
+        return Ok(false);
+    }
     let Some(paths) = choice? else {
         return Ok(false);
     };
@@ -92,11 +106,7 @@ impl Subscription {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = config(cx);
-        let profile = settings
-            .profile
-            .as_ref()
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
+        let profile = configured_profile(&settings);
         let roots = project
             .read(cx)
             .visible_worktrees(cx)
@@ -114,13 +124,11 @@ impl Subscription {
                 let next = config(cx);
                 if this.settings != next {
                     this.settings = next;
-                    this.profile = this
-                        .settings
-                        .profile
-                        .as_ref()
-                        .map(PathBuf::from)
-                        .filter(|path| path.is_absolute());
-                    this.clear_access();
+                    this.apply_profile_settings = true;
+                    this.profile_picker = None;
+                    if !this.forgetting() {
+                        this.clear_access();
+                    }
                 }
                 this.refresh(cx);
             }),
@@ -155,6 +163,8 @@ impl Subscription {
             session: None,
             failed: false,
             profile_error: false,
+            profile_picker: None,
+            apply_profile_settings: false,
             revoke_unconfirmed: false,
             _subscriptions: subscriptions,
             refresh_task: None,
@@ -207,10 +217,26 @@ impl Subscription {
             .then_some((selection, access))
     }
 
+    fn forgetting(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.state().phase == Phase::Forgetting)
+    }
+
+    fn change_selection(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.revoke_unconfirmed |= session.state().phase == Phase::RevokeFailed;
+        }
+        self.failed = false;
+    }
+
     fn clear_access(&mut self) {
         if let Some(session) = self.session.take() {
-            self.revoke_unconfirmed =
-                session.has_binding() || session.state().phase == Phase::Forgetting;
+            self.revoke_unconfirmed |= session.has_binding()
+                || matches!(
+                    session.state().phase,
+                    Phase::Forgetting | Phase::RevokeFailed
+                );
         }
     }
 
@@ -232,6 +258,11 @@ impl Subscription {
                 .is_none_or(|(selection, _)| session.selection() != &selection)
         {
             self.clear_access();
+        }
+        if self.apply_profile_settings && !self.forgetting() {
+            self.apply_profile_settings = false;
+            self.profile = configured_profile(&self.settings);
+            self.change_selection();
         }
         cx.notify();
     }
@@ -274,24 +305,26 @@ impl Subscription {
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
+        if self.forgetting() {
+            return;
+        }
         let response = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
+        self.profile_picker = Some(cx.spawn(async move |this, cx| {
             let choice = response
                 .await
                 .map_err(anyhow::Error::from)
                 .and_then(|choice| choice);
             this.update(cx, |this, cx| {
                 this.profile_error = false;
-                match update_profile(&mut this.profile, choice) {
+                let phase = this.session.as_ref().map(|session| session.state().phase);
+                match update_profile(&mut this.profile, phase, choice) {
                     Ok(true) => {
-                        this.session = None;
-                        this.failed = false;
-                        this.revoke_unconfirmed = false;
+                        this.change_selection();
                     }
                     Ok(false) => {}
                     Err(_) => this.profile_error = true,
@@ -299,8 +332,7 @@ impl Subscription {
                 cx.notify();
             })
             .log_err();
-        })
-        .detach();
+        }));
     }
 }
 
@@ -354,12 +386,16 @@ impl Render for Subscription {
             body = body.child(
                 h_flex().child(
                     Button::new(("hub-root", index), tree.abs_path().display().to_string())
+                        .disabled(phase == Phase::Forgetting)
                         .toggle_state(
                             self.path
                                 .as_ref()
                                 .is_some_and(|path| path.worktree_id == worktree_id),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.forgetting() {
+                                return;
+                            }
                             this.explicit_root = true;
                             if this
                                 .path
@@ -368,9 +404,7 @@ impl Render for Subscription {
                             {
                                 return;
                             }
-                            this.session = None;
-                            this.failed = false;
-                            this.revoke_unconfirmed = false;
+                            this.change_selection();
                             this.path = Some(ProjectPath {
                                 worktree_id,
                                 path: RelPath::empty_arc(),
@@ -386,6 +420,7 @@ impl Render for Subscription {
                     .gap_2()
                     .child(
                         Button::new("choose-profile", label("Select Hub profile"))
+                            .disabled(phase == Phase::Forgetting)
                             .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
                     )
                     .when_some(self.profile.as_ref(), |row, profile| {
@@ -443,6 +478,7 @@ impl Render for Subscription {
         if self.session.as_ref().is_some_and(Session::has_binding) && phase != Phase::Forgetting {
             actions = actions.child(Button::new("forget", label("Forget connection")).on_click(
                 cx.listener(|this, _, _, cx| {
+                    this.profile_picker = None;
                     let access = this
                         .permission(cx)
                         .map(|(_, access)| access)
@@ -500,18 +536,41 @@ impl Render for Subscription {
 mod tests {
     use super::*;
     #[test]
+    fn pending_revoke_rejects_an_open_picker_result() -> anyhow::Result<()> {
+        let mut profile = Some(PathBuf::from("/profile/a"));
+        let choice = || Ok(Some(vec![PathBuf::from("/profile/b")]));
+        assert!(!update_profile(
+            &mut profile,
+            Some(Phase::Forgetting),
+            choice()
+        )?);
+        assert_eq!(profile.as_deref(), Some(Path::new("/profile/a")));
+        assert!(update_profile(
+            &mut profile,
+            Some(Phase::Revoked),
+            choice()
+        )?);
+        Ok(())
+    }
+
+    #[test]
     fn profile_change_requires_a_different_successful_selection() -> anyhow::Result<()> {
         let first = PathBuf::from("/profile/a");
         let next = PathBuf::from("/profile/b");
         let mut profile = Some(first.clone());
-        assert!(!update_profile(&mut profile, Ok(None))?);
-        assert!(update_profile(&mut profile, Err(anyhow::anyhow!("Picker failed"))).is_err());
+        assert!(!update_profile(&mut profile, None, Ok(None))?);
+        assert!(update_profile(&mut profile, None, Err(anyhow::anyhow!("Picker failed"))).is_err());
         assert!(!update_profile(
             &mut profile,
+            None,
             Ok(Some(vec![first.clone()]))
         )?);
         assert_eq!(profile, Some(first));
-        assert!(update_profile(&mut profile, Ok(Some(vec![next.clone()])))?);
+        assert!(update_profile(
+            &mut profile,
+            None,
+            Ok(Some(vec![next.clone()]))
+        )?);
         assert_eq!(profile, Some(next));
         Ok(())
     }

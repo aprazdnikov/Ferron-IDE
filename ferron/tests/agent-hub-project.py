@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import time
@@ -192,8 +193,35 @@ def main():
                 focus(first)
                 capture("worktree")
                 check_tasks(worktree=True)
+                if os.environ.get("G02_DELAY_REVOKE"):
+                    click(459, 343)
+                    capture("disconnect")
+                    root_a = slice(195 * 1400 * 4, 216 * 1400 * 4)
+                    selected_a = screen()[root_a]
+                    owner = int(subprocess.check_output([hub, "--start-service"], env=env, timeout=10))
+                    assert Path("/.dockerenv").exists() and owner > 1
+                    assert Path(f"/proc/{owner}/exe").samefile(hub)
+                    os.kill(owner, signal.SIGSTOP)
+                    try:
+                        click(916, 377)
+                        time.sleep(0.2)
+                        if os.environ["G02_DELAY_REVOKE"] == "switch":
+                            click(470, 240)
+                        time.sleep(0.2)
+                    finally:
+                        os.kill(owner, signal.SIGCONT)
+                    xdo("mousemove", "900", "380")
+                    capture("revoked-after-delay")
+                    assert screen()[root_a] == selected_a, "selection changed during revoke"
+                    check_tasks(visible=False)
+                    permissions(desktop, "no-residual-grant", [])
+                    focus(first)
+                    print("PASS delayed revoke", os.environ["G02_DELAY_REVOKE"])
                 click(470, 240)
+                xdo("mousemove", "900", "380")
                 capture("changed-root")
+                if os.environ.get("G02_DELAY_REVOKE"):
+                    assert screen()[root_a] != selected_a, "selection still locked"
                 check_tasks(visible=False)
                 print("PASS explicit root, registered worktree and old snapshot cleared")
                 return

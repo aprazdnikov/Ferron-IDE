@@ -834,6 +834,28 @@ mod tests {
     }
 
     #[test]
+    fn trust_loss_during_delayed_bind_stops_revoke() -> Result<()> {
+        use std::io::Read;
+
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "start")?;
+        wait(&session, Phase::Ready)?;
+        session.disconnect();
+        session.forget(access(&selection));
+        let mut pending = Server::hello(&listener)?;
+        let request: Value = hub_protocol::read(&mut pending.0)?;
+        assert_eq!(request["method"], "access.bind");
+        assert_eq!(session.state().phase, Phase::Forgetting);
+        assert!(session.state().snapshot.is_none() && !session.has_binding());
+        drop(session);
+        assert_eq!(pending.0.read(&mut [0])?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn forgetting_without_trust_or_service_removes_only_local_access() -> Result<()> {
         for trusted in [true, false] {
             let (_home, endpoint, listener, selection) = stand()?;
