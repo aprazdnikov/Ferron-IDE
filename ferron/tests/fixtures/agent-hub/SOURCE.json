@@ -1,10 +1,10 @@
 {
   "repository": "agent-hub-rs",
   "branch": "ferron-h01",
-  "commit": "dd23041930c850521803bf1a8d9dad8cff90de93",
+  "commit": "c79b6d90f6e2721b6bfa34eb9e908747a0bacd6b",
   "source": "protocol/ferron/v1",
   "version": "1.0",
-  "manifest_sha256": "d29adfbcf729654b68bc0c09e387f4cb6bcad966ccf6a5a246f4e617edf3e38d",
+  "manifest_sha256": "3a6ee9d14c687b3714478192dea9bff4af5a1aba3738293f2b176d1d8f0a9337",
   "executor": "crates/hub-app/tests/fixtures/ferron.py",
   "executor_sha256": "a8d81c658b2bc84024513eef11b287a33a0e5bd839e7d3b3ce562e72a6736456"
 }

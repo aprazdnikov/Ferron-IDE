@@ -964,6 +964,121 @@
         "type": "object"
       }
     },
+    "agents.list": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "Agents": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "type": "object"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "agents.list"
+          },
+          "params": {
+            "$ref": "#/$defs/Agents"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "AgentInfo": {
+            "properties": {
+              "backend": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "backend",
+              "state"
+            ],
+            "type": "object"
+          },
+          "AgentsReply": {
+            "properties": {
+              "agents": {
+                "items": {
+                  "$ref": "#/$defs/AgentInfo"
+                },
+                "type": "array"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id",
+              "agents"
+            ],
+            "type": "object"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/AgentsReply"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
     "approvals.respond": {
       "capability": "interactions",
       "request": {
@@ -1539,6 +1654,118 @@
         "type": "object"
       }
     },
+    "projects.list": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "Projects": {
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "projects.list"
+          },
+          "params": {
+            "$ref": "#/$defs/Projects"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "ProjectsReply": {
+            "properties": {
+              "projects": {
+                "items": {
+                  "$ref": "#/$defs/Resolved"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "projects"
+            ],
+            "type": "object"
+          },
+          "Resolved": {
+            "properties": {
+              "actual_root": {
+                "type": "string"
+              },
+              "canonical_root": {
+                "type": "string"
+              },
+              "confirmed": {
+                "type": "boolean"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "repository_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "canonical_root",
+              "actual_root",
+              "repository_id",
+              "confirmed"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/ProjectsReply"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
     "projects.resolve": {
       "capability": "tasks.read",
       "request": {
@@ -1875,6 +2102,133 @@
         "type": "object"
       }
     },
+    "queue.list": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "Queue": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "queue.list"
+          },
+          "params": {
+            "$ref": "#/$defs/Queue"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "QueueReply": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "queue": {
+                "items": {
+                  "$ref": "#/$defs/Queued"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "project_id",
+              "queue"
+            ],
+            "type": "object"
+          },
+          "QueueState": {
+            "enum": [
+              "waiting",
+              "paused",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "Queued": {
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/QueueState"
+              },
+              "task_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/QueueReply"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
     "results.get": {
       "capability": "review",
       "request": {
@@ -2048,6 +2402,85 @@
           },
           "result": {
             "$ref": "#/$defs/Saved"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
+    "system.health": {
+      "capability": "",
+      "request": {
+        "$defs": {
+          "Health": {
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "system.health"
+          },
+          "params": {
+            "$ref": "#/$defs/Health"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "HealthReply": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/HealthReply"
           }
         },
         "required": [
@@ -2393,6 +2826,305 @@
           },
           "result": {
             "$ref": "#/$defs/Receipt"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
+    "tasks.get": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "GetTask": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "task_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "task_id"
+            ],
+            "type": "object"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "tasks.get"
+          },
+          "params": {
+            "$ref": "#/$defs/GetTask"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "Card": {
+            "properties": {
+              "allowed_actions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "status": {
+                "$ref": "#/$defs/TaskStatus"
+              },
+              "task_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "title",
+              "status",
+              "revision",
+              "archived",
+              "allowed_actions"
+            ],
+            "type": "object"
+          },
+          "Counter": {
+            "description": "Decimal u64",
+            "pattern": "^[0-9]+$",
+            "type": "string"
+          },
+          "GetTaskReply": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "task": {
+                "$ref": "#/$defs/Card"
+              }
+            },
+            "required": [
+              "project_id",
+              "task"
+            ],
+            "type": "object"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "TaskStatus": {
+            "enum": [
+              "planned",
+              "needs_review",
+              "accepted",
+              "deferred",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/GetTaskReply"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
+    "tasks.list": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "Tasks": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "tasks.list"
+          },
+          "params": {
+            "$ref": "#/$defs/Tasks"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "Card": {
+            "properties": {
+              "allowed_actions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "status": {
+                "$ref": "#/$defs/TaskStatus"
+              },
+              "task_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "title",
+              "status",
+              "revision",
+              "archived",
+              "allowed_actions"
+            ],
+            "type": "object"
+          },
+          "Counter": {
+            "description": "Decimal u64",
+            "pattern": "^[0-9]+$",
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "TaskStatus": {
+            "enum": [
+              "planned",
+              "needs_review",
+              "accepted",
+              "deferred",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "TasksReply": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "tasks": {
+                "items": {
+                  "$ref": "#/$defs/Card"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "project_id",
+              "tasks"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/TasksReply"
           }
         },
         "required": [
@@ -3010,8 +3742,151 @@
         "title": "Reply",
         "type": "object"
       }
+    },
+    "worktrees.list": {
+      "capability": "tasks.read",
+      "request": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "Worktrees": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "worktrees.list"
+          },
+          "params": {
+            "$ref": "#/$defs/Worktrees"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "ProjectId": {
+            "type": "string"
+          },
+          "Resolved": {
+            "properties": {
+              "actual_root": {
+                "type": "string"
+              },
+              "canonical_root": {
+                "type": "string"
+              },
+              "confirmed": {
+                "type": "boolean"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "repository_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "canonical_root",
+              "actual_root",
+              "repository_id",
+              "confirmed"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "WorktreesReply": {
+            "properties": {
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "worktrees": {
+                "items": {
+                  "$ref": "#/$defs/Resolved"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "project_id",
+              "worktrees"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/WorktreesReply"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
     }
   },
-  "ready": [],
+  "ready": [
+    "system.hello",
+    "access.request",
+    "access.status",
+    "access.bind",
+    "access.revoke",
+    "projects.resolve",
+    "events.subscribe",
+    "events.changed",
+    "system.health",
+    "projects.list",
+    "agents.list",
+    "tasks.list",
+    "tasks.get",
+    "queue.list",
+    "worktrees.list"
+  ],
   "version": "1.0"
 }

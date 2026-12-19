@@ -1,1 +1,1 @@
-{"app_version":"1.6.0","features":["memory_mcp","memory_read_only","desktop_open","memory_project_identity"],"ipc_versions":[]}
+{"app_version":"1.6.0","features":["memory_mcp","memory_read_only","desktop_open","memory_project_identity"],"ipc_versions":["1.0"]}

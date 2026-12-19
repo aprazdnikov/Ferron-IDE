@@ -1,0 +1,14 @@
+{"jsonrpc":"2.0","id":"100","method":"system.health","params":{}}
+{"jsonrpc":"2.0","id":"100","result":{"ok":true}}
+{"jsonrpc":"2.0","id":"101","method":"projects.list","params":{}}
+{"jsonrpc":"2.0","id":"101","result":{"projects":[]}}
+{"jsonrpc":"2.0","id":"102","method":"agents.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"102","result":{"project_id":"p1","agents":[]}}
+{"jsonrpc":"2.0","id":"103","method":"tasks.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"103","result":{"project_id":"p1","tasks":[]}}
+{"jsonrpc":"2.0","id":"104","method":"tasks.get","params":{"project_id":"p1","task_id":"t"}}
+{"jsonrpc":"2.0","id":"104","result":{"project_id":"p1","task":{"task_id":"t","title":"Edit","status":"planned","revision":"1","archived":false,"allowed_actions":[]}}}
+{"jsonrpc":"2.0","id":"105","method":"queue.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"105","result":{"project_id":"p1","queue":[]}}
+{"jsonrpc":"2.0","id":"106","method":"worktrees.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"106","result":{"project_id":"p1","worktrees":[]}}

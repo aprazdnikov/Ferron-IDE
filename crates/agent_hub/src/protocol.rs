@@ -84,9 +84,14 @@ pub fn response(message: &Value, id: &str) -> Result<Value, Failure> {
 }
 
 pub(crate) fn supports(method: &str, advertised: &[String]) -> bool {
-    use hub_protocol::{AccessRequest, AccessStatus, Bind, Hello, Method, Revoke};
+    use hub_protocol::{AccessRequest, AccessStatus, Bind, Health, Hello, Method, Revoke};
     match method {
-        Hello::NAME | AccessRequest::NAME | AccessStatus::NAME | Bind::NAME | Revoke::NAME => true,
+        Hello::NAME
+        | Health::NAME
+        | AccessRequest::NAME
+        | AccessStatus::NAME
+        | Bind::NAME
+        | Revoke::NAME => true,
         _ => capability(method)
             .is_some_and(|required| advertised.iter().any(|name| name == required)),
     }
@@ -94,7 +99,8 @@ pub(crate) fn supports(method: &str, advertised: &[String]) -> bool {
 
 fn capability(method: &str) -> Option<&'static str> {
     match method {
-        "events.subscribe" | "projects.resolve" => Some("tasks.read"),
+        "events.subscribe" | "projects.resolve" | "agents.list" | "projects.list"
+        | "tasks.list" | "tasks.get" | "queue.list" | "worktrees.list" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" => Some("tasks.write"),
         "questions.respond" | "approvals.respond" => Some("interactions"),
         "results.get" | "tasks.rework" => Some("review"),

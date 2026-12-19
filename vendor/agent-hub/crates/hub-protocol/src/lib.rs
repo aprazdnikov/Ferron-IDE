@@ -534,7 +534,7 @@ macro_rules! methods {
         #[must_use]
         pub fn schemas() -> serde_json::Value {
             serde_json::json!({
-                "version": "1.0", "ready": [],
+                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list"],
                 "methods": { $($name: schema::<$ty>()),* },
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
@@ -550,7 +550,84 @@ macro_rules! methods {
     (@scope $s:ident, $field:ident) => { Some(&$s.$field) };
     (@scope $s:ident) => { None };
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentInfo {
+    pub backend: String,
+    pub state: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Health {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HealthReply {
+    pub ok: bool,
+}
+impl Response for HealthReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Projects {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsReply {
+    pub projects: Vec<Resolved>,
+}
+impl Response for ProjectsReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Agents {
+    pub project_id: ProjectId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentsReply {
+    pub project_id: ProjectId,
+    pub agents: Vec<AgentInfo>,
+}
+impl Response for AgentsReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Tasks {
+    pub project_id: ProjectId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TasksReply {
+    pub project_id: ProjectId,
+    pub tasks: Vec<Card>,
+}
+impl Response for TasksReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GetTask {
+    pub project_id: ProjectId,
+    pub task_id: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GetTaskReply {
+    pub project_id: ProjectId,
+    pub task: Card,
+}
+impl Response for GetTaskReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Queue {
+    pub project_id: ProjectId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueReply {
+    pub project_id: ProjectId,
+    pub queue: Vec<Queued>,
+}
+impl Response for QueueReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Worktrees {
+    pub project_id: ProjectId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreesReply {
+    pub project_id: ProjectId,
+    pub worktrees: Vec<Resolved>,
+}
+impl Response for WorktreesReply {}
 methods! {
+Health => HealthReply, "system.health", "";
+Projects => ProjectsReply, "projects.list", "tasks.read";
+Agents => AgentsReply, "agents.list", "tasks.read", project_id;
+Tasks => TasksReply, "tasks.list", "tasks.read", project_id;
+GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id;
+Queue => QueueReply, "queue.list", "tasks.read", project_id;
+Worktrees => WorktreesReply, "worktrees.list", "tasks.read", project_id;
 Hello => Welcome, "system.hello", "";
 AccessRequest => Access, "access.request", "";
 AccessStatus => Access, "access.status", ""
