@@ -242,7 +242,7 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         let metadata = fs::symlink_metadata(&self.home)?;
         ensure!(
             self.directory.matches(&self.home)
@@ -328,6 +328,24 @@ impl Endpoint {
             "Hub access denied"
         );
         self.validate()
+    }
+
+    pub fn open_desktop(
+        &self,
+        access: &Access,
+        selection: &Selection,
+        installation: &Installation,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        self.check_access(access, selection)?;
+        let deadline = Instant::now() + TIMEOUT;
+        let capabilities = installation.probe_in(cancelled, Some(&self.home), deadline)?;
+        ensure!(capabilities.desktop_open, "Desktop unavailable");
+        self.check_access(access, selection)?;
+        let (status, _) =
+            installation.run("--open-desktop", deadline, cancelled, Some(&self.home))?;
+        ensure!(status.success(), "Desktop unavailable");
+        Ok(())
     }
 
     /// H02.2 supports owner bootstrap only. Its PID does not imply a successful IPC hello.
@@ -420,7 +438,7 @@ impl Endpoint {
             installation
                 .probe_in(&cancelled, Some(&self.home), deadline)?
                 .service,
-            "Hub does not advertise IPC 1.0 service support"
+            Incompatible
         );
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
@@ -546,6 +564,33 @@ mod tests {
         )?;
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
         discover(Some(&binary), &[])
+    }
+
+    #[test]
+    fn desktop_requires_current_consent_and_the_same_private_profile() -> Result<()> {
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        let token = AtomicBool::new(false);
+        assert!(
+            endpoint
+                .open_desktop(&Access::default(), &selection, &program, &token)
+                .is_err()
+        );
+        assert!(!home.path().join("calls").exists());
+        endpoint.open_desktop(&access, &selection, &program, &token)?;
+        let calls = fs::read_to_string(home.path().join("calls"))?;
+        assert_eq!(
+            calls,
+            "--help\n--version\n--capabilities-json\n--open-desktop\n"
+        );
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o755))?;
+        assert!(
+            endpoint
+                .open_desktop(&access, &selection, &program, &token)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(home.path().join("calls"))?, calls);
+        Ok(())
     }
 
     #[test]

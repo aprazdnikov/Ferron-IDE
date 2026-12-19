@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use hub_protocol::{
     AccessRequest, AccessState, AccessStatus, Bind, Kind, OperationId, Resolve, Revoke,
 };
-pub use hub_protocol::{Resolved, View};
+pub use hub_protocol::{AgentInfo, Resolved, View, Welcome};
 use std::{
     path::PathBuf,
     sync::{
@@ -35,6 +35,8 @@ pub enum Phase {
     Failed,
     Forgetting,
     RevokeFailed,
+    ProfileChanged,
+    TimedOut,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,8 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct State {
     pub phase: Phase,
+    pub welcome: Option<Arc<Welcome>>,
+    pub agents: Option<Arc<[AgentInfo]>>,
     pub snapshot: Option<Arc<Snapshot>>,
 }
 
@@ -54,6 +58,8 @@ impl State {
     fn new(phase: Phase) -> Self {
         Self {
             phase,
+            welcome: None,
+            agents: None,
             snapshot: None,
         }
     }
@@ -124,7 +130,20 @@ impl Session {
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
+    pub fn can_reconnect(&self, selection: &Selection) -> bool {
+        self.selection == *selection
+            && self.profile_valid()
+            && self.root.matches(&selection.canonical_root)
+    }
+
+    pub fn profile_valid(&self) -> bool {
+        self.endpoint.validate().is_ok()
+    }
+
     pub fn state(&self) -> State {
+        if !self.profile_valid() {
+            return State::new(Phase::ProfileChanged);
+        }
         if !self.root.matches(&self.selection.canonical_root) {
             return State::new(Phase::Denied);
         }
@@ -207,9 +226,7 @@ impl Session {
         installation: Option<Installation>,
     ) -> Result<()> {
         self.disconnect();
-        if !access.permits(&self.selection, Channel::Hub)
-            || !self.root.matches(&self.selection.canonical_root)
-        {
+        if !access.permits(&self.selection, Channel::Hub) || !self.can_reconnect(&self.selection) {
             if let Ok(mut shared) = self.shared.lock() {
                 shared.binding = None;
                 shared.state = State::new(Phase::Denied);
@@ -278,6 +295,9 @@ fn failure(error: hub_client::Error) -> Phase {
     let kind = match error {
         hub_client::Error::Protocol(kind) => kind,
         hub_client::Error::Remote(error) => error.data.kind,
+        hub_client::Error::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            return Phase::TimedOut;
+        }
         hub_client::Error::Io(_) => return Phase::Stale,
     };
     match kind {
@@ -313,6 +333,9 @@ impl Worker {
     fn check(&self) -> Step<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(Phase::Disconnected);
+        }
+        if self.endpoint.validate().is_err() {
+            return Err(Phase::ProfileChanged);
         }
         if !self.root.matches(&self.selection.canonical_root) {
             return Err(Phase::Denied);
@@ -354,17 +377,28 @@ impl Worker {
             if status == Phase::Denied && shared.binding.is_some() {
                 status = Phase::Revoked
             }
-            if status != Phase::Stale {
+            if !matches!(status, Phase::Stale | Phase::TimedOut) {
                 shared.binding = None;
             }
             if shared.state.phase == Phase::Ready {
                 failures = 0;
             }
-            let retry = status == Phase::Stale && failures < 4;
+            let retry = failures < 4
+                && (status == Phase::Stale
+                    || (status == Phase::TimedOut && shared.binding.is_some()));
             if status == Phase::Stale && !retry {
                 status = Phase::Failed
             }
-            shared.state = State::new(status);
+            let welcome = if matches!(
+                status,
+                Phase::DesktopRequired | Phase::Incompatible | Phase::Denied | Phase::Expired
+            ) {
+                shared.state.welcome.take()
+            } else {
+                None
+            };
+            shared.state = State::new(if retry { Phase::Stale } else { status });
+            shared.state.welcome = welcome;
             if retry {
                 shared.generation += 1;
             }
@@ -463,10 +497,17 @@ impl Worker {
             .map_err(|error| {
                 if error.is::<super::connection::Incompatible>() {
                     Phase::Incompatible
+                } else if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::TimedOut)
+                {
+                    Phase::TimedOut
                 } else {
                     Phase::Stale
                 }
             })?;
+        self.current()?.state.welcome = Some(Arc::new(connection.welcome().clone()));
+        self.notify();
         if !connection.supports("events.subscribe") {
             return Err(Phase::Incompatible);
         }
@@ -493,7 +534,7 @@ impl Worker {
         }
         .map_err(failure)?;
         while grant.state == AccessState::Pending {
-            self.current()?.state = State::new(Phase::Pending);
+            self.current()?.state.phase = Phase::Pending;
             self.notify();
             self.wait(Duration::from_millis(250))?;
             grant = connection
@@ -517,10 +558,21 @@ impl Worker {
         self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
         let project = connection.client.call(Resolve { root }).map_err(failure)?;
         self.check()?;
+        let agents = match connection.client.call(hub_protocol::Agents {
+            project_id: project_id.clone(),
+        }) {
+            Ok(reply) if reply.project_id == project_id => Some(Arc::from(reply.agents)),
+            Ok(_) => return Err(Phase::Denied),
+            Err(hub_client::Error::Remote(error)) if error.data.kind == Kind::Unsupported => None,
+            Err(error) => return Err(failure(error)),
+        };
+        self.check()?;
+        self.check()?;
         connection
             .client
             .subscribe(project_id.clone())
             .map_err(failure)?;
+        self.current()?.state.agents = agents;
         self.publish(&connection, &project)?;
         let mut heartbeat = Instant::now();
         loop {
@@ -565,14 +617,12 @@ impl Worker {
         }) {
             return Ok(());
         }
-        shared.state = State {
-            phase: Phase::Ready,
-            snapshot: Some(Arc::new(Snapshot {
-                generation: self.generation,
-                project: project.clone(),
-                view: view.clone(),
-            })),
-        };
+        shared.state.phase = Phase::Ready;
+        shared.state.snapshot = Some(Arc::new(Snapshot {
+            generation: self.generation,
+            project: project.clone(),
+            view: view.clone(),
+        }));
         drop(shared);
         self.notify();
         Ok(())
@@ -661,6 +711,15 @@ mod tests {
             Ok(request["params"].clone())
         }
         fn grant(&mut self, root: &Path, bind: bool, epoch: &str) -> Result<()> {
+            self.grant_with_agents(root, bind, epoch, json!([]))
+        }
+        fn grant_with_agents(
+            &mut self,
+            root: &Path,
+            bind: bool,
+            epoch: &str,
+            agents: Value,
+        ) -> Result<()> {
             let grant = json!({"request_id":"r","state":"granted","actions":["tasks.read"],"project_id":"A","binding_id":"handle"});
             if bind {
                 let request = self.reply("access.bind", grant)?;
@@ -676,6 +735,10 @@ mod tests {
                 );
             }
             self.reply("projects.resolve",json!({"project_id":"A","canonical_root":root,"actual_root":root,"repository_id":"repo","confirmed":true}))?;
+            assert_eq!(
+                self.reply("agents.list", json!({"project_id":"A","agents":agents}))?,
+                json!({"project_id":"A"})
+            );
             assert_eq!(
                 self.reply("events.subscribe", view(epoch, 1))?,
                 json!({"project_id":"A"})
@@ -706,6 +769,115 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         Ok(())
+    }
+
+    #[test]
+    fn incompatible_and_stalled_services_do_not_receive_project_details() -> Result<()> {
+        use std::io::Read;
+        for stalled in [false, true] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.connect(access(&selection))?;
+            let (mut peer, _) = listener.accept()?;
+            peer.set_read_timeout(Some(Duration::from_secs(8)))?;
+            let mut reader = BufReader::new(peer.try_clone()?);
+            let request: Value = hub_protocol::read(&mut reader)?;
+            assert_eq!(request["method"], "system.hello");
+            if !stalled {
+                let welcome =
+                    include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/hello.jsonl")
+                        .lines()
+                        .nth(1)
+                        .context("welcome")?
+                        .replace(r#""1.0""#, r#""2.0""#);
+                writeln!(peer, "{welcome}")?;
+            }
+            assert_eq!(reader.read(&mut [0])?, 0);
+            wait(
+                &session,
+                if stalled {
+                    Phase::TimedOut
+                } else {
+                    Phase::Incompatible
+                },
+            )?;
+            assert!(session.state().agents.is_none() && !session.has_binding());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cli_metadata_is_scoped_to_the_current_grant() -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        let mut agents = ["claude", "codex", "qwen", "hermes", "opencode", "pi"]
+            .map(|backend| json!({"backend": backend,"state":"available"}))
+            .to_vec();
+        agents.push(json!({"backend":"future-cli","state":"future","extra":true,"mode":"offline","model":"test","authorization":"unknown","limits":{"parallel":2,"prompt_bytes":4096}}));
+        server.grant_with_agents(
+            &selection.canonical_root,
+            false,
+            "start",
+            Value::Array(agents),
+        )?;
+        wait(&session, Phase::Ready)?;
+        let rows = session.state().agents.context("missing agents")?;
+        assert_eq!(rows.len(), 7);
+        assert!(
+            rows.iter()
+                .take(6)
+                .all(|row| row.authorization.is_none() && row.model.is_none())
+        );
+        let future = rows.last().context("missing future CLI")?;
+        assert_eq!(future.backend, "future-cli");
+        assert_eq!(future.mode.as_deref(), Some("offline"));
+        assert_eq!(future.model.as_deref(), Some("test"));
+        assert_eq!(future.limits.as_ref().context("limits")?.parallel, 2);
+        session.disconnect();
+        assert!(session.state().agents.is_none() && session.state().welcome.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn restored_profile_requires_a_new_grant() -> Result<()> {
+        let (home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "first")?;
+        wait(&session, Phase::Ready)?;
+        assert_eq!(
+            session
+                .state()
+                .welcome
+                .as_ref()
+                .context("hello")?
+                .app_version,
+            "0.0.0-test"
+        );
+        assert!(
+            session
+                .state()
+                .agents
+                .is_some_and(|agents| agents.is_empty())
+        );
+        session.disconnect();
+        let moved = home.path().with_extension("moved");
+        fs::rename(home.path(), &moved)?;
+        fs::rename(&moved, home.path())?;
+        assert_eq!(session.state().phase, Phase::ProfileChanged);
+        assert!(!session.can_reconnect(&selection));
+        assert!(session.connect(access(&selection)).is_err());
+        assert!(!session.has_binding());
+        drop(session);
+        let mut fresh = Session::new(Endpoint::isolated("test", home.path())?, selection.clone())?;
+        assert!(fresh.connect(Access::default()).is_err());
+        fresh.connect(access(&selection))?;
+        let mut server = Server::hello(&listener)?;
+        server.grant(&selection.canonical_root, false, "second")?;
+        wait(&fresh, Phase::Ready)
     }
 
     #[test]

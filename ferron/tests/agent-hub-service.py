@@ -20,7 +20,9 @@ if sys.argv[1:] == ["--help"]:
 elif sys.argv[1:] == ["--version"]:
     print("agent-hub 1.6.0")
 elif sys.argv[1:] == ["--capabilities-json"]:
-    print(json.dumps(dict(app_version="1.6.0", features=[], ipc_versions=["1.0"])))
+    print(json.dumps(dict(app_version="1.6.0", features=["desktop_open"], ipc_versions=["1.0"])))
+elif sys.argv[1:] == ["--open-desktop"]:
+    assert Path(os.environ["XDG_DATA_HOME"]) == home / "data"
 elif sys.argv[1:] == ["--service"]:
     if (home / "lose").exists():
         sys.exit(1)

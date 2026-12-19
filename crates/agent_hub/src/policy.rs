@@ -32,7 +32,7 @@ impl Access {
     }
 
     #[cfg(feature = "ferron")]
-    pub(crate) fn project_permitted(
+    pub fn project_permitted(
         project: &project::Project,
         path: &project::ProjectPath,
         cx: &gpui::App,
