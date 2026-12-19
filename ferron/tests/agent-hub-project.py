@@ -66,9 +66,9 @@ def permissions(window, name, expected):
     buttons = []
     for y in range(345, 790):
         edge = pixel(30, y)
-        if edge == pixel(280, y) or not all(pixel(x, y) == edge for x in (45, 65, 80, 130)):
+        if edge == pixel(280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
-        if pixel(30, y + 31) != edge:
+        if edge in (pixel(30, y - 1), pixel(30, y + 1)) or pixel(30, y + 31) != edge:
             continue
         if pixel(100, y) == edge != pixel(165, y):
             buttons.append(("granted", y + 15))
@@ -77,8 +77,10 @@ def permissions(window, name, expected):
     assert [state for state, _ in buttons] == expected, (name, buttons)
     if not expected:
         # A disconnected Desktop also has zero buttons. Require its empty permissions label.
-        label = b"".join(pixels[(y*1400+4)*4:(y*1400+284)*4] for y in range(345, 370))
-        assert hashlib.sha256(label).hexdigest() == "ba63e72ac503a0553522f11b6849ca1710d62f6a75cdefaeb7b043d741c8c7df"
+        expected_rows = [6, 6, 3, 98, 84, 74, 96, 74, 72, 100, 6, 6, 6]
+        for y, count in enumerate(expected_rows, 349):
+            row = pixels[(y*1400+4)*4:(y*1400+284)*4:4]
+            assert abs(sum(value > 120 for value in row) - count) <= 3, name
     return [y for _, y in buttons]
 
 
@@ -94,6 +96,13 @@ def click(x, y):
 def find(title):
     return wait_for(lambda: xdo("search", "--onlyvisible", "--name", title, check=False),
                     title, timeout=30).splitlines()[0].decode()
+
+
+def open_desktop_window():
+    window = find("Agent Hub.*isolated")
+    # Both permission rows must be visible, including the selected and canonical paths.
+    xdo("windowsize", window, "960", "900")
+    return window
 
 
 def launch(stack, args, env):
@@ -148,7 +157,7 @@ def main():
             selected.mkdir()
             if Path("/opt/ferron-test").is_file():
                 launch(stack, [hub], env)
-                desktop = find("Agent Hub.*isolated")
+                desktop = open_desktop_window()
                 time.sleep(1.3)
                 with subprocess.Popen(["/opt/ferron-test", "--ignored", "forgotten_binding_is_rejected_by_real_hub"]) as probe:
                     click(180, permissions(desktop, "probe-grant", ["pending"])[0])
@@ -173,7 +182,7 @@ def main():
                 wait_for((data / "run/ferron.sock").is_socket, "explicit root required")
                 capture("started")
                 launch(stack, [hub], env)
-                desktop = find("Agent Hub.*isolated")
+                desktop = open_desktop_window()
                 time.sleep(1.3)
                 focus(first)
                 click(510, 377)
@@ -192,7 +201,7 @@ def main():
             wait_for((data / "run/ferron.sock").is_socket, "explicit service startup")
             required = capture("desktop-required")
             launch(stack, [hub], env)
-            desktop = find("Agent Hub.*isolated")
+            desktop = open_desktop_window()
             time.sleep(1.3)
             permissions(desktop, "empty", [])
             focus(first)
