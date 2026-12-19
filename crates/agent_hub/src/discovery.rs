@@ -148,16 +148,25 @@ impl Installation {
     }
 
     pub fn probe(&self, cancelled: &AtomicBool) -> Result<Capabilities> {
-        self.probe_in(cancelled, None)
+        self.probe_in(cancelled, None, Instant::now() + TIMEOUT * 3)
     }
 
     pub(crate) fn probe_in(
         &self,
         cancelled: &AtomicBool,
         home: Option<&Path>,
+        deadline: Instant,
     ) -> Result<Capabilities> {
+        let probe = |argument| {
+            self.run(
+                argument,
+                deadline.min(Instant::now() + TIMEOUT),
+                cancelled,
+                home,
+            )
+        };
         // Old and new Hub builds both report 1.6.0. Unknown flags launch the old GUI.
-        let (status, help) = self.run("--help", TIMEOUT, cancelled, home)?;
+        let (status, help) = probe("--help")?;
         ensure!(status.success(), "Capabilities check failed");
         let help = std::str::from_utf8(&help)?;
         let legacy = !help
@@ -176,7 +185,7 @@ impl Installation {
                 installation: self.clone(),
             });
         }
-        let (status, output) = self.run("--version", TIMEOUT, cancelled, home)?;
+        let (status, output) = probe("--version")?;
         ensure!(status.success(), "Version check failed");
         let version = std::str::from_utf8(&output)?
             .trim()
@@ -194,7 +203,7 @@ impl Installation {
         } else if legacy {
             Vec::new()
         } else {
-            let (status, output) = self.run("--capabilities-json", TIMEOUT, cancelled, home)?;
+            let (status, output) = probe("--capabilities-json")?;
             ensure!(status.success(), "Capabilities check failed");
             let report: Report = serde_json::from_slice(&output)?;
             ensure!(
@@ -231,22 +240,24 @@ impl Installation {
     pub(crate) fn run(
         &self,
         argument: &str,
-        timeout: Duration,
+        deadline: Instant,
         cancelled: &AtomicBool,
         home: Option<&Path>,
     ) -> Result<(ExitStatus, Vec<u8>)> {
+        ensure!(Instant::now() < deadline, "Probe timed out");
         let mut command = self.command()?;
         if let Some(home) = home {
             configure_isolated(&mut command, home);
         }
         ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+        ensure!(Instant::now() < deadline, "Probe timed out");
         let mut child = command
             .arg(argument)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()?;
-        let deadline = Instant::now() + timeout;
+
         let result = (|| {
             let stdout = child.stdout.take().context("Missing probe stdout")?;
             let (sender, receiver) = mpsc::channel();
@@ -261,7 +272,10 @@ impl Installation {
             let bytes = loop {
                 ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
                 ensure!(Instant::now() < deadline, "Probe timed out");
-                match receiver.recv_timeout(Duration::from_millis(15)) {
+                match receiver.recv_timeout(
+                    Duration::from_millis(15)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                ) {
                     Ok(bytes) => break bytes?,
                     Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Probe failed"),
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -270,11 +284,14 @@ impl Installation {
             ensure!(bytes.len() <= OUTPUT_LIMIT, "Probe output too large");
             loop {
                 ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+                ensure!(Instant::now() < deadline, "Probe timed out");
                 if let Some(status) = child.try_wait()? {
                     return Ok((status, bytes));
                 }
-                ensure!(Instant::now() < deadline, "Probe timed out");
-                thread::sleep(Duration::from_millis(5));
+                thread::sleep(
+                    Duration::from_millis(5)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
         })();
         if result.is_err() {
@@ -291,7 +308,8 @@ impl Capabilities {
             self.desktop_open && self.installation == *installation,
             "Desktop unavailable"
         );
-        let (status, _) = installation.run("--open-desktop", TIMEOUT, cancelled, None)?;
+        let (status, _) =
+            installation.run("--open-desktop", Instant::now() + TIMEOUT, cancelled, None)?;
         ensure!(status.success(), "Desktop unavailable");
         Ok(())
     }
@@ -447,7 +465,7 @@ esac"#,
             .open_desktop(&installation, &cancelled)?;
         assert!(
             installation
-                .run("--memory-mcp", TIMEOUT, &cancelled, None)?
+                .run("--memory-mcp", Instant::now() + TIMEOUT, &cancelled, None)?
                 .0
                 .success()
         );
@@ -472,7 +490,7 @@ esac"#,
                 installation
                     .run(
                         "--version",
-                        Duration::from_millis(100),
+                        Instant::now() + Duration::from_millis(100),
                         &AtomicBool::default(),
                         None
                     )

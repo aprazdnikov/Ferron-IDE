@@ -59,12 +59,7 @@ impl Connection {
     }
 
     pub fn supports(&self, method: &str) -> bool {
-        protocol::capability(method).is_some_and(|required| {
-            self.welcome
-                .capabilities
-                .iter()
-                .any(|name| name == required)
-        })
+        protocol::supports(method, &self.welcome.capabilities)
     }
 
     fn hello(stream: UnixStream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
@@ -127,6 +122,9 @@ impl Read for Reader {
         };
         loop {
             check(&self.cancelled, deadline)?;
+            self.stream.set_read_timeout(Some(
+                POLL.min(deadline.saturating_duration_since(Instant::now())),
+            ))?;
             match self.stream.read(data) {
                 Err(error)
                     if matches!(
@@ -257,23 +255,21 @@ impl Endpoint {
         launch: Launch<'_>,
         cancelled: &AtomicBool,
     ) -> Result<u32> {
+        let deadline = Instant::now() + TIMEOUT;
         self.check_access(access, selection)?;
+        check(cancelled, deadline)?;
         let installation = match launch {
             Launch::AttachOnly => bail!("Hub startup requires consent"),
             Launch::Explicit(installation) | Launch::SavedConsent(installation) => installation,
         };
-        let report = installation.probe_in(cancelled, Some(&self.home))?;
+        let report = installation.probe_in(cancelled, Some(&self.home), deadline)?;
         ensure!(
             report.isolated_owner,
             "Hub does not support isolated startup"
         );
         self.validate()?;
-        let (status, bytes) = installation.run(
-            "--start-service",
-            TIMEOUT + Duration::from_secs(1),
-            cancelled,
-            Some(&self.home),
-        )?;
+        let (status, bytes) =
+            installation.run("--start-service", deadline, cancelled, Some(&self.home))?;
         ensure!(
             status.success() && !cancelled.load(Ordering::Acquire),
             "Hub startup failed or cancelled"
@@ -301,6 +297,7 @@ impl Endpoint {
             pid > 0 && same_file::is_same_file(format!("/proc/{pid}/exe"), installation.path())?,
             "Unexpected Hub owner"
         );
+        check(cancelled, deadline)?;
         Ok(pid)
     }
 
@@ -312,8 +309,8 @@ impl Endpoint {
         launch: Launch<'_>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Connection> {
-        self.check_access(access, selection)?;
         let deadline = Instant::now() + TIMEOUT;
+        self.check_access(access, selection)?;
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
             return Connection::hello(stream, cancelled, deadline);
@@ -326,7 +323,9 @@ impl Endpoint {
             check(&cancelled, deadline)?;
             match self.startup.try_lock() {
                 Ok(guard) => break guard,
-                Err(TryLockError::WouldBlock) => thread::sleep(POLL),
+                Err(TryLockError::WouldBlock) => {
+                    thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())))
+                }
                 Err(TryLockError::Poisoned(_)) => bail!("Hub startup interrupted"),
             }
         };
@@ -335,7 +334,9 @@ impl Endpoint {
             return Connection::hello(stream, cancelled, deadline);
         }
         ensure!(
-            installation.probe_in(&cancelled, Some(&self.home))?.service,
+            installation
+                .probe_in(&cancelled, Some(&self.home), deadline)?
+                .service,
             "Hub does not advertise IPC 1.0 service support"
         );
         check(&cancelled, deadline)?;
@@ -343,7 +344,7 @@ impl Endpoint {
             drop(guard);
             return Connection::hello(stream, cancelled, deadline);
         }
-        self.launch(installation, &cancelled)?;
+        self.launch(installation, &cancelled, deadline)?;
         // A losing launcher may exit before the other process publishes its socket.
         loop {
             check(&cancelled, deadline)?;
@@ -351,7 +352,7 @@ impl Endpoint {
                 drop(guard);
                 return Connection::hello(stream, cancelled, deadline);
             }
-            thread::sleep(POLL);
+            thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
         }
     }
 
@@ -359,7 +360,12 @@ impl Endpoint {
         clippy::disallowed_methods,
         reason = "The background launcher reaps its child independently of the connection lifetime"
     )]
-    fn launch(&self, installation: &Installation, cancelled: &AtomicBool) -> Result<()> {
+    fn launch(
+        &self,
+        installation: &Installation,
+        cancelled: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<()> {
         let mut command = installation.command()?;
         configure_isolated(&mut command, &self.home);
         command
@@ -367,7 +373,7 @@ impl Endpoint {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+        check(cancelled, deadline)?;
         let mut child = command.spawn().context("Hub service launch failed")?;
         thread::Builder::new().spawn(move || {
             if let Err(error) = child.wait() {
@@ -471,6 +477,66 @@ mod tests {
         assert!(!connection.supports("tasks.create") && !connection.supports("future"));
         assert!(!home.path().join("calls").exists());
         server.join().map_err(|_| anyhow::anyhow!("stand failed"))?
+    }
+
+    #[test]
+    fn empty_capabilities_still_support_access_methods() -> Result<()> {
+        let (_home, endpoint, access, selection) = stand()?;
+        let listener = listen(&endpoint)?;
+        let response = reply()?.replace("\"tasks.read\"", "");
+        let server = thread::spawn(move || respond(listener, response));
+        let connection =
+            endpoint.connect(&access, &selection, Launch::AttachOnly, Arc::default())?;
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("stand failed"))??;
+        assert!(connection.welcome().capabilities.is_empty());
+        for method in [
+            "access.request",
+            "access.status",
+            "access.bind",
+            "access.revoke",
+        ] {
+            assert!(connection.supports(method), "{method}");
+        }
+        for method in [
+            "access.unknown",
+            "events.subscribe",
+            "tasks.start",
+            "unknown",
+        ] {
+            assert!(!connection.supports(method), "{method}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn slow_probes_share_one_deadline() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        fs::write(home.path().join("slow"), "")?;
+        let started = Instant::now();
+        assert!(
+            endpoint
+                .connect(
+                    &access,
+                    &selection,
+                    Launch::Explicit(&program),
+                    Arc::default()
+                )
+                .is_err()
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(
+            fs::read_to_string(home.path().join("calls"))?,
+            "--help\n--version\n"
+        );
+        assert!(
+            elapsed >= TIMEOUT && elapsed < TIMEOUT + Duration::from_millis(500),
+            "{elapsed:?}"
+        );
+        Ok(())
     }
 
     #[test]
@@ -685,7 +751,7 @@ mod tests {
         );
         let (status, _) = program.run(
             "--stop-idle-service",
-            Duration::from_secs(7),
+            Instant::now() + Duration::from_secs(7),
             &token,
             Some(home.path()),
         )?;

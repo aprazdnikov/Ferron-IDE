@@ -536,10 +536,16 @@ fn capability_matrix_matches_schema() -> Result<(), Failure> {
         let capability = definition["capability"]
             .as_str()
             .ok_or(Failure::InvalidFrame)?;
+        let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
+        welcome["capabilities"] = json!([]);
+        assert_eq!(
+            Client::hello(&welcome)?.supports(method),
+            capability.is_empty(),
+            "{method}"
+        );
         if capability.is_empty() {
             continue;
         }
-        let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
         welcome["capabilities"] = json!([capability]);
         assert!(Client::hello(&welcome)?.supports(method), "{method}");
         welcome["capabilities"] = json!(["future"]);
@@ -815,5 +821,32 @@ fn incomplete_plan_and_saved_block_writes() -> Result<(), Failure> {
             client.check_request("tasks.create", &create["params"], now()?)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn base_revoke_requires_matching_grant() -> Result<(), Failure> {
+    let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
+    welcome["capabilities"] = json!([]);
+    let mut client = Client::hello(&welcome)?;
+    let params = &request(ACCESS, "11")?["params"];
+    let check =
+        |client: &Client, params: &Value| client.check_request("access.revoke", params, now()?);
+    assert_eq!(check(&client, params), Err(Failure::Denied));
+    client.access(
+        ROOT,
+        "access.bind",
+        &request(ACCESS, "10")?["params"],
+        &reply(ACCESS, "10")?,
+        now()?,
+    )?;
+    assert_eq!(check(&client, params), Ok(()));
+    for field in ["project_id", "binding_id"] {
+        let mut changed = params.clone();
+        changed[field] = json!("other");
+        assert!(check(&client, &changed).is_err());
+    }
+    client.revoke();
+    assert_eq!(check(&client, params), Err(Failure::Denied));
     Ok(())
 }

@@ -83,7 +83,16 @@ pub fn response(message: &Value, id: &str) -> Result<Value, Failure> {
     }
 }
 
-pub(crate) fn capability(method: &str) -> Option<&'static str> {
+pub(crate) fn supports(method: &str, advertised: &[String]) -> bool {
+    use hub_protocol::{AccessRequest, AccessStatus, Bind, Hello, Method, Revoke};
+    match method {
+        Hello::NAME | AccessRequest::NAME | AccessStatus::NAME | Bind::NAME | Revoke::NAME => true,
+        _ => capability(method)
+            .is_some_and(|required| advertised.iter().any(|name| name == required)),
+    }
+}
+
+fn capability(method: &str) -> Option<&'static str> {
     match method {
         "events.subscribe" | "projects.resolve" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" => Some("tasks.write"),
@@ -243,12 +252,7 @@ impl Client {
     }
 
     pub fn supports(&self, method: &str) -> bool {
-        capability(method).is_some_and(|required| {
-            self.welcome
-                .capabilities
-                .iter()
-                .any(|name| name == required)
-        })
+        supports(method, &self.welcome.capabilities)
     }
 
     fn permits(&self, method: &str, project: &str) -> bool {
@@ -456,6 +460,19 @@ impl Client {
         params: &Value,
         now: DateTime<Utc>,
     ) -> Result<(), Failure> {
+        if method == "access.revoke" {
+            let grant = self.grant.as_ref().ok_or(Failure::Denied)?;
+            let revoke =
+                hub_protocol::Revoke::deserialize(params).map_err(|_| Failure::InvalidFrame)?;
+            if revoke.project_id.0 != grant.project_id {
+                return Err(Failure::Protocol(ErrorKind::WrongProject));
+            }
+            return if revoke.binding_id == grant.binding_id {
+                Ok(())
+            } else {
+                Err(Failure::Denied)
+            };
+        }
         let view = self.snapshot.as_ref().ok_or(Failure::NotReady)?;
         if params["project_id"] != view.project_id {
             return Err(Failure::Protocol(ErrorKind::WrongProject));

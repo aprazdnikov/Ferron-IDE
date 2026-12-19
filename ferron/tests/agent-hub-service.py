@@ -13,6 +13,8 @@ assert home == Path.home() and (home / "hello.jsonl").is_file()
 assert "FERRON_FAKE_SECRET" not in os.environ
 with (home / "calls").open("a") as log:
     print(sys.argv[1], file=log)
+if (home / "slow").exists():
+    time.sleep(2.58)
 if sys.argv[1:] == ["--help"]:
     print("agent-hub --version --capabilities-json --service")
 elif sys.argv[1:] == ["--version"]:
