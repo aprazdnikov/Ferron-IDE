@@ -1,0 +1,720 @@
+use crate::{
+    Selection,
+    discovery::{Installation, configure_isolated},
+    memory::Directory,
+    policy::{Access, Channel},
+    protocol,
+};
+use anyhow::{Context, Result, bail, ensure};
+use hub_protocol::{Kind, Welcome};
+use rustix::{
+    net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType},
+    process::geteuid,
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, BufReader, Read},
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt},
+        net::UnixStream,
+    },
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Mutex, TryLockError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(20);
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Default)]
+pub enum Launch<'a> {
+    #[default]
+    AttachOnly,
+    Explicit(&'a Installation),
+    SavedConsent(&'a Installation),
+}
+
+#[derive(Clone)]
+pub struct Endpoint {
+    profile: String,
+    home: PathBuf,
+    directory: Directory,
+    startup: Arc<Mutex<()>>,
+}
+
+pub struct Connection {
+    _client: hub_client::Client<BufReader<Reader>, UnixStream>,
+    welcome: Welcome,
+}
+
+impl Connection {
+    pub fn welcome(&self) -> &Welcome {
+        &self.welcome
+    }
+
+    pub fn supports(&self, method: &str) -> bool {
+        protocol::capability(method).is_some_and(|required| {
+            self.welcome
+                .capabilities
+                .iter()
+                .any(|name| name == required)
+        })
+    }
+
+    fn hello(stream: UnixStream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(POLL))?;
+        stream.set_write_timeout(Some(POLL))?;
+        let negotiated = Arc::new(AtomicBool::new(false));
+        let reader = Reader {
+            negotiated: negotiated.clone(),
+            stream: stream.try_clone()?,
+            cancelled: cancelled.clone(),
+            deadline,
+        };
+        let mut client = hub_client::Client::new(BufReader::new(reader), stream);
+        check(&cancelled, deadline)?;
+        let welcome = client.hello().map_err(|error| match error {
+            hub_client::Error::Protocol(Kind::IncompatibleVersion)
+            | hub_client::Error::Remote(hub_protocol::RpcError {
+                data:
+                    hub_protocol::ErrorData {
+                        kind: Kind::IncompatibleVersion,
+                    },
+                ..
+            }) => {
+                anyhow::anyhow!("Incompatible Agent Hub IPC version. Update Agent Hub or Ferron.")
+            }
+            hub_client::Error::Io(error) => anyhow::Error::new(error).context("Hub hello failed"),
+            _ => anyhow::anyhow!("Invalid Hub hello response"),
+        })?;
+        check(&cancelled, deadline)?;
+        ensure!(
+            !welcome.app_version.trim().is_empty()
+                && welcome.limits.frame_bytes > 0
+                && welcome.limits.prompt_bytes > 0
+                && welcome.limits.title_bytes > 0,
+            "Invalid Hub limits"
+        );
+        negotiated.store(true, Ordering::Release);
+        Ok(Self {
+            _client: client,
+            welcome,
+        })
+    }
+}
+
+// A per-read socket timeout alone allows a slow peer to extend hello indefinitely.
+struct Reader {
+    negotiated: Arc<AtomicBool>,
+    stream: UnixStream,
+    cancelled: Arc<AtomicBool>,
+    deadline: Instant,
+}
+
+impl Read for Reader {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        let deadline = if self.negotiated.load(Ordering::Acquire) {
+            Instant::now() + TIMEOUT
+        } else {
+            self.deadline
+        };
+        loop {
+            check(&self.cancelled, deadline)?;
+            match self.stream.read(data) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+fn check(cancelled: &AtomicBool, deadline: Instant) -> io::Result<()> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(io::Error::other("Cancelled"));
+    }
+    if Instant::now() >= deadline {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    Ok(())
+}
+
+impl Endpoint {
+    /// The stand has its own home. Hub's bootstrap owner.sock is not a JSON-RPC endpoint.
+    pub fn isolated(profile: &str, home: &Path) -> Result<Self> {
+        static STARTUPS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+        let directory = Directory::capture(home)?;
+        let startup = {
+            let mut profiles = STARTUPS
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Hub startup interrupted"))?;
+            profiles.retain(|_, guard| guard.strong_count() > 0);
+            let guard = profiles.entry(home.to_owned()).or_default();
+            if let Some(active) = guard.upgrade() {
+                active
+            } else {
+                let active = Arc::new(Mutex::new(()));
+                *guard = Arc::downgrade(&active);
+                active
+            }
+        };
+        let endpoint = Self {
+            profile: profile.to_owned(),
+            home: home.to_owned(),
+            directory,
+            startup,
+        };
+        endpoint.validate()?;
+        Ok(endpoint)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let metadata = fs::symlink_metadata(&self.home)?;
+        ensure!(
+            self.directory.matches(&self.home)
+                && metadata.is_dir()
+                && metadata.uid() == geteuid().as_raw()
+                && metadata.mode() & 0o7777 == 0o700,
+            "Unsafe Hub profile directory"
+        );
+        Ok(())
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.home.join("ferron.sock")
+    }
+
+    fn attach(&self) -> Result<Option<UnixStream>> {
+        self.validate()?;
+        let path = self.socket();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(value) => value,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            metadata.file_type().is_socket()
+                && metadata.uid() == geteuid().as_raw()
+                && metadata.mode() & 0o7777 == 0o600,
+            "Unsafe Hub socket"
+        );
+        let socket = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+            None,
+        )?;
+        let address = SocketAddrUnix::new(path.as_path())?;
+        match net::connect(&socket, &address) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        ensure!(
+            net::sockopt::socket_peercred(&socket)?.uid == geteuid(),
+            "Unexpected Hub peer"
+        );
+        self.validate()?;
+        let current = fs::symlink_metadata(&path)?;
+        ensure!(
+            current.dev() == metadata.dev()
+                && current.ino() == metadata.ino()
+                && current.mode() == metadata.mode()
+                && current.uid() == metadata.uid(),
+            "Hub socket changed"
+        );
+        Ok(Some(UnixStream::from(socket)))
+    }
+
+    fn check_access(&self, access: &Access, selection: &Selection) -> Result<()> {
+        ensure!(
+            access.permits(selection, Channel::Hub)
+                && selection.machine == "local"
+                && selection.profile == self.profile,
+            "Hub access denied"
+        );
+        self.validate()
+    }
+
+    /// H02.2 supports owner bootstrap only. Its PID does not imply a successful IPC hello.
+    pub fn start_isolated_owner(
+        &self,
+        access: &Access,
+        selection: &Selection,
+        launch: Launch<'_>,
+        cancelled: &AtomicBool,
+    ) -> Result<u32> {
+        self.check_access(access, selection)?;
+        let installation = match launch {
+            Launch::AttachOnly => bail!("Hub startup requires consent"),
+            Launch::Explicit(installation) | Launch::SavedConsent(installation) => installation,
+        };
+        let report = installation.probe_in(cancelled, Some(&self.home))?;
+        ensure!(
+            report.isolated_owner,
+            "Hub does not support isolated startup"
+        );
+        self.validate()?;
+        let (status, bytes) = installation.run(
+            "--start-service",
+            TIMEOUT + Duration::from_secs(1),
+            cancelled,
+            Some(&self.home),
+        )?;
+        ensure!(
+            status.success() && !cancelled.load(Ordering::Acquire),
+            "Hub startup failed or cancelled"
+        );
+        let pid = std::str::from_utf8(&bytes)?.trim().parse::<u32>()?;
+        self.validate()?;
+        let socket = self.home.join("data/agent-hub/run/owner.sock");
+        let directory = socket.parent().context("Missing Hub runtime directory")?;
+        let parent = fs::symlink_metadata(directory)?;
+        ensure!(
+            directory.canonicalize()? == directory
+                && parent.is_dir()
+                && parent.uid() == geteuid().as_raw()
+                && parent.mode() & 0o7777 == 0o700,
+            "Unsafe Hub runtime directory"
+        );
+        let metadata = fs::symlink_metadata(socket)?;
+        ensure!(
+            metadata.file_type().is_socket()
+                && metadata.uid() == geteuid().as_raw()
+                && metadata.mode() & 0o7777 == 0o600,
+            "Unsafe Hub socket"
+        );
+        ensure!(
+            pid > 0 && same_file::is_same_file(format!("/proc/{pid}/exe"), installation.path())?,
+            "Unexpected Hub owner"
+        );
+        Ok(pid)
+    }
+
+    /// Blocking. Call on the background executor with the window's revocation token.
+    pub fn connect(
+        &self,
+        access: &Access,
+        selection: &Selection,
+        launch: Launch<'_>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Connection> {
+        self.check_access(access, selection)?;
+        let deadline = Instant::now() + TIMEOUT;
+        check(&cancelled, deadline)?;
+        if let Some(stream) = self.attach()? {
+            return Connection::hello(stream, cancelled, deadline);
+        }
+        let installation = match launch {
+            Launch::AttachOnly => bail!("Hub is not running"),
+            Launch::Explicit(installation) | Launch::SavedConsent(installation) => installation,
+        };
+        let guard = loop {
+            check(&cancelled, deadline)?;
+            match self.startup.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::WouldBlock) => thread::sleep(POLL),
+                Err(TryLockError::Poisoned(_)) => bail!("Hub startup interrupted"),
+            }
+        };
+        if let Some(stream) = self.attach()? {
+            drop(guard);
+            return Connection::hello(stream, cancelled, deadline);
+        }
+        ensure!(
+            installation.probe_in(&cancelled, Some(&self.home))?.service,
+            "Hub does not advertise IPC 1.0 service support"
+        );
+        check(&cancelled, deadline)?;
+        if let Some(stream) = self.attach()? {
+            drop(guard);
+            return Connection::hello(stream, cancelled, deadline);
+        }
+        self.launch(installation, &cancelled)?;
+        // A losing launcher may exit before the other process publishes its socket.
+        loop {
+            check(&cancelled, deadline)?;
+            if let Some(stream) = self.attach()? {
+                drop(guard);
+                return Connection::hello(stream, cancelled, deadline);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The background launcher reaps its child independently of the connection lifetime"
+    )]
+    fn launch(&self, installation: &Installation, cancelled: &AtomicBool) -> Result<()> {
+        let mut command = installation.command()?;
+        configure_isolated(&mut command, &self.home);
+        command
+            .arg("--service")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+        let mut child = command.spawn().context("Hub service launch failed")?;
+        thread::Builder::new().spawn(move || {
+            if let Err(error) = child.wait() {
+                eprintln!("Hub service wait failed: {error}");
+            }
+        })?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{discovery::discover, policy::Consent};
+    use std::{
+        io::{BufRead, Write},
+        os::unix::{
+            fs::{PermissionsExt, symlink},
+            net::UnixListener,
+        },
+    };
+    use tempfile::TempDir;
+
+    const HELLO: &str = include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/hello.jsonl");
+
+    fn stand() -> Result<(TempDir, Endpoint, Access, Selection)> {
+        let home = tempfile::tempdir()?;
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))?;
+        let endpoint = Endpoint::isolated("test", home.path())?;
+        let selection = Selection {
+            profile: "test".into(),
+            machine: "local".into(),
+            canonical_root: home.path().join("private"),
+        };
+        let access = Access {
+            user_enabled: true,
+            trusted: true,
+            local: true,
+            consent: Some(Consent {
+                selection: selection.clone(),
+                channel: Channel::Hub,
+            }),
+            ..Access::default()
+        };
+        Ok((home, endpoint, access, selection))
+    }
+
+    fn listen(endpoint: &Endpoint) -> Result<UnixListener> {
+        let listener = UnixListener::bind(endpoint.socket())?;
+        fs::set_permissions(endpoint.socket(), fs::Permissions::from_mode(0o600))?;
+        Ok(listener)
+    }
+
+    fn respond(listener: UnixListener, reply: String) -> Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line)?,
+            serde_json::from_str::<serde_json::Value>(
+                HELLO.lines().next().context("missing request")?
+            )?
+        );
+        writeln!(stream, "{reply}")?;
+        Ok(())
+    }
+
+    fn reply() -> Result<String> {
+        Ok(HELLO.lines().nth(1).context("missing reply")?.to_owned())
+    }
+
+    fn installation(home: &Path) -> Result<Installation> {
+        let binary = home.join("Hub test");
+        fs::write(home.join("hello.jsonl"), HELLO)?;
+        fs::write(
+            &binary,
+            include_bytes!("../../../../ferron/tests/agent-hub-service.py"),
+        )?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        discover(Some(&binary), &[])
+    }
+
+    #[test]
+    fn running_service_uses_hello_without_starting_or_disclosing_project() -> Result<()> {
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        let listener = listen(&endpoint)?;
+        let reply = reply()?
+            .replace("tasks.read", "tasks.read\",\"future")
+            .replace("\"result\":{", "\"result\":{\"extra\":true,");
+        let server = thread::spawn(move || respond(listener, reply));
+        let connection = endpoint.connect(
+            &access,
+            &selection,
+            Launch::Explicit(&program),
+            Arc::default(),
+        )?;
+        assert_eq!(connection.welcome().version, protocol::VERSION);
+        assert!(connection.supports("events.subscribe"));
+        assert!(!connection.supports("tasks.create") && !connection.supports("future"));
+        assert!(!home.path().join("calls").exists());
+        server.join().map_err(|_| anyhow::anyhow!("stand failed"))?
+    }
+
+    #[test]
+    fn incompatible_or_uncorrelated_hello_blocks_connection() -> Result<()> {
+        for response in [
+            reply()?.replace("\"1.0\"", "\"2.0\""),
+            reply()?.replace("\"1\"", "\"2\""),
+            reply()?.replace("1048576", "0"),
+        ] {
+            let (_home, endpoint, access, selection) = stand()?;
+            let listener = listen(&endpoint)?;
+            let server = thread::spawn(move || respond(listener, response));
+            assert!(
+                endpoint
+                    .connect(&access, &selection, Launch::AttachOnly, Arc::default())
+                    .is_err()
+            );
+            server
+                .join()
+                .map_err(|_| anyhow::anyhow!("stand failed"))??;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn endpoint_rejects_redirects_permissions_and_stale_socket_without_unlinking() -> Result<()> {
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        let path = endpoint.socket();
+        fs::write(&path, "keep")?;
+        assert!(
+            endpoint
+                .connect(
+                    &access,
+                    &selection,
+                    Launch::Explicit(&program),
+                    Arc::default()
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path)?, "keep");
+        fs::remove_file(&path)?;
+        symlink(home.path().join("elsewhere"), &path)?;
+        assert!(endpoint.attach().is_err());
+        fs::remove_file(&path)?;
+        // Bind without listening so no concurrent fork can keep a listener alive.
+        let socket = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        net::bind(&socket, &SocketAddrUnix::new(path.as_path())?)?;
+        drop(socket);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o666))?;
+        assert!(endpoint.attach().is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        assert!(endpoint.attach()?.is_none() && path.exists());
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o755))?;
+        assert!(endpoint.attach().is_err());
+        assert!(!home.path().join("calls").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_or_changed_installation_never_starts() -> Result<()> {
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        assert!(
+            endpoint
+                .connect(&access, &selection, Launch::default(), Arc::default())
+                .is_err()
+        );
+        assert!(
+            endpoint
+                .connect(
+                    &Access::default(),
+                    &selection,
+                    Launch::Explicit(&program),
+                    Arc::default()
+                )
+                .is_err()
+        );
+        assert!(
+            endpoint
+                .connect(
+                    &access,
+                    &selection,
+                    Launch::SavedConsent(&program),
+                    Arc::new(AtomicBool::new(true))
+                )
+                .is_err()
+        );
+        fs::write(program.path(), "changed")?;
+        assert!(
+            endpoint
+                .connect(
+                    &access,
+                    &selection,
+                    Launch::Explicit(&program),
+                    Arc::default()
+                )
+                .is_err()
+        );
+        assert!(!home.path().join("calls").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn two_windows_start_once_and_dropping_one_does_not_stop_the_service() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        let second = Endpoint::isolated("test", home.path())?;
+        thread::scope(|scope| -> Result<()> {
+            let other = scope.spawn(|| {
+                second.connect(
+                    &access,
+                    &selection,
+                    Launch::SavedConsent(&program),
+                    Arc::default(),
+                )
+            });
+            drop(endpoint.connect(
+                &access,
+                &selection,
+                Launch::Explicit(&program),
+                Arc::default(),
+            )?);
+            drop(
+                other
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("second window failed"))??,
+            );
+            Ok(())
+        })?;
+        let calls = fs::read_to_string(home.path().join("calls"))?;
+        assert_eq!(calls.lines().filter(|line| *line == "--service").count(), 1);
+        let deadline = Instant::now() + TIMEOUT;
+        while !home.path().join("done").exists() {
+            ensure!(Instant::now() < deadline, "service did not finish");
+            thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn losing_launcher_reconnects_to_winner() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
+        let (home, endpoint, access, selection) = stand()?;
+        let program = installation(home.path())?;
+        fs::write(home.path().join("lose"), "")?;
+        let winner = endpoint.clone();
+        let server = thread::spawn(move || -> Result<()> {
+            let deadline = Instant::now() + TIMEOUT;
+            while !fs::read_to_string(winner.home.join("calls"))
+                .is_ok_and(|calls| calls.contains("--service"))
+            {
+                ensure!(Instant::now() < deadline, "launcher missing");
+                thread::sleep(POLL);
+            }
+            thread::sleep(POLL);
+            respond(listen(&winner)?, reply()?)
+        });
+        let connection = endpoint.connect(
+            &access,
+            &selection,
+            Launch::Explicit(&program),
+            Arc::default(),
+        )?;
+        assert!(connection.supports("projects.resolve"));
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("winner failed"))?
+    }
+
+    #[test]
+    #[ignore = "requires the isolated H02.2 Hub test binary in FERRON_TEST_HUB"]
+    fn isolated_owner_reuses_pid_without_claiming_ipc() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
+        let (home, endpoint, access, selection) = stand()?;
+        let program = discover(
+            Some(Path::new(
+                &std::env::var_os("FERRON_TEST_HUB").context("missing test Hub")?,
+            )),
+            &[],
+        )?;
+        let token = AtomicBool::default();
+        assert!(
+            endpoint
+                .start_isolated_owner(&access, &selection, Launch::AttachOnly, &token)
+                .is_err()
+        );
+        assert!(!home.path().join("data").exists());
+        let first = endpoint.start_isolated_owner(
+            &access,
+            &selection,
+            Launch::Explicit(&program),
+            &token,
+        )?;
+        let next = endpoint.start_isolated_owner(
+            &access,
+            &selection,
+            Launch::SavedConsent(&program),
+            &token,
+        );
+        let connected = endpoint.connect(
+            &access,
+            &selection,
+            Launch::Explicit(&program),
+            Arc::default(),
+        );
+        let (status, _) = program.run(
+            "--stop-idle-service",
+            Duration::from_secs(7),
+            &token,
+            Some(home.path()),
+        )?;
+        ensure!(status.success(), "Could not clean up isolated owner");
+        assert_eq!(first, next?);
+        assert!(connected.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_hello_cannot_install_a_late_welcome() -> Result<()> {
+        let (stream, mut peer) = UnixStream::pair()?;
+        let cancelled = Arc::new(AtomicBool::default());
+        let signal = cancelled.clone();
+        let server = thread::spawn(move || -> Result<()> {
+            let mut request = String::new();
+            BufReader::new(&peer).read_line(&mut request)?;
+            signal.store(true, Ordering::Release);
+            writeln!(peer, "{}", reply()?)?;
+            Ok(())
+        });
+        assert!(Connection::hello(stream, cancelled, Instant::now() + TIMEOUT).is_err());
+        server.join().map_err(|_| anyhow::anyhow!("stand failed"))?
+    }
+
+    #[test]
+    fn stalled_hello_is_bounded() -> Result<()> {
+        let (stream, _peer) = UnixStream::pair()?;
+        assert!(Connection::hello(stream, Arc::default(), Instant::now() + POLL).is_err());
+        Ok(())
+    }
+}

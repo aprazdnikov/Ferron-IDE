@@ -1,6 +1,16 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 
+// A concurrent fork can inherit another test's writable script descriptor until exec,
+// making a freshly written fixture fail with ETXTBSY.
+#[cfg(unix)]
+pub(crate) fn executable_fixture() -> anyhow::Result<std::sync::MutexGuard<'static, ()>> {
+    static FIXTURES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FIXTURES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Process fixture failed"))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Event {
     AccessRequested,

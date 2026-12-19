@@ -32,6 +32,8 @@ pub struct Capabilities {
     pub memory_read_only: bool,
     pub desktop_open: bool,
     pub legacy: bool,
+    pub service: bool,
+    pub isolated_owner: bool,
     installation: Installation,
 }
 
@@ -39,6 +41,8 @@ pub struct Capabilities {
 struct Report {
     app_version: String,
     features: Vec<String>,
+    #[serde(default)]
+    ipc_versions: Vec<String>,
 }
 
 pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Installation> {
@@ -74,6 +78,16 @@ pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Insta
         }
     }
     bail!("Agent Hub not found")
+}
+
+pub(crate) fn configure_isolated(command: &mut Command, home: &Path) {
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("AGENT_HUB_ISOLATED_PROFILE", home)
+        .env("PATH", "/usr/bin:/bin");
 }
 
 impl Installation {
@@ -134,8 +148,16 @@ impl Installation {
     }
 
     pub fn probe(&self, cancelled: &AtomicBool) -> Result<Capabilities> {
+        self.probe_in(cancelled, None)
+    }
+
+    pub(crate) fn probe_in(
+        &self,
+        cancelled: &AtomicBool,
+        home: Option<&Path>,
+    ) -> Result<Capabilities> {
         // Old and new Hub builds both report 1.6.0. Unknown flags launch the old GUI.
-        let (status, help) = self.run("--help", TIMEOUT, cancelled)?;
+        let (status, help) = self.run("--help", TIMEOUT, cancelled, home)?;
         ensure!(status.success(), "Capabilities check failed");
         let help = std::str::from_utf8(&help)?;
         let legacy = !help
@@ -149,10 +171,12 @@ impl Installation {
                 memory_read_only: false,
                 desktop_open: false,
                 legacy: true,
+                service: false,
+                isolated_owner: false,
                 installation: self.clone(),
             });
         }
-        let (status, output) = self.run("--version", TIMEOUT, cancelled)?;
+        let (status, output) = self.run("--version", TIMEOUT, cancelled, home)?;
         ensure!(status.success(), "Version check failed");
         let version = std::str::from_utf8(&output)?
             .trim()
@@ -162,6 +186,7 @@ impl Installation {
             !version.is_empty() && version.len() <= 128 && !version.contains(char::is_whitespace),
             "Invalid version"
         );
+        let mut service = false;
         let features = if legacy
             && (version == "1.6.0" || help.split_whitespace().any(|flag| flag == "--memory-mcp"))
         {
@@ -169,13 +194,18 @@ impl Installation {
         } else if legacy {
             Vec::new()
         } else {
-            let (status, output) = self.run("--capabilities-json", TIMEOUT, cancelled)?;
+            let (status, output) = self.run("--capabilities-json", TIMEOUT, cancelled, home)?;
             ensure!(status.success(), "Capabilities check failed");
             let report: Report = serde_json::from_slice(&output)?;
             ensure!(
                 report.app_version == version,
                 "Mismatched Agent Hub versions"
             );
+            service = help.split_whitespace().any(|flag| flag == "--service")
+                && report
+                    .ipc_versions
+                    .iter()
+                    .any(|version| version == crate::protocol::VERSION);
             report.features
         };
         let supports = |name| features.iter().any(|feature| feature == name);
@@ -185,6 +215,11 @@ impl Installation {
             memory_read_only: supports("memory_read_only"),
             desktop_open: supports("desktop_open"),
             legacy,
+            service,
+            isolated_owner: !legacy
+                && help
+                    .split_whitespace()
+                    .any(|flag| flag == "--start-service"),
             installation: self.clone(),
         })
     }
@@ -193,13 +228,17 @@ impl Installation {
         clippy::disallowed_methods,
         reason = "The bounded probe runs on the background executor and needs synchronous kill and wait"
     )]
-    fn run(
+    pub(crate) fn run(
         &self,
         argument: &str,
         timeout: Duration,
         cancelled: &AtomicBool,
+        home: Option<&Path>,
     ) -> Result<(ExitStatus, Vec<u8>)> {
         let mut command = self.command()?;
+        if let Some(home) = home {
+            configure_isolated(&mut command, home);
+        }
         ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
         let mut child = command
             .arg(argument)
@@ -252,7 +291,7 @@ impl Capabilities {
             self.desktop_open && self.installation == *installation,
             "Desktop unavailable"
         );
-        let (status, _) = installation.run("--open-desktop", TIMEOUT, cancelled)?;
+        let (status, _) = installation.run("--open-desktop", TIMEOUT, cancelled, None)?;
         ensure!(status.success(), "Desktop unavailable");
         Ok(())
     }
@@ -297,6 +336,7 @@ mod tests {
 
     #[test]
     fn desktop_requires_advertised_support() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
         let directory = tempfile::tempdir()?;
         let binary = directory.path().join("Мой Hub");
         script(
@@ -334,6 +374,7 @@ esac"#,
 
     #[test]
     fn pre_memory_hub_does_not_offer_tools() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
         let directory = tempfile::tempdir()?;
         let binary = directory.path().join("agent-hub");
         script(
@@ -350,6 +391,7 @@ esac"#,
 
     #[test]
     fn cancellation_stops_pending_probe_and_next_launch() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
         let directory = tempfile::tempdir()?;
         let binary = directory.path().join("hub");
         script(
@@ -379,6 +421,7 @@ exec sleep 2"#,
 
     #[test]
     fn environment_is_filtered_for_all_modes() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
         let directory = tempfile::tempdir()?;
         let binary = directory.path().join("hub");
         script(
@@ -404,7 +447,7 @@ esac"#,
             .open_desktop(&installation, &cancelled)?;
         assert!(
             installation
-                .run("--memory-mcp", TIMEOUT, &cancelled)?
+                .run("--memory-mcp", TIMEOUT, &cancelled, None)?
                 .0
                 .success()
         );
@@ -419,6 +462,7 @@ esac"#,
 
     #[test]
     fn probes_have_time_and_output_limits() -> Result<()> {
+        let _fixture = crate::test_support::executable_fixture()?;
         let directory = tempfile::tempdir()?;
         let binary = directory.path().join("hub");
         for body in ["exec sleep 5", "exec yes"] {
@@ -429,7 +473,8 @@ esac"#,
                     .run(
                         "--version",
                         Duration::from_millis(100),
-                        &AtomicBool::default()
+                        &AtomicBool::default(),
+                        None
                     )
                     .is_err()
             );

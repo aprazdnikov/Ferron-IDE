@@ -413,6 +413,8 @@ mod tests {
         reason = "Standalone synchronous Git fixture setup without an application executor"
     )]
     fn two_roots_memory_isolated() -> Result<()> {
+        #[cfg(unix)]
+        let _fixture = crate::test_support::executable_fixture()?;
         let executable =
             PathBuf::from(std::env::var_os("FERRON_TEST_HUB").context("Missing FERRON_TEST_HUB")?);
         let installation = crate::discovery::discover(Some(&executable), &[])?;

@@ -1,4 +1,4 @@
-"""Run the F00 in-memory transport offline, without user settings or Hub."""
+"""Verify the offline IPC fixtures and the pinned Rust client without a live Hub."""
 
 import argparse
 import hashlib
@@ -11,20 +11,30 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 
+def verify_manifest(directory, expected, extra=()):
+    manifest = (directory / "SHA256SUMS").read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != expected:
+        raise ValueError(f"Unexpected manifest for {directory}")
+    files = {"SHA256SUMS", *extra}
+    for entry in manifest.decode().splitlines():
+        digest, name = entry.split()
+        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Incorrect SHA-256 for {name}")
+        files.add(name)
+    if files != {path.relative_to(directory).as_posix()
+                 for path in directory.rglob("*") if path.is_file()}:
+        raise ValueError(f"Unexpected contents in {directory}")
+
+
 def verify_package(package):
     source = json.loads((package / "SOURCE.json").read_bytes())
     version = package / "v1"
-    manifest = (version / "SHA256SUMS").read_bytes()
-    if hashlib.sha256(manifest).hexdigest() != source["manifest_sha256"]:
-        raise ValueError("Unexpected H00 manifest")
-    files = {"SHA256SUMS"}
-    for entry in manifest.decode().splitlines():
-        digest, name = entry.split()
-        if hashlib.sha256((version / name).read_bytes()).hexdigest() != digest:
-            raise ValueError(f"Incorrect SHA-256 for {name}")
-        files.add(name)
-    if files != {path.name for path in version.iterdir()}:
-        raise ValueError("Unexpected H00 package contents")
+    verify_manifest(version, source["manifest_sha256"])
+    client = package.parents[3] / "vendor/agent-hub"
+    snapshot = json.loads((client / "SOURCE.json").read_bytes())
+    if snapshot["ipc"] != source["version"]:
+        raise ValueError("Client and fixtures use different IPC versions")
+    verify_manifest(client, snapshot["manifest_sha256"], {"SOURCE.json"})
     schemas = json.loads((version / "schemas.json").read_bytes())
     if schemas["version"] != source["version"]:
         raise ValueError("Unexpected IPC version")

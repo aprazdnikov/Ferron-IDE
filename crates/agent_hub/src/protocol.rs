@@ -83,7 +83,7 @@ pub fn response(message: &Value, id: &str) -> Result<Value, Failure> {
     }
 }
 
-fn capability(method: &str) -> Option<&'static str> {
+pub(crate) fn capability(method: &str) -> Option<&'static str> {
     match method {
         "events.subscribe" | "projects.resolve" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" => Some("tasks.write"),
