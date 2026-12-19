@@ -1212,7 +1212,7 @@ mod tests {
         );
         let expected = identity(&before)?;
         ensure!(expected.0 == task.task_id);
-        if matches!(mode.as_str(), "crash" | "worker") {
+        if matches!(mode.as_str(), "crash" | "worker" | "timeout") {
             fs::write(profile.join("observed"), [])?;
             until(&|| session.state().snapshot.is_none())?;
             ensure!(!session.is_current(&before));

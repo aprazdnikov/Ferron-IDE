@@ -19,7 +19,7 @@ keyboard = settings_case in ("keyboard", "disabled")
 english = os.environ.get("G02_LANGUAGE") == "en-US"
 hub = "/opt/agent-hub"
 scenario = os.environ.get("G02_RESUME")
-crash = scenario in ("crash", "worker")
+crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
 fixture_mode = "run" if scenario == "crash" else scenario
 
@@ -47,12 +47,21 @@ def parent_pid(pid):
 def observe_processes(stack, child, folder):
     processes = {"CLI": child}
     assert process_marker(f"invocation-implement-{child}") == (child, folder)
-    if scenario == "worker":
+    if scenario in ("worker", "timeout"):
         worker, checkout = process_marker("worker")
         assert checkout == folder
-        assert parent_pid(worker) == child
-        assert os.getpgid(int(child)) == int(child) == os.getpgid(int(worker))
+        assert os.getpgid(int(child)) == int(child)
         assert os.getsid(int(child)) == os.getsid(int(worker))
+        parent = parent_pid(worker)
+        if scenario == "timeout":
+            assert parent_pid(parent) == child
+            assert Path("/proc", parent, "exe").samefile("/usr/bin/timeout")
+            assert os.getsid(int(parent)) == os.getsid(int(child)) == int(child)
+            assert os.getpgid(int(parent)) == int(parent) == os.getpgid(int(worker))
+            processes["timeout"] = parent
+        else:
+            assert parent == child
+            assert os.getpgid(int(worker)) == int(child)
         processes["worker"] = worker
     # Keep stable process references across restart even if Linux recycles a PID.
     descriptors = {}
