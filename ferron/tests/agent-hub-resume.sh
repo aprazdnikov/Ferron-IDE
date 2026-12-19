@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${FERRON_TEST_HUB:?Set FERRON_TEST_HUB to the isolated Hub delivery binary}"
 case "${1:-both}" in
-    open|closed|run|permission|team|crash) scenarios=("$1") ;;
+    open|closed|run|permission|team|crash|worker) scenarios=("$1") ;;
     external) scenarios=(run permission team crash) ;;
     both) scenarios=(open closed) ;;
-    *) echo "Usage: $0 [open|closed|both|run|permission|team|crash|external]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [open|closed|both|run|permission|team|crash|worker|external]" >&2; exit 2 ;;
 esac
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"

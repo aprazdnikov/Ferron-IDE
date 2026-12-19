@@ -19,15 +19,49 @@ keyboard = settings_case in ("keyboard", "disabled")
 english = os.environ.get("G02_LANGUAGE") == "en-US"
 hub = "/opt/agent-hub"
 scenario = os.environ.get("G02_RESUME")
-external = scenario in ("run", "permission", "team", "crash")
+crash = scenario in ("crash", "worker")
+external = crash or scenario in ("run", "permission", "team")
+fixture_mode = "run" if scenario == "crash" else scenario
 
 
 def fixture(action):
-    mode = "run" if scenario == "crash" else scenario
     return subprocess.check_output(
-        ["python3", "/opt/ferron-fixture.py", hub, str(profile), mode, action],
+        ["python3", "/opt/ferron-fixture.py", hub, str(profile), fixture_mode, action],
         text=True, timeout=12,
     ).strip()
+
+
+def process_marker(name):
+    marker = profile / name
+    wait_for(lambda: marker.exists() and marker.stat().st_size, name)
+    pid, folder = marker.read_text().strip().split(" ", 1)
+    assert pid.isdecimal() and int(pid) > 1
+    assert Path("/proc", pid, "cwd").samefile(folder)
+    return pid, folder
+
+
+def parent_pid(pid):
+    return Path("/proc", pid, "stat").read_text().rsplit(")", 1)[1].split()[1]
+
+
+def observe_processes(stack, child, folder):
+    processes = {"CLI": child}
+    assert process_marker(f"invocation-implement-{child}") == (child, folder)
+    if scenario == "worker":
+        worker, checkout = process_marker("worker")
+        assert checkout == folder
+        assert parent_pid(worker) == child
+        assert os.getpgid(int(child)) == int(child) == os.getpgid(int(worker))
+        assert os.getsid(int(child)) == os.getsid(int(worker))
+        processes["worker"] = worker
+    # Keep stable process references across restart even if Linux recycles a PID.
+    descriptors = {}
+    for role, pid in processes.items():
+        descriptor = os.pidfd_open(int(pid))
+        stack.callback(os.close, descriptor)
+        descriptors[descriptor] = role
+    assert not select.select(list(descriptors), [], [], 0)[0]
+    return descriptors
 
 
 def gone(pid):
@@ -396,13 +430,11 @@ def resume(stack, env, neighbor, data):
         wait_for((profile / "created").exists, "task creation event")
         check(first, "created-main", work)
         focus(desktop)
-        click(402 if scenario == "crash" else 300, 183)
+        click(402 if crash else 300, 183)
         capture("running")
         if external:
-            started = profile / "started"
-            wait_for(lambda: started.exists() and started.stat().st_size, "external CLI")
-            child, folder = started.read_text().strip().split(" ", 1)
-            assert Path("/proc", child, "stat").read_text().split()[3] == original[0]
+            child, folder = process_marker("started")
+            assert parent_pid(child) == original[0]
             assert Path(folder).is_relative_to(project)
             assert Path(folder, "sample.txt").read_text() == "before\n"
             assert not (profile / "finished").exists()
@@ -414,8 +446,9 @@ def resume(stack, env, neighbor, data):
         wait_for((profile / "observed").exists, "active subscription")
         check(first, "subscription", work)
         check(second, "neighbor-running", other)
-        if scenario == "crash":
+        if crash:
             assert owner() == original
+            processes = observe_processes(stack, child, folder)
             sample = Path(folder, "sample.txt")
             before = sample.stat()
             # Wake on owner death alone. Polling both processes can hide a surviving writer.
@@ -427,11 +460,13 @@ def resume(stack, env, neighbor, data):
                 os.close(descriptor)
             replacement = fixture("--start-service")
             assert replacement.isdigit() and replacement != original[0]
-            writer_alive = not gone(child)
+            exited = select.select(list(processes), [], [], 0)[0]
+            survivors = [role for descriptor, role in processes.items() if descriptor not in exited]
             fixture("release")
-            print("Replacement ready before release, old CLI alive =", writer_alive)
+            print("At replacement readiness, observed", list(processes.values()), "alive", survivors)
             wait_for((profile / "cleared").exists, "stale snapshot discarded")
-            wait_for(lambda: gone(child), "old CLI exit after release")
+            wait_for(lambda: len(select.select(list(processes), [], [], 0)[0]) == len(processes),
+                     "previous execution processes to exit after release")
             wait_for(lambda: xdo("getwindowname", desktop).split()[-1].decode() == replacement,
                      "Desktop reconnect")
             assert owner()[0] == replacement
@@ -457,7 +492,7 @@ def resume(stack, env, neighbor, data):
                   "invocations =", len(invocations))
             assert unchanged, "late write after owner crash"
             assert not finished and not (profile / "reviewed").exists()
-            assert not writer_alive, "old CLI survived until replacement was ready"
+            assert not survivors, ("processes alive at replacement readiness", survivors)
             assert invocations == [profile / f"invocation-implement-{child}"]
             print("PASS new owner, writer gone, one recovery and no retry or false success")
             return
@@ -550,7 +585,7 @@ def main():
                XDG_CONFIG_HOME=str(profile / "config"), XDG_DATA_HOME=str(profile / "data"),
                XDG_CACHE_HOME=str(profile / "cache"))
     if external:
-        env.update(AGENT_HUB_FIXTURE="run" if scenario == "crash" else scenario,
+        env.update(AGENT_HUB_FIXTURE=fixture_mode,
                    XDG_RUNTIME_DIR=str(profile), PATH="/usr/bin:/bin", LIBGL_ALWAYS_SOFTWARE="1")
     roots = [Path("/tmp", name, "demo") for name in "AB"]
     tasks = []
