@@ -1217,6 +1217,41 @@ mod tests {
             "PASS subscribed event and restored identity, attempt {:?}",
             expected.2
         );
+        fs::write(profile.join("restored"), [])?;
+        until(&|| {
+            session.state().snapshot.is_some_and(|snapshot| {
+                snapshot.view.pending.is_empty()
+                    && snapshot.view.active.is_empty()
+                    && snapshot
+                        .view
+                        .results
+                        .iter()
+                        .any(|attempt| attempt.state == hub_protocol::RunState::Completed)
+            })
+        })?;
+        let completed = session.state().snapshot.context("Missing result event")?;
+        let view = &completed.view;
+        ensure!(
+            completed.generation == after.generation
+                && view.cursor.epoch == after.view.cursor.epoch
+                && view.cursor.seq.0 > after.view.cursor.seq.0,
+            "Expected a result on the restored subscription"
+        );
+        let ([card], [attempt]) = (view.tasks.as_slice(), view.results.as_slice()) else {
+            anyhow::bail!("Expected only the Desktop task and its single attempt");
+        };
+        ensure!(
+            view.project_id == after.view.project_id
+                && view.pending.is_empty()
+                && view.active.is_empty()
+                && view.queue.is_empty()
+                && card.task_id == expected.0
+                && attempt.task_id == expected.0
+                && Some(attempt.run) == expected.2
+                && attempt.state == hub_protocol::RunState::Completed,
+            "Expected the original attempt to finish without pending decisions or retries"
+        );
+        println!("PASS result event, cursor advanced, no pending or active run, one Completed");
         Ok(())
     }
 

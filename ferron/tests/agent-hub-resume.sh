@@ -4,6 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${FERRON_TEST_HUB:?Set FERRON_TEST_HUB to the isolated Hub delivery binary}"
+case "${1:-both}" in
+    open|closed) scenarios=("$1") ;;
+    both) scenarios=(open closed) ;;
+    *) echo "Usage: $0 [open|closed|both]" >&2; exit 2 ;;
+esac
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 mkdir -p target
@@ -22,6 +27,9 @@ print(probe)
 PY
 )
 # Keep raw frames (including Desktop grant identifiers) inside the temporary container.
-./ferron/tests/f5-desktop.sh ferron/tests/agent-hub-project.py \
-    -e G02_RESUME=1 -v "$probe:/opt/ferron-test:ro" \
-    -v "$(realpath "$FERRON_TEST_HUB"):/opt/agent-hub:ro"
+for scenario in "${scenarios[@]}"; do
+    echo "G02 Desktop: $scenario"
+    ./ferron/tests/f5-desktop.sh ferron/tests/agent-hub-project.py \
+        -e "G02_RESUME=$scenario" -v "$probe:/opt/ferron-test:ro" \
+        -v "$(realpath "$FERRON_TEST_HUB"):/opt/agent-hub:ro"
+done

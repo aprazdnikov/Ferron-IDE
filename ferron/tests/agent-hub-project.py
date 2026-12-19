@@ -122,6 +122,7 @@ def open_desktop_window():
 def launch(stack, args, env):
     child = stack.enter_context(subprocess.Popen(args, env=env))
     stack.callback(child.terminate)
+    return child
 
 
 def open_project(stack, name, project, neighbor=None):
@@ -281,9 +282,25 @@ def settings():
 def resume(stack, env, neighbor, data):
     project = profile / "repo"
     project.mkdir()
-    launch(stack, [hub], env)
+    desktop_process = launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
+
+    def owner():
+        pid = xdo("getwindowname", desktop).split()[-1].decode()
+        assert pid.isdigit()
+        return pid, generation(pid)
+
+    def generation(pid):
+        process = Path("/proc", pid)
+        assert (process / "exe").samefile(hub)
+        # Linux stat field 22 distinguishes process lifetimes even when a PID is reused.
+        started = (process / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        endpoints = [data / "run" / name for name in ("owner.sock", "ferron.sock")]
+        assert all(path.is_socket() for path in endpoints)
+        return started, tuple(path.stat().st_ino for path in endpoints)
+
+    original = owner()
 
     def grant(name, count):
         rows = permissions(desktop, name, ["granted"] * count + ["pending"])
@@ -343,6 +360,19 @@ def resume(stack, env, neighbor, data):
                 "search", "--onlyvisible", "--name", "example.py", check=False
             ).splitlines(), "Ferron exit")
     print("PASS subscribed Work, isolated Only B, both Ferron windows closed")
+    assert owner() == original
+    if os.environ["G02_RESUME"] == "closed":
+        focus(desktop)
+        click(679, 23)
+        assert desktop_process.wait(timeout=10) == 0
+        time.sleep(1)
+        assert not xdo("search", "--onlyvisible", "--name", "Agent Hub.*isolated|example.py", check=False)
+        assert generation(original[0]) == original[1]
+        launch(stack, [hub], env)
+        desktop = open_desktop_window()
+        time.sleep(1.3)
+        assert owner() == original
+        print("PASS all windows closed and Desktop reopened with the same owner and sockets")
     # Grant order is not stable. Request fresh consent for all three clients.
     for count in (3, 2, 1):
         rows = permissions(desktop, f"closed-{count}", ["granted"] * count)
@@ -358,11 +388,14 @@ def resume(stack, env, neighbor, data):
     (profile / "reopened").touch()
     wait_for((profile / "requested").exists, "new probe consent")
     grant("new-probe-grant", 2)
-    assert probe.wait(timeout=10) == 0
-    assert open_desktop_window() == desktop
+    wait_for((profile / "restored").exists, "restored decision on live subscription")
+    assert open_desktop_window() == desktop and owner() == original
     focus(desktop)
     click(567, 140)
     capture("finished")
+    assert probe.wait(timeout=12) == 0
+    assert owner() == original
+    check(second, "neighbor-completed", other)
     tasks = json.loads((data / "topics.tasks.json").read_text())["tasks"]
     assert len(tasks) == 3 and not any(task["runs"] for task in tasks[:2])
     assert tasks[2]["project"] == str(project) and tasks[2]["title"] == "Work"
