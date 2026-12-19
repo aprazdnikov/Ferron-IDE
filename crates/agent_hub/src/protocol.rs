@@ -29,6 +29,27 @@ pub enum ErrorKind {
     Unknown,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reset {
+    None,
+    Snapshot,
+    Access,
+}
+
+impl ErrorKind {
+    pub(crate) fn reset(self) -> Reset {
+        match self {
+            Self::WrongProject | Self::AccessDenied | Self::Expired => Reset::Access,
+            Self::StaleRevision
+            | Self::StaleRules
+            | Self::StaleRun
+            | Self::StaleResult
+            | Self::OutcomeUnknown => Reset::Snapshot,
+            _ => Reset::None,
+        }
+    }
+}
+
 pub fn frame(bytes: &[u8]) -> Result<Value, Failure> {
     if bytes.len() > MAX_FRAME + 1 {
         return Err(Failure::TooLarge);
@@ -45,12 +66,15 @@ pub fn frame(bytes: &[u8]) -> Result<Value, Failure> {
 }
 
 pub fn response(message: &Value, id: &str) -> Result<Value, Failure> {
-    if message["id"] != id || message.get("method").is_some() {
+    if message["jsonrpc"] != "2.0" || message["id"] != id || message.get("method").is_some() {
         return Err(Failure::InvalidFrame);
     }
     match (message.get("result"), message.get("error")) {
         (Some(result), None) => Ok(result.clone()),
         (None, Some(error)) => {
+            if i32::deserialize(&error["code"]).is_err() || !error["message"].is_string() {
+                return Err(Failure::InvalidFrame);
+            }
             let kind = ErrorKind::deserialize(&error["data"]["kind"])
                 .map_err(|_| Failure::InvalidFrame)?;
             Err(Failure::Protocol(kind))
@@ -70,8 +94,17 @@ fn capability(method: &str) -> Option<&'static str> {
 }
 
 #[derive(Deserialize)]
-struct Welcome {
-    version: String,
+pub struct Limits {
+    pub frame_bytes: u32,
+    pub prompt_bytes: u32,
+    pub title_bytes: u32,
+}
+
+#[derive(Deserialize)]
+pub struct Welcome {
+    pub version: String,
+    pub app_version: String,
+    pub limits: Limits,
     capabilities: Vec<String>,
 }
 
@@ -155,10 +188,16 @@ impl Saved {
     }
 }
 
-#[derive(Default)]
+struct PendingAccess {
+    root: String,
+    request: String,
+    deadline: DateTime<Utc>,
+    actions: Vec<String>,
+}
+
 pub struct Client {
-    capabilities: Vec<String>,
-    pending_access: Option<(String, String, DateTime<Utc>)>,
+    welcome: Welcome,
+    pending_access: Option<PendingAccess>,
     grant: Option<Grant>,
     root: Option<String>,
     resolved: bool,
@@ -172,14 +211,26 @@ impl Client {
             return Err(Failure::Incompatible);
         }
         Ok(Self {
-            capabilities: welcome.capabilities,
-            ..Self::default()
+            welcome,
+            pending_access: None,
+            grant: None,
+            root: None,
+            resolved: false,
+            snapshot: None,
         })
     }
 
+    pub fn welcome(&self) -> &Welcome {
+        &self.welcome
+    }
+
     pub fn supports(&self, method: &str) -> bool {
-        capability(method)
-            .is_some_and(|required| self.capabilities.iter().any(|name| name == required))
+        capability(method).is_some_and(|required| {
+            self.welcome
+                .capabilities
+                .iter()
+                .any(|name| name == required)
+        })
     }
 
     fn permits(&self, method: &str, project: &str) -> bool {
@@ -205,34 +256,64 @@ impl Client {
         &mut self,
         root: &str,
         method: &str,
+        params: &Value,
         result: &Value,
         now: DateTime<Utc>,
     ) -> Result<(), Failure> {
         let pending = self.pending_access.take();
         self.revoke();
         let request = result["request_id"].as_str().ok_or(Failure::InvalidFrame)?;
-        match method {
-            "access.status"
-                if pending.as_ref().is_some_and(|(path, id, deadline)| {
-                    path == root && id == request && now < *deadline
-                }) => {}
-            "access.request" | "access.bind" => {}
-            _ => return Err(Failure::Denied),
+        if root.trim().is_empty() || request.is_empty() {
+            return Err(Failure::Denied);
         }
+        let (actions, original_deadline) = match method {
+            "access.status" => {
+                let pending = pending.ok_or(Failure::Denied)?;
+                if pending.root != root
+                    || pending.request != request
+                    || params["request_id"] != request
+                    || now >= pending.deadline
+                {
+                    return Err(Failure::Denied);
+                }
+                (pending.actions, Some(pending.deadline))
+            }
+            "access.request" if params["root"] == root => (
+                Vec::<String>::deserialize(&params["actions"])
+                    .map_err(|_| Failure::InvalidFrame)?,
+                None,
+            ),
+            "access.bind"
+                if params["root"] == root && params["binding_id"] == result["binding_id"] =>
+            {
+                (Vec::new(), None)
+            }
+            _ => return Err(Failure::Denied),
+        };
         match result["state"].as_str() {
             Some("pending") if method == "access.request" || method == "access.status" => {
                 let deadline = DateTime::<Utc>::deserialize(&result["deadline"])
                     .map_err(|_| Failure::InvalidFrame)?;
-                let deadline = pending.map_or(deadline, |(_, _, original)| original.min(deadline));
+                let deadline =
+                    original_deadline.map_or(deadline, |original| original.min(deadline));
                 if deadline <= now {
                     return Err(Failure::Denied);
                 }
-                self.pending_access = Some((root.to_owned(), request.to_owned(), deadline));
+                self.pending_access = Some(PendingAccess {
+                    root: root.to_owned(),
+                    request: request.to_owned(),
+                    deadline,
+                    actions,
+                });
                 Err(Failure::NotReady)
             }
             Some("granted") => {
                 let grant = Grant::deserialize(result).map_err(|_| Failure::InvalidFrame)?;
-                if grant.binding_id.is_empty() || grant.project_id.is_empty() {
+                if grant.binding_id.is_empty()
+                    || grant.project_id.is_empty()
+                    || (method != "access.bind"
+                        && grant.actions.iter().any(|action| !actions.contains(action)))
+                {
                     return Err(Failure::Denied);
                 }
                 self.grant = Some(grant);
@@ -273,6 +354,45 @@ impl Client {
     }
 
     pub fn changed(&mut self, message: &Value) -> Result<bool, Failure> {
+        let result = self.apply_event(message);
+        if let Err(error) = result {
+            self.invalidate(error);
+        }
+        result
+    }
+
+    pub fn project_reply(
+        &mut self,
+        request: &Value,
+        response: Result<Value, Failure>,
+    ) -> Result<Value, Failure> {
+        let result = response.inspect_err(|error| self.invalidate(*error))?;
+        let view = self.snapshot.as_ref().ok_or(Failure::NotReady)?;
+        let params = &request["params"];
+        if params["project_id"] != view.project_id || result["project_id"] != view.project_id {
+            self.revoke();
+            return Err(Failure::Protocol(ErrorKind::WrongProject));
+        }
+        let method = request["method"].as_str().ok_or(Failure::InvalidFrame)?;
+        if !self.permits(method, &view.project_id) {
+            return Err(Failure::Denied);
+        }
+        verify_result(method, params, &result).inspect_err(|_| self.snapshot = None)?;
+        Ok(result)
+    }
+
+    fn invalidate(&mut self, failure: Failure) {
+        match failure {
+            Failure::Protocol(kind) => match kind.reset() {
+                Reset::Access => self.revoke(),
+                Reset::Snapshot => self.snapshot = None,
+                Reset::None => {}
+            },
+            _ => self.snapshot = None,
+        }
+    }
+
+    fn apply_event(&mut self, message: &Value) -> Result<bool, Failure> {
         if message["method"] != "events.changed" || message.get("id").is_some() {
             return Err(Failure::InvalidFrame);
         }
@@ -285,14 +405,15 @@ impl Client {
         let sequence = next["cursor"]["seq"]
             .as_str()
             .and_then(|value| counter(value).ok());
-        if next["cursor"]["epoch"] == current.cursor.epoch && sequence == Some(previous) {
+        if next["cursor"]["epoch"] == current.cursor.epoch
+            && sequence.is_some_and(|number| number <= previous)
+        {
             return Ok(false);
         }
         if next["cursor"]["epoch"] != current.cursor.epoch
             || sequence.is_none()
             || previous.checked_add(1) != sequence
         {
-            self.snapshot = None;
             return Err(Failure::Disconnected);
         }
         self.subscribe(next)?;
@@ -390,4 +511,45 @@ fn counter(value: &str) -> Result<u64, Failure> {
         return Err(Failure::InvalidFrame);
     }
     value.parse().map_err(|_| Failure::InvalidFrame)
+}
+
+fn verify_result(method: &str, params: &Value, result: &Value) -> Result<(), Failure> {
+    match method {
+        "results.get" => {
+            let attempt =
+                Attempt::deserialize(&result["attempt"]).map_err(|_| Failure::InvalidFrame)?;
+            if params["task_id"] != attempt.task_id || params["run"] != attempt.run.get() {
+                return Err(Failure::Protocol(ErrorKind::StaleResult));
+            }
+        }
+        "tasks.preview" => {
+            if params["task_id"] != result["task_id"] {
+                return Err(Failure::Protocol(ErrorKind::StaleRevision));
+            }
+        }
+        "tasks.create" | "tasks.start" | "tasks.rework" | "approvals.respond"
+        | "questions.respond" => {
+            if !params["operation_id"].is_string()
+                || params["operation_id"] != result["operation_id"]
+            {
+                return Err(Failure::Protocol(ErrorKind::OperationConflict));
+            }
+            let task = Task::deserialize(&result["task"]).map_err(|_| Failure::InvalidFrame)?;
+            if method != "tasks.create" && params["task_id"] != task.task_id {
+                return Err(Failure::Protocol(ErrorKind::StaleRevision));
+            }
+            if !result["active"].is_null() {
+                let active =
+                    Active::deserialize(&result["active"]).map_err(|_| Failure::InvalidFrame)?;
+                if active.task_id != task.task_id
+                    || (matches!(method, "approvals.respond" | "questions.respond")
+                        && params["run_token"] != active.run_token)
+                {
+                    return Err(Failure::Protocol(ErrorKind::StaleRun));
+                }
+            }
+        }
+        _ => return Err(Failure::Protocol(ErrorKind::Unsupported)),
+    }
+    Ok(())
 }

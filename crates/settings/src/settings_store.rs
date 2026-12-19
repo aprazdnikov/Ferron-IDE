@@ -1177,7 +1177,15 @@ impl SettingsStore {
         }
         if let LocalSettingsPath::InWorktree(directory_path) = &path {
             if zed_settings_changed {
-                self.recompute_values(Some((root_id, &directory_path)), cx);
+                if content.is_none() {
+                    // Recomputing visits only surviving paths, so the deleted override would stay cached.
+                    for setting in self.setting_values.values_mut() {
+                        setting.clear_local_values(root_id);
+                    }
+                    self.recompute_values(Some((root_id, RelPath::empty())), cx);
+                } else {
+                    self.recompute_values(Some((root_id, &directory_path)), cx);
+                }
             }
         }
         Ok(())

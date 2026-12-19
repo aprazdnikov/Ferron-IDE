@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 macro_rules! fixture {
     ($file:literal) => {
@@ -83,16 +84,30 @@ fn event(sequence: &str) -> Result<Value, Failure> {
 fn connected(writable: bool) -> Result<Client, Failure> {
     let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
     let mut grant = reply(ACCESS, "9")?;
+    let mut requested = request(ACCESS, "8")?["params"].clone();
     if writable {
         welcome["capabilities"] = json!(["tasks.read", "tasks.write", "interactions", "review"]);
         grant["actions"] = welcome["capabilities"].clone();
+        requested["actions"] = grant["actions"].clone();
     }
     let mut client = Client::hello(&welcome)?;
     assert_eq!(
-        client.access(ROOT, "access.request", &reply(ACCESS, "8")?, now()?),
+        client.access(
+            ROOT,
+            "access.request",
+            &requested,
+            &reply(ACCESS, "8")?,
+            now()?
+        ),
         Err(Failure::NotReady)
     );
-    client.access(ROOT, "access.status", &grant, now()?)?;
+    client.access(
+        ROOT,
+        "access.status",
+        &request(ACCESS, "9")?["params"],
+        &grant,
+        now()?,
+    )?;
     client.resolve(&reply(PROJECTS, "13")?)?;
     client.subscribe(&reply(EVENTS, "2")?)?;
     Ok(client)
@@ -103,39 +118,76 @@ fn access_lifecycle() -> Result<(), Failure> {
     let mut client = Client::hello(&reply(fixture!("hello.jsonl"), "1")?)?;
     let project = reply(PROJECTS, "13")?;
     assert_eq!(
-        client.access(ROOT, "access.request", &reply(ACCESS, "3")?, now()?),
+        client.access(
+            ROOT,
+            "access.request",
+            &request(ACCESS, "3")?["params"],
+            &reply(ACCESS, "3")?,
+            now()?
+        ),
         Err(Failure::Denied)
     );
     for (pending, decision) in [("4", "5"), ("6", "7")] {
         assert_eq!(
-            client.access(ROOT, "access.request", &reply(ACCESS, pending)?, now()?),
+            client.access(
+                ROOT,
+                "access.request",
+                &request(ACCESS, pending)?["params"],
+                &reply(ACCESS, pending)?,
+                now()?
+            ),
             Err(Failure::NotReady)
         );
         assert_eq!(client.resolve(&project), Err(Failure::Denied));
         assert_eq!(
-            client.access(ROOT, "access.status", &reply(ACCESS, decision)?, now()?),
+            client.access(
+                ROOT,
+                "access.status",
+                &request(ACCESS, decision)?["params"],
+                &reply(ACCESS, decision)?,
+                now()?
+            ),
             Err(Failure::Denied)
         );
         assert_eq!(client.resolve(&project), Err(Failure::Denied));
     }
     assert_eq!(
-        client.access(ROOT, "access.request", &reply(ACCESS, "8")?, now()?),
+        client.access(
+            ROOT,
+            "access.request",
+            &request(ACCESS, "8")?["params"],
+            &reply(ACCESS, "8")?,
+            now()?
+        ),
         Err(Failure::NotReady)
     );
     assert_eq!(
         client.access(
             ROOT,
             "access.status",
+            &request(ACCESS, "9")?["params"],
             &reply(ACCESS, "9")?,
             now()? + chrono::Duration::minutes(1)
         ),
         Err(Failure::Denied)
     );
-    client.access(ROOT, "access.bind", &reply(ACCESS, "10")?, now()?)?;
+    client.access(
+        ROOT,
+        "access.bind",
+        &request(ACCESS, "10")?["params"],
+        &reply(ACCESS, "10")?,
+        now()?,
+    )?;
     client.resolve(&project)?;
     client.subscribe(&reply(EVENTS, "2")?)?;
     assert_eq!(
-        client.access(ROOT, "access.revoke", &reply(ACCESS, "11")?, now()?),
+        client.access(
+            ROOT,
+            "access.revoke",
+            &request(ACCESS, "11")?["params"],
+            &reply(ACCESS, "11")?,
+            now()?
+        ),
         Err(Failure::Denied)
     );
     assert!(client.snapshot().is_none());
@@ -155,7 +207,13 @@ fn same_name_different_projects() -> Result<(), Failure> {
     let mut grant = reply(ACCESS, "10")?;
     grant["project_id"] = other["project_id"].clone();
     grant["binding_id"] = json!("other-handle");
-    second.access("/b/demo", "access.bind", &grant, now()?)?;
+    second.access(
+        "/b/demo",
+        "access.bind",
+        &json!({"root":"/b/demo","binding_id":"other-handle"}),
+        &grant,
+        now()?,
+    )?;
     second.resolve(&other)?;
     assert_eq!(second.subscribe(&reply(EVENTS, "2")?), Err(Failure::Denied));
     assert_eq!(
@@ -168,7 +226,8 @@ fn same_name_different_projects() -> Result<(), Failure> {
         first.changed(&foreign),
         Err(Failure::Protocol(ErrorKind::WrongProject))
     );
-    assert!(first.changed(&event("2")?)?);
+    assert!(first.snapshot().is_none());
+    assert_eq!(first.subscribe(&reply(EVENTS, "2")?), Err(Failure::Denied));
     assert_eq!(first.resolve(&other), Err(Failure::Denied));
     Ok(())
 }
@@ -355,7 +414,7 @@ impl HubConnection for Replay {
         let mut params = request(ACCESS, if self.deny { "4" } else { "8" })?["params"].clone();
         params["root"] = json!(root);
         let pending = self.exchange(ACCESS, "access.request", &params)?;
-        match client.access(root, "access.request", &pending, now()?) {
+        match client.access(root, "access.request", &params, &pending, now()?) {
             Err(Failure::NotReady) => {}
             result => return result,
         }
@@ -364,7 +423,13 @@ impl HubConnection for Replay {
             "access.status",
             &json!({"request_id":pending["request_id"]}),
         )?;
-        client.access(root, "access.status", &status, now()?)
+        client.access(
+            root,
+            "access.status",
+            &json!({"request_id":pending["request_id"]}),
+            &status,
+            now()?,
+        )
     }
 
     fn resolve(&self, selection: &Selection, generation: u64) -> Result<String, Failure> {
@@ -398,14 +463,14 @@ impl HubConnection for Replay {
     }
 
     fn request(&self, binding: &Binding, request: Value) -> Result<(), Failure> {
-        let slot = self.clients.borrow();
-        let client = slot.get(&binding.generation).ok_or(Failure::NotReady)?;
+        let mut slot = self.clients.borrow_mut();
+        let client = slot.get_mut(&binding.generation).ok_or(Failure::NotReady)?;
         let method = request["method"].as_str().ok_or(Failure::InvalidFrame)?;
         if request["params"]["project_id"] != binding.project {
             return Err(Failure::Denied);
         }
         client.check_request(method, &request["params"], now()?)?;
-        self.exchange(TASKS, method, &request["params"])?;
+        client.project_reply(&request, self.exchange(TASKS, method, &request["params"]))?;
         Ok(())
     }
 
@@ -416,14 +481,14 @@ impl HubConnection for Replay {
 
 #[test]
 fn replay_through_window() -> Result<(), Failure> {
-    let denied = Replay {
+    let denied = Rc::new(Replay {
         deny: true,
         ..Replay::default()
-    };
+    });
     let mut blocked = WindowSession::new(&denied, super::selection());
     assert_eq!(blocked.connect(super::enabled), Err(Failure::Denied));
     assert_eq!(denied.calls.get(), 3);
-    let hub = Replay::default();
+    let hub = Rc::new(Replay::default());
     let mut window = WindowSession::new(&hub, super::selection());
     window.connect(super::enabled)?;
     assert_eq!(hub.calls.get(), 5);
@@ -440,7 +505,7 @@ fn replay_through_window() -> Result<(), Failure> {
 
 #[test]
 fn shared_replay_keeps_other_window_connected() -> Result<(), Failure> {
-    let hub = Replay::default();
+    let hub = Rc::new(Replay::default());
     let mut first = WindowSession::new(&hub, super::selection());
     let mut second = WindowSession::new(&hub, super::selection());
     first.connect(super::enabled)?;
@@ -481,7 +546,13 @@ fn write_requires_both_grant_and_current_revision() -> Result<(), Failure> {
     let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
     welcome["capabilities"] = json!(["tasks.read", "review"]);
     let mut client = Client::hello(&welcome)?;
-    client.access(ROOT, "access.bind", &reply(ACCESS, "10")?, now()?)?;
+    client.access(
+        ROOT,
+        "access.bind",
+        &request(ACCESS, "10")?["params"],
+        &reply(ACCESS, "10")?,
+        now()?,
+    )?;
     client.resolve(&reply(PROJECTS, "13")?)?;
     let snapshot = event("5")?["params"].clone();
     client.subscribe(&snapshot)?;
@@ -500,5 +571,157 @@ fn write_requires_both_grant_and_current_revision() -> Result<(), Failure> {
     );
     client.changed(&event("6")?)?;
     client.check_request("results.get", &request(TASKS, "25")?["params"], now()?)?;
+    Ok(())
+}
+
+#[test]
+fn old_duplicate_keeps_latest_snapshot() -> Result<(), Failure> {
+    let mut client = connected(true)?;
+    client.changed(&event("2")?)?;
+    client.changed(&event("3")?)?;
+    assert!(!client.changed(&event("2")?)?);
+    assert!(client.can_respond(
+        "approvals.respond",
+        &request(TASKS, "22")?["params"],
+        now()?
+    ));
+    assert!(client.changed(&event("4")?)?);
+    Ok(())
+}
+
+#[test]
+fn required_welcome_fields() -> Result<(), Failure> {
+    let welcome = reply(fixture!("hello.jsonl"), "1")?;
+    for field in ["version", "app_version", "capabilities", "limits"] {
+        let mut incomplete = welcome.clone();
+        incomplete
+            .as_object_mut()
+            .ok_or(Failure::InvalidFrame)?
+            .remove(field);
+        assert!(
+            matches!(Client::hello(&incomplete), Err(Failure::InvalidFrame)),
+            "{field}"
+        );
+    }
+    for limit in ["frame_bytes", "prompt_bytes", "title_bytes"] {
+        for invalid in [Value::Null, json!("1"), json!(-1), json!(4294967296u64)] {
+            let mut malformed = welcome.clone();
+            malformed["limits"][limit] = invalid;
+            assert!(matches!(
+                Client::hello(&malformed),
+                Err(Failure::InvalidFrame)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn required_error_fields() -> Result<(), Failure> {
+    let mut message = messages(fixture!("errors.jsonl"))
+        .next()
+        .ok_or(Failure::InvalidFrame)??;
+    message["error"]["extra"] = json!(true);
+    assert_eq!(
+        response(&message, "27"),
+        Err(Failure::Protocol(ErrorKind::IncompatibleVersion))
+    );
+    for field in ["code", "message", "data"] {
+        let mut incomplete = message.clone();
+        incomplete["error"]
+            .as_object_mut()
+            .ok_or(Failure::InvalidFrame)?
+            .remove(field);
+        assert_eq!(
+            response(&incomplete, "27"),
+            Err(Failure::InvalidFrame),
+            "{field}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mismatched_receipts_invalidate_snapshot() -> Result<(), Failure> {
+    for (id, field, kind) in [
+        ("18", "project_id", ErrorKind::WrongProject),
+        ("18", "operation_id", ErrorKind::OperationConflict),
+        ("18", "task", ErrorKind::StaleRevision),
+        ("18", "active", ErrorKind::StaleRun),
+        ("19", "run_token", ErrorKind::StaleRun),
+        ("25", "attempt", ErrorKind::StaleResult),
+    ] {
+        let mut client = connected(true)?;
+        let call = request(TASKS, id)?;
+        let mut result = reply(TASKS, id)?;
+        client.project_reply(&call, Ok(result.clone()))?;
+        match field {
+            "task" | "active" => result[field]["task_id"] = json!("foreign"),
+            "run_token" => result["active"]["run_token"] = json!("different"),
+            "attempt" => result["attempt"]["run"] = json!(2),
+            _ => result[field] = json!("other"),
+        }
+        assert_eq!(
+            client.project_reply(&call, Ok(result)),
+            Err(Failure::Protocol(kind))
+        );
+        assert!(client.snapshot().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn remote_errors_reset_project_or_snapshot() -> Result<(), Failure> {
+    for id in ["29", "30", "31", "32", "33", "35", "37", "41"] {
+        let mut client = connected(true)?;
+        let error = reply(fixture!("errors.jsonl"), id);
+        assert!(error.is_err());
+        assert_eq!(
+            client.project_reply(&request(TASKS, "18")?, error.clone()),
+            error
+        );
+        assert!(client.snapshot().is_none());
+        let resync = client.subscribe(&reply(EVENTS, "2")?);
+        if matches!(id, "29" | "30" | "35") {
+            assert_eq!(resync, Err(Failure::Denied));
+        } else {
+            resync?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn grant_cannot_expand_requested_actions() -> Result<(), Failure> {
+    let mut welcome = reply(fixture!("hello.jsonl"), "1")?;
+    welcome["capabilities"] = json!(["tasks.read", "tasks.write"]);
+    let mut client = Client::hello(&welcome)?;
+    let params = request(ACCESS, "8")?["params"].clone();
+    assert_eq!(
+        client.access(
+            ROOT,
+            "access.request",
+            &params,
+            &reply(ACCESS, "8")?,
+            now()?
+        ),
+        Err(Failure::NotReady)
+    );
+    let mut grant = reply(ACCESS, "9")?;
+    grant["actions"] = welcome["capabilities"].clone();
+    assert_eq!(
+        client.access(
+            ROOT,
+            "access.status",
+            &request(ACCESS, "9")?["params"],
+            &grant,
+            now()?
+        ),
+        Err(Failure::Denied)
+    );
+    assert_eq!(
+        client.resolve(&reply(PROJECTS, "13")?),
+        Err(Failure::Denied)
+    );
     Ok(())
 }

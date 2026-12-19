@@ -23,3 +23,4 @@ util = { workspace = true, optional = true }
 
 [features]
 ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]
+ferron-tests = ["ferron", "project/test-support", "gpui/test-support", "settings/test-support"]

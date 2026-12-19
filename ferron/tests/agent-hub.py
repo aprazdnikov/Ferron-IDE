@@ -1,5 +1,6 @@
 """Run the F00 in-memory transport offline, without user settings or Hub."""
 
+import argparse
 import hashlib
 import json
 import subprocess
@@ -77,6 +78,10 @@ def run_executor(script, decision, code, expected):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ferron", action="store_true", help="Include the GPUI project policy test")
+    args = parser.parse_args()
+    features = ["--features", "ferron,ferron-tests"] if args.ferron else []
     root = Path(__file__).resolve().parents[2]
     script = verify_package(root / "ferron/tests/fixtures/agent-hub")
     run_executor(script, "allow", 0, 0)
@@ -86,7 +91,7 @@ def main():
     build = subprocess.run(
         [
             "cargo", "test", "--locked", "--offline", "-p", "agent_hub",
-            "--lib", "--no-run", "--message-format=json-render-diagnostics",
+            *features, "--lib", "--no-run", "--message-format=json-render-diagnostics",
         ],
         cwd=root,
         text=True,
@@ -114,6 +119,10 @@ def main():
             "disabled_never_spawns", "forbidden_project_never_probes",
             "late_reply_ignored", "trust_revoked_while_pending", "simulated_stream",
             "hub_not_installed", "contract::replay_through_window",
+            "contract::old_duplicate_keeps_latest_snapshot",
+            "contract::required_error_fields", "contract::required_welcome_fields",
+            "remote_conflicts_invalidate_until_resync",
+            *(["real_policy_revocation"] if args.ferron else []),
             "contract::stable_errors", "contract::shared_replay_keeps_other_window_connected",
         ):
             if f"test test_support::{case} ... ok" not in result.stdout.splitlines():

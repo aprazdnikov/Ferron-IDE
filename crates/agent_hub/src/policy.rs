@@ -23,12 +23,25 @@ pub struct Access {
 }
 
 impl Access {
-    pub fn permits(&self, selection: &Selection, channel: Channel) -> bool {
+    fn allowed(&self) -> bool {
         self.user_enabled
             && !self.project_disabled
             && !self.file_disabled
             && self.trusted
             && self.local
+    }
+
+    #[cfg(feature = "ferron")]
+    pub(crate) fn project_permitted(
+        project: &project::Project,
+        path: &project::ProjectPath,
+        cx: &gpui::App,
+    ) -> bool {
+        Self::for_project(project, path, None, cx).allowed()
+    }
+
+    pub fn permits(&self, selection: &Selection, channel: Channel) -> bool {
+        self.allowed()
             && self
                 .consent
                 .as_ref()

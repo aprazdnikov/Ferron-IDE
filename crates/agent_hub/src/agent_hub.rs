@@ -5,6 +5,7 @@ use policy::{Access, Channel};
 mod test_support;
 use std::{
     path::PathBuf,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -61,25 +62,72 @@ pub trait HubConnection {
     fn disconnect(&self, generation: u64);
 }
 
-pub struct WindowSession<'a, C: HubConnection> {
-    connection: &'a C,
+pub struct WindowSession<C: HubConnection> {
+    connection: Rc<C>,
     selection: Selection,
     state: State,
     channel: Option<u64>,
     active: Option<(Binding, C::Subscription)>,
     content: Option<C::Reply>,
+    pub draft: String,
+    #[cfg(feature = "ferron")]
+    observers: Vec<gpui::Subscription>,
 }
 
-impl<'a, C: HubConnection> WindowSession<'a, C> {
-    pub fn new(connection: &'a C, selection: Selection) -> Self {
+impl<C: HubConnection> WindowSession<C> {
+    #[cfg(any(test, feature = "ferron"))]
+    fn new(connection: &Rc<C>, selection: Selection) -> Self {
         Self {
-            connection,
+            connection: connection.clone(),
             selection,
             state: State::Disabled,
             channel: None,
             active: None,
             content: None,
+            draft: String::new(),
+            #[cfg(feature = "ferron")]
+            observers: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "ferron")]
+    pub fn for_project(
+        connection: &Rc<C>,
+        selection: Selection,
+        project: &gpui::Entity<project::Project>,
+        path: project::ProjectPath,
+        cx: &mut gpui::App,
+    ) -> Result<gpui::Entity<Self>, Failure>
+    where
+        C: 'static,
+    {
+        use gpui::AppContext as _;
+        use project::trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent};
+        let trusted = TrustedWorktrees::try_get_global(cx).ok_or(Failure::Denied)?;
+        let store = project.read(cx).worktree_store().downgrade();
+        Ok(cx.new(|cx| {
+            let mut session = Self::new(connection, selection);
+            session.observers.push(cx.subscribe(&trusted, move |this: &mut Self, _, event, cx| {
+                // Both changes can arrive before GPUI delivers the first event.
+                if matches!(event, TrustedWorktreesEvent::Restricted(source, _) if source == &store) {
+                    this.disconnect();
+                    cx.notify();
+                }
+            }));
+            session.observers.push(cx.observe_release(project, |this, _, cx| {
+                this.disconnect();
+                cx.notify();
+            }));
+            let project = project.downgrade();
+            session.observers.push(cx.observe_global::<settings::SettingsStore>(move |this, cx| {
+                if let Some(project) = project.upgrade()
+                    && !Access::project_permitted(project.read(cx), &path, cx) {
+                    this.disconnect();
+                    cx.notify();
+                }
+            }));
+            session
+        }))
     }
 
     pub fn state(&self) -> State {
@@ -106,7 +154,8 @@ impl<'a, C: HubConnection> WindowSession<'a, C> {
             Failure::NotInstalled => State::NotInstalled,
             Failure::Incompatible => State::Incompatible,
             Failure::Disconnected => State::Stale,
-            Failure::Protocol(protocol::ErrorKind::AccessDenied) => State::Disabled,
+            Failure::Protocol(kind) if kind.reset() == protocol::Reset::Access => State::Disabled,
+            Failure::Protocol(kind) if kind.reset() == protocol::Reset::Snapshot => State::Stale,
             Failure::Protocol(protocol::ErrorKind::IncompatibleVersion) => State::Incompatible,
             Failure::IncompleteFrame
             | Failure::InvalidFrame
@@ -190,10 +239,12 @@ impl<'a, C: HubConnection> WindowSession<'a, C> {
         self.connection
             .request(&binding, request)
             .map_err(|error| match error {
-                Failure::Protocol(
-                    protocol::ErrorKind::AccessDenied | protocol::ErrorKind::IncompatibleVersion,
-                ) => self.fail(error),
-                Failure::Protocol(_) => error,
+                Failure::Protocol(kind)
+                    if kind.reset() == protocol::Reset::None
+                        && kind != protocol::ErrorKind::IncompatibleVersion =>
+                {
+                    error
+                }
                 _ => self.fail(error),
             })?;
         Ok(binding)
@@ -220,7 +271,7 @@ impl<'a, C: HubConnection> WindowSession<'a, C> {
     }
 }
 
-impl<C: HubConnection> Drop for WindowSession<'_, C> {
+impl<C: HubConnection> Drop for WindowSession<C> {
     fn drop(&mut self) {
         self.disconnect();
     }

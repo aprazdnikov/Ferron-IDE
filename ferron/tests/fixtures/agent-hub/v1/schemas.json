@@ -89,7 +89,7 @@
           },
           "run": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -113,7 +113,7 @@
         "properties": {
           "retry_of": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -121,7 +121,7 @@
           },
           "rework_of": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": [
               "integer",
               "null"
@@ -129,7 +129,7 @@
           },
           "run": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": "integer"
           },
           "state": {
@@ -137,7 +137,7 @@
           },
           "step": {
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "type": "integer"
           },
           "task_id": {
@@ -1058,7 +1058,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1252,7 +1252,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1276,7 +1276,7 @@
             "properties": {
               "retry_of": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1284,7 +1284,7 @@
               },
               "rework_of": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1292,7 +1292,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "state": {
@@ -1300,7 +1300,7 @@
               },
               "step": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "task_id": {
@@ -1739,7 +1739,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1886,7 +1886,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "task_id": {
@@ -1940,7 +1940,7 @@
             "properties": {
               "retry_of": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1948,7 +1948,7 @@
               },
               "rework_of": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -1956,7 +1956,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "state": {
@@ -1964,7 +1964,7 @@
               },
               "step": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "task_id": {
@@ -2268,7 +2268,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -2593,7 +2593,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": "integer"
               },
               "task_id": {
@@ -2652,7 +2652,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
@@ -2875,7 +2875,7 @@
               },
               "run": {
                 "format": "uint32",
-                "minimum": 0,
+                "minimum": 1,
                 "type": [
                   "integer",
                   "null"
