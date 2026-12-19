@@ -1,4 +1,7 @@
 {
+  "ui-hub-ipc-selected": "Selected folder",
+  "ui-hub-ipc-scope": "Hub project with read access",
+  "ui-hub-ipc-picker-error": "Could not select the Hub profile. The previous selection is unchanged.",
   "ui-hub-ipc-connect": "Agent Hub: Connect Project",
   "ui-hub-ipc-help": "Select a project root and a private isolated Hub profile. Only task reading will be requested.",
   "ui-hub-ipc-profile": "Select Hub profile",

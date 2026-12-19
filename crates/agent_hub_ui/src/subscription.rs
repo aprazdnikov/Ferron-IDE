@@ -29,6 +29,7 @@ pub(super) struct Subscription {
     settings: AgentHubSettingsContent,
     session: Option<Session>,
     failed: bool,
+    profile_error: bool,
     revoke_unconfirmed: bool,
     _subscriptions: Vec<gpui::Subscription>,
     refresh_task: Option<Task<()>>,
@@ -64,6 +65,23 @@ impl Focusable for Subscription {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+fn update_profile(
+    profile: &mut Option<PathBuf>,
+    choice: anyhow::Result<Option<Vec<PathBuf>>>,
+) -> anyhow::Result<bool> {
+    let Some(paths) = choice? else {
+        return Ok(false);
+    };
+    let [path] = paths.as_slice() else {
+        anyhow::bail!("Expected one profile directory")
+    };
+    if profile.as_ref() == Some(path) {
+        return Ok(false);
+    }
+    *profile = Some(path.clone());
+    Ok(true)
 }
 
 impl Subscription {
@@ -136,6 +154,7 @@ impl Subscription {
             settings,
             session: None,
             failed: false,
+            profile_error: false,
             revoke_unconfirmed: false,
             _subscriptions: subscriptions,
             refresh_task: None,
@@ -262,17 +281,24 @@ impl Subscription {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = response.await
-                && let Some(profile) = paths.into_iter().next()
-            {
-                this.update(cx, |this, cx| {
-                    this.session = None;
-                    this.profile = Some(profile);
-                    this.failed = false;
-                    cx.notify();
-                })
-                .log_err();
-            }
+            let choice = response
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|choice| choice);
+            this.update(cx, |this, cx| {
+                this.profile_error = false;
+                match update_profile(&mut this.profile, choice) {
+                    Ok(true) => {
+                        this.session = None;
+                        this.failed = false;
+                        this.revoke_unconfirmed = false;
+                    }
+                    Ok(false) => {}
+                    Err(_) => this.profile_error = true,
+                }
+                cx.notify();
+            })
+            .log_err();
         })
         .detach();
     }
@@ -334,9 +360,17 @@ impl Render for Subscription {
                                 .is_some_and(|path| path.worktree_id == worktree_id),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.explicit_root = true;
+                            if this
+                                .path
+                                .as_ref()
+                                .is_some_and(|path| path.worktree_id == worktree_id)
+                            {
+                                return;
+                            }
                             this.session = None;
                             this.failed = false;
-                            this.explicit_root = true;
+                            this.revoke_unconfirmed = false;
                             this.path = Some(ProjectPath {
                                 worktree_id,
                                 path: RelPath::empty_arc(),
@@ -365,6 +399,14 @@ impl Render for Subscription {
                     message
                 },
             )));
+        if self.profile_error {
+            body = body.child(
+                Label::new(label(
+                    "Could not select the Hub profile. The previous selection is unchanged.",
+                ))
+                .color(Color::Error),
+            );
+        }
         let mut actions = h_flex().gap_2().flex_wrap();
         if matches!(
             phase,
@@ -424,7 +466,19 @@ impl Render for Subscription {
         if let Some(snapshot) = state.and_then(|state| state.snapshot) {
             let view = &snapshot.view;
             body = body
-                .child(Label::new(snapshot.project.actual_root.clone()).color(Color::Muted))
+                .child(
+                    Label::new(format!(
+                        "{} · {}",
+                        label("Selected folder"),
+                        snapshot.project.actual_root
+                    ))
+                    .color(Color::Muted),
+                )
+                .child(Label::new(format!(
+                    "{} · {}",
+                    label("Hub project with read access"),
+                    snapshot.project.canonical_root
+                )))
                 .child(Label::new(format!(
                     "{} · {}",
                     label("Tasks"),
@@ -439,5 +493,26 @@ impl Render for Subscription {
                 );
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profile_change_requires_a_different_successful_selection() -> anyhow::Result<()> {
+        let first = PathBuf::from("/profile/a");
+        let next = PathBuf::from("/profile/b");
+        let mut profile = Some(first.clone());
+        assert!(!update_profile(&mut profile, Ok(None))?);
+        assert!(update_profile(&mut profile, Err(anyhow::anyhow!("Picker failed"))).is_err());
+        assert!(!update_profile(
+            &mut profile,
+            Ok(Some(vec![first.clone()]))
+        )?);
+        assert_eq!(profile, Some(first));
+        assert!(update_profile(&mut profile, Ok(Some(vec![next.clone()])))?);
+        assert_eq!(profile, Some(next));
+        Ok(())
     }
 }
