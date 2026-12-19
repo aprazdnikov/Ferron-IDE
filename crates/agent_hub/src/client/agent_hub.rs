@@ -1105,6 +1105,121 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "ferron-tests")]
+    #[test]
+    #[ignore = "requires G02_RESUME in agent-hub-project.py"]
+    fn pending_decision_survives_ferron_restart() -> Result<()> {
+        ensure!(Path::new("/.dockerenv").exists(), "Docker fixture required");
+        let profile = Path::new("/tmp/isolated");
+        let root = profile.join("repo");
+        let selection = select("test", std::slice::from_ref(&root), None)?;
+        let mut session = Session::new(Endpoint::isolated("test", profile)?, selection.clone())?;
+        let until = |condition: &dyn Fn() -> bool| -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !condition() {
+                ensure!(Instant::now() < deadline, "Desktop handshake timed out");
+                thread::sleep(Duration::from_millis(50));
+            }
+            Ok(())
+        };
+        let identity = |snapshot: &Snapshot| -> Result<_> {
+            let view = &snapshot.view;
+            ensure!(Path::new(&snapshot.project.canonical_root) == root);
+            let ([task], [active], [pending]) = (
+                view.tasks.as_slice(),
+                view.active.as_slice(),
+                view.pending.as_slice(),
+            ) else {
+                anyhow::bail!("Expected exactly one task, active run and decision");
+            };
+            ensure!(
+                task.title == "Work"
+                    && task.task_id == active.task_id
+                    && task.task_id == pending.task_id
+            );
+            ensure!(
+                !pending.request_id.is_empty()
+                    && active.run_token == pending.run_token
+                    && !active.run_token.0.is_empty()
+            );
+            ensure!(view.queue.is_empty());
+            match (active.run, view.results.as_slice()) {
+                (Some(number), [attempt]) => {
+                    ensure!(
+                        number.get() == 1
+                            && attempt.run == number
+                            && attempt.task_id == task.task_id
+                            && attempt.state == hub_protocol::RunState::Running
+                    );
+                }
+                (None, []) => {}
+                _ => anyhow::bail!("Unexpected attempt history"),
+            }
+            Ok((
+                task.task_id.clone(),
+                active.run_token.clone(),
+                active.run,
+                pending.request_id.clone(),
+            ))
+        };
+        session.connect(access(&selection))?;
+        until(&|| session.state().phase == Phase::Ready)?;
+        let initial = session.state().snapshot.context("No initial view")?;
+        ensure!(initial.view.tasks.is_empty());
+        fs::write(profile.join("subscribed"), [])?;
+        until(&|| {
+            session
+                .state()
+                .snapshot
+                .is_some_and(|snapshot| !snapshot.view.tasks.is_empty())
+        })?;
+        let created = session.state().snapshot.context("Missing creation event")?;
+        let [task] = created.view.tasks.as_slice() else {
+            anyhow::bail!("Expected only the Desktop task");
+        };
+        ensure!(
+            task.title == "Work"
+                && created.view.active.is_empty()
+                && created.view.results.is_empty()
+                && created.generation == initial.generation
+                && created.view.cursor.epoch == initial.view.cursor.epoch
+                && created.view.cursor.seq.0 > initial.view.cursor.seq.0
+        );
+        fs::write(profile.join("created"), [])?;
+        until(&|| {
+            session
+                .state()
+                .snapshot
+                .is_some_and(|snapshot| !snapshot.view.pending.is_empty())
+        })?;
+        let before = session.state().snapshot.context("Missing event")?;
+        ensure!(
+            before.generation == initial.generation
+                && before.view.cursor.epoch == initial.view.cursor.epoch
+                && before.view.cursor.seq.0 > created.view.cursor.seq.0
+        );
+        let expected = identity(&before)?;
+        ensure!(expected.0 == task.task_id);
+        drop(session);
+        fs::write(profile.join("observed"), [])?;
+        until(&|| profile.join("reopened").exists())?;
+        let mut session = Session::new(Endpoint::isolated("test", profile)?, selection.clone())?;
+        session.connect(access(&selection))?;
+        wait(&session, Phase::Pending)?;
+        fs::write(profile.join("requested"), [])?;
+        until(&|| session.state().phase == Phase::Ready)?;
+        let after = session.state().snapshot.context("Missing restored view")?;
+        ensure!(
+            identity(&after)? == expected,
+            "Task, run or decision changed"
+        );
+        println!(
+            "PASS subscribed event and restored identity, attempt {:?}",
+            expected.2
+        );
+        Ok(())
+    }
+
     #[test]
     fn late_grant_cannot_replace_new_session() -> Result<()> {
         let (_home, endpoint, listener, selection) = stand()?;

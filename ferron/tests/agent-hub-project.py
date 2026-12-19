@@ -32,7 +32,7 @@ def screen():
     return Path("/tmp/Xvfb_screen0").read_bytes()[-1400 * 960 * 4:]
 
 
-def check_tasks(visible=True, worktree=False):
+def task_lines():
     # Fixed Ferron Studio Dark/Xvfb raster masks for the count and the entire title.
     pixels = screen()
 
@@ -40,9 +40,13 @@ def check_tasks(visible=True, worktree=False):
         start = (1400 * y + 410) * 4
         return bytes(int(value > 120) for value in pixels[start:start + 1600:4])
 
-    lines = [hashlib.sha256(b"".join(row(y) for y in group)).hexdigest()
+    return [hashlib.sha256(b"".join(row(y) for y in group)).hexdigest()
              for visible, group in itertools.groupby(range(326, 510), lambda y: any(row(y)))
              if visible]
+
+
+def check_tasks(visible=True, worktree=False):
+    lines = task_lines()
     only_a = [
         "c45f7ee28009c1ef425e2ddfdc0a7a3bc0fd36a92a6e9f596dd13b68370f9ba7",  # Задачи · 1
         "1373f312721d1a60ab74c8f93fd98acfd86907d90a9bdfb81252c383bc48b012",  # Only A
@@ -68,7 +72,7 @@ def permissions(window, name, expected):
 
     # Desktop draws two buttons for pending requests and one for each grant.
     buttons = []
-    for y in range(240, 790):
+    for y in range(240, 850):
         edge = pixel(30, y)
         if edge == pixel(280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
@@ -123,7 +127,7 @@ def launch(stack, args, env):
 def open_project(stack, name, project, neighbor=None):
     home = Path("/tmp/ide-" + name)
     config = home / ".config/ferron"
-    config.mkdir(parents=True)
+    config.mkdir(parents=True, exist_ok=True)
     binary = None if keyboard else "/opt/missing-hub" if settings_case == "missing" else hub
     (config / "settings.json").write_text(json.dumps(dict(
         ui_language=os.environ.get("G02_LANGUAGE", "ru-RU"), theme="Ferron Studio Dark", disable_ai=False,
@@ -132,6 +136,7 @@ def open_project(stack, name, project, neighbor=None):
         agent_hub=dict(enabled=True, profile=None if settings_case == "disabled" else str(profile), binary=binary),
     )))
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
+        "ctrl-alt-q": "zed::Quit",
         "ctrl-alt-j": "agent_hub::ConnectProject",
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
     }}]))
@@ -273,6 +278,98 @@ def settings():
     print("PASS Hub settings and executable check")
 
 
+def resume(stack, env, neighbor, data):
+    project = profile / "repo"
+    project.mkdir()
+    launch(stack, [hub], env)
+    desktop = open_desktop_window()
+    time.sleep(1.3)
+
+    def grant(name, count):
+        rows = permissions(desktop, name, ["granted"] * count + ["pending"])
+        click(180, rows[-1])
+        time.sleep(0.7)
+
+    # Full raster masks for the selected root, granted root, task count and title.
+    main = [
+        "cd6979d3063d27a12290eff1d3ef28c91d78b5e0e740345ee8dc9b048c4f3023",
+        "0b5c4ceb399c565a884e7e31c1de6d49a25b4e9d23b8dc330b7e199ccf0100e7",
+    ]
+    one = "c45f7ee28009c1ef425e2ddfdc0a7a3bc0fd36a92a6e9f596dd13b68370f9ba7"
+    empty = [*main, "e50e611a8f83e4b6a63b822a70a2daeb74a1305b0b3fbba313b143715843c1d4"]
+    work = [*main, one, "284302c5809f2d1784b3fe96f69d05fdb9fac43497e24574b3c05260ec399fb9"]
+    other = [
+        "d999446b16e529ed92fd1a348c04f2dbf74623860fe28fdd05a1176114845ce4",
+        "49e4f12aef12fcfd67dfa899dde36aedd837da6d9dfab7e38f67e55b172a212b",
+        one,
+        "b7d885b3d6904a13a21a76d6660dfb0801af8e12446a0a9bafe3212afe6717f5",
+    ]
+
+    def check(window, name, expected):
+        focus(window)
+        capture(name)
+        assert task_lines() == expected, name
+
+    with ExitStack() as windows:
+        first = open_project(windows, "Main", project)
+        grant("main-grant", 0)
+        check(first, "main-empty", empty)
+        second = open_project(windows, "B", neighbor)
+        grant("other-grant", 1)
+        check(second, "other", other)
+        probe = stack.enter_context(subprocess.Popen(
+            ["/opt/ferron-test", "--ignored", "pending_decision_survives_ferron_restart", "--nocapture"]))
+        stack.callback(probe.terminate)
+        grant("probe-grant", 2)
+        wait_for((profile / "subscribed").exists, "initial subscription")
+        click(70, 137)
+        xdo("type", "Work")
+        click(249, 139)
+        xdo("type", "offline")
+        click(438, 139)
+        capture("created")
+        wait_for((profile / "created").exists, "task creation event")
+        check(first, "created-main", work)
+        focus(desktop)
+        click(300, 183)
+        capture("running")
+        wait_for((profile / "observed").exists, "pending decision")
+        check(first, "subscription", work)
+        check(second, "neighbor-running", other)
+        for window in (second, first):
+            focus(window)
+            xdo("key", "ctrl+alt+q")
+            wait_for(lambda: window.encode() not in xdo(
+                "search", "--onlyvisible", "--name", "example.py", check=False
+            ).splitlines(), "Ferron exit")
+    print("PASS subscribed Work, isolated Only B, both Ferron windows closed")
+    # Grant order is not stable. Request fresh consent for all three clients.
+    for count in (3, 2, 1):
+        rows = permissions(desktop, f"closed-{count}", ["granted"] * count)
+        click(70, rows[0])
+        time.sleep(0.5)
+    first = open_project(stack, "Main", project)
+    capture("reopen")
+    grant("new-grant", 0)
+    check(first, "restored", work)
+    second = open_project(stack, "B", neighbor)
+    grant("new-other-grant", 1)
+    check(second, "neighbor-restored", other)
+    (profile / "reopened").touch()
+    wait_for((profile / "requested").exists, "new probe consent")
+    grant("new-probe-grant", 2)
+    assert probe.wait(timeout=10) == 0
+    assert open_desktop_window() == desktop
+    focus(desktop)
+    click(567, 140)
+    capture("finished")
+    tasks = json.loads((data / "topics.tasks.json").read_text())["tasks"]
+    assert len(tasks) == 3 and not any(task["runs"] for task in tasks[:2])
+    assert tasks[2]["project"] == str(project) and tasks[2]["title"] == "Work"
+    assert len(tasks[2]["runs"]) == 1 and tasks[2]["runs"][0]["state"] == "completed"
+    print("PASS one completed attempt")
+
+
 def main():
     profile.mkdir(mode=0o700)
     env = dict(os.environ, HOME=str(profile), AGENT_HUB_ISOLATED_PROFILE=str(profile),
@@ -295,6 +392,8 @@ def main():
             if keyboard:
                 keyboard_settings(stack, selected, env)
                 return
+            if os.environ.get("G02_RESUME"):
+                return resume(stack, env, roots[1], data)
             if Path("/opt/ferron-test").is_file():
                 launch(stack, [hub], env)
                 desktop = open_desktop_window()
