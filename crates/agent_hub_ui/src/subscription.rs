@@ -88,6 +88,7 @@ pub(super) struct Subscription {
     profile_picker: Option<Task<()>>,
     apply_profile_settings: bool,
     revoke_unconfirmed: bool,
+    trust_revision: u64,
     _subscriptions: Vec<gpui::Subscription>,
     refresh_task: Option<Task<()>>,
 }
@@ -202,6 +203,7 @@ impl Subscription {
             let store = project.read(cx).worktree_store().downgrade();
             subscriptions.push(cx.subscribe(&trust, move |this, _, event, cx| {
                 if matches!(event,TrustedWorktreesEvent::Restricted(target,_) if target==&store) {
+                    this.trust_revision += 1;
                     this.clear_access();
                 }
                 cx.notify();
@@ -222,6 +224,7 @@ impl Subscription {
             profile_picker: None,
             apply_profile_settings: false,
             revoke_unconfirmed: false,
+            trust_revision: 0,
             _subscriptions: subscriptions,
             refresh_task: None,
         }

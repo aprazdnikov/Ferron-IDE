@@ -16,24 +16,7 @@ pub fn settings_panel(
     window
         .use_keyed_state(("hub-diagnostics", owner.entity_id()), cx, |_, cx| {
             let panel = owner.update(cx, |workspace, cx| panel(cx.entity(), workspace, cx));
-            let observer = cx.observe(&panel, |this: &mut Diagnostics, panel, cx| {
-                let panel = panel.read(cx);
-                let current = scope(panel, cx);
-                if this.scope != current {
-                    this.reset();
-                    this.scope = current;
-                }
-                cx.notify();
-            });
-            Diagnostics {
-                scope: scope(panel.read(cx), cx),
-                panel,
-                _observer: observer,
-                checked: None,
-                notice: None,
-                task: None,
-                cancelled: Arc::default(),
-            }
+            Diagnostics::new(panel, cx)
         })
         .into_any_element()
 }
@@ -41,7 +24,8 @@ pub fn settings_panel(
 #[derive(PartialEq)]
 struct Scope {
     roots: Vec<PathBuf>,
-    binary: Option<PathBuf>,
+    settings: AgentHubSettingsContent,
+    trust_revision: u64,
     profile: Option<PathBuf>,
 }
 
@@ -74,16 +58,28 @@ fn scope(panel: &Subscription, cx: &App) -> Option<Scope> {
     }
     Some(Scope {
         roots,
-        binary: panel.settings.binary.as_ref().map(PathBuf::from),
+        settings: panel.settings.clone(),
+        trust_revision: panel.trust_revision,
         profile: panel.profile.clone(),
     })
+}
+
+enum Inspection {
+    Found(Installation),
+    Checked(Installation, Capabilities),
+}
+
+enum Operation {
+    Find,
+    Confirm,
+    Desktop,
 }
 
 struct Diagnostics {
     panel: Entity<Subscription>,
     _observer: gpui::Subscription,
     scope: Option<Scope>,
-    checked: Option<(Installation, Capabilities)>,
+    inspection: Option<Inspection>,
     notice: Option<(&'static str, Color)>,
     task: Option<Task<()>>,
     cancelled: Arc<AtomicBool>,
@@ -96,14 +92,35 @@ impl Drop for Diagnostics {
 }
 
 impl Diagnostics {
+    fn new(panel: Entity<Subscription>, cx: &mut Context<Self>) -> Self {
+        let observer = cx.observe(&panel, |this: &mut Diagnostics, panel, cx| {
+            let panel = panel.read(cx);
+            let current = scope(panel, cx);
+            if this.scope != current {
+                this.reset();
+                this.scope = current;
+            }
+            cx.notify();
+        });
+        Diagnostics {
+            scope: scope(panel.read(cx), cx),
+            panel,
+            _observer: observer,
+            inspection: None,
+            notice: None,
+            task: None,
+            cancelled: Arc::default(),
+        }
+    }
+
     fn reset(&mut self) {
         self.cancelled.store(true, Ordering::Release);
         self.task = None;
-        self.checked = None;
+        self.inspection = None;
         self.notice = None;
     }
 
-    fn check(&mut self, desktop: bool, cx: &mut Context<Self>) {
+    fn check(&mut self, operation: Operation, cx: &mut Context<Self>) {
         let panel = self.panel.read(cx);
         let Some(current) = scope(panel, cx) else {
             return;
@@ -111,17 +128,18 @@ impl Diagnostics {
         if self.task.is_some() || self.scope.as_ref() != Some(&current) {
             return;
         }
-        let open = if desktop {
+        let open = if matches!(operation, Operation::Desktop) {
             let Some((selection, access)) = panel.permission(cx) else {
                 return;
             };
-            let Some((program, _)) = &self.checked else {
+            let Some(Inspection::Checked(program, caps)) = &self.inspection else {
                 return;
             };
-            if panel
-                .session
-                .as_ref()
-                .is_some_and(|session| !session.profile_valid())
+            if !caps.desktop_open
+                || panel
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| !session.profile_valid())
             {
                 return;
             }
@@ -137,8 +155,20 @@ impl Diagnostics {
             };
             Some((selection, access, program.clone(), endpoint))
         } else {
-            self.checked = None;
             None
+        };
+        let approved = match operation {
+            Operation::Confirm => {
+                let Some(Inspection::Found(program)) = self.inspection.take() else {
+                    return;
+                };
+                Some(program)
+            }
+            Operation::Find => {
+                self.inspection = None;
+                None
+            }
+            Operation::Desktop => None,
         };
         self.notice = None;
         self.cancelled = Arc::default();
@@ -150,12 +180,28 @@ impl Diagnostics {
                     .map(|_| None)
                     .map_err(|_| "Could not open Hub Desktop for this profile.");
             }
-            let program = discover(current.binary.as_deref(), &current.roots)
-                .map_err(|_| "Agent Hub not found")?;
+            let program = discover(
+                current.settings.binary.as_deref().map(Path::new),
+                &current.roots,
+            )
+            .map_err(|_| "Agent Hub not found")?;
+            if !program
+                .path()
+                .to_str()
+                .is_some_and(|path| !path.contains(char::is_control))
+            {
+                return Err("Could not verify the Hub executable.");
+            }
+            let Some(approved) = approved else {
+                return Ok(Some(Inspection::Found(program)));
+            };
+            if approved != program {
+                return Err("Agent Hub changed");
+            }
             let capabilities = program
                 .probe(&token)
                 .map_err(|_| "Could not verify the Hub executable.")?;
-            Ok(Some((program, capabilities)))
+            Ok(Some(Inspection::Checked(program, capabilities)))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -165,7 +211,7 @@ impl Diagnostics {
                     this.reset();
                 } else {
                     match result {
-                        Ok(Some(checked)) => this.checked = Some(checked),
+                        Ok(Some(inspection)) => this.inspection = Some(inspection),
                         Ok(None) => this.notice = Some(("Desktop opened", Color::Success)),
                         Err(message) => this.notice = Some((message, Color::Warning)),
                     }
@@ -304,20 +350,48 @@ impl Render for Diagnostics {
                 )
                 .color(Color::Muted),
             );
+        let inspection = self.inspection.as_ref().filter(|_| allowed);
+        let pending = matches!(inspection, Some(Inspection::Found(_)));
+        let title = if self.task.is_some() {
+            "Checking…"
+        } else if pending {
+            "Trust and check"
+        } else {
+            "Find Agent Hub"
+        };
         let mut actions = h_flex().gap_2().flex_wrap().child(
-            Button::new(
-                "probe-hub",
-                label(if self.task.is_some() {
-                    "Checking…"
-                } else {
-                    "Check installed Hub"
-                }),
-            )
-            .style(ui::ButtonStyle::Tinted(ui::TintColor::Accent))
-            .disabled(!allowed || self.task.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.check(false, cx))),
+            Button::new("probe-hub", label(title))
+                .tab_index(0isize)
+                .style(ui::ButtonStyle::Tinted(ui::TintColor::Accent))
+                .disabled(!allowed || self.task.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.check(
+                        if pending {
+                            Operation::Confirm
+                        } else {
+                            Operation::Find
+                        },
+                        cx,
+                    );
+                })),
         );
-        if let Some((program, caps)) = self.checked.as_ref().filter(|_| allowed) {
+        if let Some(Inspection::Found(program)) = inspection {
+            body = body
+                .child(Label::new(label("Agent Hub executable")).color(Color::Muted))
+                .child(Label::new(program.path().display().to_string()));
+            actions = actions.child(
+                Button::new("cancel-hub", label("Cancel"))
+                    .tab_index(0isize)
+                    .on_click(cx.listener(|this, event, window, cx| {
+                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            window.focus_prev(cx);
+                        }
+                        this.reset();
+                        cx.notify();
+                    })),
+            );
+        }
+        if let Some(Inspection::Checked(program, caps)) = inspection {
             body = body.child(Label::new(format!(
                 "{}  ·  {}  ·  {}",
                 label("Agent Hub executable"),
@@ -337,8 +411,9 @@ impl Render for Diagnostics {
             if caps.desktop_open {
                 actions = actions.child(
                     Button::new("open-hub-settings", label("Open Hub settings in Desktop"))
+                        .tab_index(0isize)
                         .disabled(!permit || self.task.is_some() || phase == Phase::ProfileChanged)
-                        .on_click(cx.listener(|this, _, _, cx| this.check(true, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.check(Operation::Desktop, cx))),
                 );
             }
         }
@@ -386,4 +461,129 @@ mod tests {
         assert_eq!(authorization(Some("unauthorized")), "Not signed in");
         assert_eq!(authorization(Some("not_required")), "Sign-in not required");
     }
+}
+
+#[cfg(all(test, feature = "ferron-tests"))]
+#[gpui::test]
+async fn approval_is_scoped_to_the_file_settings_and_trust(cx: &mut gpui::TestAppContext) {
+    use gpui::UpdateGlobal as _;
+    use project::{
+        DisableAiSettings, FakeFs, Fs,
+        trusted_worktrees::{self, PathTrust},
+    };
+    use settings::Settings as _;
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let home = tempfile::tempdir().expect("private home");
+    let root = home.path().join("project");
+    fs::create_dir(&root).expect("project");
+    let program = home.path().join("agent-hub");
+    let log = home.path().join("calls");
+    let install = || {
+        let replacement = home.path().join("replacement");
+        fs::write(
+            &replacement,
+            r#"#!/bin/sh
+echo "$1" >> calls
+case "$1" in
+--help) echo 'agent-hub --version --capabilities-json';;
+--version) echo 'agent-hub 1.0';;
+--capabilities-json) echo '{"app_version":"1.0","features":[],"ipc_versions":["1.0"]}';;
+esac
+"#,
+        )
+        .expect("probe");
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o700)).expect("executable");
+        fs::rename(replacement, &program).expect("install");
+    };
+    install();
+    let configure = |notify: bool, cx: &mut App| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.set_user_settings(&format!(r#"{{"disable_ai":false,"agent_hub":{{"enabled":true,"binary":"{}","notifications":{notify}}}}}"#,program.display()),cx).expect("settings");
+        });
+    };
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        DisableAiSettings::register(cx);
+        configure(false, cx);
+        trusted_worktrees::init(Default::default(), cx);
+    });
+    let fake = FakeFs::new(cx.executor());
+    fake.create_dir(&root).await.expect("fake root");
+    let project = Project::test_with_worktree_trust(fake, [root.as_path()], cx).await;
+    cx.run_until_parked();
+    let (store, id) = project.read_with(cx, |project, cx| {
+        (
+            project.worktree_store(),
+            project.worktrees(cx).next().expect("root").read(cx).id(),
+        )
+    });
+    let trust = cx.update(|cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
+    let paths = || [PathTrust::Worktree(id)].into_iter().collect();
+    trust.update(cx, |trust, cx| trust.trust(&store, paths(), cx));
+    let (owner, cx) =
+        cx.add_window_view(|window, cx| workspace::Workspace::test_new(project, window, cx));
+    let connection = owner.update(cx, |workspace, cx| panel(cx.entity(), workspace, cx));
+    let diagnostics = cx.new(|cx| Diagnostics::new(connection, cx));
+    let check = |operation, cx: &mut gpui::VisualTestContext| {
+        diagnostics.update(cx, |this, cx| this.check(operation, cx));
+        cx.run_until_parked();
+    };
+    let find = |cx: &mut gpui::VisualTestContext| {
+        check(Operation::Find, cx);
+        assert!(diagnostics.read_with(cx,|view,_| matches!(&view.inspection,Some(Inspection::Found(found)) if found.path()==program)));
+        assert!(!log.exists());
+    };
+    let rejected = |reason: &str, cx: &mut gpui::VisualTestContext| {
+        check(Operation::Confirm, cx);
+        assert!(!log.exists(), "{reason}");
+        assert!(
+            diagnostics.read_with(cx, |view, _| view.inspection.is_none()),
+            "{reason}"
+        );
+        println!("{reason}: 0 calls");
+    };
+    find(cx);
+    diagnostics.update(cx, |view, _| view.reset());
+    rejected("cancelled", cx);
+    find(cx);
+    install();
+    rejected("replaced", cx);
+    find(cx);
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o600)).expect("deny execution");
+    rejected("permissions changed", cx);
+    install();
+    find(cx);
+    fs::remove_dir(&root).expect("remove empty project");
+    std::os::unix::fs::symlink(home.path(), &root).expect("redirect project over the executable");
+    rejected("project now contains the program", cx);
+    fs::remove_file(&root).expect("remove redirect");
+    fs::create_dir(&root).expect("restore project");
+    find(cx);
+    cx.update(|_, cx| configure(true, cx));
+    cx.run_until_parked();
+    rejected("settings changed", cx);
+    find(cx);
+    trust.update(cx, |trust, cx| {
+        trust.restrict(store.downgrade(), paths(), cx)
+    });
+    cx.run_until_parked();
+    rejected("trust revoked", cx);
+    trust.update(cx, |trust, cx| trust.trust(&store, paths(), cx));
+    cx.run_until_parked();
+    rejected("trust restored", cx);
+    find(cx);
+    trust.update(cx, |trust, cx| {
+        trust.restrict(store.downgrade(), paths(), cx);
+        trust.trust(&store, paths(), cx);
+    });
+    cx.run_until_parked();
+    rejected("trust revoked and restored together", cx);
+    find(cx);
+    check(Operation::Confirm, cx);
+    let calls = fs::read_to_string(log).expect("confirmed calls");
+    assert_eq!(calls, "--help\n--version\n--capabilities-json\n");
+    println!("confirmed:\n{calls}");
 }

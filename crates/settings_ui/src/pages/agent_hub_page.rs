@@ -157,8 +157,9 @@ pub(crate) fn render_agent_hub_page(
     #[cfg(target_os = "linux")]
     let controls = controls.when_some(diagnostics, |page, diagnostics| {
         page.child(diagnostics).child(
-            Button::new("hub-connection", label("Agent Hub: Connect Project")).on_click(
-                move |_, window, cx| {
+            Button::new("hub-connection", label("Agent Hub: Connect Project"))
+                .tab_index(0isize)
+                .on_click(move |_, window, cx| {
                     let Some(original) = original else { return };
                     let Some(action) = cx.build_action("agent_hub::ConnectProject", None).log_err()
                     else {
@@ -174,8 +175,7 @@ pub(crate) fn render_agent_hub_page(
                     {
                         window.remove_window();
                     }
-                },
-            ),
+                }),
         )
     });
     controls

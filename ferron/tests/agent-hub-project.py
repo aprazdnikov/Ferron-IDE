@@ -13,6 +13,8 @@ import time
 from f5_desktop import run_desktop, wait_for, xdo
 
 profile = Path("/tmp/isolated")
+settings_case = os.environ.get("G02_SETTINGS")
+keyboard = settings_case in ("keyboard", "disabled")
 english = os.environ.get("G02_LANGUAGE") == "en-US"
 hub = "/opt/agent-hub"
 
@@ -122,11 +124,12 @@ def open_project(stack, name, project, neighbor=None):
     home = Path("/tmp/ide-" + name)
     config = home / ".config/ferron"
     config.mkdir(parents=True)
+    binary = None if keyboard else "/opt/missing-hub" if settings_case == "missing" else hub
     (config / "settings.json").write_text(json.dumps(dict(
         ui_language=os.environ.get("G02_LANGUAGE", "ru-RU"), theme="Ferron Studio Dark", disable_ai=False,
         base_keymap="JetBrains", auto_update=False, enable_language_server=False,
         session=dict(trust_all_worktrees=True),
-        agent_hub=dict(enabled=True, profile=str(profile), binary="/opt/missing-hub" if os.environ.get("G02_SETTINGS") == "missing" else hub),
+        agent_hub=dict(enabled=True, profile=None if settings_case == "disabled" else str(profile), binary=binary),
     )))
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
         "ctrl-alt-j": "agent_hub::ConnectProject",
@@ -140,6 +143,8 @@ def open_project(stack, name, project, neighbor=None):
     window = find(source.name)
     focus(window)
     time.sleep(1)
+    if keyboard:
+        return window
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
     if neighbor is None:
@@ -156,6 +161,79 @@ def status_pixels(pixels, start, end, success):
     return sum(r > 180 and r > b+80 and g > 100 for b, g, r in colors)
 
 
+def keyboard_settings(stack, selected, env):
+    # Mount a private executable tmpfs on /usr/local/bin in the test container.
+    program = Path("/tmp/Hub test")
+    program.write_text('#!/bin/sh\necho "$1" >> /screens/calls\nexec /opt/agent-hub "$@"\n')
+    program.chmod(0o700)
+    Path("/usr/local/bin/agent-hub").symlink_to(program)
+    calls = Path("/screens/calls")
+    calls.write_text("")
+    if settings_case == "keyboard":
+        launch(stack, [hub], env)
+        open_desktop_window()
+    open_project(stack, "A", selected)
+    xdo("key", "ctrl+alt+h")
+    time.sleep(1.3)
+    xdo("mousemove", "700", "366")
+    window = xdo("getmouselocation", "--shell").decode().split("WINDOW=")[1].strip()
+    focus(window)
+    xdo("mousemove", "1200", "800")
+    y = 352 if english else 375
+
+    def key(name, shot):
+        xdo("key", name)
+        capture(shot)
+
+    def text_mask(left, right, top, bottom):
+        pixels = screen()
+        rows = b"".join(pixels[(i*1400+left)*4:(i*1400+right)*4:4] for i in range(top, bottom))
+        return hashlib.sha256(bytes(int(v > 120) for v in rows)).hexdigest()
+
+    def focused(row):
+        start = (1400*row + 512)*4
+        return screen()[start] == 153
+
+    for _ in range(24):
+        xdo("key", "Tab")
+        time.sleep(0.2)
+        if focused(y):
+            break
+    assert focused(y), "Find Agent Hub skipped"
+    capture("find")
+    key("Return", "canonical-path")
+    # Both locales must show the resolved /tmp/Hub test before any invocation.
+    assert text_mask(508, 830, y+20, y+44) == "4a97e8051ec998ef2c3f2b5ab61d759577fe1ff24e1ac3a24d1b9f262ddd0058"
+    assert not calls.read_text()
+    assert focused(y+63), "confirm lost focus"
+    key("Tab", "cancel")
+    assert not focused(y+63)
+    key("shift+Tab", "back-confirm")
+    assert focused(y+63)
+    key("Tab", "cancel-again")
+    key("space", "cancelled")
+    assert focused(y) and not calls.read_text()
+    key("Return", "found-again")
+    assert not calls.read_text()
+    key("Return", "checked")
+    expected = ["--help", "--version", "--capabilities-json"]
+    assert calls.read_text().splitlines() == expected
+    key("Tab", "next")
+    if settings_case == "keyboard":
+        key("shift+Tab", "back-find")
+        assert focused(y+32)
+        key("Tab", "desktop")
+        key("Return", "opened")
+        assert calls.read_text().splitlines() == expected * 2 + ["--open-desktop"]
+        key("Tab", "connect")
+    key("Return", "project")
+    # Only the project dialog has this title. Opening memory also closes settings.
+    title = ("d7779e4b0fac73b60146bc9f5f8ce5b0cbeccd168cb81d2f85982d7cfccb166d" if english
+             else "0a25c3e1c1eb5511d64c93234ab56e20770bfde019da7e125bd3f9071e63418e")
+    assert text_mask(405, 825, 98, 125) == title
+    print("PASS", settings_case, calls.read_text().splitlines())
+
+
 def settings():
     xdo("key", "Escape")
     time.sleep(0.5)
@@ -167,6 +245,10 @@ def settings():
     y = 352 if english else 375
     click(560, y)
     xdo("mousemove", "1200", "800")
+    if settings_case != "missing":
+        capture("canonical-path")
+        click(560, y + 63)
+        xdo("mousemove", "1200", "800")
     capture("checked")
     after = screen()
     # Checking the binary inserts its version or a diagnostic below the service.
@@ -210,6 +292,9 @@ def main():
         with ExitStack() as stack:
             selected = roots[0] / "src"
             selected.mkdir()
+            if keyboard:
+                keyboard_settings(stack, selected, env)
+                return
             if Path("/opt/ferron-test").is_file():
                 launch(stack, [hub], env)
                 desktop = open_desktop_window()

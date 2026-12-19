@@ -28,3 +28,8 @@ workspace.workspace = true
 
 [features]
 ferron-tests = ["agent_hub/ferron-tests", "editor/test-support", "workspace/test-support"]
+
+[dev-dependencies]
+db.workspace = true
+tempfile.workspace = true
+theme_settings.workspace = true
