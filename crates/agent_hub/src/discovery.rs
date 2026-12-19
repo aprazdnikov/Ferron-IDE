@@ -1,0 +1,330 @@
+use std::{
+    io::Read as _,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use anyhow::{Context as _, Result, bail, ensure};
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+const OUTPUT_LIMIT: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Installation {
+    source: PathBuf,
+    path: PathBuf,
+    modified: SystemTime,
+    length: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+#[derive(Clone, Debug)]
+pub struct Capabilities {
+    pub version: String,
+    pub memory_mcp: bool,
+    pub memory_read_only: bool,
+    pub desktop_open: bool,
+    pub legacy: bool,
+    installation: Installation,
+}
+
+#[derive(serde::Deserialize)]
+struct Report {
+    app_version: String,
+    features: Vec<String>,
+}
+
+pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Installation> {
+    let roots = project_roots
+        .iter()
+        .map(|root| root.canonicalize())
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let validate = |source: &Path| {
+        let installation = Installation::inspect(source)?;
+        for root in &roots {
+            ensure!(
+                !installation.path.starts_with(root) && !source.starts_with(root),
+                "Project executable"
+            );
+        }
+        Ok(installation)
+    };
+    if let Some(saved) = saved {
+        return validate(saved);
+    }
+    let candidates = [
+        "/usr/local/bin/agent-hub",
+        "/usr/bin/agent-hub",
+        "/opt/agent-hub/agent-hub",
+    ]
+    .map(PathBuf::from);
+    for candidate in candidates
+        .into_iter()
+        .chain(std::env::home_dir().map(|home| home.join(".local/bin/agent-hub")))
+    {
+        if let Ok(installation) = validate(&candidate) {
+            return Ok(installation);
+        }
+    }
+    bail!("Agent Hub not found")
+}
+
+impl Installation {
+    fn inspect(source: &Path) -> Result<Self> {
+        ensure!(source.is_absolute(), "Relative executable");
+        let path = source.canonicalize()?;
+        let metadata = path.metadata()?;
+        ensure!(metadata.is_file(), "Expected an executable file");
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt as _;
+            ensure!(
+                metadata.mode() & 0o111 != 0 && metadata.mode() & 0o002 == 0,
+                "Unsafe executable permissions"
+            );
+            (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            )
+        };
+        Ok(Self {
+            source: source.to_owned(),
+            path,
+            modified: metadata.modified()?,
+            length: metadata.len(),
+            #[cfg(unix)]
+            identity,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn command(&self) -> Result<Command> {
+        ensure!(Self::inspect(&self.source)? == *self, "Agent Hub changed");
+        let mut command = Command::new(&self.path);
+        command.current_dir(self.path.parent().context("Missing executable directory")?);
+        Ok(command)
+    }
+
+    pub fn probe(&self) -> Result<Capabilities> {
+        // Old and new Hub builds both report 1.6.0. Unknown flags launch the old GUI.
+        let (status, help) = self.run("--help", TIMEOUT)?;
+        ensure!(status.success(), "Capabilities check failed");
+        let help = std::str::from_utf8(&help)?;
+        let legacy = !help
+            .split_whitespace()
+            .any(|flag| flag == "--capabilities-json");
+        if legacy && !help.split_whitespace().any(|flag| flag == "--version") {
+            ensure!(help.starts_with("agent-hub "), "Unknown executable");
+            return Ok(Capabilities {
+                version: String::new(),
+                memory_mcp: false,
+                memory_read_only: false,
+                desktop_open: false,
+                legacy: true,
+                installation: self.clone(),
+            });
+        }
+        let (status, output) = self.run("--version", TIMEOUT)?;
+        ensure!(status.success(), "Version check failed");
+        let version = std::str::from_utf8(&output)?
+            .trim()
+            .strip_prefix("agent-hub ")
+            .context("Unknown executable")?;
+        ensure!(
+            !version.is_empty() && version.len() <= 128 && !version.contains(char::is_whitespace),
+            "Invalid version"
+        );
+        let features = if legacy
+            && (version == "1.6.0" || help.split_whitespace().any(|flag| flag == "--memory-mcp"))
+        {
+            vec!["memory_mcp".to_owned()]
+        } else if legacy {
+            Vec::new()
+        } else {
+            let (status, output) = self.run("--capabilities-json", TIMEOUT)?;
+            ensure!(status.success(), "Capabilities check failed");
+            let report: Report = serde_json::from_slice(&output)?;
+            ensure!(
+                report.app_version == version,
+                "Mismatched Agent Hub versions"
+            );
+            report.features
+        };
+        let supports = |name| features.iter().any(|feature| feature == name);
+        Ok(Capabilities {
+            version: version.to_owned(),
+            memory_mcp: supports("memory_mcp"),
+            memory_read_only: supports("memory_read_only"),
+            desktop_open: supports("desktop_open"),
+            legacy,
+            installation: self.clone(),
+        })
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The bounded probe runs on the background executor and needs synchronous kill and wait"
+    )]
+    fn run(&self, argument: &str, timeout: Duration) -> Result<(ExitStatus, Vec<u8>)> {
+        let mut child = self
+            .command()?
+            .arg(argument)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let deadline = Instant::now() + timeout;
+        let result = (|| {
+            let stdout = child.stdout.take().context("Missing probe stdout")?;
+            let (sender, receiver) = mpsc::channel();
+            thread::Builder::new().spawn(move || {
+                let mut bytes = Vec::new();
+                let result = stdout
+                    .take((OUTPUT_LIMIT + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map(|_| bytes);
+                drop(sender.send(result));
+            })?;
+            let bytes = receiver
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .context("Probe timed out")??;
+            ensure!(bytes.len() <= OUTPUT_LIMIT, "Probe output too large");
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Ok((status, bytes));
+                }
+                ensure!(Instant::now() < deadline, "Probe timed out");
+                thread::sleep(Duration::from_millis(5));
+            }
+        })();
+        if result.is_err() {
+            child.kill()?;
+            child.wait()?;
+        }
+        result
+    }
+}
+
+impl Capabilities {
+    pub fn open_desktop(&self, installation: &Installation) -> Result<()> {
+        ensure!(
+            self.desktop_open && self.installation == *installation,
+            "Desktop unavailable"
+        );
+        let (status, _) = installation.run("--open-desktop", TIMEOUT)?;
+        ensure!(status.success(), "Desktop unavailable");
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    fn script(path: &Path, body: &str) -> Result<()> {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n"))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+
+    #[test]
+    fn project_cannot_supply_binary() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let project = directory.path().join("Проект 1");
+        std::fs::create_dir(&project)?;
+        let binary = project.join("agent-hub");
+        script(&binary, "exit 0")?;
+        let link = directory.path().join("hub");
+        symlink(&binary, &link)?;
+        assert!(discover(Some(&link), &[project]).is_err());
+        assert!(discover(Some(Path::new("agent-hub")), &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_binary_invalidates_confirmation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("agent-hub");
+        script(&binary, "exit 0")?;
+        let installation = discover(Some(&binary), &[])?;
+        std::fs::rename(&binary, binary.with_extension("old"))?;
+        script(&binary, "exit 0")?;
+        assert!(installation.command().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_requires_advertised_support() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("Мой Hub");
+        script(
+            &binary,
+            r#"case "$1" in
+--version) echo 'agent-hub 1.0.0';;
+--help) echo 'agent-hub --capabilities-json';;
+--capabilities-json) echo '{"app_version":"1.0.0","features":["memory_mcp","memory_read_only","desktop_open"]}';;
+--open-desktop) exit 0;;
+*) exit 1;;
+esac"#,
+        )?;
+        let installation = discover(Some(&binary), &[])?;
+        let capabilities = installation.probe()?;
+        assert!(capabilities.memory_mcp && capabilities.memory_read_only);
+        capabilities.open_desktop(&installation)?;
+        script(
+            &binary,
+            r#"case "$1" in
+--version) echo 'agent-hub 1.6.0';;
+--help) echo 'agent-hub --version';;
+*) echo 'Desktop started';;
+esac"#,
+        )?;
+        let installation = discover(Some(&binary), &[])?;
+        let legacy = installation.probe()?;
+        assert!(legacy.legacy && legacy.memory_mcp && !legacy.memory_read_only);
+        assert!(legacy.open_desktop(&installation).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pre_memory_hub_does_not_offer_tools() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("agent-hub");
+        script(
+            &binary,
+            r#"case "$1" in
+--help) echo 'agent-hub --cli';;
+*) exit 1;;
+esac"#,
+        )?;
+        let capabilities = discover(Some(&binary), &[])?.probe()?;
+        assert!(capabilities.legacy && !capabilities.memory_mcp && !capabilities.desktop_open);
+        Ok(())
+    }
+
+    #[test]
+    fn probes_have_time_and_output_limits() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("hub");
+        for body in ["exec sleep 5", "exec yes"] {
+            script(&binary, body)?;
+            let installation = discover(Some(&binary), &[])?;
+            assert!(
+                installation
+                    .run("--version", Duration::from_millis(100))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+}

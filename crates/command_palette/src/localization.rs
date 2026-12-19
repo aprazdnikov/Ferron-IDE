@@ -54,6 +54,7 @@ impl MenuIndex {
     pub(super) fn labels(&self, action: &dyn Action) -> Option<Labels> {
         let original =
             match action.name() {
+                "agent_hub::OpenMemory" => "Agent Hub: Open Memory",
                 "ferron::ToggleRun" => "Run",
                 "ferron::ToggleProblems" => "Problems",
                 "ferron::SearchEverywhere" => workspace::ferron::SEARCH_EVERYWHERE,

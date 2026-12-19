@@ -9149,7 +9149,7 @@ fn collaboration_page() -> SettingsPage {
 }
 
 fn ai_page(cx: &App) -> SettingsPage {
-    fn general_section() -> [SettingsPageItem; 8] {
+    fn general_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("General"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -9275,6 +9275,18 @@ fn ai_page(cx: &App) -> SettingsPage {
                 in_json: false,
                 files: USER,
                 render: render_llm_providers_page,
+            }),
+            SettingsPageItem::SubPageLink(SubPageLink {
+                title: "Agent Hub".into(),
+                r#type: Default::default(),
+                json_path: Some("agent_hub"),
+                description: Some(
+                    "Configure the local Agent Hub program and project memory.".into(),
+                ),
+                search_aliases: &["agent-hub", "memory", "profile", "память", "профиль"],
+                in_json: false,
+                files: USER,
+                render: crate::pages::render_agent_hub_page,
             }),
             SettingsPageItem::SubPageLink(SubPageLink {
                 title: "External Agents".into(),

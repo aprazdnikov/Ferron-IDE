@@ -334,6 +334,50 @@ pub enum ReduceMotionMode {
     Off,
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentHubMemoryMode {
+    #[default]
+    Off,
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
+pub struct AgentHubSettingsContent {
+    pub enabled: Option<bool>,
+    pub binary: Option<String>,
+    pub auto_start: Option<bool>,
+    pub notifications: Option<bool>,
+    pub profile: Option<String>,
+    pub memory_mode: Option<AgentHubMemoryMode>,
+}
+
+#[test]
+fn project_cannot_supply_binary() -> anyhow::Result<()> {
+    let json = r#"{
+        "disable_ai": true,
+        "agent_hub": {
+            "enabled": true, "binary": "/tmp/untrusted", "args": ["--anything"],
+            "auto_start": true, "notifications": true, "profile": "test", "memory_mode": "read_write"
+        }
+    }"#;
+    let project = ProjectSettingsContent::parse_json_with_comments(json)?;
+    assert!(project.disable_ai.is_some_and(|disabled| disabled.0));
+    assert!(serde_json::to_value(project)?.get("agent_hub").is_none());
+
+    let user = SettingsContent::parse_json_with_comments(json)?;
+    let hub = user
+        .agent_hub
+        .ok_or_else(|| anyhow::anyhow!("missing Agent Hub settings"))?;
+    assert_eq!(hub.binary.as_deref(), Some("/tmp/untrusted"));
+    assert_eq!(hub.memory_mode, Some(AgentHubMemoryMode::ReadWrite));
+    assert!(serde_json::to_value(hub)?.get("args").is_none());
+    Ok(())
+}
+
 #[with_fallible_options]
 #[derive(Debug, PartialEq, Default, Clone, Serialize, JsonSchema, MergeFrom)]
 pub struct SettingsContent {
@@ -374,6 +418,7 @@ pub struct SettingsContent {
     pub preview_tabs: Option<PreviewTabsSettingsContent>,
 
     pub agent: Option<AgentSettingsContent>,
+    pub agent_hub: Option<AgentHubSettingsContent>,
     pub agent_servers: Option<AllAgentServersSettings>,
 
     /// Configuration of audio in Zed.
@@ -578,7 +623,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
     sections: { project, theme, extension, workspace, editor, remote },
     options: {
         call_hierarchy, command_palette, file_finder, git_panel, git_graph, tabs, tab_bar, tab_switcher, status_bar, preview_tabs, agent,
-        agent_servers, audio, auto_update, base_keymap, ui_language, collaboration_panel, debugger, diagnostics,
+        agent_hub, agent_servers, audio, auto_update, base_keymap, ui_language, collaboration_panel, debugger, diagnostics,
         git,
         global_lsp_settings, image_viewer, markdown_preview, repl, helix_mode, hide_mouse,
         journal, log, line_indicator_format, language_models, copilot, outline_panel, project_panel,

@@ -13,6 +13,7 @@ path = "src/agent_hub.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 chrono.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -24,3 +25,6 @@ util = { workspace = true, optional = true }
 [features]
 ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]
 ferron-tests = ["ferron", "project/test-support", "gpui/test-support", "settings/test-support"]
+
+[dev-dependencies]
+tempfile.workspace = true

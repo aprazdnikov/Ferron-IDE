@@ -1,0 +1,458 @@
+use crate::discovery::Installation;
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fmt,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Active,
+    Stale,
+    Archived,
+    All,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Active => "active",
+            Self::Stale => "stale",
+            Self::Archived => "archived",
+            Self::All => "all",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Decision,
+    Progress,
+    Context,
+    Artifact,
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Decision => "decision",
+            Self::Progress => "progress",
+            Self::Context => "context",
+            Self::Artifact => "artifact",
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Hit {
+    pub key: String,
+    pub title: String,
+    pub excerpt: String,
+    pub revision: u32,
+    pub kind: Kind,
+    pub status: Option<Status>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Entry {
+    pub key: String,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub revision: u32,
+    pub kind: Kind,
+    pub status: Status,
+    pub sources: Vec<String>,
+    pub revisions: Vec<u32>,
+    pub history_pruned: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Draft {
+    pub key: String,
+    pub title: String,
+    pub body: String,
+    pub kind: Kind,
+    pub expected_revision: u32,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MemoryClient {
+    installation: Installation,
+    root: PathBuf,
+    supports_read_only: bool,
+    write_access: bool,
+    cancelled: Arc<AtomicBool>,
+    #[cfg(test)]
+    store: Option<PathBuf>,
+}
+
+impl MemoryClient {
+    pub fn new(installation: &Installation, root: &Path, supports_read_only: bool) -> Result<Self> {
+        ensure!(
+            root.is_absolute() && root.is_dir(),
+            "Choose an absolute project directory"
+        );
+        Ok(Self {
+            installation: installation.clone(),
+            root: root.canonicalize()?,
+            supports_read_only,
+            write_access: false,
+            cancelled: Arc::default(),
+            #[cfg(test)]
+            store: None,
+        })
+    }
+
+    pub fn with_write_access(mut self) -> Self {
+        self.write_access = true;
+        self
+    }
+
+    pub fn with_cancellation(mut self, token: Arc<AtomicBool>) -> Self {
+        self.cancelled = token;
+        self
+    }
+
+    pub fn search(&self, query: &str, status: Status) -> Result<Vec<Hit>> {
+        #[derive(Deserialize)]
+        struct Search {
+            hits: Vec<Hit>,
+        }
+        ensure!(query.len() <= 512, "Search exceeds 512 bytes");
+        let mut results: Search = serde_json::from_value(self.call(
+            "memory_search",
+            json!({"query":query,"limit":20,"status":status}),
+        )?)?;
+        // Hub filters hits by status but returns the actual status only in memory_get.
+        if status != Status::All {
+            for hit in &mut results.hits {
+                hit.status = Some(status);
+            }
+        }
+        Ok(results.hits)
+    }
+
+    pub fn get(&self, key: &str, revision: Option<u32>) -> Result<Entry> {
+        let mut arguments = json!({"key":key});
+        if let Some(revision) = revision {
+            arguments["revision"] = json!(revision);
+        }
+        let entry: Entry = serde_json::from_value(self.call("memory_get", arguments)?)?;
+        ensure!(
+            entry.key == key && revision.is_none_or(|value| value == entry.revision),
+            "Unexpected memory revision"
+        );
+        Ok(entry)
+    }
+
+    pub fn write(&self, draft: &Draft) -> Result<u32> {
+        ensure!(self.write_access, "Project memory is read-only");
+        let saved = self.call("memory_write", serde_json::to_value(draft)?)?;
+        let revision = draft
+            .expected_revision
+            .checked_add(1)
+            .context("Revision overflow")?;
+        ensure!(
+            saved["key"] == draft.key && saved["revision"] == revision,
+            "Unexpected saved revision. Reload before retrying"
+        );
+        Ok(revision)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The background worker owns and reaps the MCP child on timeout or cancellation"
+    )]
+    fn call(&self, name: &'static str, arguments: Value) -> Result<Value> {
+        ensure!(
+            !self.cancelled.load(Ordering::Acquire),
+            "Memory request cancelled"
+        );
+        ensure!(
+            self.root.is_dir() && self.root.canonicalize()? == self.root,
+            "Project directory changed"
+        );
+        let mut command = self.installation.command()?;
+        command
+            .arg("--memory-mcp")
+            .arg("--project-dir")
+            .arg(&self.root)
+            .args(["--actor", "ferron"]);
+        if name != "memory_write" && self.supports_read_only {
+            command.arg("--read-only");
+        }
+        #[cfg(test)]
+        if let Some(store) = &self.store {
+            command.arg("--store-dir").arg(store);
+        }
+
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let result = (|| {
+            let input = child.stdin.take().context("Missing Hub stdin")?;
+            let output = child.stdout.take().context("Missing Hub stdout")?;
+            let (sender, receiver) = mpsc::channel();
+            let cancelled = self.cancelled.clone();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            thread::Builder::new().spawn(move || {
+                let response = exchange(input, output, name, arguments, &cancelled);
+                // The caller drops the receiver on cancellation or timeout.
+                sender.send(response).unwrap_or_else(drop);
+            })?;
+            loop {
+                ensure!(
+                    !self.cancelled.load(Ordering::Acquire),
+                    "Memory request cancelled"
+                );
+                ensure!(
+                    Instant::now() < deadline,
+                    "Hub memory timed out. Reload before retrying"
+                );
+                match receiver.recv_timeout(Duration::from_millis(25)) {
+                    Ok(response) => return response,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Hub memory worker stopped"),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            }
+        })();
+        if child.try_wait()?.is_none() {
+            child.kill()?;
+            child.wait()?;
+        }
+        result
+    }
+}
+
+fn exchange(
+    mut input: impl Write,
+    output: impl Read,
+    name: &str,
+    arguments: Value,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
+    let mut output = BufReader::new(output.take(1024 * 1024));
+    let mut receive = |id: u32| -> Result<Value> {
+        let mut line = String::new();
+        output.read_line(&mut line)?;
+        ensure!(
+            line.ends_with('\n'),
+            "Missing or oversized Hub memory response"
+        );
+        let mut response: Value = serde_json::from_str(&line)?;
+        ensure!(
+            response["jsonrpc"] == "2.0" && response["id"] == id,
+            "Unexpected Hub message"
+        );
+        if let Some(message) = response["error"]["message"].as_str() {
+            bail!("Hub memory: {message}");
+        }
+        ensure!(response["result"].is_object(), "Missing Hub result");
+        Ok(response["result"].take())
+    };
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ferron","version":env!("CARGO_PKG_VERSION")}
+    }});
+    writeln!(input, "{initialize}")?;
+    input.flush()?;
+    let initialized = receive(1)?;
+    ensure!(
+        initialized["protocolVersion"] == "2025-06-18"
+            && initialized["capabilities"]["tools"].is_object(),
+        "Unsupported Hub memory protocol"
+    );
+    let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    ensure!(
+        !cancelled.load(Ordering::Acquire),
+        "Memory request cancelled"
+    );
+    writeln!(input, "{ready}\n{request}")?;
+    input.flush()?;
+    drop(input);
+    let mut result = receive(2)?;
+    if result["isError"] == true {
+        bail!(
+            "{}",
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap_or("Hub memory request failed")
+        );
+    }
+    ensure!(
+        result["structuredContent"].is_object(),
+        "Missing Hub memory data"
+    );
+    Ok(result["structuredContent"].take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn draft() -> Draft {
+        Draft {
+            key: "decision".into(),
+            expected_revision: 0,
+            title: "Test decision".into(),
+            body: "First".into(),
+            kind: Kind::Decision,
+            sources: vec!["user: test".into()],
+        }
+    }
+
+    #[test]
+    fn memory_conflict_keeps_draft() -> Result<()> {
+        let response = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"changed: expected revision 0, current revision 1"}]}}"#,
+            "\n"
+        );
+        let original = draft();
+        let mut requests = Vec::new();
+        let error = exchange(
+            &mut requests,
+            response.as_bytes(),
+            "memory_write",
+            serde_json::to_value(&original)?,
+            &AtomicBool::new(false),
+        )
+        .expect_err("conflicting write");
+        assert!(error.to_string().contains("current revision 1"));
+        let requests = String::from_utf8(requests)?;
+        assert_eq!(requests.matches("memory_write").count(), 1);
+        assert_eq!(original, draft());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "set FERRON_TEST_HUB to the absolute path of a Hub build"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Standalone synchronous Git fixture setup without an application executor"
+    )]
+    fn two_roots_memory_isolated() -> Result<()> {
+        let executable =
+            PathBuf::from(std::env::var_os("FERRON_TEST_HUB").context("Missing FERRON_TEST_HUB")?);
+        let installation = crate::discovery::discover(Some(&executable), &[])?;
+        let temp = tempfile::tempdir()?;
+        let store = temp.path().join("store");
+        let project = |relative: &str| -> Result<MemoryClient> {
+            let path = temp.path().join(relative);
+            fs::create_dir_all(&path)?;
+            let mut client = MemoryClient::new(&installation, &path, true)?;
+            client.store = Some(store.clone());
+            Ok(client)
+        };
+        let first = project("one/проект test")?;
+        let second = project("two/проект test")?;
+        let worktree = project("worktree")?;
+        let git = |arguments: &[&str]| -> Result<()> {
+            let output = std::process::Command::new("git")
+                .current_dir(temp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", temp.path().join("empty-config"))
+                .args(arguments)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "Git setup failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        };
+        git(&["init", "one/проект test"])?;
+        git(&[
+            "-C",
+            "one/проект test",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial",
+        ])?;
+        git(&["clone", "one/проект test", "two/проект test"])?;
+        git(&[
+            "-C",
+            "one/проект test",
+            "worktree",
+            "add",
+            "--detach",
+            "../../worktree",
+        ])?;
+        let mut update = draft();
+        assert!(first.write(&update).is_err());
+        assert!(first.search("", Status::All)?.is_empty());
+        let writer = first.clone().with_write_access();
+        assert_eq!(writer.write(&update)?, 1);
+        assert!(second.search("", Status::All)?.is_empty());
+        assert!(worktree.search("", Status::All)?.is_empty());
+        update.body = "Second".into();
+        let conflict = writer.write(&update).expect_err("stale revision");
+        assert!(conflict.to_string().contains("current revision 1"));
+        assert_eq!(update.body, "Second");
+        update.expected_revision = 1;
+        assert_eq!(writer.write(&update)?, 2);
+        assert_eq!(first.get(&update.key, Some(1))?.body, "First");
+        let latest = first.get(&update.key, None)?;
+        assert_eq!(latest.status, Status::Active);
+        assert_eq!(latest.sources, update.sources);
+        assert_eq!(latest.revisions.len(), 2);
+        assert_eq!(first.search("Second", Status::Active)?.len(), 1);
+
+        let mut share = installation.command()?;
+        share
+            .args(["--memory-project", "share", "--from"])
+            .arg(&first.root)
+            .arg("--to")
+            .arg(&worktree.root)
+            .arg("--store-dir")
+            .arg(&store);
+        let preview = share.output()?;
+        ensure!(preview.status.success(), "Memory binding preview failed");
+        let output = String::from_utf8(preview.stdout)?;
+        let (_, token) = output
+            .rsplit_once("--confirm ")
+            .context("Missing binding token")?;
+        ensure!(
+            share
+                .arg("--confirm")
+                .arg(token.trim())
+                .output()?
+                .status
+                .success(),
+            "Binding failed"
+        );
+        assert_eq!(worktree.get(&update.key, None)?.body, "Second");
+        assert!(second.search("", Status::All)?.is_empty());
+        assert!(
+            writer
+                .with_cancellation(Arc::new(AtomicBool::new(true)))
+                .write(&update)
+                .is_err()
+        );
+        Ok(())
+    }
+}

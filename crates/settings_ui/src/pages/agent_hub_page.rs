@@ -1,0 +1,235 @@
+use gpui::{ReadGlobal as _, ScrollHandle, prelude::*};
+use project::{DisableAiSettings, trusted_worktrees::TrustedWorktrees};
+use settings::{
+    AgentHubMemoryMode, AgentHubSettingsContent, Settings as _, SettingsLocation, SettingsStore,
+    UiLanguage, update_settings_file_with_completion,
+};
+use ui::{SwitchField, ToggleState, prelude::*};
+use util::{ResultExt as _, rel_path::RelPath};
+
+use workspace::notifications::DetachAndPromptErr as _;
+
+use crate::{SettingsWindow, components::SettingsInputField};
+
+fn save(
+    window: &Window,
+    cx: &App,
+    write: impl FnOnce(&mut AgentHubSettingsContent) + Send + 'static,
+) {
+    let saved =
+        update_settings_file_with_completion(<dyn fs::Fs>::global(cx), cx, move |settings, _| {
+            write(settings.agent_hub.get_or_insert_default());
+        });
+    cx.spawn(async move |_| saved.await?).detach_and_prompt_err(
+        UiLanguage::label(cx, "Could not save Agent Hub settings"),
+        window,
+        cx,
+        |error, _, _| Some(error.to_string()),
+    );
+}
+
+fn choose_binary(window: &Window, cx: &mut App) {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(UiLanguage::label(cx, "Choose executable…").into()),
+    });
+    let invalid_path = UiLanguage::label(cx, "The executable path must be valid UTF-8.");
+    window
+        .spawn(cx, async move |cx| {
+            if let Some(path) = paths.await??.and_then(|mut paths| paths.pop()) {
+                let path = path
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!(invalid_path))?;
+                cx.update(|window, cx| save(window, cx, move |hub| hub.binary = Some(path)))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_prompt_err(
+            UiLanguage::label(cx, "Could not select the Agent Hub executable"),
+            window,
+            cx,
+            |error, _, _| Some(error.to_string()),
+        );
+}
+
+fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<&'static str> {
+    if DisableAiSettings::get_global(cx).disable_ai {
+        return Some(
+            "AI is disabled. Set disable_ai to false in user settings to allow AI features.",
+        );
+    }
+    let project = settings_window.active_project(cx)?;
+    let project = project.read(cx);
+    if !project.is_local() {
+        return Some("Agent Hub requires a local project.");
+    }
+    if TrustedWorktrees::has_restricted_worktrees(&project.worktree_store(), cx) {
+        return Some("Agent Hub cannot access untrusted project folders.");
+    }
+    if project.visible_worktrees(cx).any(|tree| {
+        DisableAiSettings::get(
+            Some(SettingsLocation {
+                worktree_id: tree.read(cx).id(),
+                path: RelPath::empty(),
+            }),
+            cx,
+        )
+        .disable_ai
+    }) {
+        return Some("Project settings block Agent Hub in folders where AI is disabled.");
+    }
+    None
+}
+
+pub(crate) fn render_agent_hub_page(
+    settings_window: &SettingsWindow,
+    scroll_handle: &ScrollHandle,
+    _window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+) -> AnyElement {
+    let hub = SettingsStore::global(cx)
+        .merged_settings()
+        .agent_hub
+        .clone()
+        .unwrap_or_default();
+    let label = |text| UiLanguage::label(cx, text);
+    let original = settings_window.original_window;
+    let mode = hub.memory_mode.unwrap_or_default();
+    let controls = v_flex()
+        .id("agent-hub-settings")
+        .size_full()
+        .pt_2p5()
+        .px_8()
+        .pb_16()
+        .gap_4()
+        .track_scroll(scroll_handle)
+        .overflow_y_scroll()
+        .when_some(restriction(settings_window, cx), |page, reason| {
+            page.child(Label::new(label(reason)).color(Color::Warning))
+        });
+    let enabled = SwitchField::new(
+        "hub-enabled",
+        Some(label("Enable Agent Hub")),
+        Some(
+            label("Agent Hub runs with your user permissions. Only select a program you trust.")
+                .into(),
+        ),
+        hub.enabled.unwrap_or_default(),
+        |state, window, cx| {
+            let enabled = *state == ToggleState::Selected;
+            save(window, cx, move |hub| hub.enabled = Some(enabled));
+        },
+    )
+    .tab_index(0);
+    controls
+        .child(enabled)
+        .child(Label::new(label("Agent Hub executable")))
+        .child(
+            Label::new(
+                hub.binary
+                    .clone()
+                    .unwrap_or_else(|| label("Find automatically").into()),
+            )
+            .color(Color::Muted),
+        )
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    Button::new("hub-browse", label("Choose executable…"))
+                        .tab_index(0isize)
+                        .on_click(|_, window, cx| choose_binary(window, cx)),
+                )
+                .when(hub.binary.is_some(), |row| {
+                    row.child(
+                        Button::new("hub-reset", label("Find automatically"))
+                            .tab_index(0isize)
+                            .on_click(|_, window, cx| save(window, cx, |hub| hub.binary = None)),
+                    )
+                }),
+        )
+        .child(
+            SwitchField::new(
+                "hub-auto-start",
+                Some(label("Start Agent Hub on demand")),
+                None,
+                hub.auto_start.unwrap_or_default(),
+                |state, window, cx| {
+                    let enabled = *state == ToggleState::Selected;
+                    save(window, cx, move |hub| hub.auto_start = Some(enabled));
+                },
+            )
+            .tab_index(0),
+        )
+        .child(
+            SwitchField::new(
+                "hub-notifications",
+                Some(label("Show Agent Hub notifications")),
+                None,
+                hub.notifications.unwrap_or_default(),
+                |state, window, cx| {
+                    let enabled = *state == ToggleState::Selected;
+                    save(window, cx, move |hub| hub.notifications = Some(enabled));
+                },
+            )
+            .tab_index(0),
+        )
+        .child(Label::new(label("Agent Hub profile")))
+        .child(
+            SettingsInputField::new("hub-profile")
+                .with_initial_text(hub.profile.unwrap_or_default())
+                .aria_label(label("Agent Hub profile"))
+                .tab_index(0)
+                .display_confirm_button()
+                .confirm_on_focus_out()
+                .on_confirm(|value, window, cx| save(window, cx, move |hub| hub.profile = value)),
+        )
+        .child(Label::new(label("Project memory access")))
+        .child(
+            h_flex().flex_wrap().gap_2().children(
+                [
+                    (AgentHubMemoryMode::Off, "Off"),
+                    (AgentHubMemoryMode::ReadOnly, "Read only"),
+                    (AgentHubMemoryMode::ReadWrite, "Read and write"),
+                ]
+                .into_iter()
+                .map(|(choice, title)| {
+                    Button::new(title, label(title))
+                        .toggle_state(mode == choice)
+                        .tab_index(0isize)
+                        .on_click(move |_, window, cx| {
+                            save(window, cx, move |hub| hub.memory_mode = Some(choice))
+                        })
+                }),
+            ),
+        )
+        .child(
+            h_flex().child(
+                Button::new("hub-open", label("Open Agent Hub memory"))
+                    .tab_index(0isize)
+                    .disabled(original.is_none())
+                    .on_click(move |_, window, cx| {
+                        let Some(original) = original else { return };
+                        let Some(action) = cx.build_action("agent_hub::OpenMemory", None).log_err()
+                        else {
+                            return;
+                        };
+                        if original
+                            .update(cx, |_, editor, cx| {
+                                editor.activate_window();
+                                editor.dispatch_action(action, cx);
+                            })
+                            .log_err()
+                            .is_some()
+                        {
+                            window.remove_window();
+                        }
+                    }),
+            ),
+        )
+        .into_any_element()
+}

@@ -1,3 +1,5 @@
+pub mod discovery;
+pub mod memory;
 pub mod policy;
 pub mod protocol;
 use policy::{Access, Channel};

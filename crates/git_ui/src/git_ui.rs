@@ -66,6 +66,13 @@ pub mod unstaged_diff;
 pub use blame_ui::GitBlameStatus;
 pub use conflict_view::MergeConflictIndicator;
 
+async fn existing_local_worktree(
+    fs: &dyn project::Fs,
+    path: std::path::PathBuf,
+) -> Option<std::path::PathBuf> {
+    (path.is_absolute() && fs.is_dir(&path).await).then_some(path)
+}
+
 pub fn init(cx: &mut App) {
     editor::set_blame_renderer(blame_ui::GitBlameRenderer, cx);
     commit_view::init(cx);
@@ -152,12 +159,43 @@ pub fn init(cx: &mut App) {
 
         workspace.register_action(
             |workspace, action: &zed_actions::OpenWorktreeInNewWindow, window, cx| {
-                git_ui_core::worktree_picker::open_worktree_paths_in_new_window(
-                    workspace,
-                    vec![action.path.clone()],
-                    window,
-                    cx,
-                );
+                let path = action.path.clone();
+                let project = workspace.project().read(cx);
+                if !project.is_local() {
+                    git_ui_core::worktree_picker::open_worktree_paths_in_new_window(
+                        workspace,
+                        vec![path],
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                let fs = project.fs().clone();
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let path = existing_local_worktree(fs.as_ref(), path).await;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        if let Some(path) = path {
+                            git_ui_core::worktree_picker::open_worktree_paths_in_new_window(
+                                workspace,
+                                vec![path],
+                                window,
+                                cx,
+                            );
+                        } else {
+                            let message =
+                                settings::UiLanguage::label(cx, "Worktree folder is unavailable");
+                            workspace.show_toast(
+                                Toast::new(
+                                    NotificationId::unique::<zed_actions::OpenWorktreeInNewWindow>(
+                                    ),
+                                    message,
+                                ),
+                                cx,
+                            );
+                        }
+                    })
+                })
+                .detach_and_log_err(cx);
             },
         );
 
@@ -1559,6 +1597,28 @@ mod view_commit_tests {
         })
         .await;
         (project, workspace)
+    }
+
+    #[gpui::test]
+    async fn existing_local_worktree_preserves_path(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({"Моя копия": {".git": "gitdir: ../repo"}, "file": "text"}),
+        )
+        .await;
+        let path = Path::new(path!("/root/Моя копия")).to_path_buf();
+        assert_eq!(
+            existing_local_worktree(fs.as_ref(), path.clone()).await,
+            Some(path)
+        );
+        for path in [path!("/root/missing"), path!("/root/file"), "relative"] {
+            assert!(
+                existing_local_worktree(fs.as_ref(), path.into())
+                    .await
+                    .is_none()
+            );
+        }
     }
 
     #[gpui::test]
