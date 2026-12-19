@@ -17,6 +17,23 @@ settings_case = os.environ.get("G02_SETTINGS")
 keyboard = settings_case in ("keyboard", "disabled")
 english = os.environ.get("G02_LANGUAGE") == "en-US"
 hub = "/opt/agent-hub"
+scenario = os.environ.get("G02_RESUME")
+external = scenario in ("run", "permission", "team", "crash")
+
+
+def fixture(action):
+    mode = "run" if scenario == "crash" else scenario
+    return subprocess.check_output(
+        ["python3", "/opt/ferron-fixture.py", hub, str(profile), mode, action],
+        text=True, timeout=12,
+    ).strip()
+
+
+def gone(pid):
+    try:
+        return Path("/proc", str(pid), "stat").read_text().rsplit(")", 1)[1].split()[0] in ("X", "Z")
+    except FileNotFoundError:
+        return True
 
 
 def capture(name):
@@ -62,6 +79,9 @@ def check_tasks(visible=True, worktree=False):
 
 def permissions(window, name, expected):
     focus(window)
+    if external and len(expected) == 3:
+        # The team report can clip the last consent button at the bottom of the viewport.
+        xdo("mousemove", "240", "780", "click", "--repeat", "3", "5")
     xdo("mousemove", "900", "280")
     capture(name)
     pixels = screen()
@@ -72,7 +92,7 @@ def permissions(window, name, expected):
 
     # Desktop draws two buttons for pending requests and one for each grant.
     buttons = []
-    for y in range(240, 850):
+    for y in range(240, 928 if external else 850):
         edge = pixel(30, y)
         if edge == pixel(280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
@@ -115,7 +135,7 @@ def find(title):
 def open_desktop_window():
     window = find("Agent Hub.*isolated")
     # Both permission rows must be visible, including the selected and canonical paths.
-    xdo("windowsize", window, "960", "900")
+    xdo("windowsize", window, "960", "960" if external else "900")
     return window
 
 
@@ -281,7 +301,10 @@ def settings():
 
 def resume(stack, env, neighbor, data):
     project = profile / "repo"
-    project.mkdir()
+    if external:
+        initial_pid = fixture("--start-service")
+    else:
+        project.mkdir()
     desktop_process = launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
@@ -301,6 +324,8 @@ def resume(stack, env, neighbor, data):
         return started, tuple(path.stat().st_ino for path in endpoints)
 
     original = owner()
+    if external:
+        assert original[0] == initial_pid
 
     def grant(name, count):
         rows = permissions(desktop, name, ["granted"] * count + ["pending"])
@@ -321,6 +346,10 @@ def resume(stack, env, neighbor, data):
         one,
         "b7d885b3d6904a13a21a76d6660dfb0801af8e12446a0a9bafe3212afe6717f5",
     ]
+
+    # H02.5 configures the external workflow only when creating the first task.
+    if external:
+        other = [*other[:2], empty[-1]]
 
     def check(window, name, expected):
         focus(window)
@@ -351,7 +380,7 @@ def resume(stack, env, neighbor, data):
         assert check_hidden(second, "other-renew") == pending
         grant("other-renewed", 1)
         check(second, "other-rebound", other)
-        print("PASS no data before consent, live revoke cleared Only B, fresh grant restored it")
+        print("PASS no data before consent, live revoke and fresh grant")
         probe = stack.enter_context(subprocess.Popen(
             ["/opt/ferron-test", "--ignored", "pending_decision_survives_ferron_restart", "--nocapture"]))
         stack.callback(probe.terminate)
@@ -366,26 +395,71 @@ def resume(stack, env, neighbor, data):
         wait_for((profile / "created").exists, "task creation event")
         check(first, "created-main", work)
         focus(desktop)
-        click(300, 183)
+        click(402 if scenario == "crash" else 300, 183)
         capture("running")
-        wait_for((profile / "observed").exists, "pending decision")
+        if external:
+            started = profile / "started"
+            wait_for(lambda: started.exists() and started.stat().st_size, "external CLI")
+            child, folder = started.read_text().strip().split(" ", 1)
+            assert Path("/proc", child, "stat").read_text().split()[3] == original[0]
+            assert Path(folder).is_relative_to(project)
+            assert Path(folder, "sample.txt").read_text() == "before\n"
+            assert not (profile / "finished").exists()
+            book = data / "topics.tasks.json"
+            initial = json.loads(book.read_bytes())["tasks"][-1]
+            [attempt] = initial["runs"]
+            assert attempt["id"] == 1 and attempt["state"] == "running"
+            assert (profile / "planned").exists() == (scenario == "team")
+        wait_for((profile / "observed").exists, "active subscription")
         check(first, "subscription", work)
         check(second, "neighbor-running", other)
+        if scenario == "crash":
+            assert owner() == original
+            os.kill(int(original[0]), signal.SIGKILL)
+            wait_for(lambda: gone(original[0]) and gone(child), "owner and writer exit")
+            wait_for((profile / "cleared").exists, "stale snapshot discarded")
+            fixture("release")
+            replacement = fixture("--start-service")
+            assert replacement.isdigit() and replacement != original[0]
+            wait_for(lambda: xdo("getwindowname", desktop).split()[-1].decode() == replacement,
+                     "Desktop reconnect")
+            assert owner()[0] == replacement
+            (profile / "reopened").touch()
+            wait_for((profile / "requested").exists, "fresh consent after crash")
+            grant("crash-grant", 0)
+            assert probe.wait(timeout=12) == 0
+            check_hidden(first, "main-after-crash")
+            check_hidden(second, "neighbor-after-crash")
+            recovered = json.loads(book.read_bytes())["tasks"][-1]
+            [result] = recovered["runs"]
+            assert recovered["id"] == initial["id"]
+            assert recovered["revision"] == initial["revision"] + 1
+            assert result["id"] == attempt["id"] and result["started_at"] == attempt["started_at"]
+            assert result["state"] == "interrupted" and result["diagnostic"]
+            assert not result["result"] and not result.get("workflow_report")
+            assert not (profile / "finished").exists() and not (profile / "reviewed").exists()
+            assert Path(folder, "sample.txt").read_text() == "before\n"
+            assert [path.name.split("-")[1] for path in profile.glob("invocation-*")] == ["implement"]
+            print("PASS new owner, writer gone, one recovery and no retry or false success")
+            return
         for window in (second, first):
             focus(window)
             xdo("key", "ctrl+alt+q")
             wait_for(lambda: window.encode() not in xdo(
                 "search", "--onlyvisible", "--name", "example.py", check=False
             ).splitlines(), "Ferron exit")
-    print("PASS subscribed Work, isolated Only B, both Ferron windows closed")
+    print("PASS subscribed Work, isolated neighbor, both Ferron windows closed")
     assert owner() == original
-    if os.environ["G02_RESUME"] == "closed":
+    if scenario == "closed" or external:
         focus(desktop)
         click(679, 23)
         assert desktop_process.wait(timeout=10) == 0
         time.sleep(1)
         assert not xdo("search", "--onlyvisible", "--name", "Agent Hub.*isolated|example.py", check=False)
         assert generation(original[0]) == original[1]
+        if external:
+            assert not gone(child) and not (profile / "release").exists()
+            assert not (profile / "allowed").exists()
         launch(stack, [hub], env)
         desktop = open_desktop_window()
         time.sleep(1.3)
@@ -409,23 +483,56 @@ def resume(stack, env, neighbor, data):
     wait_for((profile / "restored").exists, "restored decision on live subscription")
     assert open_desktop_window() == desktop and owner() == original
     focus(desktop)
-    click(567, 140)
+    if external:
+        assert not gone(child) and not (profile / "finished").exists()
+        if scenario == "permission":
+            assert not (profile / "allowed").exists()
+            click(438, 139)
+            wait_for((profile / "allowed").exists, "explicit permission")
+        fixture("release")
+    else:
+        click(567, 140)
     capture("finished")
     assert probe.wait(timeout=12) == 0
     assert owner() == original
     check(second, "neighbor-completed", other)
     tasks = json.loads((data / "topics.tasks.json").read_text())["tasks"]
-    assert len(tasks) == 3 and not any(task["runs"] for task in tasks[:2])
-    assert tasks[2]["project"] == str(project) and tasks[2]["title"] == "Work"
-    assert len(tasks[2]["runs"]) == 1 and tasks[2]["runs"][0]["state"] == "completed"
+    assert len(tasks) == (1 if external else 3) and not any(task["runs"] for task in tasks[:-1])
+    assert tasks[-1]["project"] == str(project) and tasks[-1]["title"] == "Work"
+    assert len(tasks[-1]["runs"]) == 1 and tasks[-1]["runs"][0]["state"] == "completed"
+    if external:
+        assert tasks[-1]["id"] == initial["id"]
+        final = tasks[-1]["runs"][0]
+        assert final["id"] == attempt["id"] and final["started_at"] == attempt["started_at"]
+        assert gone(child) and Path(folder, "sample.txt").read_text() == "after\n"
+        assert (profile / "finished").exists() and (profile / "reviewed").exists()
+        assert "-before\n+after" in final["attempt_diff"] and final["activity"]
+        flow = final["workflow_report"]
+        [test] = flow["checks"]
+        assert test["passed"] and flow["review"] == "fixture review passed"
+        roles = sorted(path.name.split("-")[1] for path in profile.glob("invocation-*"))
+        if scenario == "team":
+            team = tasks[-1]["team"]
+            assert team["plan"] and len(team["reports"]) == 1 and team["attempt"] == 1
+            assert (project / "sample.txt").read_text() == "before\n"
+            assert roles == ["implement", "plan", "review"]
+        else:
+            assert roles == ["implement", "review"]
+        print("PASS external CLI markers, diff, checks, review and exact role counts", scenario)
     print("PASS one completed attempt")
 
 
 def main():
-    profile.mkdir(mode=0o700)
+    if external:
+        fixture("init")
+    else:
+        profile.mkdir(mode=0o700)
     env = dict(os.environ, HOME=str(profile), AGENT_HUB_ISOLATED_PROFILE=str(profile),
                XDG_CONFIG_HOME=str(profile / "config"), XDG_DATA_HOME=str(profile / "data"),
                XDG_CACHE_HOME=str(profile / "cache"))
+    if external:
+        env.update(AGENT_HUB_FIXTURE="run" if scenario == "crash" else scenario,
+                   XDG_RUNTIME_DIR=str(profile), PATH="/usr/bin:/bin", LIBGL_ALWAYS_SOFTWARE="1")
     roots = [Path("/tmp", name, "demo") for name in "AB"]
     tasks = []
     for index, project in enumerate(roots, 1):
@@ -433,8 +540,9 @@ def main():
         tasks.append(dict(id=index, revision=1, project=str(project), backend="codex",
                           title="Only " + project.parent.name, prompt="Test", runs=[], isolated=True))
     data = profile / "data/agent-hub"
-    data.mkdir(parents=True)
-    (data / "topics.tasks.json").write_text(json.dumps(dict(version=1, next_id=3, tasks=tasks)))
+    data.mkdir(parents=True, exist_ok=True)
+    if not external:
+        (data / "topics.tasks.json").write_text(json.dumps(dict(version=1, next_id=3, tasks=tasks)))
     try:
         assert not (data / "run/ferron.sock").exists()
         with ExitStack() as stack:

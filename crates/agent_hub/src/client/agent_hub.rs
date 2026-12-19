@@ -1131,27 +1131,29 @@ mod tests {
             }
             Ok(())
         };
+        let mode = std::env::var("G02_RESUME")?;
+        let decision = matches!(mode.as_str(), "open" | "closed" | "permission");
         let identity = |snapshot: &Snapshot| -> Result<_> {
             let view = &snapshot.view;
             ensure!(Path::new(&snapshot.project.canonical_root) == root);
-            let ([task], [active], [pending]) = (
-                view.tasks.as_slice(),
-                view.active.as_slice(),
-                view.pending.as_slice(),
-            ) else {
-                anyhow::bail!("Expected exactly one task, active run and decision");
+            let ([task], [active]) = (view.tasks.as_slice(), view.active.as_slice()) else {
+                anyhow::bail!("Expected exactly one task and active run");
             };
-            ensure!(
-                task.title == "Work"
-                    && task.task_id == active.task_id
-                    && task.task_id == pending.task_id
-            );
-            ensure!(
-                !pending.request_id.is_empty()
-                    && active.run_token == pending.run_token
-                    && !active.run_token.0.is_empty()
-            );
-            ensure!(view.queue.is_empty());
+            ensure!(task.title == "Work" && task.task_id == active.task_id);
+            ensure!(!active.run_token.0.is_empty() && view.queue.is_empty());
+            let request = match view.pending.as_slice() {
+                [pending] if decision => {
+                    ensure!(
+                        pending.task_id == task.task_id
+                            && pending.run_token == active.run_token
+                            && pending.kind == hub_protocol::Decision::Approval
+                            && !pending.request_id.is_empty()
+                    );
+                    Some(pending.request_id.clone())
+                }
+                [] if !decision => None,
+                _ => anyhow::bail!("Unexpected decision state"),
+            };
             match (active.run, view.results.as_slice()) {
                 (Some(number), [attempt]) => {
                     ensure!(
@@ -1168,7 +1170,7 @@ mod tests {
                 task.task_id.clone(),
                 active.run_token.clone(),
                 active.run,
-                pending.request_id.clone(),
+                request,
             ))
         };
         session.connect(access(&selection))?;
@@ -1196,10 +1198,11 @@ mod tests {
         );
         fs::write(profile.join("created"), [])?;
         until(&|| {
-            session
-                .state()
-                .snapshot
-                .is_some_and(|snapshot| !snapshot.view.pending.is_empty())
+            session.state().snapshot.is_some_and(|snapshot| {
+                !snapshot.view.active.is_empty()
+                    && !snapshot.view.results.is_empty()
+                    && (!decision || !snapshot.view.pending.is_empty())
+            })
         })?;
         let before = session.state().snapshot.context("Missing event")?;
         ensure!(
@@ -1209,6 +1212,40 @@ mod tests {
         );
         let expected = identity(&before)?;
         ensure!(expected.0 == task.task_id);
+        if mode == "crash" {
+            fs::write(profile.join("observed"), [])?;
+            until(&|| session.state().snapshot.is_none())?;
+            ensure!(!session.is_current(&before));
+            fs::write(profile.join("cleared"), [])?;
+            until(&|| profile.join("reopened").exists())?;
+            until(&|| !session.has_binding())?;
+            ensure!(session.state().snapshot.is_none());
+            session.connect(access(&selection))?;
+            wait(&session, Phase::Pending)?;
+            fs::write(profile.join("requested"), [])?;
+            until(&|| session.state().phase == Phase::Ready)?;
+            let recovered = session.state().snapshot.context("Missing recovered view")?;
+            let view = &recovered.view;
+            let ([card], [attempt]) = (view.tasks.as_slice(), view.results.as_slice()) else {
+                anyhow::bail!("Expected one recovered task and one attempt");
+            };
+            ensure!(
+                recovered.generation > before.generation
+                    && !session.is_current(&before)
+                    && card.task_id == expected.0
+                    && attempt.task_id == expected.0
+                    && Some(attempt.run) == expected.2
+                    && attempt.state == hub_protocol::RunState::Interrupted
+                    && view.active.is_empty()
+                    && view.pending.is_empty()
+                    && view.queue.is_empty(),
+                "Expected only the interrupted original attempt"
+            );
+            println!(
+                "PASS stale view cleared and original attempt Interrupted after fresh consent"
+            );
+            return Ok(());
+        }
         drop(session);
         fs::write(profile.join("observed"), [])?;
         until(&|| profile.join("reopened").exists())?;
