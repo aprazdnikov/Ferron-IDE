@@ -306,8 +306,9 @@ impl Worker {
     }
 
     fn run(mut self) {
-        for attempt in 0..=4 {
-            let Err(mut status) = self.subscribe(attempt == 0) else {
+        let mut failures = 0;
+        loop {
+            let Err(mut status) = self.subscribe() else {
                 return;
             };
             let Ok(mut shared) = self.current() else {
@@ -322,7 +323,10 @@ impl Worker {
             if status != Phase::Stale {
                 shared.binding = None;
             }
-            let retry = status == Phase::Stale && attempt < 4;
+            if shared.state.phase == Phase::Ready {
+                failures = 0;
+            }
+            let retry = status == Phase::Stale && failures < 4;
             if status == Phase::Stale && !retry {
                 status = Phase::Failed
             }
@@ -336,7 +340,9 @@ impl Worker {
             if !retry {
                 return;
             }
-            if let Err(status) = self.wait(Duration::from_millis(250 << attempt)) {
+            let delay = Duration::from_millis(250 << failures);
+            failures += 1;
+            if let Err(status) = self.wait(delay) {
                 if let Ok(mut shared) = self.current() {
                     shared.binding = None;
                     shared.state = State::new(status);
@@ -348,21 +354,18 @@ impl Worker {
         }
     }
 
-    fn subscribe(&self, initial: bool) -> Step<()> {
+    fn subscribe(&mut self) -> Step<()> {
         self.check()?;
+        let installation = self.installation.take();
         let mut connection = self
             .endpoint
             .connect(
                 &self.access,
                 &self.selection,
-                if initial {
-                    self.installation
-                        .as_ref()
-                        .map(Launch::Explicit)
-                        .unwrap_or_default()
-                } else {
-                    Launch::AttachOnly
-                },
+                installation
+                    .as_ref()
+                    .map(Launch::Explicit)
+                    .unwrap_or_default(),
                 self.cancelled.clone(),
             )
             .map_err(|error| {
@@ -651,7 +654,13 @@ mod tests {
                 .0,
             2
         );
-        for (epoch, seq) in [("one", 4), ("two", 2)] {
+        for (epoch, seq) in [
+            ("one", 4),
+            ("two", 2),
+            ("three", 2),
+            ("four", 2),
+            ("five", 2),
+        ] {
             server.event(epoch, seq)?;
             wait(&session, Phase::Stale)?;
             assert!(session.state().snapshot.is_none());
