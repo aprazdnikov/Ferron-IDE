@@ -924,17 +924,30 @@ mod tests {
     #[test]
     fn cancelled_hello_cannot_install_a_late_welcome() -> Result<()> {
         let (stream, mut peer) = UnixStream::pair()?;
+        // Cancellation may drop every client descriptor before the server writes.
+        let keep_alive = stream.try_clone()?;
         let cancelled = Arc::new(AtomicBool::default());
         let signal = cancelled.clone();
         let server = thread::spawn(move || -> Result<()> {
-            let mut request = String::new();
-            BufReader::new(&peer).read_line(&mut request)?;
+            let request: serde_json::Value = hub_protocol::read(&mut BufReader::new(&peer))?;
+            ensure!(request["method"] == "system.hello");
+            let welcome = reply()?;
             signal.store(true, Ordering::Release);
-            writeln!(peer, "{}", reply()?)?;
+            writeln!(peer, "{welcome}")?;
             Ok(())
         });
-        assert!(Connection::hello(stream, cancelled, Instant::now() + TIMEOUT).is_err());
-        server.join().map_err(|_| anyhow::anyhow!("stand failed"))?
+        let result = Connection::hello(stream, cancelled, Instant::now() + TIMEOUT);
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("stand failed"))??;
+        drop(keep_alive);
+        let error = result.err().context("Accepted a cancelled hello")?;
+        let cause = error
+            .downcast_ref::<io::Error>()
+            .context("Expected I/O cancellation")?;
+        assert_eq!(cause.kind(), io::ErrorKind::Other);
+        assert_eq!(cause.to_string(), "Cancelled");
+        Ok(())
     }
 
     #[test]
