@@ -117,8 +117,15 @@ pub(crate) fn render_agent_hub_page(
         .agent_hub
         .clone()
         .unwrap_or_default();
-    let label = |text| UiLanguage::label(cx, text);
     let original = settings_window.original_window;
+    let blocked = restriction(settings_window, cx);
+    #[cfg(target_os = "linux")]
+    let diagnostics = original
+        .and_then(|handle| handle.read(cx).ok())
+        .map(|multi| multi.workspace().clone())
+        .filter(|_| hub.enabled == Some(true) && blocked.is_none())
+        .map(|owner| agent_hub_ui::settings_panel(owner, _window, cx));
+    let label = |text| UiLanguage::label(cx, text);
     let mode = hub.memory_mode.unwrap_or_default();
     let controls = v_flex()
         .id("agent-hub-settings")
@@ -129,7 +136,7 @@ pub(crate) fn render_agent_hub_page(
         .gap_4()
         .track_scroll(scroll_handle)
         .overflow_y_scroll()
-        .when_some(restriction(settings_window, cx), |page, reason| {
+        .when_some(blocked, |page, reason| {
             page.child(Label::new(label(reason)).color(Color::Warning))
         });
     let enabled = SwitchField::new(
@@ -146,8 +153,32 @@ pub(crate) fn render_agent_hub_page(
         },
     )
     .tab_index(0);
+    let controls = controls.child(enabled);
+    #[cfg(target_os = "linux")]
+    let controls = controls.when_some(diagnostics, |page, diagnostics| {
+        page.child(diagnostics).child(
+            Button::new("hub-connection", label("Agent Hub: Connect Project")).on_click(
+                move |_, window, cx| {
+                    let Some(original) = original else { return };
+                    let Some(action) = cx.build_action("agent_hub::ConnectProject", None).log_err()
+                    else {
+                        return;
+                    };
+                    if original
+                        .update(cx, |_, editor, cx| {
+                            editor.activate_window();
+                            editor.dispatch_action(action, cx);
+                        })
+                        .log_err()
+                        .is_some()
+                    {
+                        window.remove_window();
+                    }
+                },
+            ),
+        )
+    });
     controls
-        .child(enabled)
         .child(Label::new(label("Agent Hub executable")))
         .child(
             Label::new(

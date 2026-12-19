@@ -16,6 +16,9 @@ doctest = false
 default = []
 test-support = []
 
+[target.'cfg(target_os = "linux")'.dependencies]
+agent_hub_ui.workspace = true
+
 [dependencies]
 agent.workspace = true
 agent_settings.workspace = true

@@ -17060,6 +17060,7 @@ name = "settings_ui"
 version = "0.1.0"
 dependencies = [
  "agent",
+ "agent_hub_ui",
  "agent_settings",
  "agent_skills",
  "anyhow",

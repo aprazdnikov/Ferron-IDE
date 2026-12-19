@@ -19,8 +19,63 @@ use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::ModalView;
 
+fn phase_label(phase: Phase) -> &'static str {
+    match phase {
+        Phase::TimedOut => "Agent Hub did not respond in time.",
+        Phase::ProfileChanged => "Profile directory changed. Reconnect to request fresh access.",
+        Phase::Disconnected => "Disconnected",
+        Phase::Connecting => "Connecting to Agent Hub…",
+        Phase::DesktopRequired => "Open Agent Hub Desktop with this profile, then reconnect.",
+        Phase::Pending => "Waiting for approval in Agent Hub Desktop…",
+        Phase::Denied => "Project access denied",
+        Phase::Expired => "Access request expired",
+        Phase::Revoked => "Project access revoked",
+        Phase::Incompatible => "Incompatible Agent Hub service",
+        Phase::Ready => "Project connected",
+        Phase::Stale => "Connection lost. Restoring the project snapshot…",
+        Phase::Failed => "Check the profile directory, permissions and Hub service.",
+        Phase::Forgetting => "Revoking access…",
+        Phase::RevokeFailed => "Binding removed locally. Verify revocation in Agent Hub.",
+    }
+}
+
+mod diagnostics;
+pub use diagnostics::settings_panel;
+
+#[derive(Default)]
+struct Sessions(std::collections::HashMap<gpui::EntityId, Entity<Subscription>>);
+impl gpui::Global for Sessions {}
+
+pub(super) fn panel(
+    owner: Entity<workspace::Workspace>,
+    workspace: &workspace::Workspace,
+    cx: &mut App,
+) -> Entity<Subscription> {
+    let id = owner.entity_id();
+    if let Some(panel) = cx.default_global::<Sessions>().0.get(&id) {
+        return panel.clone();
+    }
+    let project = workspace.project().clone();
+    let source = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx));
+    let panel = cx.new(|cx| Subscription::new(project, source, owner, cx));
+    cx.default_global::<Sessions>().0.insert(id, panel.clone());
+    panel
+}
+
+pub(super) fn release(id: gpui::EntityId, cx: &mut App) {
+    if let Some(panel) = cx.default_global::<Sessions>().0.remove(&id) {
+        panel.update(cx, |panel, cx| {
+            panel.clear_access();
+            cx.notify();
+        });
+    }
+}
+
 pub(super) struct Subscription {
     focus: FocusHandle,
+    owner: gpui::WeakEntity<workspace::Workspace>,
     project: Entity<Project>,
     source: Option<ProjectPath>,
     path: Option<ProjectPath>,
@@ -154,6 +209,7 @@ impl Subscription {
         }
         Self {
             focus: cx.focus_handle(),
+            owner: owner.downgrade(),
             project,
             source,
             path,
@@ -284,7 +340,7 @@ impl Subscription {
         if self
             .session
             .as_ref()
-            .is_none_or(|session| session.selection() != &selection)
+            .is_none_or(|session| !session.can_reconnect(&selection))
         {
             let endpoint = Endpoint::isolated(&selection.profile, Path::new(&selection.profile))?;
             self.session = Some(Session::new(endpoint, selection)?);
@@ -351,21 +407,7 @@ impl Render for Subscription {
                 .as_ref()
                 .map_or(Phase::Disconnected, |state| state.phase)
         };
-        let message = match phase {
-            Phase::Disconnected => "Disconnected",
-            Phase::Connecting => "Connecting to Agent Hub…",
-            Phase::DesktopRequired => "Open Agent Hub Desktop with this profile, then reconnect.",
-            Phase::Pending => "Waiting for approval in Agent Hub Desktop…",
-            Phase::Denied => "Project access denied",
-            Phase::Expired => "Access request expired",
-            Phase::Revoked => "Project access revoked",
-            Phase::Incompatible => "Incompatible Agent Hub service",
-            Phase::Ready => "Project connected",
-            Phase::Stale => "Connection lost. Restoring the project snapshot…",
-            Phase::Failed => "Check the profile directory, permissions and Hub service.",
-            Phase::Forgetting => "Revoking access…",
-            Phase::RevokeFailed => "Binding removed locally. Verify revocation in Agent Hub.",
-        };
+        let message = phase_label(phase);
         let instructions = label(
             "Select a project root and a private isolated Hub profile. Only task reading will be requested.",
         );
@@ -457,7 +499,14 @@ impl Render for Subscription {
             ));
         } else if phase != Phase::Forgetting {
             for (start, text) in [
-                (false, "Connect to running Hub"),
+                (
+                    false,
+                    if phase == Phase::ProfileChanged {
+                        "Request fresh access"
+                    } else {
+                        "Connect to running Hub"
+                    },
+                ),
                 (true, "Trust and start Hub"),
             ] {
                 if start && self.settings.binary.is_none() {
@@ -475,7 +524,9 @@ impl Render for Subscription {
                 body = body.child(Label::new(binary.clone()).color(Color::Muted).truncate());
             }
         }
-        if self.session.as_ref().is_some_and(Session::has_binding) && phase != Phase::Forgetting {
+        if self.session.as_ref().is_some_and(Session::has_binding)
+            && !matches!(phase, Phase::Forgetting | Phase::ProfileChanged)
+        {
             actions = actions.child(Button::new("forget", label("Forget connection")).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.profile_picker = None;

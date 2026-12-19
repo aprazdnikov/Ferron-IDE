@@ -13,6 +13,7 @@ import time
 from f5_desktop import run_desktop, wait_for, xdo
 
 profile = Path("/tmp/isolated")
+english = os.environ.get("G02_LANGUAGE") == "en-US"
 hub = "/opt/agent-hub"
 
 
@@ -65,7 +66,7 @@ def permissions(window, name, expected):
 
     # Desktop draws two buttons for pending requests and one for each grant.
     buttons = []
-    for y in range(345, 790):
+    for y in range(240, 790):
         edge = pixel(30, y)
         if edge == pixel(280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
@@ -79,9 +80,15 @@ def permissions(window, name, expected):
     if not expected:
         # A disconnected Desktop also has zero buttons. Require its empty permissions label.
         expected_rows = [6, 6, 3, 98, 84, 74, 96, 74, 72, 100, 6, 6, 6]
-        for y, count in enumerate(expected_rows, 349):
-            row = pixels[(y*1400+4)*4:(y*1400+284)*4:4]
-            assert abs(sum(value > 120 for value in row) - count) <= 3, name
+        def matches_empty(start):
+            for y, count in enumerate(expected_rows, start):
+                row = pixels[(y*1400+4)*4:(y*1400+284)*4:4]
+                if abs(sum(value > 120 for value in row) - count) > 3:
+                    return False
+            return True
+
+        # The isolated H02.4 Desktop puts permissions directly below task controls.
+        assert matches_empty(243) or matches_empty(349), name
     return [y for _, y in buttons]
 
 
@@ -116,12 +123,15 @@ def open_project(stack, name, project, neighbor=None):
     config = home / ".config/ferron"
     config.mkdir(parents=True)
     (config / "settings.json").write_text(json.dumps(dict(
-        ui_language="ru-RU", theme="Ferron Studio Dark", disable_ai=False,
+        ui_language=os.environ.get("G02_LANGUAGE", "ru-RU"), theme="Ferron Studio Dark", disable_ai=False,
         base_keymap="JetBrains", auto_update=False, enable_language_server=False,
         session=dict(trust_all_worktrees=True),
-        agent_hub=dict(enabled=True, profile=str(profile), binary=hub),
+        agent_hub=dict(enabled=True, profile=str(profile), binary="/opt/missing-hub" if os.environ.get("G02_SETTINGS") == "missing" else hub),
     )))
-    (config / "keymap.json").write_text(json.dumps([{"bindings": {"ctrl-alt-j": "agent_hub::ConnectProject"}}]))
+    (config / "keymap.json").write_text(json.dumps([{"bindings": {
+        "ctrl-alt-j": "agent_hub::ConnectProject",
+        "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
+    }}]))
     source = project / (name + "-example.py")
     source.write_text("answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
@@ -133,8 +143,52 @@ def open_project(stack, name, project, neighbor=None):
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
     if neighbor is None:
-        click(745 if name == "A" else 515, 343)
+        click((640 if english else 745) if name == "A" else 515, 320 if english else 343)
     return window
+
+
+def status_pixels(pixels, start, end, success):
+    # Ferron Studio Dark uses distinct green and amber text for these statuses.
+    data = b"".join(pixels[(1400*y+510)*4:(1400*y+1090)*4] for y in range(start, end))
+    colors = zip(data[::4], data[1::4], data[2::4])
+    if success:
+        return sum(g > r+22 and g > b+10 and g > 110 for b, g, r in colors)
+    return sum(r > 180 and r > b+80 and g > 100 for b, g, r in colors)
+
+
+def settings():
+    xdo("key", "Escape")
+    time.sleep(0.5)
+    xdo("key", "ctrl+alt+h")
+    time.sleep(1.3)
+    xdo("mousemove", "1200", "800")
+    capture("settings")
+    before = screen()
+    y = 352 if english else 375
+    click(560, y)
+    xdo("mousemove", "1200", "800")
+    capture("checked")
+    after = screen()
+    # Checking the binary inserts its version or a diagnostic below the service.
+    region = slice((y - 10) * 1400 * 4, (y + 60) * 1400 * 4)
+    assert before[region] != after[region], "missing executable check result"
+    if os.environ["G02_SETTINGS"] == "missing":
+        assert status_pixels(after, y+20, y+52, False) > 60
+        print("PASS missing program diagnostic")
+        return
+    xdo("mousemove", "1030", "683", "click", "--repeat", "7", "5")
+    time.sleep(0.3)
+    xdo("mousemove", "1200", "800")
+    capture("executors")
+    if os.environ["G02_SETTINGS"] == "fixture":
+        assert status_pixels(after, 460, 880, False) > 600, "missing unavailable CLI rows"
+        assert status_pixels(screen(), 490, 550, True) > 100, "missing offline fixture"
+    xdo("mousemove", "1030", "683", "click", "--repeat", "20", "4")
+    time.sleep(0.5)
+    click(720 if english else 790, y + 32)
+    capture("open-desktop")
+    assert status_pixels(screen(), y+50, y+76, True) > 200, "Desktop did not confirm activation"
+    print("PASS Hub settings and executable check")
 
 
 def main():
@@ -226,6 +280,10 @@ def main():
                 print("PASS explicit root, registered worktree and old snapshot cleared")
                 return
             first = open_project(stack, "A", selected)
+            if os.environ.get("G02_SETTINGS") == "missing":
+                assert not (data / "run/ferron.sock").exists()
+                settings()
+                return
             wait_for((data / "run/ferron.sock").is_socket, "explicit service startup")
             required = capture("desktop-required")
             launch(stack, [hub], env)
@@ -233,7 +291,7 @@ def main():
             time.sleep(1.3)
             permissions(desktop, "empty", [])
             focus(first)
-            click(515, 343)
+            click(515, 320 if english else 343)
             pending = capture("pending")
             assert required != pending
             click(180, permissions(desktop, "grant-a", ["pending"])[0])
@@ -241,6 +299,25 @@ def main():
             focus(first)
             ready = capture("ready")
             assert ready not in (pending, required)
+            if os.environ.get("G02_RESTORE_PROFILE"):
+                check_tasks()
+                click(459, 310)
+                assert capture("disconnected") != ready
+                moved = profile.with_name("moved")
+                profile.rename(moved)
+                moved.rename(profile)
+                click(515, 320 if english else 343)
+                assert capture("fresh-request") == pending
+                click(180, permissions(desktop, "fresh-grant", ["granted", "pending"])[1])
+                time.sleep(0.7)
+                focus(first)
+                assert capture("fresh-ready") == ready
+                check_tasks()
+                print("PASS restored profile requires a fresh grant")
+                return
+            if os.environ.get("G02_SETTINGS"):
+                settings()
+                return
             check_tasks()
             xdo("key", "Escape")
             time.sleep(0.4)
