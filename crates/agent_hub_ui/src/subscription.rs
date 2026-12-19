@@ -29,6 +29,7 @@ pub(super) struct Subscription {
     settings: AgentHubSettingsContent,
     session: Option<Session>,
     failed: bool,
+    revoke_unconfirmed: bool,
     _subscriptions: Vec<gpui::Subscription>,
     refresh_task: Option<Task<()>>,
 }
@@ -101,7 +102,7 @@ impl Subscription {
                         .as_ref()
                         .map(PathBuf::from)
                         .filter(|path| path.is_absolute());
-                    this.session = None;
+                    this.clear_access();
                 }
                 this.refresh(cx);
             }),
@@ -120,7 +121,7 @@ impl Subscription {
             let store = project.read(cx).worktree_store().downgrade();
             subscriptions.push(cx.subscribe(&trust, move |this, _, event, cx| {
                 if matches!(event,TrustedWorktreesEvent::Restricted(target,_) if target==&store) {
-                    this.session = None;
+                    this.clear_access();
                 }
                 cx.notify();
             }));
@@ -135,6 +136,7 @@ impl Subscription {
             settings,
             session: None,
             failed: false,
+            revoke_unconfirmed: false,
             _subscriptions: subscriptions,
             refresh_task: None,
         }
@@ -186,6 +188,13 @@ impl Subscription {
             .then_some((selection, access))
     }
 
+    fn clear_access(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.revoke_unconfirmed =
+                session.has_binding() || session.state().phase == Phase::Forgetting;
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         if !self.explicit_root && project.visible_worktrees(cx).count() != 1
@@ -203,7 +212,7 @@ impl Subscription {
                 .permission(cx)
                 .is_none_or(|(selection, _)| session.selection() != &selection)
         {
-            self.session = None;
+            self.clear_access();
         }
         cx.notify();
     }
@@ -232,6 +241,7 @@ impl Subscription {
         }
         if let Some(session) = &mut self.session {
             session.connect_with(access, installation)?;
+            self.revoke_unconfirmed = false;
             let changes = session.changes();
             self.refresh_task = Some(cx.spawn(async move |this, cx| {
                 while changes.recv().await.is_ok() {
@@ -273,7 +283,7 @@ impl Render for Subscription {
         let label = |text| UiLanguage::label(cx, text);
         let allowed = self.permission(cx).is_some();
         if !allowed {
-            self.session = None
+            self.clear_access();
         }
         let state = self.session.as_ref().map(Session::state);
         let phase = if self.failed {
@@ -391,12 +401,24 @@ impl Render for Subscription {
         if self.session.as_ref().is_some_and(Session::has_binding) && phase != Phase::Forgetting {
             actions = actions.child(Button::new("forget", label("Forget connection")).on_click(
                 cx.listener(|this, _, _, cx| {
+                    let access = this
+                        .permission(cx)
+                        .map(|(_, access)| access)
+                        .unwrap_or_default();
                     if let Some(session) = &mut this.session {
-                        session.forget()
+                        session.forget(access)
                     }
                     cx.notify();
                 }),
             ));
+        }
+        if self.revoke_unconfirmed {
+            body = body.child(
+                Label::new(label(
+                    "Binding removed locally. Verify revocation in Agent Hub.",
+                ))
+                .color(Color::Warning),
+            );
         }
         body = body.child(actions);
         if let Some(snapshot) = state.and_then(|state| state.snapshot) {

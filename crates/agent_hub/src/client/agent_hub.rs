@@ -154,21 +154,46 @@ impl Session {
             .is_ok_and(|shared| shared.binding.is_some())
     }
 
-    pub fn forget(&mut self) {
-        if let Ok(mut shared) = self.shared.lock() {
-            let live = shared.state.phase == Phase::Ready;
-            shared.binding = None;
-            shared.state = State::new(if live {
-                Phase::Forgetting
-            } else {
-                Phase::RevokeFailed
-            });
-            if live {
-                self.forget.store(true, Ordering::Release)
-            } else {
-                shared.generation += 1;
-                self.cancelled.store(true, Ordering::Release)
-            }
+    pub fn forget(&mut self, access: Access) {
+        let permitted = access.permits(&self.selection, Channel::Hub)
+            && self.root.matches(&self.selection.canonical_root);
+        let Ok(mut shared) = self.shared.lock() else {
+            return;
+        };
+        let Some((binding_id, project_id)) = shared.binding.take() else {
+            return;
+        };
+        let live = shared.state.phase == Phase::Ready;
+        shared.state = State::new(Phase::Forgetting);
+        if permitted && live {
+            self.forget.store(true, Ordering::Release);
+            return;
+        }
+        self.cancelled.store(true, Ordering::Release);
+        shared.generation += 1;
+        if !permitted {
+            shared.state = State::new(Phase::RevokeFailed);
+            return;
+        }
+        self.cancelled = Arc::default();
+        let worker = self.worker(access, None, shared.generation);
+        if thread::Builder::new()
+            .name("hub-revoke".into())
+            .spawn(move || {
+                let result = worker.revoke_disconnected(binding_id, project_id);
+                if let Ok(mut shared) = worker.current() {
+                    shared.state = State::new(if result.is_ok() {
+                        Phase::Revoked
+                    } else {
+                        Phase::RevokeFailed
+                    });
+                    drop(shared);
+                    worker.notify();
+                }
+            })
+            .is_err()
+        {
+            shared.state = State::new(Phase::RevokeFailed);
         }
     }
 
@@ -198,7 +223,20 @@ impl Session {
             .lock()
             .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
         shared.state = State::new(Phase::Connecting);
-        let worker = Worker {
+        let worker = self.worker(access, installation, shared.generation);
+        thread::Builder::new()
+            .name("hub-subscription".into())
+            .spawn(move || worker.run())?;
+        Ok(())
+    }
+
+    fn worker(
+        &self,
+        access: Access,
+        installation: Option<Installation>,
+        generation: u64,
+    ) -> Worker {
+        Worker {
             changes: self.changes.clone(),
             installation,
             endpoint: self.endpoint.clone(),
@@ -208,12 +246,8 @@ impl Session {
             shared: self.shared.clone(),
             cancelled: self.cancelled.clone(),
             forget: self.forget.clone(),
-            generation: shared.generation,
-        };
-        thread::Builder::new()
-            .name("hub-subscription".into())
-            .spawn(move || worker.run())?;
-        Ok(())
+            generation,
+        }
     }
 }
 
@@ -354,6 +388,64 @@ impl Worker {
         }
     }
 
+    fn revoke_disconnected(
+        &self,
+        binding_id: String,
+        project_id: hub_protocol::ProjectId,
+    ) -> Step<()> {
+        self.check()?;
+        let mut connection = self
+            .endpoint
+            .connect(
+                &self.access,
+                &self.selection,
+                Launch::AttachOnly,
+                self.cancelled.clone(),
+            )
+            .map_err(|_| Phase::RevokeFailed)?;
+        self.check()?;
+        let grant = connection
+            .client
+            .call(Bind {
+                root: self
+                    .selection
+                    .canonical_root
+                    .to_str()
+                    .ok_or(Phase::Denied)?
+                    .to_owned(),
+                binding_id: binding_id.clone(),
+                operation_id: operation(),
+            })
+            .map_err(failure)?;
+        if grant.state != AccessState::Granted
+            || grant.project_id.as_ref() != Some(&project_id)
+            || grant.binding_id.as_ref() != Some(&binding_id)
+        {
+            return Err(Phase::RevokeFailed);
+        }
+        self.check()?;
+        Self::revoke(&mut connection, project_id, binding_id)
+    }
+
+    fn revoke(
+        connection: &mut Connection,
+        project_id: hub_protocol::ProjectId,
+        binding_id: String,
+    ) -> Step<()> {
+        let reply = connection
+            .client
+            .call(Revoke {
+                project_id,
+                binding_id,
+                operation_id: operation(),
+            })
+            .map_err(failure)?;
+        if reply.state != AccessState::Revoked {
+            return Err(Phase::RevokeFailed);
+        }
+        Ok(())
+    }
+
     fn subscribe(&mut self) -> Step<()> {
         self.check()?;
         let installation = self.installation.take();
@@ -418,7 +510,7 @@ impl Worker {
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
         if previous.is_some_and(|(_, old)| old != project_id)
-            || !grant.actions.iter().any(|a| a == "tasks.read")
+            || !grant.actions.iter().any(|action| action == "tasks.read")
         {
             return Err(Phase::Denied);
         }
@@ -434,19 +526,8 @@ impl Worker {
         loop {
             self.check()?;
             if self.forget.load(Ordering::Acquire) {
-                let reply = connection
-                    .client
-                    .call(Revoke {
-                        project_id,
-                        binding_id,
-                        operation_id: operation(),
-                    })
-                    .map_err(failure)?;
-                return Err(if reply.state == AccessState::Revoked {
-                    Phase::Revoked
-                } else {
-                    Phase::RevokeFailed
-                });
+                Self::revoke(&mut connection, project_id, binding_id)?;
+                return Err(Phase::Revoked);
             }
             // The grant can change even on an idle subscription with no task events.
             if heartbeat.elapsed() >= Duration::from_secs(1) {
@@ -459,7 +540,7 @@ impl Worker {
                 if reply.state != AccessState::Granted {
                     return Err(phase(reply.state));
                 }
-                if !reply.actions.iter().any(|a| a == "tasks.read") {
+                if !reply.actions.iter().any(|action| action == "tasks.read") {
                     return Err(Phase::Revoked);
                 }
                 heartbeat = Instant::now();
@@ -709,7 +790,7 @@ mod tests {
         server.grant(&selection.canonical_root, true, "one")?;
         wait(&session, Phase::Ready)?;
         assert!(!session.is_current(&ticket));
-        session.forget();
+        session.forget(access(&selection));
         assert!(session.state().snapshot.is_none());
         let params = server.reply(
             "access.revoke",
@@ -717,6 +798,66 @@ mod tests {
         )?;
         assert_eq!(params["binding_id"], "handle");
         wait(&session, Phase::Revoked)
+    }
+
+    #[test]
+    fn forget_disconnected_or_recovering_only_binds_and_revokes() -> Result<()> {
+        for recovering in [false, true] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.connect(access(&selection))?;
+            let mut server = Server::hello(&listener)?;
+            server.grant(&selection.canonical_root, false, "start")?;
+            wait(&session, Phase::Ready)?;
+            if recovering {
+                drop(server);
+                wait(&session, Phase::Stale)?
+            } else {
+                session.disconnect()
+            }
+            session.forget(access(&selection));
+            assert!(session.state().snapshot.is_none() && !session.has_binding());
+            assert_ne!(session.state().phase, Phase::RevokeFailed);
+            let mut revoke = Server::hello(&listener)?;
+            let request=revoke.reply("access.bind",json!({"state":"granted","request_id":"r","binding_id":"handle","actions":["tasks.read"],"project_id":"A"}))?;
+            assert_eq!(request["root"], json!(selection.canonical_root));
+            assert_eq!(request["binding_id"], "handle");
+            let params = revoke.reply(
+                "access.revoke",
+                json!({"state":"revoked","request_id":"r","actions":[]}),
+            )?;
+            assert_eq!(params["binding_id"], "handle");
+            assert_eq!(params["project_id"], "A");
+            wait(&session, Phase::Revoked)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn forgetting_without_trust_or_service_removes_only_local_access() -> Result<()> {
+        for trusted in [true, false] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.connect(access(&selection))?;
+            let mut server = Server::hello(&listener)?;
+            server.grant(&selection.canonical_root, false, "start")?;
+            wait(&session, Phase::Ready)?;
+            session.disconnect();
+            if trusted {
+                drop(listener);
+                session.forget(access(&selection));
+            } else {
+                session.forget(Access::default());
+                assert!(
+                    listener
+                        .accept()
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+                );
+            }
+            wait(&session, Phase::RevokeFailed)?;
+            assert!(!session.has_binding() && session.state().snapshot.is_none());
+        }
+        Ok(())
     }
 
     #[test]
