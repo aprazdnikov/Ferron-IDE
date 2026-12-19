@@ -5,6 +5,7 @@ import hashlib
 import itertools
 import json
 import os
+import select
 import signal
 from pathlib import Path
 import subprocess
@@ -415,12 +416,22 @@ def resume(stack, env, neighbor, data):
         check(second, "neighbor-running", other)
         if scenario == "crash":
             assert owner() == original
-            os.kill(int(original[0]), signal.SIGKILL)
-            wait_for(lambda: gone(original[0]) and gone(child), "owner and writer exit")
-            wait_for((profile / "cleared").exists, "stale snapshot discarded")
-            fixture("release")
+            sample = Path(folder, "sample.txt")
+            before = sample.stat()
+            # Wake on owner death alone. Polling both processes can hide a surviving writer.
+            descriptor = os.pidfd_open(int(original[0]))
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                assert select.select([descriptor], [], [], 10)[0], "owner did not exit"
+            finally:
+                os.close(descriptor)
             replacement = fixture("--start-service")
             assert replacement.isdigit() and replacement != original[0]
+            writer_alive = not gone(child)
+            fixture("release")
+            print("Replacement ready before release, old CLI alive =", writer_alive)
+            wait_for((profile / "cleared").exists, "stale snapshot discarded")
+            wait_for(lambda: gone(child), "old CLI exit after release")
             wait_for(lambda: xdo("getwindowname", desktop).split()[-1].decode() == replacement,
                      "Desktop reconnect")
             assert owner()[0] == replacement
@@ -437,9 +448,17 @@ def resume(stack, env, neighbor, data):
             assert result["id"] == attempt["id"] and result["started_at"] == attempt["started_at"]
             assert result["state"] == "interrupted" and result["diagnostic"]
             assert not result["result"] and not result.get("workflow_report")
-            assert not (profile / "finished").exists() and not (profile / "reviewed").exists()
-            assert Path(folder, "sample.txt").read_text() == "before\n"
-            assert [path.name.split("-")[1] for path in profile.glob("invocation-*")] == ["implement"]
+            after = sample.stat()
+            unchanged = (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
+            finished = (profile / "finished").exists()
+            unchanged = unchanged and sample.read_bytes() == b"before\n"
+            invocations = list(profile.glob("invocation-*"))
+            print("After release, sample unchanged =", unchanged, "finished =", finished,
+                  "invocations =", len(invocations))
+            assert unchanged, "late write after owner crash"
+            assert not finished and not (profile / "reviewed").exists()
+            assert not writer_alive, "old CLI survived until replacement was ready"
+            assert invocations == [profile / f"invocation-implement-{child}"]
             print("PASS new owner, writer gone, one recovery and no retry or false success")
             return
         for window in (second, first):
