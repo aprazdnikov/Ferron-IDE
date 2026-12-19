@@ -175,7 +175,25 @@ pub struct Snapshot {
 }
 
 #[derive(Deserialize)]
+pub struct Plan {
+    pub project_id: String,
+    pub task_id: String,
+    pub preview_id: String,
+    pub rules_revision: String,
+    pub prompt: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub policy: String,
+    pub base: String,
+}
+
+#[derive(Deserialize)]
 pub struct Saved {
+    pub sha: String,
+    pub path: String,
+    pub time: String,
+    pub mode: String,
     pub project_id: String,
     pub attempt: Attempt,
     pub diff: String,
@@ -344,6 +362,14 @@ impl Client {
     pub fn subscribe(&mut self, result: &Value) -> Result<(), Failure> {
         self.snapshot = None;
         let project = result["project_id"].as_str().ok_or(Failure::InvalidFrame)?;
+        if self
+            .grant
+            .as_ref()
+            .is_some_and(|grant| grant.project_id != project)
+        {
+            self.revoke();
+            return Err(Failure::Protocol(ErrorKind::WrongProject));
+        }
         if !self.resolved || !self.permits("events.subscribe", project) {
             return Err(Failure::Denied);
         }
@@ -516,14 +542,17 @@ fn counter(value: &str) -> Result<u64, Failure> {
 fn verify_result(method: &str, params: &Value, result: &Value) -> Result<(), Failure> {
     match method {
         "results.get" => {
-            let attempt =
-                Attempt::deserialize(&result["attempt"]).map_err(|_| Failure::InvalidFrame)?;
+            let attempt = Saved::deserialize(result)
+                .map_err(|_| Failure::InvalidFrame)?
+                .attempt;
             if params["task_id"] != attempt.task_id || params["run"] != attempt.run.get() {
                 return Err(Failure::Protocol(ErrorKind::StaleResult));
             }
         }
         "tasks.preview" => {
-            if params["task_id"] != result["task_id"] {
+            let plan = Plan::deserialize(result).map_err(|_| Failure::InvalidFrame)?;
+            counter(&plan.rules_revision)?;
+            if params["task_id"] != plan.task_id {
                 return Err(Failure::Protocol(ErrorKind::StaleRevision));
             }
         }

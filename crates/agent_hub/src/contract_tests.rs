@@ -215,7 +215,10 @@ fn same_name_different_projects() -> Result<(), Failure> {
         now()?,
     )?;
     second.resolve(&other)?;
-    assert_eq!(second.subscribe(&reply(EVENTS, "2")?), Err(Failure::Denied));
+    assert_eq!(
+        second.subscribe(&reply(EVENTS, "2")?),
+        Err(Failure::Protocol(ErrorKind::WrongProject))
+    );
     assert_eq!(
         reply(PROJECTS, "15"),
         Err(Failure::Protocol(ErrorKind::WrongProject))
@@ -723,5 +726,90 @@ fn grant_cannot_expand_requested_actions() -> Result<(), Failure> {
         client.resolve(&reply(PROJECTS, "13")?),
         Err(Failure::Denied)
     );
+    Ok(())
+}
+
+#[test]
+fn foreign_subscription_requires_new_grant_and_resolution() -> Result<(), Failure> {
+    let mut client = connected(false)?;
+    let snapshot = reply(EVENTS, "2")?;
+    let mut foreign = snapshot.clone();
+    foreign["project_id"] = json!("p2");
+    assert_eq!(
+        client.subscribe(&foreign),
+        Err(Failure::Protocol(ErrorKind::WrongProject))
+    );
+    assert!(client.snapshot().is_none());
+    assert_eq!(client.subscribe(&snapshot), Err(Failure::Denied));
+    assert_eq!(
+        client.resolve(&reply(PROJECTS, "13")?),
+        Err(Failure::Denied)
+    );
+    client.access(
+        ROOT,
+        "access.bind",
+        &request(ACCESS, "10")?["params"],
+        &reply(ACCESS, "10")?,
+        now()?,
+    )?;
+    assert_eq!(client.subscribe(&snapshot), Err(Failure::Denied));
+    client.resolve(&reply(PROJECTS, "13")?)?;
+    client.subscribe(&snapshot)
+}
+
+#[test]
+fn incomplete_plan_and_saved_block_writes() -> Result<(), Failure> {
+    let mut client = connected(true)?;
+    let create = request(TASKS, "16")?;
+    for (id, fields) in [
+        (
+            "17",
+            &[
+                "preview_id",
+                "rules_revision",
+                "prompt",
+                "agent",
+                "policy",
+                "base",
+            ][..],
+        ),
+        (
+            "25",
+            &["sha", "path", "time", "mode", "diff", "truncated"][..],
+        ),
+    ] {
+        let call = request(TASKS, id)?;
+        let mut snapshot = event("5")?["params"].clone();
+        if id == "17" {
+            snapshot["tasks"] = json!([reply(TASKS, "16")?["task"]]);
+        }
+        client.subscribe(&snapshot)?;
+        client.check_request(
+            call["method"].as_str().ok_or(Failure::InvalidFrame)?,
+            &call["params"],
+            now()?,
+        )?;
+        let mut result = reply(TASKS, id)?;
+        result["extension"] = json!(true);
+        client.project_reply(&call, Ok(result.clone()))?;
+        for field in fields {
+            let mut partial = result.clone();
+            partial
+                .as_object_mut()
+                .ok_or(Failure::InvalidFrame)?
+                .remove(*field);
+            assert_eq!(
+                client.project_reply(&call, Ok(partial)),
+                Err(Failure::InvalidFrame),
+                "{field}"
+            );
+            assert_eq!(
+                client.check_request("tasks.create", &create["params"], now()?),
+                Err(Failure::NotReady)
+            );
+            client.subscribe(&snapshot)?;
+            client.check_request("tasks.create", &create["params"], now()?)?;
+        }
+    }
     Ok(())
 }
