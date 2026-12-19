@@ -1017,8 +1017,42 @@
         "$defs": {
           "AgentInfo": {
             "properties": {
+              "authorization": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "backend": {
                 "type": "string"
+              },
+              "limits": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AgentLimits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "state": {
                 "type": "string"
@@ -1027,6 +1061,25 @@
             "required": [
               "backend",
               "state"
+            ],
+            "type": "object"
+          },
+          "AgentLimits": {
+            "properties": {
+              "parallel": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "prompt_bytes": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "parallel",
+              "prompt_bytes"
             ],
             "type": "object"
           },

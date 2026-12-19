@@ -551,9 +551,24 @@ macro_rules! methods {
     (@scope $s:ident) => { None };
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentLimits {
+    pub parallel: u32,
+    pub prompt_bytes: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AgentInfo {
     pub backend: String,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<AgentLimits>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Health {}

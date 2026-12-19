@@ -3,7 +3,7 @@
 {"jsonrpc":"2.0","id":"101","method":"projects.list","params":{}}
 {"jsonrpc":"2.0","id":"101","result":{"projects":[]}}
 {"jsonrpc":"2.0","id":"102","method":"agents.list","params":{"project_id":"p1"}}
-{"jsonrpc":"2.0","id":"102","result":{"project_id":"p1","agents":[{"backend":"codex","state":"available"},{"backend":"future-cli","state":"unknown"}]}}
+{"jsonrpc":"2.0","id":"102","result":{"project_id":"p1","agents":[{"backend":"codex","state":"available"},{"backend":"future-cli","state":"unknown"},{"backend":"fixture","state":"available","mode":"offline","model":"scripted","authorization":"not_required","limits":{"parallel":1,"prompt_bytes":16384}}]}}
 {"jsonrpc":"2.0","id":"103","method":"tasks.list","params":{"project_id":"p1"}}
 {"jsonrpc":"2.0","id":"103","result":{"project_id":"p1","tasks":[]}}
 {"jsonrpc":"2.0","id":"104","method":"tasks.get","params":{"project_id":"p1","task_id":"t"}}

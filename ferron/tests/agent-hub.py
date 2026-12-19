@@ -32,6 +32,8 @@ def verify_package(package):
     verify_manifest(version, source["manifest_sha256"])
     client = package.parents[3] / "vendor/agent-hub"
     snapshot = json.loads((client / "SOURCE.json").read_bytes())
+    if snapshot["commit"] != source["commit"]:
+        raise ValueError("Client and fixtures use different Hub revisions")
     if snapshot["ipc"] != source["version"]:
         raise ValueError("Client and fixtures use different IPC versions")
     verify_manifest(client, snapshot["manifest_sha256"], {"SOURCE.json"})
