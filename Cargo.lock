@@ -381,6 +381,7 @@ dependencies = [
  "chrono",
  "gpui",
  "project",
+ "same-file",
  "serde",
  "serde_json",
  "settings",

@@ -2,7 +2,10 @@ use std::{
     io::Read as _,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -110,13 +113,29 @@ impl Installation {
     pub fn command(&self) -> Result<Command> {
         ensure!(Self::inspect(&self.source)? == *self, "Agent Hub changed");
         let mut command = Command::new(&self.path);
+        command.env_clear();
+        for name in [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "XDG_DATA_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_RUNTIME_DIR",
+            "LANG",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command.current_dir(self.path.parent().context("Missing executable directory")?);
         Ok(command)
     }
 
-    pub fn probe(&self) -> Result<Capabilities> {
+    pub fn probe(&self, cancelled: &AtomicBool) -> Result<Capabilities> {
         // Old and new Hub builds both report 1.6.0. Unknown flags launch the old GUI.
-        let (status, help) = self.run("--help", TIMEOUT)?;
+        let (status, help) = self.run("--help", TIMEOUT, cancelled)?;
         ensure!(status.success(), "Capabilities check failed");
         let help = std::str::from_utf8(&help)?;
         let legacy = !help
@@ -133,7 +152,7 @@ impl Installation {
                 installation: self.clone(),
             });
         }
-        let (status, output) = self.run("--version", TIMEOUT)?;
+        let (status, output) = self.run("--version", TIMEOUT, cancelled)?;
         ensure!(status.success(), "Version check failed");
         let version = std::str::from_utf8(&output)?
             .trim()
@@ -150,7 +169,7 @@ impl Installation {
         } else if legacy {
             Vec::new()
         } else {
-            let (status, output) = self.run("--capabilities-json", TIMEOUT)?;
+            let (status, output) = self.run("--capabilities-json", TIMEOUT, cancelled)?;
             ensure!(status.success(), "Capabilities check failed");
             let report: Report = serde_json::from_slice(&output)?;
             ensure!(
@@ -174,9 +193,15 @@ impl Installation {
         clippy::disallowed_methods,
         reason = "The bounded probe runs on the background executor and needs synchronous kill and wait"
     )]
-    fn run(&self, argument: &str, timeout: Duration) -> Result<(ExitStatus, Vec<u8>)> {
-        let mut child = self
-            .command()?
+    fn run(
+        &self,
+        argument: &str,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<(ExitStatus, Vec<u8>)> {
+        let mut command = self.command()?;
+        ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+        let mut child = command
             .arg(argument)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -194,11 +219,18 @@ impl Installation {
                     .map(|_| bytes);
                 drop(sender.send(result));
             })?;
-            let bytes = receiver
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .context("Probe timed out")??;
+            let bytes = loop {
+                ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
+                ensure!(Instant::now() < deadline, "Probe timed out");
+                match receiver.recv_timeout(Duration::from_millis(15)) {
+                    Ok(bytes) => break bytes?,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => bail!("Probe failed"),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            };
             ensure!(bytes.len() <= OUTPUT_LIMIT, "Probe output too large");
             loop {
+                ensure!(!cancelled.load(Ordering::Acquire), "Cancelled");
                 if let Some(status) = child.try_wait()? {
                     return Ok((status, bytes));
                 }
@@ -215,12 +247,12 @@ impl Installation {
 }
 
 impl Capabilities {
-    pub fn open_desktop(&self, installation: &Installation) -> Result<()> {
+    pub fn open_desktop(&self, installation: &Installation, cancelled: &AtomicBool) -> Result<()> {
         ensure!(
             self.desktop_open && self.installation == *installation,
             "Desktop unavailable"
         );
-        let (status, _) = installation.run("--open-desktop", TIMEOUT)?;
+        let (status, _) = installation.run("--open-desktop", TIMEOUT, cancelled)?;
         ensure!(status.success(), "Desktop unavailable");
         Ok(())
     }
@@ -278,9 +310,9 @@ mod tests {
 esac"#,
         )?;
         let installation = discover(Some(&binary), &[])?;
-        let capabilities = installation.probe()?;
+        let capabilities = installation.probe(&AtomicBool::default())?;
         assert!(capabilities.memory_mcp && capabilities.memory_read_only);
-        capabilities.open_desktop(&installation)?;
+        capabilities.open_desktop(&installation, &AtomicBool::default())?;
         script(
             &binary,
             r#"case "$1" in
@@ -290,9 +322,13 @@ esac"#,
 esac"#,
         )?;
         let installation = discover(Some(&binary), &[])?;
-        let legacy = installation.probe()?;
+        let legacy = installation.probe(&AtomicBool::default())?;
         assert!(legacy.legacy && legacy.memory_mcp && !legacy.memory_read_only);
-        assert!(legacy.open_desktop(&installation).is_err());
+        assert!(
+            legacy
+                .open_desktop(&installation, &AtomicBool::default())
+                .is_err()
+        );
         Ok(())
     }
 
@@ -307,8 +343,77 @@ esac"#,
 *) exit 1;;
 esac"#,
         )?;
-        let capabilities = discover(Some(&binary), &[])?.probe()?;
+        let capabilities = discover(Some(&binary), &[])?.probe(&AtomicBool::default())?;
         assert!(capabilities.legacy && !capabilities.memory_mcp && !capabilities.desktop_open);
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_stops_pending_probe_and_next_launch() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("hub");
+        script(
+            &binary,
+            r#"echo "$1" >> calls
+exec sleep 2"#,
+        )?;
+        let installation = discover(Some(&binary), &[])?;
+        let cancelled = AtomicBool::default();
+        let calls = directory.path().join("calls");
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..100 {
+                    if calls.exists() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                cancelled.store(true, Ordering::Release);
+            });
+            assert!(installation.probe(&cancelled).is_err());
+        });
+        assert!(installation.probe(&cancelled).is_err());
+        assert_eq!(std::fs::read_to_string(calls)?, "--help\n");
+        Ok(())
+    }
+
+    #[test]
+    fn environment_is_filtered_for_all_modes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("hub");
+        script(
+            &binary,
+            r#"test -z "$FERRON_FAKE_SECRET" || exit 1
+echo "$1" >> calls
+case "$1" in
+--help) echo 'agent-hub --capabilities-json';;
+--version) echo 'agent-hub 1.6.0';;
+--capabilities-json) echo '{"app_version":"1.6.0","features":["desktop_open","memory_mcp"]}';;
+esac"#,
+        )?;
+        let installation = discover(Some(&binary), &[])?;
+        assert!(
+            installation
+                .command()?
+                .get_envs()
+                .all(|(name, _)| name != "FERRON_FAKE_SECRET")
+        );
+        let cancelled = AtomicBool::default();
+        installation
+            .probe(&cancelled)?
+            .open_desktop(&installation, &cancelled)?;
+        assert!(
+            installation
+                .run("--memory-mcp", TIMEOUT, &cancelled)?
+                .0
+                .success()
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("calls"))?
+                .lines()
+                .count(),
+            5
+        );
         Ok(())
     }
 
@@ -321,7 +426,11 @@ esac"#,
             let installation = discover(Some(&binary), &[])?;
             assert!(
                 installation
-                    .run("--version", Duration::from_millis(100))
+                    .run(
+                        "--version",
+                        Duration::from_millis(100),
+                        &AtomicBool::default()
+                    )
                     .is_err()
             );
         }

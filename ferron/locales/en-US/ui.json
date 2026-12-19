@@ -1,4 +1,5 @@
 {
+  "ui-hub-share-warning": "This folder may share project memory with another folder. Check the source in Hub Desktop before allowing access.",
   "ui-worktree-unavailable": "Worktree folder is unavailable",
   "extension-recommend": "Install the recommended extension ‘{id}’ for ‘{file}’ files?",
   "extension-install": "Install",

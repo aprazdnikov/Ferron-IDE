@@ -2,6 +2,13 @@
 mod tests {
     use super::*;
     #[test]
+    fn different_keys_cannot_share_a_revision() {
+        assert!(!same_key("orders", "money"));
+        assert!(same_key(" money ", "money"));
+        assert!(!same_key("", ""));
+    }
+
+    #[test]
     fn preview_freezes_revision_and_contents() {
         let draft = Draft {
             key: "note".into(),
@@ -24,7 +31,7 @@ mod tests {
 use agent_hub::{
     Selection,
     discovery::{Capabilities, Installation, discover},
-    memory::{Draft, Entry, Hit, Kind, MemoryClient, Status},
+    memory::{Directory, Draft, Entry, Hit, Kind, MemoryClient, Status},
     policy::{Access, Channel, Consent},
 };
 use editor::Editor;
@@ -49,6 +56,10 @@ use std::{
 use ui::{ButtonStyle, TintColor, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
+
+fn same_key(input: &str, remote: &str) -> bool {
+    input.trim() == remote && !remote.is_empty()
+}
 
 fn can_save(mode: Mode, preview: Option<&Draft>, current: &Draft) -> bool {
     mode == Mode::ReadWrite && preview == Some(current)
@@ -84,7 +95,7 @@ struct Form {
     body: Entity<Editor>,
     sources: Entity<Editor>,
     kind: Kind,
-    revision: u32,
+    base: Option<(String, u32)>,
     preview: Option<Draft>,
     comparison: Option<Entry>,
 }
@@ -95,6 +106,8 @@ impl Form {
         let title = field("Entry title", 1, window, cx);
         let body = field("Write a project note…", 4, window, cx);
         let sources = field("Sources, one per line", 2, window, cx);
+        let base =
+            (draft.expected_revision > 0).then(|| (draft.key.clone(), draft.expected_revision));
         key.update(cx, |editor, cx| {
             editor.set_text(draft.key, window, cx);
             editor.set_read_only(draft.expected_revision != 0);
@@ -111,10 +124,14 @@ impl Form {
             body,
             sources,
             kind: draft.kind,
-            revision: draft.expected_revision,
+            base,
             preview: None,
             comparison: None,
         }
+    }
+
+    fn matches_key(&self, key: &str, cx: &App) -> bool {
+        same_key(&self.key.read(cx).text(cx), key)
     }
 
     fn draft(&self, cx: &App) -> Draft {
@@ -123,7 +140,11 @@ impl Form {
             title: self.title.read(cx).text(cx),
             body: self.body.read(cx).text(cx),
             kind: self.kind,
-            expected_revision: self.revision,
+            expected_revision: self
+                .base
+                .as_ref()
+                .filter(|(key, _)| self.matches_key(key, cx))
+                .map_or(0, |(_, revision)| *revision),
             sources: self
                 .sources
                 .read(cx)
@@ -157,7 +178,7 @@ pub(crate) struct Memory {
     config: Config,
     installation: Option<Installation>,
     capabilities: Option<Capabilities>,
-    authorized_root: Option<PathBuf>,
+    authorized_root: Option<Directory>,
     query: Entity<Editor>,
     status: Status,
     hits: Vec<Hit>,
@@ -294,7 +315,7 @@ impl Memory {
         if self
             .authorized_root
             .as_ref()
-            .is_some_and(|granted| granted != &root)
+            .is_some_and(|granted| !granted.matches(&root))
         {
             return false;
         }
@@ -333,6 +354,7 @@ impl Memory {
         self.message = None;
         self.error = None;
         let token = self.cancelled.clone();
+        let generation = token.clone();
         let task = cx.background_spawn(async move {
             anyhow::ensure!(!token.load(Ordering::Acquire), "Cancelled");
             job(token)
@@ -340,6 +362,10 @@ impl Memory {
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
+                if !Arc::ptr_eq(&generation, &this.cancelled) || generation.load(Ordering::Acquire)
+                {
+                    return;
+                }
                 this.task = None;
                 if !this.allowed(cx) {
                     this.reset(cx);
@@ -359,7 +385,9 @@ impl Memory {
                         window.focus(&this.focus, cx);
                     }
                     Ok(Update::Compare(entry)) => {
-                        if let Some(form) = this.form.as_mut() {
+                        if let Some(form) = this.form.as_mut()
+                            && form.matches_key(&entry.key, cx)
+                        {
                             form.comparison = Some(entry);
                             form.preview = None;
                         }
@@ -416,15 +444,17 @@ impl Memory {
 
     fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(program) = self.installation.clone() {
-            self.run(window, cx, move |_| program.probe().map(Update::Checked));
+            self.run(window, cx, move |token| {
+                program.probe(&token).map(Update::Checked)
+            });
         }
     }
 
     fn desktop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(program), Some(caps)) = (self.installation.clone(), self.capabilities.clone())
         {
-            self.run(window, cx, move |_| {
-                caps.open_desktop(&program).map(|_| Update::Desktop)
+            self.run(window, cx, move |token| {
+                caps.open_desktop(&program, &token).map(|_| Update::Desktop)
             });
         }
     }
@@ -438,16 +468,22 @@ impl Memory {
         let (Some(program), Some(caps), Some(root)) = (
             self.installation.clone(),
             self.capabilities.as_ref(),
-            self.root(cx),
+            self.authorized_root.clone(),
         ) else {
             return;
         };
-        if self.authorized_root.is_none() || self.mode() == Mode::Off || !caps.memory_mcp {
+        if !self.allowed(cx) {
+            self.reset(cx);
+            self.error = Some("Project directory changed".into());
+            return;
+        }
+        if self.mode() == Mode::Off || !caps.memory_mcp {
             return;
         }
         let read_only = caps.memory_read_only;
         self.run(window, cx, move |token| {
-            let client = MemoryClient::new(&program, &root, read_only)?.with_cancellation(token);
+            let client =
+                MemoryClient::for_directory(&program, root, read_only)?.with_cancellation(token);
             job(client)
         });
     }
@@ -477,6 +513,13 @@ impl Memory {
             return;
         };
         let draft = form.draft(cx);
+        if form
+            .base
+            .as_ref()
+            .is_some_and(|(key, _)| !form.matches_key(key, cx))
+        {
+            return;
+        }
         if can_save(self.mode(), form.preview.as_ref(), &draft) {
             self.memory(window, cx, move |client| {
                 client.with_write_access().write(&draft).map(Update::Saved)
@@ -636,12 +679,23 @@ impl Memory {
             body = body.child(
                 h_flex().child(
                     primary(action(prompt, cx, |this, window, cx| {
-                        this.authorized_root = this.root(cx);
+                        let Some(root) = this.root(cx) else {
+                            return;
+                        };
+                        match Directory::capture(&root) {
+                            Ok(directory) => this.authorized_root = Some(directory),
+                            Err(error) => {
+                                this.error = Some(error.to_string());
+                                cx.notify();
+                                return;
+                            }
+                        }
                         this.search(window, cx);
                     }))
                     .disabled(self.task.is_some()),
                 ),
             );
+            body = body.child(Label::new(label(cx,"This folder may share project memory with another folder. Check the source in Hub Desktop before allowing access.")).color(Color::Muted));
         }
         body.into_any_element()
     }
@@ -910,7 +964,9 @@ impl Memory {
                 .child(h_flex().w_full().child(input(&form.body, cx)))
                 .child(h_flex().w_full().child(input(&form.sources, cx)));
         }
-        if let Some(remote) = &form.comparison {
+        if let Some(remote) = &form.comparison
+            && form.matches_key(&remote.key, cx)
+        {
             body = body
                 .child(
                     Label::new(format!(
@@ -926,8 +982,10 @@ impl Memory {
                     h_flex().child(action("Use this revision as base", cx, |this, _, cx| {
                         if let Some(form) = &mut this.form
                             && let Some(remote) = form.comparison.take()
+                            && form.matches_key(&remote.key, cx)
                         {
-                            form.revision = remote.revision;
+                            form.key.update(cx, |editor, _| editor.set_read_only(true));
+                            form.base = Some((remote.key, remote.revision));
                             form.preview = None;
                             cx.notify();
                         }
@@ -949,11 +1007,11 @@ impl Memory {
                     })
                     .disabled(busy),
                 )
-                .when(form.revision > 0 || self.error.is_some(), |row| {
+                .when(form.base.is_some() || self.error.is_some(), |row| {
                     row.child(
                         action("Compare with Hub", cx, |this, window, cx| {
                             if let Some(form) = &this.form {
-                                let key = form.key.read(cx).text(cx);
+                                let key = form.key.read(cx).text(cx).trim().to_owned();
                                 this.memory(window, cx, move |client| {
                                     client.get(&key, None).map(Update::Compare)
                                 });
@@ -1003,6 +1061,10 @@ impl Memory {
 impl Render for Memory {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let allowed = self.allowed(cx);
+        if !allowed && self.authorized_root.is_some() {
+            self.reset(cx);
+            self.error = Some("Project directory changed".into());
+        }
         let width = (window.viewport_size().width - px(32.)).min(px(720.));
         let mut body = v_flex().w_full().gap_3();
         if let Some(root) = self.root(cx) {

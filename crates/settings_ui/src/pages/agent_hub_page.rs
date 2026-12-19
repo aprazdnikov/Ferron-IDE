@@ -55,11 +55,33 @@ fn choose_binary(window: &Window, cx: &mut App) {
         );
 }
 
+fn ai_restriction(user_allows: bool, disabled: bool) -> Option<&'static str> {
+    if !user_allows {
+        Some("AI is disabled. Set disable_ai to false in user settings to allow AI features.")
+    } else if disabled {
+        Some("Project settings block Agent Hub in folders where AI is disabled.")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn distinguishes_user_and_project_restrictions() {
+    assert!(ai_restriction(false, true).is_some_and(|text| text.contains("user settings")));
+    assert!(ai_restriction(true, true).is_some_and(|text| text.contains("Project settings")));
+    assert_eq!(ai_restriction(true, false), None);
+}
+
 fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<&'static str> {
-    if DisableAiSettings::get_global(cx).disable_ai {
-        return Some(
-            "AI is disabled. Set disable_ai to false in user settings to allow AI features.",
-        );
+    let user_allows = cx
+        .global::<SettingsStore>()
+        .raw_user_settings()
+        .is_some_and(|user| {
+            user.content.project.disable_ai == Some(settings::SaturatingBool(false))
+        });
+    if let Some(reason) = ai_restriction(user_allows, DisableAiSettings::get_global(cx).disable_ai)
+    {
+        return Some(reason);
     }
     let project = settings_window.active_project(cx)?;
     let project = project.read(cx);

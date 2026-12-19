@@ -9,6 +9,7 @@ from pathlib import Path
 
 from f5_desktop import run_desktop, wait_for, xdo
 
+sharing = os.environ.get("G01_CASE") == "share"
 project = Path("/tmp/Проект A")
 worktree = project / ".agent-hub-worktrees/1"
 hub = "/opt/Hub test/agent-hub"
@@ -72,6 +73,22 @@ exec /repo/target/debug/ferron "$@" >/tmp/ferron.log 2>&1
         "enable_language_server": False,
         "disable_ai": True,
     }
+    if sharing:
+        probe = Path("/tmp/Hub probe")
+        probe.write_text("""#!/bin/sh
+if test "$1" = "--memory-mcp"; then
+    tee -a /tmp/requests | "/opt/Hub test/agent-hub" "$@"
+else
+    exec "/opt/Hub test/agent-hub" "$@"
+fi
+""")
+        probe.chmod(0o700)
+        settings.update(disable_ai=False, session=dict(trust_all_worktrees=True),
+                        agent_hub=dict(enabled=True, binary=str(probe), auto_start=True,
+                                       memory_mode="read_only"))
+        (ferron / "keymap.json").write_text(json.dumps([
+            {"bindings": {"ctrl-alt-j": "agent_hub::OpenMemory"}}
+        ]))
     (ferron / "settings.json").write_text(json.dumps(settings))
 
 
@@ -83,6 +100,54 @@ def click(x, y):
 def windows():
     pid = Path("/tmp/launcher.pid").read_text().strip()
     return xdo("search", "--onlyvisible", "--pid", pid, check=False)
+
+
+def check_sharing():
+    from runpy import run_path
+    memory = run_path("ferron/tests/agent-hub-memory.py")["memory"]
+    memory("memory_write", root=project, key="pricing", title="Decimal",
+           body="All costs in decimal", kind="decision", sources=["pricing.py"],
+           expected_revision=0)
+    clone = Path("/tmp/clone")
+    git("clone", project, clone)
+
+    def hits(root):
+        return memory("memory_search", root=root, query="Decimal")["hits"]
+
+    assert hits(project) and not hits(worktree)
+    for answer in ["Escape", "Return"]:
+        click(540, 580 if answer == "Escape" else 607)
+        capture("dialog-" + answer)
+        dialog = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Подключить", check=False),
+                          "Hub sharing prompt").splitlines()[0].decode()
+        xdo("windowfocus", dialog)
+        xdo("key", answer)
+        time.sleep(0.8)
+        if answer == "Escape":
+            assert not Path("/tmp/arguments").exists() and not hits(worktree)
+    assert hits(worktree) and not hits(clone)
+
+
+def check_panel():
+    for answer in ["decline", "read"]:
+        xdo("key", "ctrl+alt+j")
+        capture("open")
+        click(410, 260)
+        capture("consent")
+        assert not Path("/tmp/requests").exists()
+        if answer == "decline":
+            xdo("key", "Escape")
+            capture("refused")
+            assert not Path("/tmp/requests").exists()
+    click(417, 260)
+    capture("shared")
+    click(375, 274)
+    capture("pricing")
+    requests = [json.loads(line) for line in Path("/tmp/requests").read_text().splitlines()]
+    assert any(request.get("params", {}).get("name") == "memory_get" and
+               request["params"]["arguments"]["key"] == "pricing" for request in requests), requests
+    xdo("key", "Escape")
+    print("PASS explicit sharing, refusal and independent clone")
 
 
 def main():
@@ -99,7 +164,10 @@ def main():
             click(452, 295)  # Параметры и контекст
             xdo("mousemove", "580", "468", "click", "--repeat", "18", "--delay", "40", "5")
             capture("worktree")
-            click(831, 581)  # Открыть в Ferron
+            if sharing:
+                check_sharing()
+            else:
+                click(831, 536)  # Открыть в Ferron
             arguments = Path("/tmp/arguments")
             wait_for(arguments.exists, "Ferron launcher")
             assert arguments.read_bytes() == os.fsencode(worktree) + b"\0"
@@ -110,6 +178,8 @@ def main():
             xdo("key", "ctrl+alt+shift+s")
             time.sleep(1)
             capture("ferron")
+            if sharing:
+                check_panel()
             title = xdo("getwindowname", window)
             assert title == worktree.name.encode(), title
             xdo("key", "ctrl+shift+w")

@@ -91,9 +91,38 @@ pub struct Draft {
 }
 
 #[derive(Clone, Debug)]
+pub struct Directory {
+    path: PathBuf,
+    identity: Arc<same_file::Handle>,
+}
+
+impl Directory {
+    pub fn capture(path: &Path) -> Result<Self> {
+        ensure!(
+            path.is_absolute() && path.is_dir() && path.canonicalize()? == path,
+            "Project directory changed"
+        );
+        Ok(Self {
+            path: path.to_owned(),
+            identity: Arc::new(same_file::Handle::from_path(path)?),
+        })
+    }
+
+    pub fn matches(&self, path: &Path) -> bool {
+        self.path == path
+            && Self::capture(path).is_ok_and(|current| current.identity == self.identity)
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(self.matches(&self.path), "Project directory changed");
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct MemoryClient {
     installation: Installation,
-    root: PathBuf,
+    root: Directory,
     supports_read_only: bool,
     write_access: bool,
     cancelled: Arc<AtomicBool>,
@@ -103,13 +132,18 @@ pub struct MemoryClient {
 
 impl MemoryClient {
     pub fn new(installation: &Installation, root: &Path, supports_read_only: bool) -> Result<Self> {
-        ensure!(
-            root.is_absolute() && root.is_dir(),
-            "Choose an absolute project directory"
-        );
+        Self::for_directory(installation, Directory::capture(root)?, supports_read_only)
+    }
+
+    pub fn for_directory(
+        installation: &Installation,
+        root: Directory,
+        supports_read_only: bool,
+    ) -> Result<Self> {
+        root.validate()?;
         Ok(Self {
             installation: installation.clone(),
-            root: root.canonicalize()?,
+            root,
             supports_read_only,
             write_access: false,
             cancelled: Arc::default(),
@@ -183,15 +217,12 @@ impl MemoryClient {
             !self.cancelled.load(Ordering::Acquire),
             "Memory request cancelled"
         );
-        ensure!(
-            self.root.is_dir() && self.root.canonicalize()? == self.root,
-            "Project directory changed"
-        );
+        self.root.validate()?;
         let mut command = self.installation.command()?;
         command
             .arg("--memory-mcp")
             .arg("--project-dir")
-            .arg(&self.root)
+            .arg(&self.root.path)
             .args(["--actor", "ferron"]);
         if name != "memory_write" && self.supports_read_only {
             command.arg("--read-only");
@@ -201,6 +232,11 @@ impl MemoryClient {
             command.arg("--store-dir").arg(store);
         }
 
+        self.root.validate()?;
+        ensure!(
+            !self.cancelled.load(Ordering::Acquire),
+            "Memory request cancelled"
+        );
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -319,6 +355,32 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn replaced_directory_cannot_read_or_write() -> Result<()> {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let directory = tempfile::tempdir()?;
+        let binary = directory.path().join("hub");
+        fs::write(&binary, "#!/bin/sh\ntouch called\n")?;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+        let root = directory.path().join("A");
+        let other = directory.path().join("B");
+        fs::create_dir(&root)?;
+        fs::create_dir(&other)?;
+        let installation = crate::discovery::discover(Some(&binary), &[])?;
+        let client = MemoryClient::new(&installation, &root, true)?.with_write_access();
+        fs::rename(&root, directory.path().join("original"))?;
+        symlink(&other, &root)?;
+        assert!(client.get("decision", None).is_err());
+        assert!(client.write(&draft()).is_err());
+        fs::remove_file(&root)?;
+        fs::create_dir(&root)?;
+        assert!(client.search("", Status::All).is_err());
+        assert!(!directory.path().join("called").exists());
+        assert_eq!(fs::read_dir(other)?.count(), 0);
+        Ok(())
+    }
+
     #[test]
     fn memory_conflict_keeps_draft() -> Result<()> {
         let response = concat!(
@@ -422,31 +484,7 @@ mod tests {
         assert_eq!(latest.revisions.len(), 2);
         assert_eq!(first.search("Second", Status::Active)?.len(), 1);
 
-        let mut share = installation.command()?;
-        share
-            .args(["--memory-project", "share", "--from"])
-            .arg(&first.root)
-            .arg("--to")
-            .arg(&worktree.root)
-            .arg("--store-dir")
-            .arg(&store);
-        let preview = share.output()?;
-        ensure!(preview.status.success(), "Memory binding preview failed");
-        let output = String::from_utf8(preview.stdout)?;
-        let (_, token) = output
-            .rsplit_once("--confirm ")
-            .context("Missing binding token")?;
-        ensure!(
-            share
-                .arg("--confirm")
-                .arg(token.trim())
-                .output()?
-                .status
-                .success(),
-            "Binding failed"
-        );
-        assert_eq!(worktree.get(&update.key, None)?.body, "Second");
-        assert!(second.search("", Status::All)?.is_empty());
+        assert!(worktree.search("", Status::All)?.is_empty());
         assert!(
             writer
                 .with_cancellation(Arc::new(AtomicBool::new(true)))
