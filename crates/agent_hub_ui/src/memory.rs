@@ -184,6 +184,7 @@ pub(crate) struct Memory {
     hits: Vec<Hit>,
     entry: Option<Entry>,
     form: Option<Form>,
+    suspended: Option<(Directory, Form)>,
     message: Option<&'static str>,
     error: Option<String>,
     task: Option<Task<()>>,
@@ -258,6 +259,7 @@ impl Memory {
             hits: Vec::new(),
             entry: None,
             form: None,
+            suspended: None,
             message: None,
             error: None,
             task: None,
@@ -274,13 +276,26 @@ impl Memory {
         self.cancelled.store(true, Ordering::Release);
         self.cancelled = Arc::default();
         self.task = None;
-        self.authorized_root = None;
-        self.installation = None;
-        self.capabilities = None;
+        let original = self
+            .authorized_root
+            .take()
+            .filter(|directory| self.root(cx).is_some_and(|path| !directory.matches(&path)));
+        if let Some(directory) = original {
+            if let Some(mut form) = self.form.take() {
+                form.preview = None;
+                form.comparison = None;
+                self.suspended = Some((directory, form));
+            }
+            self.error = Some("Project directory changed".into());
+        } else {
+            self.installation = None;
+            self.capabilities = None;
+            self.suspended = None;
+            self.error = None;
+        }
         self.hits.clear();
         self.entry = None;
         self.form = None;
-        self.error = None;
         self.message = None;
         cx.notify();
     }
@@ -683,14 +698,27 @@ impl Memory {
                             return;
                         };
                         match Directory::capture(&root) {
-                            Ok(directory) => this.authorized_root = Some(directory),
+                            Ok(directory) => {
+                                if this.suspended.as_ref().is_some_and(|(original, _)| {
+                                    original.same_directory(&directory)
+                                }) {
+                                    this.form = this.suspended.take().map(|(_, form)| form);
+                                }
+                                this.authorized_root = Some(directory);
+                            }
                             Err(error) => {
                                 this.error = Some(error.to_string());
                                 cx.notify();
                                 return;
                             }
                         }
-                        this.search(window, cx);
+                        if let Some(form) = &this.form {
+                            this.error = None;
+                            window.focus(&form.title.focus_handle(cx), cx);
+                            cx.notify();
+                        } else {
+                            this.search(window, cx);
+                        }
                     }))
                     .disabled(self.task.is_some()),
                 ),

@@ -44,6 +44,50 @@ def click(x, y, name):
     capture(name)
 
 
+def swap_during_launch(write, launches):
+    other = home / "other"
+    other.mkdir()
+    memory("memory_write", root=other, key="money", title="B", body="Unrelated",
+           kind="decision", sources=["other.py"], expected_revision=0)
+    original = memory("memory_get", key="money")
+    neighbor = memory("memory_get", root=other, key="money")
+    assert original["revision"] == neighbor["revision"] == 1
+    if write:
+        click(436, 272, "entry")
+        click(540, 379, "edit")
+        xdo("mousemove", "440", "288", "click", "1")
+        xdo("key", "ctrl+a")
+        xdo("type", "OriginalDraft")
+        click(650, 448, "preview")
+    barrier = Path("/tmp/hold")
+    barrier.touch()
+    x, y = (882, 350) if write else (436, 272)
+    xdo("mousemove", str(x), str(y), "click", "1")
+    wait_for(Path("/tmp/blocked").exists, "MCP started before opening the store")
+    project.rename(home / "before")
+    project.symlink_to(other, target_is_directory=True)
+    barrier.unlink()
+    capture("blocked")
+    project.unlink()
+    (home / "before").rename(project)
+    assert memory("memory_get", root=other, key="money") == neighbor
+    assert memory("memory_get", key="money") == original
+    requests = Path("/tmp/requests")
+    if requests.exists():
+        assert "tools/call" not in requests.read_text()
+    before = launches.read_text()
+    click(436, 272, "after-restore")
+    assert launches.read_text() == before
+    if write:
+        click(427, 259, "renewed-consent")
+        click(650, 448, "review-again")
+        click(882, 350, "save-original")
+        saved = memory("memory_get", key="money")
+        assert saved["revision"] == 2 and saved["body"] == "OriginalDraft", saved
+        assert memory("memory_get", root=other, key="money") == neighbor
+    print("PASS directory change during MCP launch revoked consent and preserved both projects")
+
+
 def main():
     os.environ.update(HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
     config = home / ".config/ferron"
@@ -73,7 +117,13 @@ def main():
     launcher.write_text("""#!/bin/sh
 if test -n "$FERRON_FAKE_SECRET"; then touch /tmp/leak; fi
 echo "$1" >> /tmp/launches
-if test -e /tmp/delay && test "$1" = "--help"; then exec sleep 2; fi
+if test -e /tmp/delay && test "$1" = "--help"; then sleep 2; fi
+if test -e /tmp/hold && test "$1" = "--memory-mcp"; then
+    touch /tmp/blocked
+    while test -e /tmp/hold; do sleep .02; done
+    tee /tmp/requests | "/opt/Hub test/agent-hub" "$@"
+    exit $?
+fi
 if test -e /tmp/compare && test "$1" = "--memory-mcp"; then
     rm /tmp/compare
     sleep 1
@@ -82,7 +132,7 @@ exec "/opt/Hub test/agent-hub" "$@"
 """)
     launcher.chmod(0o700)
     settings["agent_hub"]["binary"] = str(launcher)
-    if scenario == "revoke":
+    if scenario in ("revoke", "control"):
         Path("/tmp/delay").touch()
     (config / "settings.json").write_text(json.dumps(settings))
     bindings = {"ctrl-alt-j": "agent_hub::OpenMemory"}
@@ -98,9 +148,14 @@ exec "/opt/Hub test/agent-hub" "$@"
             xdo("key", "ctrl+alt+j")
             capture("trust-ru")
             launches = Path("/tmp/launches")
-            if scenario == "revoke":
+            if scenario in ("revoke", "control"):
                 xdo("mousemove", "410", "282", "click", "1")
                 wait_for(launches.exists, "delayed help")
+                if scenario == "control":
+                    wait_for(lambda: "--capabilities-json" in launches.read_text(), "successful delayed help")
+                    assert launches.read_text().splitlines() == ["--help", "--version", "--capabilities-json"]
+                    print("PASS delayed successful help without revocation")
+                    return
                 settings["disable_ai"] = True
                 (config / "settings.json").write_text(json.dumps(settings))
                 time.sleep(2.5)
@@ -110,6 +165,9 @@ exec "/opt/Hub test/agent-hub" "$@"
             click(410, 282, "check-ru")
             click(427, 259, "list-ru")
             assert "--memory-mcp" in launches.read_text()
+            if scenario in ("swap-read", "swap-write"):
+                swap_during_launch(scenario == "swap-write", launches)
+                return
             if scenario == "swap":
                 before = launches.read_text()
                 other = home / "other"

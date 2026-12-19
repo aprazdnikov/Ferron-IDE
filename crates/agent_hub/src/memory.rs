@@ -94,6 +94,8 @@ pub struct Draft {
 pub struct Directory {
     path: PathBuf,
     identity: Arc<same_file::Handle>,
+    #[cfg(target_os = "linux")]
+    changes: Arc<rustix::fd::OwnedFd>,
 }
 
 impl Directory {
@@ -102,15 +104,47 @@ impl Directory {
             path.is_absolute() && path.is_dir() && path.canonicalize()? == path,
             "Project directory changed"
         );
-        Ok(Self {
+        let identity = Arc::new(same_file::Handle::from_path(path)?);
+        #[cfg(target_os = "linux")]
+        let changes = {
+            use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+            let events = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
+            for ancestor in path.ancestors().filter(|item| item.parent().is_some()) {
+                inotify::add_watch(
+                    &events,
+                    ancestor,
+                    WatchFlags::MOVE_SELF | WatchFlags::DELETE_SELF | WatchFlags::DONT_FOLLOW,
+                )?;
+            }
+            Arc::new(events)
+        };
+        let directory = Self {
             path: path.to_owned(),
-            identity: Arc::new(same_file::Handle::from_path(path)?),
-        })
+            identity,
+            #[cfg(target_os = "linux")]
+            changes,
+        };
+        directory.validate()?;
+        Ok(directory)
+    }
+
+    pub fn same_directory(&self, other: &Self) -> bool {
+        self.path == other.path && self.identity == other.identity
     }
 
     pub fn matches(&self, path: &Path) -> bool {
-        self.path == path
-            && Self::capture(path).is_ok_and(|current| current.identity == self.identity)
+        if self.path != path
+            || !path.canonicalize().is_ok_and(|current| current == path)
+            || !same_file::Handle::from_path(path).is_ok_and(|current| current == *self.identity)
+        {
+            return false;
+        }
+        // Never drain these events. Even a rename reversed during initialize invalidates consent.
+        #[cfg(target_os = "linux")]
+        if rustix::io::ioctl_fionread(&*self.changes) != Ok(0) {
+            return false;
+        }
+        true
     }
 
     fn validate(&self) -> Result<()> {
@@ -247,9 +281,10 @@ impl MemoryClient {
             let output = child.stdout.take().context("Missing Hub stdout")?;
             let (sender, receiver) = mpsc::channel();
             let cancelled = self.cancelled.clone();
+            let root = self.root.clone();
             let deadline = Instant::now() + Duration::from_secs(8);
             thread::Builder::new().spawn(move || {
-                let response = exchange(input, output, name, arguments, &cancelled);
+                let response = exchange(input, output, name, arguments, &cancelled, &root);
                 // The caller drops the receiver on cancellation or timeout.
                 sender.send(response).unwrap_or_else(drop);
             })?;
@@ -273,6 +308,7 @@ impl MemoryClient {
             child.kill()?;
             child.wait()?;
         }
+        self.root.validate()?;
         result
     }
 }
@@ -283,6 +319,7 @@ fn exchange(
     name: &str,
     arguments: Value,
     cancelled: &AtomicBool,
+    root: &Directory,
 ) -> Result<Value> {
     let mut output = BufReader::new(output.take(1024 * 1024));
     let mut receive = |id: u32| -> Result<Value> {
@@ -320,10 +357,12 @@ fn exchange(
         !cancelled.load(Ordering::Acquire),
         "Memory request cancelled"
     );
+    root.validate()?;
     writeln!(input, "{ready}\n{request}")?;
     input.flush()?;
     drop(input);
     let mut result = receive(2)?;
+    root.validate()?;
     if result["isError"] == true {
         bail!(
             "{}",
@@ -381,6 +420,71 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn temporary_swap_invalidates_initialize_and_late_results() -> Result<()> {
+        struct Barrier<'a> {
+            path: &'a Path,
+            after: usize,
+            sent: Vec<u8>,
+        }
+        impl Write for Barrier<'_> {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.sent.write(data)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.after -= 1;
+                if self.after == 0 {
+                    let before = self.path.with_file_name("before");
+                    fs::rename(self.path, &before)?;
+                    std::os::unix::fs::symlink(self.path.with_file_name("B"), self.path)?;
+                    fs::remove_file(self.path)?;
+                    fs::rename(before, self.path)?;
+                }
+                Ok(())
+            }
+        }
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("A");
+        fs::create_dir(&path)?;
+        fs::create_dir(directory.path().join("B"))?;
+        let responses = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"key":"decision","revision":2}}}"#,
+            "\n"
+        );
+        for method in ["memory_get", "memory_write"] {
+            for after in [1, 2] {
+                let root = Directory::capture(&path)?;
+                let mut barrier = Barrier {
+                    path: &path,
+                    after,
+                    sent: Vec::new(),
+                };
+                let result = exchange(
+                    &mut barrier,
+                    responses.as_bytes(),
+                    method,
+                    json!({"key":"decision"}),
+                    &AtomicBool::default(),
+                    &root,
+                );
+                assert_eq!(
+                    result.expect_err("changed root").to_string(),
+                    "Project directory changed"
+                );
+                assert_eq!(
+                    String::from_utf8(barrier.sent)?.contains("tools/call"),
+                    after == 2
+                );
+                assert!(!root.matches(&path));
+                assert!(root.same_directory(&Directory::capture(&path)?));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn memory_conflict_keeps_draft() -> Result<()> {
         let response = concat!(
@@ -397,6 +501,7 @@ mod tests {
             "memory_write",
             serde_json::to_value(&original)?,
             &AtomicBool::new(false),
+            &Directory::capture(&std::env::current_dir()?)?,
         )
         .expect_err("conflicting write");
         assert!(error.to_string().contains("current revision 1"));
