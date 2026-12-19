@@ -65,7 +65,7 @@ fn can_save(mode: Mode, preview: Option<&Draft>, current: &Draft) -> bool {
     mode == Mode::ReadWrite && preview == Some(current)
 }
 
-fn config(cx: &App) -> Config {
+pub(super) fn config(cx: &App) -> Config {
     cx.global::<SettingsStore>()
         .merged_settings()
         .agent_hub

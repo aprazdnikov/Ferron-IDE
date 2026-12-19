@@ -1,0 +1,421 @@
+use super::memory::config;
+use agent_hub::{
+    Selection,
+    client::{
+        agent_hub::{Phase, Session, select},
+        connection::Endpoint,
+    },
+    discovery::discover,
+    policy::{Access, Channel, Consent},
+};
+use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PathPromptOptions, Task};
+use project::{
+    Project, ProjectPath,
+    trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
+};
+use settings::{AgentHubSettingsContent, SettingsStore, UiLanguage};
+use std::path::{Path, PathBuf};
+use ui::prelude::*;
+use util::{ResultExt as _, rel_path::RelPath};
+use workspace::ModalView;
+
+pub(super) struct Subscription {
+    focus: FocusHandle,
+    project: Entity<Project>,
+    source: Option<ProjectPath>,
+    path: Option<ProjectPath>,
+    explicit_root: bool,
+    profile: Option<PathBuf>,
+    settings: AgentHubSettingsContent,
+    session: Option<Session>,
+    failed: bool,
+    _subscriptions: Vec<gpui::Subscription>,
+    refresh_task: Option<Task<()>>,
+}
+
+pub(super) struct Dialog {
+    panel: Entity<Subscription>,
+    _dismiss: gpui::Subscription,
+}
+impl Dialog {
+    pub fn new(panel: Entity<Subscription>, cx: &mut Context<Self>) -> Self {
+        let dismiss = cx.subscribe(&panel, |_, _, _: &DismissEvent, cx| cx.emit(DismissEvent));
+        Self {
+            panel,
+            _dismiss: dismiss,
+        }
+    }
+}
+impl ModalView for Dialog {}
+impl EventEmitter<DismissEvent> for Dialog {}
+impl Focusable for Dialog {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.panel.focus_handle(cx)
+    }
+}
+impl Render for Dialog {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.panel.clone()
+    }
+}
+impl EventEmitter<DismissEvent> for Subscription {}
+impl Focusable for Subscription {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Subscription {
+    pub fn new(
+        project: Entity<Project>,
+        source: Option<ProjectPath>,
+        owner: Entity<workspace::Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = config(cx);
+        let profile = settings
+            .profile
+            .as_ref()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute());
+        let roots = project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|tree| tree.read(cx).id())
+            .collect::<Vec<_>>();
+        let path = match roots.as_slice() {
+            [worktree_id] => Some(ProjectPath {
+                worktree_id: *worktree_id,
+                path: RelPath::empty_arc(),
+            }),
+            _ => None,
+        };
+        let mut subscriptions = vec![
+            cx.observe_global::<SettingsStore>(|this, cx| {
+                let next = config(cx);
+                if this.settings != next {
+                    this.settings = next;
+                    this.profile = this
+                        .settings
+                        .profile
+                        .as_ref()
+                        .map(PathBuf::from)
+                        .filter(|path| path.is_absolute());
+                    this.session = None;
+                }
+                this.refresh(cx);
+            }),
+            cx.subscribe(&owner, |this, owner, event, cx| {
+                if matches!(event, workspace::Event::ActiveItemChanged) {
+                    this.source = owner
+                        .read(cx)
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx));
+                    this.refresh(cx);
+                }
+            }),
+            cx.observe(&project, |this, _, cx| this.refresh(cx)),
+        ];
+        if let Some(trust) = TrustedWorktrees::try_get_global(cx) {
+            let store = project.read(cx).worktree_store().downgrade();
+            subscriptions.push(cx.subscribe(&trust, move |this, _, event, cx| {
+                if matches!(event,TrustedWorktreesEvent::Restricted(target,_) if target==&store) {
+                    this.session = None;
+                }
+                cx.notify();
+            }));
+        }
+        Self {
+            focus: cx.focus_handle(),
+            project,
+            source,
+            path,
+            explicit_root: false,
+            profile,
+            settings,
+            session: None,
+            failed: false,
+            _subscriptions: subscriptions,
+            refresh_task: None,
+        }
+    }
+
+    fn roots(&self, cx: &App) -> Vec<PathBuf> {
+        self.project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|tree| tree.read(cx).abs_path().to_path_buf())
+            .collect()
+    }
+
+    fn permission(&self, cx: &App) -> Option<(Selection, Access)> {
+        if self.settings.enabled != Some(true) || self.settings != config(cx) {
+            return None;
+        }
+        let path = self.path.as_ref()?;
+        let project = self.project.read(cx);
+        let root = project
+            .worktree_for_id(path.worktree_id, cx)?
+            .read(cx)
+            .abs_path();
+        let profile = self.profile.as_ref()?;
+        if self.roots(cx).iter().any(|tree| profile.starts_with(tree)) {
+            return None;
+        }
+        let selection = Selection {
+            profile: profile.to_str()?.into(),
+            machine: "local".into(),
+            canonical_root: root.to_path_buf(),
+        };
+        let file = self
+            .source
+            .as_ref()
+            .filter(|source| source.worktree_id == path.worktree_id)
+            .unwrap_or(path);
+        let access = Access::for_project(
+            project,
+            file,
+            Some(Consent {
+                selection: selection.clone(),
+                channel: Channel::Hub,
+            }),
+            cx,
+        );
+        access
+            .permits(&selection, Channel::Hub)
+            .then_some((selection, access))
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let project = self.project.read(cx);
+        if !self.explicit_root && project.visible_worktrees(cx).count() != 1
+            || self.path.as_ref().is_some_and(|path| {
+                !project
+                    .visible_worktrees(cx)
+                    .any(|tree| tree.read(cx).id() == path.worktree_id)
+            })
+        {
+            self.path = None;
+            self.explicit_root = false;
+        }
+        if let Some(session) = &self.session
+            && self
+                .permission(cx)
+                .is_none_or(|(selection, _)| session.selection() != &selection)
+        {
+            self.session = None;
+        }
+        cx.notify();
+    }
+
+    fn connect(&mut self, start: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let Some((selection, access)) = self.permission(cx) else {
+            anyhow::bail!("Access denied")
+        };
+        let roots = self.roots(cx);
+        let selection = select(&selection.profile, &roots, Some(&selection.canonical_root))?;
+        let installation = if start {
+            Some(discover(
+                self.settings.binary.as_deref().map(Path::new),
+                &roots,
+            )?)
+        } else {
+            None
+        };
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|session| session.selection() != &selection)
+        {
+            let endpoint = Endpoint::isolated(&selection.profile, Path::new(&selection.profile))?;
+            self.session = Some(Session::new(endpoint, selection)?);
+        }
+        if let Some(session) = &mut self.session {
+            session.connect_with(access, installation)?;
+            let changes = session.changes();
+            self.refresh_task = Some(cx.spawn(async move |this, cx| {
+                while changes.recv().await.is_ok() {
+                    if this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        Ok(())
+    }
+
+    fn choose(&mut self, cx: &mut Context<Self>) {
+        let response = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = response.await
+                && let Some(profile) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| {
+                    this.session = None;
+                    this.profile = Some(profile);
+                    this.failed = false;
+                    cx.notify();
+                })
+                .log_err();
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for Subscription {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = |text| UiLanguage::label(cx, text);
+        let allowed = self.permission(cx).is_some();
+        if !allowed {
+            self.session = None
+        }
+        let state = self.session.as_ref().map(Session::state);
+        let phase = if self.failed {
+            Phase::Failed
+        } else {
+            state
+                .as_ref()
+                .map_or(Phase::Disconnected, |state| state.phase)
+        };
+        let message = match phase {
+            Phase::Disconnected => "Disconnected",
+            Phase::Connecting => "Connecting to Agent Hub…",
+            Phase::DesktopRequired => "Open Agent Hub Desktop with this profile, then reconnect.",
+            Phase::Pending => "Waiting for approval in Agent Hub Desktop…",
+            Phase::Denied => "Project access denied",
+            Phase::Expired => "Access request expired",
+            Phase::Revoked => "Project access revoked",
+            Phase::Incompatible => "Incompatible Agent Hub service",
+            Phase::Ready => "Project connected",
+            Phase::Stale => "Connection lost. Restoring the project snapshot…",
+            Phase::Failed => "Check the profile directory, permissions and Hub service.",
+            Phase::Forgetting => "Revoking access…",
+            Phase::RevokeFailed => "Binding removed locally. Verify revocation in Agent Hub.",
+        };
+        let instructions = label(
+            "Select a project root and a private isolated Hub profile. Only task reading will be requested.",
+        );
+        let mut body = v_flex()
+            .track_focus(&self.focus)
+            .key_context("AgentHubMemory")
+            .elevation_2(cx)
+            .p_4()
+            .gap_3()
+            .w(px(620.).min(window.viewport_size().width - px(32.)))
+            .max_h(window.viewport_size().height - px(60.))
+            .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
+            .child(Label::new(label("Agent Hub: Connect Project")).size(LabelSize::Large))
+            .child(Label::new(instructions).color(Color::Muted));
+        for (index, tree) in self.project.read(cx).visible_worktrees(cx).enumerate() {
+            let tree = tree.read(cx);
+            let worktree_id = tree.id();
+            body = body.child(
+                h_flex().child(
+                    Button::new(("hub-root", index), tree.abs_path().display().to_string())
+                        .toggle_state(
+                            self.path
+                                .as_ref()
+                                .is_some_and(|path| path.worktree_id == worktree_id),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.session = None;
+                            this.failed = false;
+                            this.explicit_root = true;
+                            this.path = Some(ProjectPath {
+                                worktree_id,
+                                path: RelPath::empty_arc(),
+                            });
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        body = body
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("choose-profile", label("Select Hub profile"))
+                            .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                    )
+                    .when_some(self.profile.as_ref(), |row, profile| {
+                        row.child(Label::new(profile.display().to_string()).truncate())
+                    }),
+            )
+            .child(Label::new(label(
+                if !allowed && self.path.is_some() && self.profile.is_some() {
+                    "Check AI settings, project trust and profile location."
+                } else {
+                    message
+                },
+            )));
+        let mut actions = h_flex().gap_2().flex_wrap();
+        if matches!(
+            phase,
+            Phase::Ready | Phase::Connecting | Phase::Pending | Phase::Stale
+        ) {
+            actions = actions.child(Button::new("disconnect", label("Disconnect")).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let Some(session) = &mut this.session {
+                        session.disconnect()
+                    }
+                    cx.notify();
+                }),
+            ));
+        } else if phase != Phase::Forgetting {
+            for (start, text) in [
+                (false, "Connect to running Hub"),
+                (true, "Trust and start Hub"),
+            ] {
+                if start && self.settings.binary.is_none() {
+                    continue;
+                }
+                actions =
+                    actions.child(Button::new(text, label(text)).disabled(!allowed).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.failed = this.connect(start, cx).is_err();
+                            cx.notify();
+                        }),
+                    ));
+            }
+            if let Some(binary) = &self.settings.binary {
+                body = body.child(Label::new(binary.clone()).color(Color::Muted).truncate());
+            }
+        }
+        if self.session.as_ref().is_some_and(Session::has_binding) && phase != Phase::Forgetting {
+            actions = actions.child(Button::new("forget", label("Forget connection")).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let Some(session) = &mut this.session {
+                        session.forget()
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        body = body.child(actions);
+        if let Some(snapshot) = state.and_then(|state| state.snapshot) {
+            let view = &snapshot.view;
+            body = body
+                .child(Label::new(snapshot.project.actual_root.clone()).color(Color::Muted))
+                .child(Label::new(format!(
+                    "{} · {}",
+                    label("Tasks"),
+                    view.tasks.len()
+                )))
+                .child(
+                    v_flex().id("hub-tasks").overflow_y_scroll().children(
+                        view.tasks
+                            .iter()
+                            .map(|task| Label::new(task.title.clone()).truncate()),
+                    ),
+                );
+        }
+        body
+    }
+}
