@@ -2453,6 +2453,7 @@
   "ui-hub-memory-download": "Download Agent Hub",
   "ui-hub-memory-check-warning": "Only run this program if you trust its source. Checking launches it with your user permissions.",
   "ui-hub-memory-check": "Trust and check",
+  "ui-hub-memory-update": "Update Agent Hub to verify the project folder before accessing memory.",
   "ui-hub-memory-unsupported": "This version does not support project memory.",
   "ui-hub-memory-legacy": "Legacy Hub: only the memory panel is available. The program cannot enforce read-only access.",
   "ui-hub-memory-mcp": "Project memory is available via MCP. Task management requires the Hub service.",

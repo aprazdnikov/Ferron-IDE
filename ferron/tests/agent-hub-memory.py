@@ -68,6 +68,7 @@ def swap_during_launch(write, launches):
     project.symlink_to(other, target_is_directory=True)
     barrier.unlink()
     capture("blocked")
+    assert not Path("/tmp/unpinned").exists()
     project.unlink()
     (home / "before").rename(project)
     assert memory("memory_get", root=other, key="money") == neighbor
@@ -113,10 +114,24 @@ def main():
     )
     scenario = os.environ.get("G01_CASE", "save")
     os.environ["FERRON_FAKE_SECRET"] = "test-only"
+    identity = project.stat()
+    Path("/tmp/expected").write_text(f"{identity.st_dev}:{identity.st_ino}")
+    if scenario == "legacy":
+        Path("/tmp/legacy").touch()
     launcher = home / "hub"
     launcher.write_text("""#!/bin/sh
 if test -n "$FERRON_FAKE_SECRET"; then touch /tmp/leak; fi
 echo "$1" >> /tmp/launches
+if test -e /tmp/legacy && test "$1" = "--capabilities-json"; then
+    echo '{"app_version":"1.6.0","features":["memory_mcp","memory_read_only"]}'
+    exit 0
+fi
+if test "$1" = "--memory-mcp"; then
+    case " $* " in
+        *" --project-identity $(cat /tmp/expected) "*) ;;
+        *) touch /tmp/unpinned; exit 1 ;;
+    esac
+fi
 if test -e /tmp/delay && test "$1" = "--help"; then sleep 2; fi
 if test -e /tmp/hold && test "$1" = "--memory-mcp"; then
     touch /tmp/blocked
@@ -164,6 +179,10 @@ exec "/opt/Hub test/agent-hub" "$@"
                 return
             click(410, 282, "check-ru")
             click(427, 259, "list-ru")
+            if scenario == "legacy":
+                assert launches.read_text().splitlines() == ["--help", "--version", "--capabilities-json"]
+                print("PASS unpinned MCP unavailable on older Hub")
+                return
             assert "--memory-mcp" in launches.read_text()
             if scenario in ("swap-read", "swap-write"):
                 swap_during_launch(scenario == "swap-write", launches)

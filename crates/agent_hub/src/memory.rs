@@ -258,6 +258,14 @@ impl MemoryClient {
             .arg("--project-dir")
             .arg(&self.root.path)
             .args(["--actor", "ferron"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = self.root.identity.as_file().metadata()?;
+            command
+                .arg("--project-identity")
+                .arg(format!("{}:{}", metadata.dev(), metadata.ino()));
+        }
         if name != "memory_write" && self.supports_read_only {
             command.arg("--read-only");
         }

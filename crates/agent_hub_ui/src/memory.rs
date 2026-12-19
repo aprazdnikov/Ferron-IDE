@@ -492,7 +492,10 @@ impl Memory {
             self.error = Some("Project directory changed".into());
             return;
         }
-        if self.mode() == Mode::Off || !caps.memory_mcp {
+        if self.mode() == Mode::Off
+            || !caps.memory_mcp
+            || (cfg!(unix) && !caps.memory_project_identity)
+        {
             return;
         }
         let read_only = caps.memory_read_only;
@@ -674,6 +677,8 @@ impl Memory {
         };
         let details = if !caps.memory_mcp {
             "This version does not support project memory."
+        } else if cfg!(unix) && !caps.memory_project_identity {
+            "Update Agent Hub to verify the project folder before accessing memory."
         } else if caps.legacy || !caps.memory_read_only {
             "Legacy Hub: only the memory panel is available. The program cannot enforce read-only access."
         } else {
@@ -685,7 +690,7 @@ impl Memory {
                 cx,
                 "Choose a memory access mode in settings.",
             )));
-        } else if caps.memory_mcp {
+        } else if caps.memory_mcp && (!cfg!(unix) || caps.memory_project_identity) {
             let prompt = if self.mode() == Mode::ReadWrite {
                 "Allow reading and confirmed edits for this folder"
             } else {

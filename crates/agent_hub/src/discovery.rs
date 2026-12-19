@@ -29,6 +29,7 @@ pub struct Installation {
 pub struct Capabilities {
     pub version: String,
     pub memory_mcp: bool,
+    pub memory_project_identity: bool,
     pub memory_read_only: bool,
     pub desktop_open: bool,
     pub legacy: bool,
@@ -177,6 +178,7 @@ impl Installation {
             return Ok(Capabilities {
                 version: String::new(),
                 memory_mcp: false,
+                memory_project_identity: false,
                 memory_read_only: false,
                 desktop_open: false,
                 legacy: true,
@@ -221,6 +223,7 @@ impl Installation {
         Ok(Capabilities {
             version: version.to_owned(),
             memory_mcp: supports("memory_mcp"),
+            memory_project_identity: supports("memory_project_identity"),
             memory_read_only: supports("memory_read_only"),
             desktop_open: supports("desktop_open"),
             legacy,
@@ -370,6 +373,7 @@ esac"#,
         let installation = discover(Some(&binary), &[])?;
         let capabilities = installation.probe(&AtomicBool::default())?;
         assert!(capabilities.memory_mcp && capabilities.memory_read_only);
+        assert!(!capabilities.memory_project_identity);
         capabilities.open_desktop(&installation, &AtomicBool::default())?;
         script(
             &binary,
