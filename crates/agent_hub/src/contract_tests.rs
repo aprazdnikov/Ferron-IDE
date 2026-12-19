@@ -285,6 +285,10 @@ fn attempts_queue_and_truncated_diff() -> Result<(), Failure> {
         assert!(client.changed(&event(sequence)?)?);
     }
     let snapshot = client.snapshot().ok_or(Failure::NotReady)?;
+    assert_eq!(
+        snapshot.tasks.first().map(|task| task.revision.as_str()),
+        Some("6")
+    );
     let [first, second] = snapshot.results.as_slice() else {
         return Err(Failure::InvalidFrame);
     };
