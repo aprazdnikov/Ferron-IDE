@@ -198,6 +198,7 @@ impl Call for Resolve {
     }
 }
 
+impl Call for hub_protocol::Agents {}
 impl Call for hub_protocol::Tasks {}
 impl Call for hub_protocol::GetTask {}
 impl Call for hub_protocol::Queue {}

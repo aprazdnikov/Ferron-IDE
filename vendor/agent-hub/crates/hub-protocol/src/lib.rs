@@ -214,21 +214,21 @@ pub struct AccessStatus {
     pub request_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Bind {
     pub root: String,
     pub operation_id: OperationId,
     pub binding_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Revoke {
     pub project_id: ProjectId,
     pub operation_id: OperationId,
     pub binding_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Access {
     pub request_id: String,
     pub state: AccessState,
@@ -663,3 +663,15 @@ GetResult => Saved, "results.get", "review", project_id
 Rework => Receipt, "tasks.rework", "review", project_id
     => |q: &Rework, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), None);
 }
+
+// Session proofs must never appear in nested Request/Reply diagnostics.
+macro_rules! redacted_debug {
+    ($($ty:ident),*) => {$(
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+                f.debug_struct(stringify!($ty)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+redacted_debug!(Bind, Revoke, Access);
