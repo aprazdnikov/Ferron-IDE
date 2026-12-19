@@ -327,13 +327,31 @@ def resume(stack, env, neighbor, data):
         capture(name)
         assert task_lines() == expected, name
 
+    def check_hidden(window, name):
+        focus(window)
+        status = capture(name)
+        # Neither the count nor either title or access label may remain visible.
+        assert set(task_lines()).isdisjoint([*empty[1:], *work[1:], *other[1:]]), name
+        return status
+
     with ExitStack() as windows:
+        second = open_project(windows, "B", neighbor)
+        pending = check_hidden(second, "other-pending")
+        grant("other-grant", 0)
+        check(second, "other", other)
         first = open_project(windows, "Main", project)
+        assert check_hidden(first, "main-pending") == pending
+        rows = permissions(desktop, "live-revoke", ["granted", "pending"])
+        click(70, rows[0])
+        assert check_hidden(second, "other-revoked") != pending
         grant("main-grant", 0)
         check(first, "main-empty", empty)
-        second = open_project(windows, "B", neighbor)
-        grant("other-grant", 1)
-        check(second, "other", other)
+        focus(second)
+        click(515, 343)
+        assert check_hidden(second, "other-renew") == pending
+        grant("other-renewed", 1)
+        check(second, "other-rebound", other)
+        print("PASS no data before consent, live revoke cleared Only B, fresh grant restored it")
         probe = stack.enter_context(subprocess.Popen(
             ["/opt/ferron-test", "--ignored", "pending_decision_survives_ferron_restart", "--nocapture"]))
         stack.callback(probe.terminate)

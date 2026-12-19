@@ -890,29 +890,35 @@ mod tests {
         wait(&session, Phase::Ready)?;
         let first = session.state().snapshot.context("first")?;
         server.event("one", 1)?;
-        server.event("one", 2)?;
-        let end = Instant::now() + Duration::from_secs(2);
-        while session.is_current(&first) {
-            ensure!(Instant::now() < end);
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            session
-                .state()
-                .snapshot
-                .context("second")?
-                .view
-                .cursor
-                .seq
-                .0,
-            2
-        );
+        // The heartbeat lets the worker consume the duplicate before we send the next event.
+        server.reply(
+            "access.status",
+            json!({"request_id":"r","state":"granted","actions":["tasks.read"],"project_id":"A","binding_id":"handle"}),
+        )?;
+        assert!(session.is_current(&first));
+        let next_event = |server: &mut Server, snapshot: &Snapshot| -> Result<Arc<Snapshot>> {
+            server.event(&snapshot.view.cursor.epoch, 2)?;
+            let end = Instant::now() + Duration::from_secs(2);
+            while session.is_current(snapshot) {
+                ensure!(Instant::now() < end, "No event on the subscription");
+                thread::sleep(Duration::from_millis(5));
+            }
+            let updated = session.state().snapshot.context("Missing updated view")?;
+            assert_eq!(updated.generation, snapshot.generation);
+            assert_eq!(updated.view.cursor.seq.0, 2);
+            let [task] = updated.view.tasks.as_slice() else {
+                anyhow::bail!("Expected exactly one task on the subscription");
+            };
+            assert_eq!(task.revision.0, 2);
+            Ok(updated)
+        };
+        let mut previous = next_event(&mut server, &first)?;
         for (epoch, seq) in [
             ("one", 4),
-            ("two", 2),
-            ("three", 2),
-            ("four", 2),
-            ("five", 2),
+            ("two", 3),
+            ("three", 3),
+            ("four", 3),
+            ("five", 3),
         ] {
             server.event(epoch, seq)?;
             wait(&session, Phase::Stale)?;
@@ -922,7 +928,10 @@ mod tests {
             wait(&session, Phase::Ready)?;
             let current = session.state().snapshot.context("new snapshot")?;
             assert_eq!(current.view.cursor.epoch, epoch);
-            assert!(current.generation > first.generation);
+            assert_eq!(current.view.cursor.seq.0, 1);
+            assert!(current.generation > previous.generation);
+            assert!(!session.is_current(&previous));
+            previous = next_event(&mut server, &current)?;
         }
         drop(server);
         wait(&session, Phase::Stale)?;
