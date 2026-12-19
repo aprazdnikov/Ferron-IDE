@@ -109,8 +109,8 @@ impl<R: BufRead, W: Write> Client<R, W> {
         {
             return Err(Kind::Unavailable.into());
         }
-        // Never reuse a snapshot while replacing or revoking a binding.
-        if matches!(M::NAME, "access.request" | "access.bind" | "access.revoke") {
+        // A revoke can race a final event. Keep the current cursor until its reply.
+        if matches!(M::NAME, "access.request" | "access.bind") {
             self.disconnect_project();
         }
         let result = self.exchange(&params).and_then(|mut reply| {
@@ -120,7 +120,11 @@ impl<R: BufRead, W: Write> Client<R, W> {
             }
             Ok(reply)
         });
-        if result.is_err() && M::NAME.starts_with("access.") {
+        let revoke_conflict = M::NAME == "access.revoke"
+            && matches!(&result, Err(Error::Remote(error)) if error.data.kind == Kind::OperationConflict);
+        if !revoke_conflict
+            && (M::NAME == "access.revoke" || (result.is_err() && M::NAME.starts_with("access.")))
+        {
             self.disconnect_project();
         }
         result
