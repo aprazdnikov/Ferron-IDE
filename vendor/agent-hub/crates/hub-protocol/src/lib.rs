@@ -588,7 +588,13 @@ pub struct TasksReply {
     pub project_id: ProjectId,
     pub tasks: Vec<Card>,
 }
-impl Response for TasksReply {}
+impl Response for TasksReply {
+    fn restrict_actions(&mut self) {
+        for t in &mut self.tasks {
+            t.restrict_actions();
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetTask {
     pub project_id: ProjectId,
@@ -599,7 +605,11 @@ pub struct GetTaskReply {
     pub project_id: ProjectId,
     pub task: Card,
 }
-impl Response for GetTaskReply {}
+impl Response for GetTaskReply {
+    fn restrict_actions(&mut self) {
+        self.task.restrict_actions();
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Queue {
     pub project_id: ProjectId,
@@ -625,9 +635,9 @@ Health => HealthReply, "system.health", "";
 Projects => ProjectsReply, "projects.list", "tasks.read";
 Agents => AgentsReply, "agents.list", "tasks.read", project_id;
 Tasks => TasksReply, "tasks.list", "tasks.read", project_id;
-GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id;
+GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id => |q:&GetTask,r:&GetTaskReply| correlate(q.task_id==r.task.task_id,Kind::WrongProject);
 Queue => QueueReply, "queue.list", "tasks.read", project_id;
-Worktrees => WorktreesReply, "worktrees.list", "tasks.read", project_id;
+Worktrees => WorktreesReply, "worktrees.list", "tasks.read", project_id => |q:&Worktrees,r:&WorktreesReply| correlate(r.worktrees.iter().all(|w|w.confirmed && w.project_id==q.project_id),Kind::WrongProject);
 Hello => Welcome, "system.hello", "";
 AccessRequest => Access, "access.request", "";
 AccessStatus => Access, "access.status", ""

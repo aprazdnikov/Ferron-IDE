@@ -103,7 +103,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
         params.authorize(self.access.as_ref())?;
-        if !M::CAPABILITY.is_empty() && params.project().is_some() && self.view.is_none() {
+        if !matches!(M::CAPABILITY, "" | "tasks.read")
+            && params.project().is_some()
+            && self.view.is_none()
+        {
             return Err(Kind::Unavailable.into());
         }
         // Never reuse a snapshot while replacing or revoking a binding.

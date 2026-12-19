@@ -197,3 +197,31 @@ impl Call for Resolve {
         session.as_ref().ok_or(Kind::AccessDenied)?.grant()?.check(&reply.project_id)
     }
 }
+
+impl Call for hub_protocol::Tasks {}
+impl Call for hub_protocol::GetTask {}
+impl Call for hub_protocol::Queue {}
+impl Call for hub_protocol::Worktrees {}
+impl Call for hub_protocol::Projects {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        let session = session.ok_or(Kind::AccessDenied)?;
+        session.require(session.grant()?, Self::CAPABILITY)
+    }
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        _: Timestamp,
+    ) -> Result<(), Kind> {
+        let id = session.as_ref().ok_or(Kind::AccessDenied)?.grant()?;
+        for project in &reply.projects {
+            id.check(&project.project_id)?;
+        }
+        Ok(())
+    }
+}
+impl Call for hub_protocol::Health {
+    fn authorize(&self, _: Option<&Session>) -> Result<(), Kind> {
+        Ok(())
+    }
+}
