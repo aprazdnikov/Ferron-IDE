@@ -860,6 +860,57 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "ferron-tests")]
+    #[test]
+    #[ignore = "requires the isolated Desktop controlled by agent-hub-project.py"]
+    fn forgotten_binding_is_rejected_by_real_hub() -> Result<()> {
+        ensure!(Path::new("/.dockerenv").exists(), "Docker fixture required");
+        let profile = Path::new("/tmp/isolated");
+        let endpoint = Endpoint::isolated("test", profile)?;
+        let selection = select("test", &[PathBuf::from("/tmp/A/demo/src")], None)?;
+        let mut session = Session::new(endpoint.clone(), selection.clone())?;
+        session.connect(access(&selection))?;
+        wait(&session, Phase::Ready)?;
+        let snapshot = session.state().snapshot.context("No snapshot")?;
+        assert_eq!(snapshot.project.actual_root, "/tmp/A/demo/src");
+        assert_eq!(snapshot.project.canonical_root, "/tmp/A/demo");
+        assert_eq!(
+            snapshot
+                .view
+                .tasks
+                .iter()
+                .map(|task| task.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Only A"]
+        );
+        let (binding_id, _) = session
+            .shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session unavailable"))?
+            .binding
+            .clone()
+            .context("Missing grant")?;
+        session.disconnect();
+        session.forget(access(&selection));
+        wait(&session, Phase::Revoked)?;
+        let mut peer = endpoint.connect(
+            &access(&selection),
+            &selection,
+            Launch::AttachOnly,
+            Arc::default(),
+        )?;
+        let result = peer.client.call(Bind {
+            root: snapshot.project.actual_root.clone(),
+            binding_id,
+            operation_id: operation(),
+        });
+        ensure!(
+            matches!(result,Err(hub_client::Error::Remote(error)) if error.data.kind==Kind::AccessDenied),
+            "Expected access_denied for a forgotten grant"
+        );
+        Ok(())
+    }
+
     #[test]
     fn late_grant_cannot_replace_new_session() -> Result<()> {
         let (_home, endpoint, listener, selection) = stand()?;

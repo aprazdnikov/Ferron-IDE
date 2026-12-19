@@ -1,6 +1,8 @@
 """Run with f5-desktop.sh and a read-only H02.3 binary at /opt/agent-hub."""
 
 from contextlib import ExitStack
+import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -22,6 +24,64 @@ def capture(name):
     return b"".join(pixels[(y*1400+410)*4:(y*1400+770)*4] for y in range(264, 285))
 
 
+def screen():
+    return Path("/tmp/Xvfb_screen0").read_bytes()[-1400 * 960 * 4:]
+
+
+def check_tasks(visible=True, worktree=False):
+    # Fixed Ferron Studio Dark/Xvfb raster masks for the count and the entire title.
+    pixels = screen()
+
+    def row(y):
+        start = (1400 * y + 410) * 4
+        return bytes(int(value > 120) for value in pixels[start:start + 1600:4])
+
+    lines = [hashlib.sha256(b"".join(row(y) for y in group)).hexdigest()
+             for visible, group in itertools.groupby(range(326, 510), lambda y: any(row(y)))
+             if visible]
+    only_a = [
+        "c45f7ee28009c1ef425e2ddfdc0a7a3bc0fd36a92a6e9f596dd13b68370f9ba7",  # Задачи · 1
+        "1373f312721d1a60ab74c8f93fd98acfd86907d90a9bdfb81252c383bc48b012",  # Only A
+    ]
+    if visible:
+        selected = ("d7a1c616b0e72501734b028a9ae87c197a1f177c857a41d83d6822741de1ee2c" if worktree
+                    else "a1711788c927e5d84118ab4044ff9c8d086c715ed42a92c1b5cb279dfba8b28e")
+        parent = "852cc2a4272b24118f5e773dc1f954906b64bf09f8d13397f231afb299a3c349"  # /tmp/A/demo
+        assert lines[-4:] == [selected, parent, *only_a], lines
+    else:
+        assert only_a[1] not in lines
+
+
+def permissions(window, name, expected):
+    focus(window)
+    xdo("mousemove", "900", "280")
+    capture(name)
+    pixels = screen()
+
+    def pixel(x, y):
+        start = (1400 * y + x) * 4
+        return pixels[start:start + 3]
+
+    # Desktop draws two buttons for pending requests and one for each grant.
+    buttons = []
+    for y in range(345, 790):
+        edge = pixel(30, y)
+        if edge == pixel(280, y) or not all(pixel(x, y) == edge for x in (45, 65, 80, 130)):
+            continue
+        if pixel(30, y + 31) != edge:
+            continue
+        if pixel(100, y) == edge != pixel(165, y):
+            buttons.append(("granted", y + 15))
+        elif pixel(100, y) != edge == pixel(165, y):
+            buttons.append(("pending", y + 15))
+    assert [state for state, _ in buttons] == expected, (name, buttons)
+    if not expected:
+        # A disconnected Desktop also has zero buttons. Require its empty permissions label.
+        label = b"".join(pixels[(y*1400+4)*4:(y*1400+284)*4] for y in range(345, 370))
+        assert hashlib.sha256(label).hexdigest() == "ba63e72ac503a0553522f11b6849ca1710d62f6a75cdefaeb7b043d741c8c7df"
+    return [y for _, y in buttons]
+
+
 def focus(window):
     xdo("windowraise", window, "windowfocus", window)
     time.sleep(0.3)
@@ -41,7 +101,7 @@ def launch(stack, args, env):
     stack.callback(child.terminate)
 
 
-def open_project(stack, name, project):
+def open_project(stack, name, project, neighbor=None):
     home = Path("/tmp/ide-" + name)
     config = home / ".config/ferron"
     config.mkdir(parents=True)
@@ -55,13 +115,15 @@ def open_project(stack, name, project):
     source = project / (name + "-example.py")
     source.write_text("answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
-    launch(stack, ["target/debug/ferron", project, source], env)
+    roots = [project] if neighbor is None else [project, neighbor]
+    launch(stack, ["target/debug/ferron", *roots, source], env)
     window = find(source.name)
     focus(window)
     time.sleep(1)
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
-    click(745 if name == "A" else 515, 343)
+    if neighbor is None:
+        click(745 if name == "A" else 515, 343)
     return window
 
 
@@ -82,58 +144,125 @@ def main():
     try:
         assert not (data / "run/ferron.sock").exists()
         with ExitStack() as stack:
-            first = open_project(stack, "A", roots[0])
+            selected = roots[0] / "src"
+            selected.mkdir()
+            if Path("/opt/ferron-test").is_file():
+                launch(stack, [hub], env)
+                desktop = find("Agent Hub.*isolated")
+                time.sleep(1.3)
+                with subprocess.Popen(["/opt/ferron-test", "--ignored", "forgotten_binding_is_rejected_by_real_hub"]) as probe:
+                    click(180, permissions(desktop, "probe-grant", ["pending"])[0])
+                    assert probe.wait(timeout=10) == 0
+                permissions(desktop, "probe-forgotten", [])
+                print("PASS old binding rejected by Hub")
+                return
+            if os.environ.get("G02_MULTI"):
+                checkout = roots[0] / ".agent-hub-worktrees/1"
+                git = ["git", "-C", roots[0]]
+                subprocess.run([*git, "init", "-b", "main"], check=True)
+                subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "commit", "--allow-empty", "-m", "Fixture"], check=True)
+                subprocess.run([*git, "worktree", "add", "--detach", checkout], check=True)
+                first = open_project(stack, "A", checkout, roots[1])
+                click(745, 377)
+                capture("ambiguous")
+                assert not (data / "run/ferron.sock").exists()
+                click(460, 205)
+                capture("chosen")
+                click(745, 377)
+                wait_for((data / "run/ferron.sock").is_socket, "explicit root required")
+                capture("started")
+                launch(stack, [hub], env)
+                desktop = find("Agent Hub.*isolated")
+                time.sleep(1.3)
+                focus(first)
+                click(510, 377)
+                capture("multi-request")
+                click(180, permissions(desktop, "multi-grant", ["pending"])[0])
+                time.sleep(0.7)
+                focus(first)
+                capture("worktree")
+                check_tasks(worktree=True)
+                click(470, 240)
+                capture("changed-root")
+                check_tasks(visible=False)
+                print("PASS explicit root, registered worktree and old snapshot cleared")
+                return
+            first = open_project(stack, "A", selected)
             wait_for((data / "run/ferron.sock").is_socket, "explicit service startup")
             required = capture("desktop-required")
             launch(stack, [hub], env)
             desktop = find("Agent Hub.*isolated")
             time.sleep(1.3)
+            permissions(desktop, "empty", [])
             focus(first)
             click(515, 343)
             pending = capture("pending")
             assert required != pending
-            focus(desktop)
-            capture("grant-a")
-            click(180, 424)
+            click(180, permissions(desktop, "grant-a", ["pending"])[0])
             time.sleep(0.6)
             focus(first)
             ready = capture("ready")
             assert ready not in (pending, required)
+            check_tasks()
             xdo("key", "Escape")
             time.sleep(0.4)
             xdo("key", "ctrl+alt+j")
             assert capture("reopen") == ready
+            click(460, 205)
+            assert capture("same-root") == ready
             click(459, 310)
             assert capture("disconnected") != ready
             click(515, 343)
             assert capture("rebound") == ready
             second = open_project(stack, "B", roots[1])
             assert capture("pending-b") == pending
-            focus(desktop)
-            capture("deny-b")
-            click(50, 539)
+            click(50, permissions(desktop, "deny-b", ["granted", "pending"])[1])
             time.sleep(0.6)
             focus(second)
             denied = capture("denied")
             assert denied not in (ready, pending, required)
+            check_tasks(visible=False)
             focus(first)
             assert capture("still-ready") == ready
-            focus(desktop)
-            click(70, 424)
+            check_tasks()
+            click(70, permissions(desktop, "revoke-a", ["granted"])[0])
             time.sleep(1)
             focus(first)
             revoked = capture("revoked")
             assert revoked not in (ready, pending, denied, required)
+            check_tasks(visible=False)
             click(515, 343)
             assert capture("renew") == pending
-            focus(desktop)
-            click(180, 424)
+            click(180, permissions(desktop, "renew-a", ["pending"])[0])
             time.sleep(0.7)
             focus(first)
             assert capture("new-snapshot") == ready
+            check_tasks()
+            focus(second)
+            click(515, 343)
+            assert capture("request-b") == pending
+            click(180, permissions(desktop, "grant-b", ["granted", "pending"])[1])
+            time.sleep(0.7)
+            focus(second)
+            assert capture("ready-b") == ready
+            permissions(desktop, "both-granted", ["granted", "granted"])
+            focus(first)
+            click(459, 310)
+            assert capture("disconnect-again") != ready
+            click(916, 343)
+            assert capture("forgot-disconnected") == revoked
+            check_tasks(visible=False)
+            permissions(desktop, "only-b", ["granted"])
+            focus(second)
+            click(459, 310)
+            assert capture("disconnect-b") != ready
+            click(515, 343)
+            assert capture("rebound-b") == ready
             click(565, 310)
             assert capture("forgotten") == revoked
-            print("PASS two windows, grant, rebind, denial, revocation and new subscription")
+            permissions(desktop, "all-forgotten", [])
+            print("PASS scoped task list, repeated selection, independent bind, live and disconnected revoke")
     finally:
         if (data / "run/ferron.sock").is_socket():
             subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
