@@ -70,6 +70,15 @@ impl Default for Queues {
     }
 }
 impl Queues {
+    pub(super) fn accepts_task_changes(&self, id: u32, section: Section) -> bool {
+        section != Section::Running
+            && !self.runs.contains(&id)
+            && self
+                .messages
+                .get(&id)
+                .is_none_or(|list| list.items.is_empty() && !list.preparing)
+    }
+
     pub(super) fn refresh(&mut self, card: &mut Card) {
         let id = card.id;
         let actions = &mut card.allowed_actions;
@@ -82,18 +91,15 @@ impl Queues {
             }
             return;
         }
-        actions.retain(|name| !name.starts_with("messages.") && !name.starts_with("queue."));
-        if card.attempts.len() >= 32 {
-            actions.retain(|name| *name != "tasks.preview");
+        actions.clear();
+        if card.archived {
+            return;
         }
-        if room
-            && card.section != Section::Running
-            && self
-                .messages
-                .get(&id)
-                .is_none_or(|list| list.items.is_empty())
-        {
-            actions.push("queue.enqueue");
+        if self.accepts_task_changes(card.id, card.section) {
+            actions.push("tasks.edit");
+            if room {
+                actions.extend(["tasks.preview", "queue.enqueue"]);
+            }
         }
         if card.attempts.is_empty() {
             return;
@@ -156,6 +162,9 @@ impl Queues {
                 }
                 Mutation::Remove(index) if *index < list.items.len() => {
                     list.items.remove(*index);
+                    if list.items.is_empty() {
+                        list.paused = false;
+                    }
                 }
                 Mutation::ResumeMessages(all)
                     if list.paused && !all.is_empty() && *all == list.items =>

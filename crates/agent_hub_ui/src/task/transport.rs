@@ -148,6 +148,9 @@ impl Transport {
             }
             Change::Prompt(id, revision, _) | Change::Settings(id, revision, _) => {
                 let card = Self::target(cards, *id, *revision, "tasks.edit")?;
+                if !self.queues.accepts_task_changes(card.id, card.section) {
+                    return Err(DENIED);
+                }
                 if let Change::Settings(_, _, options) = &change {
                     card.options = options.clone();
                 } else if let Change::Prompt(_, _, text) = &change {
@@ -170,6 +173,9 @@ impl Transport {
                     request.expected_revision,
                     "tasks.preview",
                 )?;
+                if !self.queues.accepts_task_changes(card.id, card.section) {
+                    return Err(DENIED);
+                }
                 if plan.wait_reason.is_some() || !card.preview_actions.contains(&method) {
                     return Err(BLOCKED);
                 }
@@ -375,6 +381,60 @@ mod tests {
             prompt: text.into(),
             source_run: None,
         }
+    }
+
+    #[test]
+    fn pending_messages_exclude_settings_and_launch_until_removed() -> Result<(), Fault> {
+        use super::super::queues::Mutation;
+        let mut client = TestClient::new();
+        client.save_local(None, draft("Example"));
+        let id = client.create()?;
+        client.save_local(Some(id), draft("Example"));
+        client.preview(id)?;
+        client.launch(id)?;
+        let append = client.queue_review(id, Mutation::Append("Next".into()))?;
+        client.confirm_queue(append)?;
+        assert_eq!(
+            client.card(id).ok_or(DENIED)?.allowed_actions,
+            [
+                "messages.list",
+                "messages.enqueue",
+                "messages.edit",
+                "messages.remove"
+            ]
+        );
+        assert_eq!(client.settings(id, Options::default()), Err(DENIED));
+        assert!(!client.allowed(Some(id)));
+        let project = client.project_mut().ok_or(DENIED)?;
+        let card = project
+            .cards
+            .iter_mut()
+            .find(|card| card.id == id)
+            .ok_or(DENIED)?;
+        project
+            .server
+            .queues
+            .messages
+            .get_mut(&id)
+            .ok_or(DENIED)?
+            .paused = true;
+        project.server.queues.refresh(card);
+        assert!(card.allowed_actions.contains(&"messages.resume"));
+        card.allowed_actions.push("tasks.edit");
+        let revision = card.revision;
+        assert_eq!(
+            project.server.write(
+                &mut project.cards,
+                Uuid::new_v4(),
+                Change::Settings(id, revision, Options::default())
+            ),
+            Err(DENIED)
+        );
+        let remove = client.queue_review(id, Mutation::Remove(0))?;
+        client.confirm_queue(remove)?;
+        client.settings(id, Options::default())?;
+        assert!(client.allowed(Some(id)));
+        Ok(())
     }
 
     #[test]
