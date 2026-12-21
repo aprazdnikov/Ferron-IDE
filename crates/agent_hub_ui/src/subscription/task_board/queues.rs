@@ -73,6 +73,17 @@ impl From<&Card> for MessageAccess {
     }
 }
 
+impl MessageAccess {
+    fn matches_reply(&self, reply: &MessagesReply) -> bool {
+        self.actions.iter().map(String::as_str).eq(reply
+            .allowed_actions
+            .iter()
+            .map(String::as_str)
+            .filter(|action| action.starts_with("messages."))
+            .collect::<std::collections::BTreeSet<_>>())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Queues {
     requested: Option<MessageAccess>,
@@ -273,6 +284,33 @@ impl Board {
         self.observe_queues(cx);
     }
 
+    fn message_snapshot(
+        &self,
+        original: &Snapshot,
+        list: &MessagesReply,
+        cx: &App,
+    ) -> Option<Arc<Snapshot>> {
+        let now = self.snapshot(cx)?;
+        let requested = self.queues.requested.as_ref()?;
+        if !self.queues.open
+            || !now.messages
+            || now.generation != original.generation
+            || original.view.project_id != list.project_id
+            || list.project_id != now.view.project_id
+            || self.queues.task.as_ref() != Some(&list.task_id)
+            || requested.task != list.task_id
+            || requested.revision != list.revision.0
+        {
+            return None;
+        }
+        let card = now
+            .view
+            .tasks
+            .iter()
+            .find(|card| card.task_id == list.task_id)?;
+        (allowed(card, "messages.list") && *requested == MessageAccess::from(card)).then_some(now)
+    }
+
     pub(super) fn send_queue(
         &mut self,
         snapshot: Arc<Snapshot>,
@@ -291,33 +329,56 @@ impl Board {
                 .iter()
                 .find(|card| card.task_id == *id)
                 .ok_or(CHANGED)?;
+            self.queues.messages = None;
             self.queues.requested = Some(MessageAccess::from(card));
             self.queues.reload = false;
         }
         let future = session.submit(snapshot.clone(), command.clone());
         self.busy = true;
         cx.spawn(async move |this, cx| {
-            let reply = future.await;
+            let mut reply = future.await;
+            // A lease can start and end during messages.list without changing the subscription cursor.
+            for delay in [150, 500] {
+                let Ok(Response::Messages(list)) = &reply else {
+                    break;
+                };
+                let mismatch = this.read_with(cx, |this, cx| {
+                    this.message_snapshot(&snapshot, list, cx).is_some()
+                        && this
+                            .queues
+                            .requested
+                            .as_ref()
+                            .is_some_and(|access| !access.matches_reply(list))
+                });
+                if !matches!(mismatch, Ok(true)) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(delay))
+                    .await;
+                let next = this.read_with(cx, |this, cx| {
+                    let current = this.message_snapshot(&snapshot, list, cx)?;
+                    let session = this.source.read(cx).session.as_ref()?;
+                    Some(session.submit(current, command.clone()))
+                });
+                let Ok(Some(next)) = next else { break };
+                reply = next.await;
+            }
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.message = match reply {
                     Ok(Response::Messages(list)) => {
-                        if let Some(now) = this.snapshot(cx)
-                            && now.messages
-                            && list.project_id == now.view.project_id
-                            && this.queues.task.as_ref() == Some(&list.task_id)
-                            && now.view.tasks.iter().any(|card| {
-                                card.task_id == list.task_id
-                                    && this.queues.requested.as_ref()
-                                        == Some(&MessageAccess::from(card))
-                                    && card.revision.0 == list.revision.0
-                                    && allowed(card, "messages.list")
-                            })
-                        {
+                        if this.message_snapshot(&snapshot, &list, cx).is_some() {
                             this.queues.reload = false;
                             this.queues.messages = Some(list);
                             None
                         } else {
+                            if this
+                                .snapshot(cx)
+                                .is_some_and(|now| now.generation != snapshot.generation)
+                            {
+                                this.queues.reload = true;
+                            }
                             Some(CHANGED)
                         }
                     }

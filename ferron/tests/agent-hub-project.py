@@ -619,9 +619,13 @@ def recovery_scenario(stack, data, project, failure):
 
     state = {}
     reads = []
-    dual = failure == "dual-draft"
+    lease = failure in ("short-lease", "lease-aba", "lease-denied", "lease-reverse", "lease-restricted")
+    restricted = failure in ("lease-reverse", "lease-restricted")
+    dual = failure == "dual-draft" or lease
     actions = ["tasks.read", "tasks.write"] + (["messages"] if dual else [])
     count = {"review-status": 1, "queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    if lease:
+        count = 1
     if count:
         card["status"] = "needs_review"
         if count == 32:
@@ -630,6 +634,8 @@ def recovery_scenario(stack, data, project, failure):
         card["allowed_actions"].append("queue.enqueue")
         if dual:
             card["allowed_actions"].extend(["messages.list", "messages.enqueue"])
+    if restricted:
+        card["allowed_actions"].remove("messages.enqueue")
     edits = []
     copy = project / ".agent-hub-worktrees" / "1"
     copy.mkdir(parents=True)
@@ -661,10 +667,22 @@ def recovery_scenario(stack, data, project, failure):
                     state.update(snapshot=subscription, connection=connection)
                 elif method == "messages.list":
                     reads.append(list(card["allowed_actions"]))
-                    if dual and len(reads) == 4:
+                    if failure == "dual-draft" and len(reads) == 4:
                         time.sleep(0.35)
                     result = dict(project_id="a", task_id="1", revision=card["revision"], rules_revision="1",
                                   messages=[], paused=False, allowed_actions=reads[-1])
+                    if lease and (len(reads) == 1 or failure == "lease-denied" and len(reads) <= 3):
+                        temporary = ["messages.list"]
+                        if restricted:
+                            temporary.append("messages.enqueue")
+                        if failure in ("lease-aba", "lease-reverse"):
+                            for sequence, actions_now in enumerate([temporary, reads[-1]], 2):
+                                card["allowed_actions"] = actions_now
+                                subscription["cursor"]["seq"] = str(sequence)
+                                event = dict(jsonrpc="2.0", method="events.changed", params=subscription)
+                                connection.sendall(json.dumps(event).encode() + b"\n")
+                            time.sleep(0.25)
+                        result["allowed_actions"] = temporary
                 elif method == "worktrees.list":
                     result = dict(project_id="a", worktrees=[dict(project_id="a", canonical_root=str(project),
                                   actual_root=str(copy), repository_id="repo", confirmed=True)])
@@ -733,6 +751,25 @@ def recovery_scenario(stack, data, project, failure):
         keys("Tab", "Return")
     time.sleep(1)
     focus(window)
+    if lease:
+        keys(*["Tab"] * 7, "Return", "shift+Tab", "Return")
+        time.sleep(1.0)
+        capture("automatic")
+        assert len(reads) == (3 if failure == "lease-denied" else 2), reads
+        if failure == "lease-denied":
+            keys(*["Tab"] * 4, "Return")
+            capture("manual")
+            assert len(reads) == 4, reads
+        click(1110, 420)
+        xdo("type", "--delay", "45", "Fresh message")
+        keys("Return")
+        if not restricted:
+            wait_for(lambda: attempts, "fresh message action")
+            assert len(attempts) == 1 and attempts[0]["action"] == "messages.enqueue"
+        else:
+            assert not attempts
+        print("PASS bounded message reconciliation", failure, len(reads))
+        return
     if failure == "review-status":
         snapshot = state["snapshot"]
         capture("needs-review")
