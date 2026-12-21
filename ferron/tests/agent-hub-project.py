@@ -1019,7 +1019,7 @@ def write_scenario(stack, env, data):
     project.mkdir()
     if failure := os.environ.get("F03_RECOVERY"):
         return recovery_scenario(stack, data, project, failure)
-    telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race")
+    telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race", "slots")
     if telegram:
         stand = TelegramStand(stack, env)
     launch(stack, [hub], env)
@@ -1109,6 +1109,103 @@ def write_scenario(stack, env, data):
         scope = grant["project_id"]
         call("events.subscribe", project_id=scope)
         if queues:
+            if queues == "slots":
+                def snapshot():
+                    return call("events.subscribe", project_id=scope)
+
+                def occupied(count, expected=None):
+                    def ready():
+                        stand.send("status")
+                        live = stand.wait("status")["live"]
+                        return (len(live) == count and all(slot["pending"] for slot in live)
+                                and (expected is None or any(str(slot["task"]) == expected for slot in live)))
+                    wait_for(ready, f"{count} occupied slots with {expected}")
+
+                def select(position):
+                    keys(*(["Tab" if position > 0 else "shift+Tab"] * abs(position)), "Return")
+
+                def create(title):
+                    return call("tasks.create", project_id=scope, title=title, prompt="Slot test")["task"]
+
+                def plans(task, reason, owner=None):
+                    target = dict(project_id=scope, task_id=task["task_id"], expected_revision=task["revision"])
+                    direct = call("tasks.preview", **target)
+                    queued = call("tasks.preview", **target, action="queue.enqueue")
+                    for plan in [direct, queued]:
+                        assert plan["wait_reason"] == reason and plan.get("occupied_by") == owner, plan
+                    assert direct["allowed_actions"] == [] and queued["allowed_actions"] == ["queue.enqueue"]
+
+                def waiting(task, reason, owner=None):
+                    view = snapshot()
+                    rows = view["queue"]
+                    assert rows == call("queue.list", project_id=scope)["queue"]
+                    assert [row["task_id"] for row in rows] == [task], rows
+                    assert rows[0]["state"] == "waiting" and rows[0]["reason"] == reason, rows
+                    assert rows[0].get("occupied_by") == owner, rows
+                    assert not any(row["task_id"] == task for row in view["active"] + view["results"])
+                    print("Waiting", rows)
+
+                def deny_pending(task):
+                    request = wait_for(lambda: next((row for row in snapshot()["pending"]
+                                                     if row["task_id"] == task), None), "pending approval")
+                    call("approvals.respond", project_id=scope, task_id=task, expected_revision=request["revision"],
+                         run_token=request["run_token"], request_id=request["request_id"],
+                         operation_id=str(uuid.uuid4()), allow=False)
+
+                first = create("Sixth")
+                stand.send("fill 5")
+                occupied(5)
+                plans(first, "slots_full")
+                focus(window)
+                select(8)
+                time.sleep(0.7)
+                keys("Tab", "Return")
+                capture("direct-full")
+                assert previews and previews[-1]["task_id"] == first["task_id"], previews
+                keys("Escape")
+                select(7)
+                capture("slots-open")
+                select(-1)
+                capture("details")
+                select(-1)
+                capture("plan-full")
+                select(-1)
+                capture("full")
+                waiting(first["task_id"], "slots_full")
+                stand.send("release")
+                occupied(5, first["task_id"])
+                assert not snapshot()["queue"]
+                second = create("Same folder")
+                plans(second, "workspace_busy", first["task_id"])
+                capture("second")
+                select(3)
+                capture("detail2")
+                select(-1)
+                capture("plan-busy")
+                select(-1)
+                capture("busy")
+                waiting(second["task_id"], "workspace_busy", first["task_id"])
+                stand.send("release")
+                occupied(4)
+                capture("free")
+                waiting(second["task_id"], "workspace_busy", first["task_id"])
+                stand.send("fill 1")
+                occupied(5)
+                waiting(second["task_id"], "workspace_busy", first["task_id"])
+                deny_pending(first["task_id"])
+                occupied(5, second["task_id"])
+                capture("advanced")
+                deny_pending(second["task_id"])
+                occupied(4)
+                for remaining in reversed(range(4)):
+                    stand.send("release")
+                    occupied(remaining)
+                view = snapshot()
+                assert not view["pending"] and not view["active"] and not view["queue"]
+                assert sorted((row["task_id"], row["run"], row["state"]) for row in view["results"]) == sorted(
+                    (task["task_id"], 1, "completed") for task in [first, second])
+                print("PASS five slots, sixth queued, same working copy, independent slot and two unique attempts")
+                return
             if queues == "archive-receipt":
                 call("tasks.create", project_id=scope, title="Archive", prompt="sample")
                 time.sleep(1)
@@ -2100,13 +2197,19 @@ def main():
             permissions(desktop, "all-forgotten", [])
             print("PASS scoped task list, repeated selection, independent bind, live and disconnected revoke")
     finally:
-        if os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race"):
+        if os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race", "slots"):
             with ExitStack() as restarted:
                 owner = TelegramStand(restarted, env)
                 owner.send("status")
                 assert owner.wait("status")["live"] == []
-                saved = json.loads((data / "topics.tasks.json").read_bytes())["tasks"][-1]
-                assert len(saved["runs"]) == 1 and saved["runs"][0]["state"] == "completed"
+                tasks = json.loads((data / "topics.tasks.json").read_bytes())["tasks"]
+                if os.getenv("F03_LIVE_QUEUE") == "slots":
+                    saved = [task for task in tasks if task["title"] in ("Sixth", "Same folder")]
+                    assert sorted(task["title"] for task in saved) == ["Same folder", "Sixth"]
+                else:
+                    saved = tasks[-1:]
+                assert saved and all(len(task["runs"]) == 1 and task["runs"][0]["state"] == "completed"
+                                     for task in saved)
                 print("PASS G03 replacement owner has no pending decision or duplicate attempt")
         elif (data / "run/ferron.sock").is_socket():
             subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
