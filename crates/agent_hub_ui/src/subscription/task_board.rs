@@ -1,3 +1,4 @@
+mod queues;
 use super::Subscription;
 use crate::{
     memory::field,
@@ -18,6 +19,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    Queue(queues::ButtonAction),
     DiscardDraft,
     CopyDraft,
     Transfer,
@@ -283,6 +285,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    queues: queues::Queues,
     pub(super) overview: bool,
     source: Entity<Subscription>,
     session: Uuid,
@@ -320,6 +323,8 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&source, |this, _, cx| {
+            this.observe_queues(cx);
+            this.refresh_messages(cx);
             if this.snapshot(cx).is_none() {
                 this.copies.clear();
             }
@@ -350,6 +355,9 @@ impl Board {
                 .iter()
                 .position(|stop| stop.focus.contains_focused(window, cx));
             match key.key.as_str() {
+                "escape" if this.queues.open => {
+                    this.activate(Control::Queue(queues::ButtonAction::Back), window, cx)
+                }
                 "escape" if this.editing => this.activate(Control::Back, window, cx),
                 "enter" if !modifiers.shift => {
                     let Some(stop) = current.and_then(|index| stops.get(index)) else {
@@ -383,6 +391,7 @@ impl Board {
         })
         .detach();
         Self {
+            queues: Default::default(),
             overview: false,
             source,
             session,
@@ -818,6 +827,27 @@ impl Board {
                                 .is_some_and(|id| id.0 == receipt.operation_id.0)
                                 && receipt.project_id.0 == snapshot.view.project_id.0
                             {
+                                if let Some(pending) = this.recovery.as_ref()
+                                    && matches!(
+                                        pending.command,
+                                        Command::Stop(_)
+                                            | Command::Archive(_)
+                                            | Command::MessagesEdit(_)
+                                            | Command::MessagesEnqueue(_)
+                                            | Command::MessagesResume(_)
+                                            | Command::QueueEnqueue(_)
+                                            | Command::QueueResume(_)
+                                            | Command::QueueDequeue(_)
+                                            | Command::MessagesMove(_)
+                                            | Command::MessagesRemove(_)
+                                    )
+                                {
+                                    this.queue_receipt(
+                                        &pending.command.clone(),
+                                        &pending.text.clone(),
+                                        cx,
+                                    );
+                                }
                                 if let Some(Recovery {
                                     command: Command::Create(created),
                                     ..
@@ -919,6 +949,11 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::Queue(action) => {
+                if let Err(message) = self.queue_action(action, snapshot, window, cx) {
+                    self.message = Some(message);
+                }
+            }
             Control::DiscardDraft => {
                 if let Some(card) = self.card(&snapshot)
                     && attempt_count(&snapshot, card) >= 32
@@ -1236,7 +1271,12 @@ impl Render for Board {
                     cx,
                 ));
         }
-        if !self.editing {
+        if self.queues.stopping.is_some() {
+            body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
+        }
+        if self.queues.open {
+            body = body.child(self.render_queues(&snapshot, &mut route, window, cx));
+        } else if !self.editing {
             body = body
                 .child(
                     h_flex()
@@ -1295,6 +1335,21 @@ impl Render for Board {
                 body = body.child(route.button(
                     Control::Visit(path.clone()),
                     Button::new(SharedString::from(path.clone()), path.clone()),
+                    window,
+                    cx,
+                ));
+            }
+            if snapshot.messages
+                || view.tasks.iter().any(|card| {
+                    card.allowed_actions.iter().any(|action| {
+                        action.starts_with("queue.")
+                            || matches!(action.as_str(), "tasks.stop" | "tasks.archive")
+                    })
+                })
+            {
+                body = body.child(route.button(
+                    Control::Queue(queues::ButtonAction::Show),
+                    Button::new("open-queues", label("Open queue")),
                     window,
                     cx,
                 ));
@@ -1756,6 +1811,7 @@ mod tests {
                 session_id: Uuid::new_v4(),
                 generation: 1,
                 writable: true,
+                messages: false,
                 project: serde_json::from_value(
                     json!({"project_id":"p","actual_root":"/a","canonical_root":"/a","repository_id":"repo","confirmed":true}),
                 )?,

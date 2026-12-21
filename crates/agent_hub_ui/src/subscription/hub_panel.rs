@@ -200,8 +200,19 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                     return;
                 }
                 match key.key.as_str() {
+                    "tab"
+                        if this.grant.is_focused(window)
+                            || (modifiers.shift && !this.message_grant.is_focused(window)) =>
+                    {
+                        this.message_grant.focus(window, cx)
+                    }
                     "tab" => this.grant.focus(window, cx),
-                    "enter" if this.grant.is_focused(window) => this.request_write(window, cx),
+                    "enter" if this.message_grant.is_focused(window) => {
+                        this.request_write(true, window, cx)
+                    }
+                    "enter" if this.grant.is_focused(window) => {
+                        this.request_write(false, window, cx)
+                    }
                     _ => return,
                 }
                 cx.stop_propagation();
@@ -210,6 +221,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         );
         HubPanel {
             grant: cx.focus_handle(),
+            message_grant: cx.focus_handle(),
             _keys: cx.intercept_keystrokes(keys),
             live: None,
             overview: false,
@@ -236,6 +248,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 
 struct HubPanel {
     grant: FocusHandle,
+    message_grant: FocusHandle,
     _keys: gpui::Subscription,
     overview: bool,
     live: Option<(uuid::Uuid, Entity<super::task_board::Board>)>,
@@ -247,11 +260,11 @@ struct HubPanel {
 }
 
 impl HubPanel {
-    fn request_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_write(&mut self, messages: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.source.read(cx).can_request_write(cx) {
             self.focus.focus(window, cx);
             self.source.update(cx, |source, cx| {
-                source.failed = source.connect(false, true, cx).is_err();
+                source.failed = source.connect(false, true, messages, cx).is_err();
                 cx.notify();
             });
         }
@@ -448,8 +461,19 @@ impl Render for HubPanel {
                                 .toggle_state(self.grant.is_focused(window))
                                 .style(ButtonStyle::Filled)
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.request_write(window, cx)
+                                    this.request_write(false, window, cx)
                                 })),
+                        )
+                        .child(
+                            Button::new(
+                                "request-messages",
+                                label("Request write access with messages"),
+                            )
+                            .track_focus(&self.message_grant)
+                            .toggle_state(self.message_grant.is_focused(window))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.request_write(true, window, cx),
+                            )),
                         );
                 }
                 return body.child(info);
