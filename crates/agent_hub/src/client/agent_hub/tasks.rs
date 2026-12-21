@@ -67,6 +67,11 @@ impl Session {
         snapshot: Arc<Snapshot>,
         command: Command,
     ) -> impl Future<Output = Reply> + use<> {
+        let disconnected = if matches!(command, Command::Preview(_)) {
+            Kind::Unavailable
+        } else {
+            Kind::OutcomeUnknown
+        };
         let (reply, receiver) = async_channel::bounded(1);
         let queued = if snapshot.writable
             && self.is_current(&snapshot)
@@ -91,7 +96,7 @@ impl Session {
             if !queued {
                 return Err(Kind::StaleRevision);
             }
-            receiver.recv().await.unwrap_or(Err(Kind::OutcomeUnknown))
+            receiver.recv().await.unwrap_or(Err(disconnected))
         }
     }
 }

@@ -904,7 +904,7 @@ mod tests {
     }
     #[test]
     fn invalidated_write_view_opens_new_channel_before_subscribing() -> Result<()> {
-        for kind in [Kind::StaleRevision, Kind::OutcomeUnknown] {
+        for kind in [Kind::StaleRevision, Kind::OutcomeUnknown, Kind::Unavailable] {
             let (_home, endpoint, listener, selection) = stand()?;
             let mut session = Session::new(endpoint, selection.clone())?;
             session.request_write(access(&selection))?;
@@ -937,11 +937,15 @@ mod tests {
                     "tasks.preview"
                 }
             );
-            writeln!(
-                server.0.get_mut(),
-                "{}",
-                json!({"jsonrpc":"2.0","id":sent["id"],"error":{"code":-32000,"message":"Request rejected","data":{"kind":kind}}})
-            )?;
+            if kind == Kind::Unavailable {
+                drop(server)
+            } else {
+                writeln!(
+                    server.0.get_mut(),
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":sent["id"],"error":{"code":-32000,"message":"Request rejected","data":{"kind":kind}}})
+                )?;
+            }
             let _rebound = write_grant(&listener, &selection.canonical_root, true)?;
             wait(&session, Phase::Ready)?;
             assert!(!session.is_current(&snapshot));
