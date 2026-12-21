@@ -1,3 +1,4 @@
+mod inbox;
 mod queues;
 use super::Subscription;
 use crate::{
@@ -19,6 +20,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    Decision(inbox::Action),
     Queue(queues::ButtonAction),
     DiscardDraft,
     CopyDraft,
@@ -285,6 +287,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    inbox: Option<inbox::FormState>,
     queues: queues::Queues,
     pub(super) overview: bool,
     source: Entity<Subscription>,
@@ -323,6 +326,7 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&source, |this, _, cx| {
+            this.reconcile_inbox(cx);
             this.observe_queues(cx);
             this.refresh_messages(cx);
             if this.snapshot(cx).is_none() {
@@ -355,6 +359,9 @@ impl Board {
                 .iter()
                 .position(|stop| stop.focus.contains_focused(window, cx));
             match key.key.as_str() {
+                "escape" if this.inbox.is_some() => {
+                    this.activate(Control::Decision(inbox::Action::Close), window, cx)
+                }
                 "escape" if this.queues.open => {
                     this.activate(Control::Queue(queues::ButtonAction::Back), window, cx)
                 }
@@ -391,6 +398,7 @@ impl Board {
         })
         .detach();
         Self {
+            inbox: None,
             queues: Default::default(),
             overview: false,
             source,
@@ -949,6 +957,11 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::Decision(action) => {
+                if let Err(message) = self.decision(action, snapshot, window, cx) {
+                    self.message = Some(message)
+                }
+            }
             Control::Queue(action) => {
                 if let Err(message) = self.queue_action(action, snapshot, window, cx) {
                     self.message = Some(message);
@@ -1274,7 +1287,9 @@ impl Render for Board {
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
         }
-        if self.queues.open {
+        if self.inbox.is_some() {
+            body = body.child(self.render_inbox(&snapshot, &mut route, window, cx));
+        } else if self.queues.open {
             body = body.child(self.render_queues(&snapshot, &mut route, window, cx));
         } else if !self.editing {
             body = body
@@ -1384,12 +1399,31 @@ impl Render for Board {
                     };
                     row = row.child(Label::new(cause.to_owned()).color(Color::Warning));
                 }
-                for item in view.pending.iter().filter(|entry| entry.task_id == *id) {
-                    row = row
-                        .child(
+                let mut seen = std::collections::HashSet::new();
+                for item in view
+                    .pending
+                    .iter()
+                    .filter(|entry| entry.task_id == *id && seen.insert(&entry.request_id))
+                {
+                    row = row.child(Label::new(item.text.clone()).color(Color::Warning));
+                    if snapshot.interactions
+                        && matches!(item.kind, Decision::Approval | Decision::Question)
+                        && let Some(key) = inbox::Key::from_pending(item)
+                    {
+                        row = row.child(route.button(
+                            Control::Decision(inbox::Action::Open(key)),
+                            Button::new(
+                                SharedString::from(format!("hub-pending-{}", item.request_id)),
+                                label("Review request"),
+                            ),
+                            window,
+                            cx,
+                        ));
+                    } else {
+                        row = row.child(
                             Label::new(label("Confirm in Agent Hub Desktop")).color(Color::Warning),
                         )
-                        .child(Label::new(item.text.clone()));
+                    }
                 }
                 let mut attempts = view
                     .results
@@ -1812,6 +1846,7 @@ mod tests {
                 generation: 1,
                 writable: true,
                 messages: false,
+                interactions: false,
                 project: serde_json::from_value(
                     json!({"project_id":"p","actual_root":"/a","canonical_root":"/a","repository_id":"repo","confirmed":true}),
                 )?,

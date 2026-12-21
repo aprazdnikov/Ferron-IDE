@@ -236,7 +236,7 @@ impl Board {
         self.observe_queues(cx);
     }
 
-    fn send_queue(
+    pub(super) fn send_queue(
         &mut self,
         snapshot: Arc<Snapshot>,
         command: Command,
@@ -312,6 +312,10 @@ impl Board {
                             } else {
                                 "Stop request completed"
                             }),
+                            Command::Approve(_) | Command::Answer(_) => {
+                                this.inbox = None;
+                                Some("Response accepted by Hub")
+                            }
                             Command::Archive(_) => Some("Task updated in archive"),
                             _ => Some("Queue updated"),
                         }
@@ -331,7 +335,11 @@ impl Board {
                             this.queues.reload = true;
                             this.queues.messages = None;
                         }
-                        Some(reason(error))
+                        Some(if matches!(error, Kind::AlreadyResolved | Kind::Expired) {
+                            "Decision unavailable or expired"
+                        } else {
+                            reason(error)
+                        })
                     }
                 };
                 cx.notify()

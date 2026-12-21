@@ -2,7 +2,7 @@ use super::memory::config;
 use agent_hub::{
     Selection,
     client::{
-        agent_hub::{Phase, Session, select},
+        agent_hub::{AccessScope, Phase, Session, select},
         connection::Endpoint,
     },
     discovery::discover,
@@ -340,8 +340,7 @@ impl Subscription {
     fn connect(
         &mut self,
         start: bool,
-        write: bool,
-        messages: bool,
+        scope: AccessScope,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let Some((selection, access)) = self.permission(cx) else {
@@ -366,12 +365,11 @@ impl Subscription {
             self.session = Some(Session::new(endpoint, selection)?);
         }
         if let Some(session) = &mut self.session {
-            if messages {
-                session.request_messages(access)?
-            } else if write {
-                session.request_write(access)?
-            } else {
-                session.connect_with(access, installation)?
+            match scope {
+                AccessScope::Read => session.connect_with(access, installation)?,
+                AccessScope::Write => session.request_write(access)?,
+                AccessScope::WriteWithMessages => session.request_messages(access)?,
+                AccessScope::WriteWithDecisions => session.request_interactions(access)?,
             }
             self.revoke_unconfirmed = false;
             let changes = session.changes();
@@ -541,7 +539,7 @@ impl Render for Subscription {
                 actions =
                     actions.child(Button::new(text, label(text)).disabled(!allowed).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.failed = this.connect(start, false, false, cx).is_err();
+                            this.failed = this.connect(start, AccessScope::Read, cx).is_err();
                             cx.notify();
                         }),
                     ));
@@ -589,7 +587,9 @@ impl Render for Subscription {
                 )
                 .child(Label::new(format!(
                     "{} · {}",
-                    label(if snapshot.messages {
+                    label(if snapshot.interactions {
+                        "Read, write, messages and decisions"
+                    } else if snapshot.messages {
                         "Read, write and messages"
                     } else if snapshot.writable {
                         "Read and write"
