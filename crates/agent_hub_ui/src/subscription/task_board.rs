@@ -27,6 +27,7 @@ enum Control {
     Transfer,
     Step(String, NonZeroU32),
     ProjectFilter,
+    DesktopSettings(String),
     ProjectQuery,
     Compare,
     Keep,
@@ -962,6 +963,15 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::DesktopSettings(_) => {
+                window.dispatch_action(
+                    Box::new(zed_actions::OpenSettingsAt {
+                        path: "agent_hub".into(),
+                        target: Some(zed_actions::OpenSettingsAtTarget::User),
+                    }),
+                    cx,
+                );
+            }
             Control::Decision(action) => {
                 if let Err(message) = self.decision(action, snapshot, window, cx) {
                     self.message = Some(message)
@@ -1438,7 +1448,18 @@ impl Render for Board {
                                 "Confirm in Agent Hub Desktop"
                             }))
                             .color(Color::Warning),
-                        )
+                        );
+                        if item.details_error.is_some() {
+                            row = row.child(route.button(
+                                Control::DesktopSettings(item.request_id.clone()),
+                                Button::new(
+                                    SharedString::from(format!("hub-desktop-{}", item.request_id)),
+                                    label("Desktop connection settings"),
+                                ),
+                                window,
+                                cx,
+                            ));
+                        }
                     }
                 }
                 let mut attempts = view

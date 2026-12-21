@@ -1,4 +1,5 @@
 {
+  "ui-hub-desktop-settings": "Desktop connection settings",
   "ui-hub-large-request": "Request too large. Open in Agent Hub Desktop",
   "ui-hub-blocked-task": "Task blocked",
   "ui-hub-failed-task": "Task failed",

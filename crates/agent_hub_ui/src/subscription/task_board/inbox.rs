@@ -302,3 +302,21 @@ impl Board {
         body
     }
 }
+
+#[test]
+fn incomplete_request_cannot_reuse_a_draft_even_with_revision() -> anyhow::Result<()> {
+    let mut request = serde_json::json!({
+        "task_id":"t", "run_token":"live1", "request_id":"question", "kind":"question",
+        "text":"Question", "deadline":"2030-12-18T12:00:00Z", "revision":"2"
+    });
+    let key = |value| serde_json::from_value(value).map(|item| Key::from_pending(&item));
+    let original = key(request.clone())?;
+    assert!(original.is_some());
+    request["revision"] = "3".into();
+    assert!(original == key(request.clone())?);
+    request["text"] = "Replacement".into();
+    assert!(original != key(request.clone())?);
+    request["details_error"] = "limit_exceeded".into();
+    assert!(key(request)?.is_none());
+    Ok(())
+}
