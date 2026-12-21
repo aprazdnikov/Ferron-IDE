@@ -841,7 +841,7 @@ def queue_proxy(stack, data):
     listener.bind(str(endpoint))
     endpoint.chmod(0o600)
     listener.listen()
-    writes, checks, stops = [], [], []
+    writes, checks, stops, decisions = [], [], [], []
 
     def proxy():
         while listener.fileno() >= 0:
@@ -864,6 +864,8 @@ def queue_proxy(stack, data):
                                         if not writes:
                                             lost = message["id"]
                                         writes.append(message["params"]["operation_id"])
+                                    elif message["method"] in ("approvals.respond", "questions.respond"):
+                                        decisions.append(message["params"])
                                     elif message["method"] == "tasks.stop":
                                         stops.append(message["params"])
                                     elif message["method"] == "operations.get":
@@ -886,7 +888,7 @@ def queue_proxy(stack, data):
                     continue
 
     threading.Thread(target=proxy, daemon=True).start()
-    return writes, checks, stops
+    return writes, checks, stops, decisions
 
 
 def write_scenario(stack, env, data):
@@ -899,7 +901,7 @@ def write_scenario(stack, env, data):
     desktop = open_desktop_window()
     time.sleep(1.3)
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops = queue_proxy(stack, data)
+        writes, checks, stops, decisions = queue_proxy(stack, data)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -916,7 +918,10 @@ def write_scenario(stack, env, data):
     keys("ctrl+alt+shift+j")
     capture("write-request")
     queues = os.environ.get("F03_LIVE_QUEUE")
-    if queues:
+    decision = queues in ("allow", "deny", "questions", "race")
+    if decision:
+        keys("Tab", "Tab", "Tab", "Return")
+    elif queues:
         keys("Tab", "Tab", "Return")
     elif english:
         click(1150, 163)
@@ -964,7 +969,12 @@ def write_scenario(stack, env, data):
                 return reply["result"]
 
         call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
-        request = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"] + (["messages"] if queues else []))
+        actions = ["tasks.read", "tasks.write"]
+        if queues:
+            actions.append("messages")
+        if decision:
+            actions.append("interactions")
+        request = call("access.request", root=str(project), actions=actions)
         time.sleep(0.8)
         rows = permissions(desktop, "second-consent", ["granted", "pending"])
         click(180, rows[1])
@@ -974,7 +984,9 @@ def write_scenario(stack, env, data):
         scope = grant["project_id"]
         call("events.subscribe", project_id=scope)
         if queues:
-            for title in ("Running", "Waiting"):
+            if queues == "questions":
+                (project / ".fixture-questions").touch()
+            for title in (("Running",) if decision else ("Running", "Waiting")):
                 call("tasks.create", project_id=scope, title=title, prompt="sample")
             payload = dict(project_id=scope, task_id="3", expected_revision="1")
             plan = call("tasks.preview", **payload)
@@ -989,6 +1001,46 @@ def write_scenario(stack, env, data):
             def messages():
                 return call("messages.list", project_id=scope, task_id="3")["messages"]
 
+            if decision:
+                view = call("events.subscribe", project_id=scope)
+                assert len(view["pending"]) == 1
+                capture("pending")
+                select(8)
+                capture("decision")
+                pending = view["pending"][0]
+                if queues == "race":
+                    assert call("approvals.list", project_id=scope)["pending"] == [pending]
+                    call("approvals.respond", project_id=scope, task_id=pending["task_id"],
+                         expected_revision=pending["revision"], run_token=pending["run_token"],
+                         request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=False)
+                    time.sleep(1)
+                    keys("Return")
+                elif queues == "questions":
+                    select(2)
+                    keys("Tab", "Tab", "Return")
+                    capture("answers")
+                    keys("Tab", "Tab", "Return")
+                else:
+                    select(-1 if queues == "allow" else 2)
+                time.sleep(1.5)
+                capture("resolved")
+                view = call("events.subscribe", project_id=scope)
+                assert not view["pending"] and not view["active"]
+                assert len(task()["runs"]) == 1 and task()["runs"][0]["state"] == "completed"
+                if queues == "race":
+                    assert not decisions
+                else:
+                    assert len(decisions) == 1
+                    reply = decisions[0]
+                    assert reply["request_id"] == pending["request_id"]
+                    assert reply["run_token"] == pending["run_token"]
+                    assert reply["expected_revision"] == pending["revision"]
+                    if queues == "questions":
+                        assert reply["answer"] == ["Debug", "Debug"]
+                expected = dict(allow="allowed", deny="denied", race="denied", questions="answered")[queues]
+                assert "fixture: " + expected in json.dumps(task())
+                print("PASS decision", queues)
+                return
             select(7)
             capture("queues")
             if queues == "pause":
