@@ -89,7 +89,17 @@ impl Connection {
         protocol::supports(method, &self.welcome.capabilities)
     }
 
+    #[cfg(test)]
     fn hello(stream: UnixStream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
+        Self::negotiate(stream, cancelled, deadline, false)
+    }
+
+    fn negotiate(
+        stream: UnixStream,
+        cancelled: Arc<AtomicBool>,
+        deadline: Instant,
+        write: bool,
+    ) -> Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(POLL))?;
         stream.set_write_timeout(Some(POLL))?;
@@ -109,7 +119,12 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let welcome = client.hello().map_err(|error| match error {
+        let welcome = if write {
+            client.hello_write()
+        } else {
+            client.hello()
+        }
+        .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
             | hub_client::Error::Remote(hub_protocol::RpcError {
                 data:
@@ -129,6 +144,15 @@ impl Connection {
                 && welcome.limits.title_bytes > 0,
             "Invalid Hub limits"
         );
+        if write
+            && (welcome.version != "1.1"
+                || !welcome
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "tasks.write"))
+        {
+            return Err(Incompatible.into());
+        }
         negotiated.store(true, Ordering::Release);
         Ok(Self {
             client,
@@ -410,11 +434,22 @@ impl Endpoint {
         launch: Launch<'_>,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Connection> {
+        self.connect_mode(access, selection, launch, cancelled, false)
+    }
+
+    pub(super) fn connect_mode(
+        &self,
+        access: &Access,
+        selection: &Selection,
+        launch: Launch<'_>,
+        cancelled: Arc<AtomicBool>,
+        write: bool,
+    ) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         self.check_access(access, selection)?;
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
-            return Connection::hello(stream, cancelled, deadline);
+            return Connection::negotiate(stream, cancelled, deadline, write);
         }
         let installation = match launch {
             Launch::AttachOnly => bail!("Hub is not running"),
@@ -432,7 +467,7 @@ impl Endpoint {
         };
         if let Some(stream) = self.attach()? {
             drop(guard);
-            return Connection::hello(stream, cancelled, deadline);
+            return Connection::negotiate(stream, cancelled, deadline, write);
         }
         ensure!(
             installation
@@ -443,7 +478,7 @@ impl Endpoint {
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
             drop(guard);
-            return Connection::hello(stream, cancelled, deadline);
+            return Connection::negotiate(stream, cancelled, deadline, write);
         }
         self.launch(installation, &cancelled, deadline)?;
         // A losing launcher may exit before the other process publishes its socket.
@@ -451,7 +486,7 @@ impl Endpoint {
             check(&cancelled, deadline)?;
             if let Some(stream) = self.attach()? {
                 drop(guard);
-                return Connection::hello(stream, cancelled, deadline);
+                return Connection::negotiate(stream, cancelled, deadline, write);
             }
             thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
         }

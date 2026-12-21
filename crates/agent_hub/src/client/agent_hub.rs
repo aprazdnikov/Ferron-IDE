@@ -6,9 +6,11 @@ use crate::{
     policy::{Access, Channel},
 };
 use anyhow::{Context, Result, ensure};
+pub use hub_protocol as wire;
 use hub_protocol::{
     AccessRequest, AccessState, AccessStatus, Bind, Kind, OperationId, Resolve, Revoke,
 };
+pub mod tasks;
 pub use hub_protocol::{AgentInfo, Decision, Resolved, RunState, View, Welcome};
 use std::{
     path::PathBuf,
@@ -41,6 +43,8 @@ pub enum Phase {
 
 #[derive(Clone)]
 pub struct Snapshot {
+    pub session_id: uuid::Uuid,
+    pub writable: bool,
     pub generation: u64,
     pub project: Resolved,
     pub view: View,
@@ -88,6 +92,8 @@ pub fn select(
 }
 
 struct Shared {
+    session_id: uuid::Uuid,
+    tasks: tasks::Queue,
     state: State,
     binding: Option<(String, hub_protocol::ProjectId)>,
     generation: u64,
@@ -115,6 +121,8 @@ impl Session {
             selection,
             root,
             shared: Arc::new(Mutex::new(Shared {
+                session_id: uuid::Uuid::new_v4(),
+                tasks: Default::default(),
                 state: State::new(Phase::Disconnected),
                 binding: None,
                 generation: 0,
@@ -163,6 +171,7 @@ impl Session {
         self.cancelled.store(true, Ordering::Release);
         if let Ok(mut shared) = self.shared.lock() {
             shared.generation += 1;
+            shared.tasks.cancel();
             shared.state = State::new(Phase::Disconnected);
         }
     }
@@ -225,6 +234,23 @@ impl Session {
         access: Access,
         installation: Option<Installation>,
     ) -> Result<()> {
+        self.open(access, installation, false)
+    }
+
+    pub fn request_write(&mut self, access: Access) -> Result<()> {
+        ensure!(
+            !self.has_binding(),
+            "Forget the old grant before requesting write access"
+        );
+        self.open(access, None, true)
+    }
+
+    fn open(
+        &mut self,
+        access: Access,
+        installation: Option<Installation>,
+        write: bool,
+    ) -> Result<()> {
         self.disconnect();
         if !access.permits(&self.selection, Channel::Hub) || !self.can_reconnect(&self.selection) {
             if let Ok(mut shared) = self.shared.lock() {
@@ -239,6 +265,10 @@ impl Session {
             .shared
             .lock()
             .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
+        if write || shared.binding.is_none() {
+            shared.tasks.write = write;
+            shared.session_id = uuid::Uuid::new_v4();
+        }
         shared.state = State::new(Phase::Connecting);
         let worker = self.worker(access, installation, shared.generation);
         thread::Builder::new()
@@ -386,6 +416,9 @@ impl Worker {
             let retry = failures < 4
                 && (status == Phase::Stale
                     || (status == Phase::TimedOut && shared.binding.is_some()));
+            if !retry {
+                shared.tasks.cancel();
+            }
             if status == Phase::Stale && !retry {
                 status = Phase::Failed
             }
@@ -428,13 +461,15 @@ impl Worker {
         project_id: hub_protocol::ProjectId,
     ) -> Step<()> {
         self.check()?;
+        let write = self.current()?.tasks.write;
         let mut connection = self
             .endpoint
-            .connect(
+            .connect_mode(
                 &self.access,
                 &self.selection,
                 Launch::AttachOnly,
                 self.cancelled.clone(),
+                write,
             )
             .map_err(|_| Phase::RevokeFailed)?;
         self.check()?;
@@ -482,10 +517,11 @@ impl Worker {
 
     fn subscribe(&mut self) -> Step<()> {
         self.check()?;
+        let write = self.current()?.tasks.write;
         let installation = self.installation.take();
         let mut connection = self
             .endpoint
-            .connect(
+            .connect_mode(
                 &self.access,
                 &self.selection,
                 installation
@@ -493,6 +529,7 @@ impl Worker {
                     .map(Launch::Explicit)
                     .unwrap_or_default(),
                 self.cancelled.clone(),
+                write,
             )
             .map_err(|error| {
                 if error.is::<super::connection::Incompatible>() {
@@ -529,7 +566,11 @@ impl Worker {
             connection.client.call(AccessRequest {
                 root: root.clone(),
                 operation_id: operation(),
-                actions: vec!["tasks.read".into()],
+                actions: if write {
+                    vec!["tasks.read".into(), "tasks.write".into()]
+                } else {
+                    vec!["tasks.read".into()]
+                },
             })
         }
         .map_err(failure)?;
@@ -551,6 +592,7 @@ impl Worker {
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
         if previous.is_some_and(|(_, old)| old != project_id)
+            || (write && !grant.actions.iter().any(|action| action == "tasks.write"))
             || !grant.actions.iter().any(|action| action == "tasks.read")
         {
             return Err(Phase::Denied);
@@ -567,7 +609,6 @@ impl Worker {
             Err(error) => return Err(failure(error)),
         };
         self.check()?;
-        self.check()?;
         connection
             .client
             .subscribe(project_id.clone())
@@ -581,6 +622,10 @@ impl Worker {
                 Self::revoke(&mut connection, project_id, binding_id)?;
                 return Err(Phase::Revoked);
             }
+            if write && self.process_task(&mut connection, &project)? {
+                self.publish(&connection, &project)?;
+                continue;
+            }
             // The grant can change even on an idle subscription with no task events.
             if heartbeat.elapsed() >= Duration::from_secs(1) {
                 let reply = connection
@@ -592,7 +637,9 @@ impl Worker {
                 if reply.state != AccessState::Granted {
                     return Err(phase(reply.state));
                 }
-                if !reply.actions.iter().any(|action| action == "tasks.read") {
+                if (write && !reply.actions.iter().any(|action| action == "tasks.write"))
+                    || !reply.actions.iter().any(|action| action == "tasks.read")
+                {
                     return Err(Phase::Revoked);
                 }
                 heartbeat = Instant::now();
@@ -619,6 +666,8 @@ impl Worker {
         }
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
+            writable: shared.tasks.write,
+            session_id: shared.session_id,
             generation: self.generation,
             project: project.clone(),
             view: view.clone(),
@@ -674,7 +723,7 @@ mod tests {
 
     struct Server(BufReader<UnixStream>);
     impl Server {
-        fn hello(listener: &UnixListener) -> Result<Self> {
+        fn accept(listener: &UnixListener) -> Result<Self> {
             listener.set_nonblocking(true)?;
             let end = Instant::now() + Duration::from_secs(5);
             let stream = loop {
@@ -690,7 +739,10 @@ mod tests {
                 }
             };
             stream.set_read_timeout(Some(Duration::from_secs(4)))?;
-            let mut server = Self(BufReader::new(stream));
+            Ok(Self(BufReader::new(stream)))
+        }
+        fn hello(listener: &UnixListener) -> Result<Self> {
+            let mut server = Self::accept(listener)?;
             let reply: Value = serde_json::from_str(
                 include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/hello.jsonl")
                     .lines()
@@ -771,6 +823,154 @@ mod tests {
         Ok(())
     }
 
+    fn write_grant(listener: &UnixListener, root: &Path, bind: bool) -> Result<Server> {
+        let mut server = Server::accept(listener)?;
+        let hello=server.reply("system.hello",json!({"version":"1.1","app_version":"1.6","capabilities":["tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
+        assert_eq!(hello["max_version"], "1.1");
+        let grant = json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"});
+        let request = server.reply(
+            if bind {
+                "access.bind"
+            } else {
+                "access.request"
+            },
+            grant,
+        )?;
+        assert_eq!(request["root"], json!(root));
+        if bind {
+            assert_eq!(request["binding_id"], "handle")
+        } else {
+            assert_eq!(request["actions"], json!(["tasks.read", "tasks.write"]))
+        }
+        server.reply("projects.resolve",json!({"project_id":"A","canonical_root":root,"actual_root":root,"repository_id":"repo","confirmed":true}))?;
+        server.reply("agents.list", json!({"project_id":"A","agents":[]}))?;
+        server.reply("events.subscribe", view("one", if bind { 2 } else { 1 }))?;
+        Ok(server)
+    }
+
+    #[test]
+    fn lost_write_rebinds_before_lookup_and_never_resends() -> Result<()> {
+        use std::task::{Context as PollContext, Poll, Waker};
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.request_write(access(&selection))?;
+        let mut server = write_grant(&listener, &selection.canonical_root, false)?;
+        wait(&session, Phase::Ready)?;
+        let snapshot = session.state().snapshot.context("snapshot")?;
+        let operation_id = operation();
+        let mut reply = std::pin::pin!(session.submit(
+            snapshot.clone(),
+            tasks::Command::Create(wire::Create {
+                project_id: snapshot.view.project_id.clone(),
+                operation_id: operation_id.clone(),
+                title: "One".into(),
+                prompt: "Once".into()
+            })
+        ));
+        let sent: Value = wire::read(&mut server.0)?;
+        assert_eq!(sent["method"], "tasks.create");
+        drop(server);
+        let mut rebound = write_grant(&listener, &selection.canonical_root, true)?;
+        let request=rebound.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
+        assert_eq!(request["operation_id"], sent["params"]["operation_id"]);
+        assert_eq!(request["project_id"], "A");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Poll::Ready(value) = reply
+                .as_mut()
+                .poll(&mut PollContext::from_waker(Waker::noop()))
+            {
+                assert!(
+                    matches!(value,Ok(tasks::Response::Receipt(receipt)) if receipt.operation_id==operation_id)
+                );
+                break;
+            }
+            ensure!(Instant::now() < deadline, "missing reconciliation");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!session.is_current(&snapshot));
+        assert_eq!(
+            session
+                .state()
+                .snapshot
+                .context("new view")?
+                .view
+                .cursor
+                .seq
+                .0,
+            2
+        );
+        Ok(())
+    }
+    #[test]
+    fn invalidated_write_view_opens_new_channel_before_subscribing() -> Result<()> {
+        for kind in [Kind::StaleRevision, Kind::OutcomeUnknown] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.request_write(access(&selection))?;
+            let mut server = write_grant(&listener, &selection.canonical_root, false)?;
+            wait(&session, Phase::Ready)?;
+            let snapshot = session.state().snapshot.context("snapshot")?;
+            let project_id = snapshot.view.project_id.clone();
+            let command = if kind == Kind::OutcomeUnknown {
+                tasks::Command::Lookup(wire::OperationGet {
+                    project_id,
+                    operation_id: operation(),
+                })
+            } else {
+                tasks::Command::Preview(wire::Preview {
+                    project_id,
+                    task_id: "task".into(),
+                    expected_revision: wire::Counter(1),
+                    action: Some("start".into()),
+                    run: None,
+                    instructions: None,
+                })
+            };
+            let mut reply = std::pin::pin!(session.submit(snapshot.clone(), command));
+            let sent: Value = wire::read(&mut server.0)?;
+            assert_eq!(
+                sent["method"],
+                if kind == Kind::OutcomeUnknown {
+                    "operations.get"
+                } else {
+                    "tasks.preview"
+                }
+            );
+            writeln!(
+                server.0.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0","id":sent["id"],"error":{"code":-32000,"message":"Request rejected","data":{"kind":kind}}})
+            )?;
+            let _rebound = write_grant(&listener, &selection.canonical_root, true)?;
+            wait(&session, Phase::Ready)?;
+            assert!(!session.is_current(&snapshot));
+            assert!(
+                matches!(reply.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),std::task::Poll::Ready(Err(error)) if error==kind)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn write_requires_version_and_capability_before_sending_root() -> Result<()> {
+        use std::io::BufRead;
+        for version in ["1.0", "1.1"] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.request_write(access(&selection))?;
+            let mut server = Server::accept(&listener)?;
+            let capabilities = if version == "1.0" {
+                json!(["tasks.read", "tasks.write"])
+            } else {
+                json!(["tasks.read"])
+            };
+            server.reply("system.hello",json!({"version":version,"app_version":"1.6","capabilities":capabilities,"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
+            wait(&session, Phase::Incompatible)?;
+            assert!(server.0.fill_buf()?.is_empty());
+        }
+        Ok(())
+    }
     #[test]
     fn incompatible_and_stalled_services_do_not_receive_project_details() -> Result<()> {
         use std::io::Read;
