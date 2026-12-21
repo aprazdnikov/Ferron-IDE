@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":"1","method":"tasks.stop","params":{"project_id":"p1","task_id":"t","operation_id":"00000000-0000-4000-8000-000000000401","expected_revision":"1","run_token":"live1"}}
+{"jsonrpc":"2.0","id":"1","result":{"project_id":"p1","task":{"task_id":"t","revision":"1","title":"Edit","archived":false,"status":"planned","allowed_actions":[]},"active":null,"operation_id":"00000000-0000-4000-8000-000000000401"}}
+{"jsonrpc":"2.0","id":"2","method":"tasks.archive","params":{"project_id":"p1","task_id":"t","operation_id":"00000000-0000-4000-8000-000000000402","expected_revision":"1","archived":true}}
+{"jsonrpc":"2.0","id":"2","result":{"project_id":"p1","task":{"task_id":"t","revision":"2","title":"Edit","archived":true,"status":"planned","allowed_actions":[]},"active":null,"operation_id":"00000000-0000-4000-8000-000000000402"}}
+{"jsonrpc":"2.0","id":"3","method":"tasks.archive","params":{"project_id":"p1","task_id":"t","operation_id":"00000000-0000-4000-8000-000000000403","expected_revision":"2","archived":false}}
+{"jsonrpc":"2.0","id":"3","result":{"project_id":"p1","task":{"task_id":"t","revision":"3","title":"Edit","archived":false,"status":"planned","allowed_actions":[]},"active":null,"operation_id":"00000000-0000-4000-8000-000000000403"}}
+{"jsonrpc":"2.0","id":"4","method":"approvals.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"4","result":{"project_id":"p1","pending":[{"task_id":"t","run_token":"live1","request_id":"approval","kind":"approval","text":"Allow?","deadline":"2026-12-18T12:00:00Z"}]}}

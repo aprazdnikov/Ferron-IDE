@@ -239,3 +239,6 @@ impl Call for hub_protocol::MessagesEdit {}
 impl Call for hub_protocol::MessagesMove {}
 impl Call for hub_protocol::MessagesRemove {}
 impl Call for hub_protocol::MessagesResume {}
+impl Call for hub_protocol::Stop {}
+impl Call for hub_protocol::Archive {}
+impl Call for hub_protocol::Approvals {}

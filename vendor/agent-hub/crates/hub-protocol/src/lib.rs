@@ -426,6 +426,34 @@ pub struct Start {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Stop {
+    pub project_id: ProjectId,
+    pub task_id: String,
+    pub operation_id: OperationId,
+    pub expected_revision: Counter,
+    pub run_token: RunToken,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Archive {
+    pub project_id: ProjectId,
+    pub task_id: String,
+    pub operation_id: OperationId,
+    pub expected_revision: Counter,
+    pub archived: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Approvals {
+    pub project_id: ProjectId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalsReply {
+    pub project_id: ProjectId,
+    pub pending: Vec<Pending>,
+}
+impl Response for ApprovalsReply {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Approve {
     pub project_id: ProjectId,
     pub operation_id: OperationId,
@@ -589,7 +617,7 @@ macro_rules! methods {
         #[must_use]
         pub fn schemas() -> serde_json::Value {
             serde_json::json!({
-                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get", "queue.enqueue", "queue.dequeue", "queue.resume", "messages.list", "messages.enqueue", "messages.edit", "messages.move", "messages.remove", "messages.resume"],
+                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get", "queue.enqueue", "queue.dequeue", "queue.resume", "messages.list", "messages.enqueue", "messages.edit", "messages.move", "messages.remove", "messages.resume","tasks.stop","tasks.archive"],
                 "methods": { $($name: schema::<$ty>()),* },
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
@@ -868,6 +896,15 @@ Preview => Plan, "tasks.preview", "tasks.write", project_id
     => |q: &Preview, r: &Plan| correlate(q.task_id == r.task_id, Kind::StaleRevision);
 Start => Receipt, "tasks.start", "tasks.write", project_id
     => |q: &Start, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), None);
+Stop => Receipt, "tasks.stop","tasks.write",project_id => |q:&Stop,r:&Receipt|{
+r.verify(&q.operation_id,Some(&q.task_id),None)?;
+correlate(r.active.is_none() && r.task.revision.0==q.expected_revision.0,Kind::StaleRun)
+};
+Archive => Receipt,"tasks.archive","tasks.write",project_id => |q:&Archive,r:&Receipt|{
+r.verify(&q.operation_id,Some(&q.task_id),None)?;
+correlate(r.active.is_none() && r.task.archived==q.archived,Kind::StaleRevision)
+};
+Approvals => ApprovalsReply,"approvals.list","interactions",project_id => |_q:&Approvals,r:&ApprovalsReply|correlate(r.pending.iter().all(|p|p.kind==Decision::Approval),Kind::Unsupported);
 Approve => Receipt, "approvals.respond", "interactions", project_id
     => |q: &Approve, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), Some(&q.run_token));
 Answer => Receipt, "questions.respond", "interactions", project_id

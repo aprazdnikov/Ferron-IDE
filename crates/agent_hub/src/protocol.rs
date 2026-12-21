@@ -102,12 +102,11 @@ fn capability(method: &str) -> Option<&'static str> {
         "events.subscribe" | "projects.resolve" | "agents.list" | "projects.list"
         | "tasks.list" | "tasks.get" | "queue.list" | "worktrees.list" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" | "tasks.retry" | "tasks.resume"
-        | "tasks.edit" | "operations.get" | "queue.enqueue" | "queue.dequeue" | "queue.resume" => {
-            Some("tasks.write")
-        }
+        | "tasks.edit" | "tasks.stop" | "tasks.archive" | "operations.get" | "queue.enqueue"
+        | "queue.dequeue" | "queue.resume" => Some("tasks.write"),
         "messages.list" | "messages.enqueue" | "messages.edit" | "messages.move"
         | "messages.remove" | "messages.resume" => Some("messages"),
-        "questions.respond" | "approvals.respond" => Some("interactions"),
+        "approvals.list" | "questions.respond" | "approvals.respond" => Some("interactions"),
         "results.get" | "tasks.rework" => Some("review"),
         _ => None,
     }
@@ -495,7 +494,9 @@ impl Client {
             return Err(Failure::Denied);
         }
         let allowed = match method {
-            "questions.respond" | "approvals.respond" => self.can_respond(method, params, now),
+            "approvals.list" | "questions.respond" | "approvals.respond" => {
+                self.can_respond(method, params, now)
+            }
             "tasks.create" => true,
             "results.get" => view.results.iter().any(|attempt| {
                 params["task_id"] == attempt.task_id && params["run"] == attempt.run.get()
