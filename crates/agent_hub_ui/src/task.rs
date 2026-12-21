@@ -16,6 +16,7 @@ struct Attempt {
     state: &'static str,
 }
 
+mod queues;
 mod transport;
 use transport::*;
 
@@ -135,7 +136,7 @@ impl TestClient {
                     archived: false,
                     wait_reason: Some("Awaiting review"),
                     attempts: vec![],
-                    allowed_actions: vec!["tasks.edit", "tasks.preview"],
+                    allowed_actions: vec!["tasks.edit", "tasks.preview", "queue.enqueue"],
                 },
                 Card {
                     options: Options::default(),
@@ -152,7 +153,14 @@ impl TestClient {
                         step: 1,
                         state: "Running",
                     }],
-                    allowed_actions: vec![],
+                    allowed_actions: vec![
+                        "messages.list",
+                        "messages.enqueue",
+                        "messages.move",
+                        "messages.remove",
+                        "messages.edit",
+                        "messages.resume",
+                    ],
                 },
                 Card {
                     options: Options::default(),
@@ -165,7 +173,7 @@ impl TestClient {
                     archived: false,
                     wait_reason: Some("Working copy busy"),
                     attempts: vec![],
-                    allowed_actions: vec!["tasks.edit", "tasks.preview"],
+                    allowed_actions: vec!["tasks.edit", "tasks.preview", "queue.dequeue"],
                 },
                 Card {
                     options: Options::default(),
@@ -249,7 +257,7 @@ impl TestClient {
         Self {
             projects: Self::fixtures(),
             project_id: "p1",
-            capabilities: vec!["tasks.read", "tasks.write"],
+            capabilities: vec!["tasks.read", "tasks.write", "messages"],
             plan: None,
             rules_revision: 0,
             next_preview: 0,

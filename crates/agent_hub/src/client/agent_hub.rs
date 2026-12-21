@@ -903,6 +903,89 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn messages_all_requires_one_revision_and_restarts_at_zero() -> Result<()> {
+        let project = wire::ProjectId("A".into());
+        let actions = vec![
+            "tasks.read".to_owned(),
+            "tasks.write".to_owned(),
+            "messages".to_owned(),
+        ];
+        let page = |revision: &str, offset: usize, text: &str, next: Option<usize>| {
+            json!({
+                "project_id":"A","task_id":"task","revision":revision,"rules_revision":"1",
+                "offset":offset,"next_offset":next,"paused":true,"allowed_actions":["messages.resume"],"messages":[text]
+            })
+        };
+        let mut input = Vec::new();
+        for (index,result) in [
+            json!({"version":"1.1","app_version":"1.6","capabilities":actions,"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}),
+            json!({"request_id":"r","state":"granted","actions":actions,"project_id":"A","binding_id":"handle"}),
+            view("one",1),page("1",0,"discard",Some(1)),page("2",1,"new",None),
+            view("one",2),page("2",0,"first",Some(1)),page("2",1,"second",None)
+        ].into_iter().enumerate(){
+            wire::write(&mut input,&json!({"jsonrpc":"2.0","id":(index+1).to_string(),"result":result}))?;
+        }
+        let mut output = Vec::new();
+        let mut client = hub_client::Client::new(input.as_slice(), &mut output);
+        client
+            .hello_write()
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        client
+            .call(wire::AccessRequest {
+                root: "/test".into(),
+                operation_id: operation(),
+                actions,
+            })
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        client
+            .subscribe(project.clone())
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        assert!(matches!(
+            client.messages_all(project.clone(), "task".into()),
+            Err(hub_client::Error::Protocol(Kind::StaleRevision))
+        ));
+        assert!(client.view().is_none());
+        client
+            .subscribe(project.clone())
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let messages = client
+            .messages_all(project, "task".into())
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        assert_eq!(messages.messages, ["first", "second"]);
+        assert!(messages.paused && messages.next_offset.is_none());
+        let mut sent = output.as_slice();
+        for method in [
+            "system.hello",
+            "access.request",
+            "events.subscribe",
+            "messages.list",
+            "messages.list",
+            "events.subscribe",
+            "messages.list",
+            "messages.list",
+        ] {
+            let frame: Value = wire::read(&mut sent)?;
+            assert_eq!(frame["method"], method);
+            if method == "messages.list" {
+                let params = &frame["params"];
+                match frame["id"].as_str() {
+                    Some("4" | "7") => {
+                        assert!(params["offset"].is_null() && params["expected_revision"].is_null())
+                    }
+                    Some("5" | "8") => {
+                        assert_eq!(params["offset"], 1);
+                        assert_eq!(
+                            params["expected_revision"],
+                            if frame["id"] == "5" { "1" } else { "2" }
+                        );
+                    }
+                    _ => anyhow::bail!("unexpected request"),
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn lost_start_and_lost_lookup_only_retry_the_receipt() -> Result<()> {
         use std::task::{Context as PollContext, Poll, Waker};
         for failure in [

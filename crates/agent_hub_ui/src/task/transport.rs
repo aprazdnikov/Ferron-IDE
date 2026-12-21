@@ -31,7 +31,8 @@ impl Options {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Change {
+pub(super) enum Change {
+    Queue(super::queues::Review),
     Create(Draft),
     Prompt(u32, u64, String),
     Settings(u32, u64, Options),
@@ -46,10 +47,11 @@ pub(super) struct Pending {
 
 #[derive(Default)]
 pub(super) struct Transport {
+    pub(super) queues: super::queues::Queues,
     pub(super) plan: Option<Plan>,
     receipts: HashMap<Uuid, (Change, u32)>,
     calls: Vec<(&'static str, Uuid)>,
-    lose_reply: bool,
+    pub(super) lose_reply: bool,
     fail_next: bool,
     instructions: HashMap<(u32, u32), String>,
 }
@@ -105,6 +107,7 @@ impl Transport {
         change: Change,
     ) -> Result<u32, Fault> {
         let method = match &change {
+            Change::Queue(review) => review.change.method(),
             Change::Create(_) => "tasks.create",
             Change::Settings(..) | Change::Prompt(..) => "tasks.edit",
             Change::Launch(plan) => plan.request.action.method(),
@@ -118,6 +121,12 @@ impl Transport {
             };
         }
         let id = match &change {
+            Change::Queue(review) => {
+                let card =
+                    Self::target(cards, review.task, review.revision, review.change.method())?;
+                self.queues.apply(card, review)?;
+                card.id
+            }
             Change::Create(draft) => {
                 draft.validate()?;
                 let id = cards.iter().map(|card| card.id).max().unwrap_or_default() + 1;
@@ -244,6 +253,7 @@ impl Project {
             return Err(CONFLICT);
         }
         match &pending.change {
+            Change::Queue(_) => {}
             Change::Create(draft) => {
                 if self.drafts.get(&None) == Some(draft) {
                     self.drafts.remove(&None);
@@ -283,7 +293,7 @@ impl TestClient {
         Ok(revision)
     }
 
-    fn send(&mut self, change: Change) -> Result<u32, Fault> {
+    pub(super) fn send(&mut self, change: Change) -> Result<u32, Fault> {
         if !self.allowed(None) {
             return Err(DENIED);
         }

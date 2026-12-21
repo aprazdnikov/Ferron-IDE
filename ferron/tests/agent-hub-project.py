@@ -1074,6 +1074,27 @@ def tasks_scenario(stack, roots):
 
     first = open_project(stack, "Main", roots[0])
     keys("ctrl+alt+shift+j")
+    if os.environ.get("F03_QUEUES"):
+        keys("shift+Tab", "Return")
+        first_page = shot("queues", 450, 340, 255)
+        tabs(9)
+        keys("Return")
+        second_page = shot("page-two", 450, 340, 255)
+        assert first_page != second_page
+        tabs(10)
+        keys("Return", "ctrl+a")
+        type_text("Updated third")
+        keys("Return")
+        shot("edit-third")
+        keys("shift+Tab", "Return")
+        shot("updated")
+        keys("shift+Tab", "Return")
+        review = shot("review-all", 245, 220, 245)
+        keys("shift+Tab", "Return")
+        assert shot("resumed", 245, 220, 245) != review
+        keys("Escape")
+        print("PASS queue pages, third message and full review")
+        return
     initial = shot("sections", 292, 40)
     tabs(9)
     keys("Return", "Return")

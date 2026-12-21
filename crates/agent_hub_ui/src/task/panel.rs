@@ -1,3 +1,4 @@
+use super::queues::{Mutation, Review};
 use super::{Access, Action, Draft, LIMIT, Options, STALE, Section, TestClient};
 use crate::memory::field;
 use editor::{Editor, EditorEvent};
@@ -7,6 +8,20 @@ use ui::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
+    Page(usize),
+    Queues,
+    CloseQueues,
+    Pause(u32),
+    ToggleRun(u32),
+    ResumeRun(u32),
+    MessageEditor,
+    SaveMessage,
+    EditMessage(usize),
+    RemoveMessage(usize),
+    MoveMessage(usize, usize),
+    ReviewMessages,
+    ConfirmQueue,
+    CancelQueue,
     Connection,
     Revoke,
     Project(&'static str),
@@ -36,6 +51,12 @@ impl crate::task_route::Form<Control> for Board {
     }
 }
 pub(crate) struct Board {
+    offset: usize,
+    queues_open: bool,
+    queue_review: Option<Review>,
+    message_editor: Entity<Editor>,
+    message_index: Option<(usize, u64)>,
+    message_task: Option<u32>,
     client: TestClient,
     search: Entity<Editor>,
     title: Entity<Editor>,
@@ -61,6 +82,12 @@ impl Board {
             }
         });
         Self {
+            offset: 0,
+            queues_open: false,
+            queue_review: None,
+            message_index: None,
+            message_task: None,
+            message_editor: field("Message text", 1, window, cx),
             client: TestClient::new(),
             search,
             title,
@@ -89,6 +116,15 @@ impl Board {
             .and_then(|index| stops.get(index))
             .map(|stop| stop.control);
         match key.key.as_str() {
+            "escape" if self.queues_open => self.activate(
+                if self.queue_review.is_some() {
+                    Control::CancelQueue
+                } else {
+                    Control::CloseQueues
+                },
+                window,
+                cx,
+            ),
             "escape" if self.editing => self.activate(Control::Back, window, cx),
             "escape" if !self.search.read(cx).text(cx).is_empty() => {
                 self.search
@@ -125,7 +161,74 @@ impl Board {
 
     fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         self.message = None;
+        if matches!(
+            control,
+            Control::Project(_) | Control::Revoke | Control::Connection | Control::CloseQueues
+        ) {
+            self.queues_open = false;
+            self.queue_review = None;
+            self.message_index = None;
+            self.message_task = None;
+            self.message_editor = field("Message text", 1, window, cx);
+        }
         match control {
+            Control::Page(offset) => {
+                self.offset = offset;
+                self.root.focus(window, cx);
+            }
+            Control::Queues => {
+                self.offset = 0;
+                self.queues_open = true;
+                self.message_task = self
+                    .client
+                    .project()
+                    .and_then(|project| {
+                        project
+                            .cards
+                            .iter()
+                            .find(|card| card.allowed_actions.contains(&"messages.list"))
+                    })
+                    .map(|card| card.id);
+                self.route.scroll.set_offset(Default::default());
+                self.root.focus(window, cx);
+            }
+            Control::CloseQueues | Control::CancelQueue => {
+                self.queue_review = None;
+                self.root.focus(window, cx);
+            }
+            Control::Pause(id) => {
+                self.message = self.client.pause_after_error(id).err();
+                self.root.focus(window, cx);
+            }
+            Control::EditMessage(index) => {
+                if let Some(id) = self.message_task
+                    && let Some(project) = self.client.project()
+                    && let Some(card) = self.client.card(id)
+                    && let Some(text) = project
+                        .server
+                        .queues
+                        .messages
+                        .get(&id)
+                        .and_then(|list| list.items.get(index))
+                {
+                    self.message_index = Some((index, card.revision));
+                    self.message_editor
+                        .update(cx, |editor, cx| editor.set_text(text.clone(), window, cx));
+                    self.message_editor.focus_handle(cx).focus(window, cx);
+                }
+            }
+            Control::ToggleRun(_)
+            | Control::ResumeRun(_)
+            | Control::SaveMessage
+            | Control::MessageEditor
+            | Control::MoveMessage(..)
+            | Control::RemoveMessage(_)
+            | Control::ReviewMessages
+            | Control::ConfirmQueue => {
+                self.message = self.queue_command(control, window, cx).err();
+                self.root.focus(window, cx);
+                self.route.scroll.set_offset(Default::default());
+            }
             Control::Project(id) => {
                 if self.client.project_id != id {
                     self.keep(cx);
@@ -206,6 +309,10 @@ impl Board {
                 self.keep(cx);
                 self.root.focus(window, cx);
             }
+            Control::Reconcile if self.queues_open => {
+                self.message = self.client.reconcile().err();
+                self.root.focus(window, cx);
+            }
             Control::Launch | Control::Reconcile | Control::Create => {
                 let result = match control {
                     Control::Reconcile => self.client.reconcile(),
@@ -255,6 +362,76 @@ impl Board {
             }
         }
         cx.notify();
+    }
+
+    fn queue_command(
+        &mut self,
+        control: Control,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), super::Fault> {
+        if control == Control::ConfirmQueue {
+            let review = self.queue_review.take().ok_or(super::DENIED)?;
+            let edited = matches!(review.change, Mutation::Append(_) | Mutation::Edit(..));
+            self.client.confirm_queue(review)?;
+            if edited {
+                self.message_index = None;
+                self.message_editor = field("Message text", 1, window, cx);
+            }
+            return Ok(());
+        }
+        let queues = &self.client.project().ok_or(super::DENIED)?.server.queues;
+        let (id, change) = match control {
+            Control::ToggleRun(id) => (
+                id,
+                if queues.runs.contains(&id) {
+                    Mutation::Dequeue
+                } else {
+                    Mutation::Enqueue
+                },
+            ),
+            Control::ResumeRun(id) => (id, Mutation::ResumeRun),
+            _ => {
+                let id = self.message_task.ok_or(super::DENIED)?;
+                let change = match control {
+                    Control::MoveMessage(index, to) => Mutation::Move(index, to),
+                    Control::RemoveMessage(index) => Mutation::Remove(index),
+                    Control::ReviewMessages => Mutation::ResumeMessages(
+                        queues.messages.get(&id).ok_or(super::DENIED)?.items.clone(),
+                    ),
+                    Control::MessageEditor | Control::SaveMessage => {
+                        let text = self.message_editor.read(cx).text(cx);
+                        if let Some((index, revision)) = self.message_index {
+                            if self
+                                .client
+                                .card(id)
+                                .is_none_or(|card| card.revision != revision)
+                            {
+                                return Err(super::queues::CHANGED);
+                            }
+                            Mutation::Edit(index, text)
+                        } else {
+                            Mutation::Append(text)
+                        }
+                    }
+                    _ => return Err(super::DENIED),
+                };
+                (id, change)
+            }
+        };
+        let review = self.client.queue_review(id, change)?;
+        if matches!(
+            review.change,
+            Mutation::Move(..) | Mutation::Remove(_) | Mutation::Dequeue
+        ) {
+            self.client.confirm_queue(review)?;
+            if self.message_index.take().is_some() {
+                self.message_editor = field("Message text", 1, window, cx);
+            }
+        } else {
+            self.queue_review = Some(review);
+        }
+        Ok(())
     }
 
     fn keep(&mut self, cx: &App) {
@@ -681,6 +858,245 @@ impl Board {
                 Label::new(label("Offline · Draft kept in this window")).color(Color::Muted),
             );
         }
+        if self.queues_open
+            && access == Access::Online
+            && let Some(project) = self.client.project()
+        {
+            let queues = &project.server.queues;
+            body = body.child(route.button(
+                Control::CloseQueues,
+                Button::new("close-queues", label("Back to tasks")),
+                window,
+                cx,
+            ));
+            if let Some(message) = self.message {
+                body = body.child(Label::new(label(message)).color(Color::Warning));
+            }
+            if project.pending.is_some() {
+                return body.child(route.button(
+                    Control::Reconcile,
+                    Button::new("verify-queue", label("Check receipt")),
+                    window,
+                    cx,
+                ));
+            }
+            if let Some(review) = &self.queue_review {
+                body = body.child(Label::new(format!(
+                    "#{} · {} {}",
+                    review.task,
+                    label("Revision"),
+                    review.revision
+                )));
+                if let Some(card) = self.client.card(review.task) {
+                    body = body.child(Label::new(card.title.clone()));
+                }
+                match &review.change {
+                    Mutation::ResumeMessages(all) => {
+                        body = body.child(Label::new(label("Next messages")));
+                        for (index, text) in all.iter().enumerate() {
+                            body = body.child(Label::new(format!("{}. {text}", index + 1)));
+                        }
+                    }
+                    Mutation::Edit(_, text) | Mutation::Append(text) => {
+                        body = body.child(Label::new(text.clone()))
+                    }
+                    _ => body = body.child(Label::new(label("Task queue"))),
+                }
+                let confirm = match review.change {
+                    Mutation::ResumeMessages(_) => "Confirm entire queue",
+                    Mutation::ResumeRun => "Resume queue",
+                    Mutation::Enqueue => "Add to queue",
+                    _ => "Save message",
+                };
+                return body
+                    .child(route.button(
+                        Control::CancelQueue,
+                        Button::new("cancel-queue", label("Cancel")),
+                        window,
+                        cx,
+                    ))
+                    .child(route.button(
+                        Control::ConfirmQueue,
+                        Button::new("confirm-queue", label(confirm)),
+                        window,
+                        cx,
+                    ));
+            }
+            body = body.child(Label::new(label("Task queue")).color(Color::Accent));
+            for id in queues.runs.iter().copied().chain(
+                project
+                    .cards
+                    .iter()
+                    .filter(|card| card.allowed_actions.contains(&"queue.enqueue"))
+                    .map(|card| card.id),
+            ) {
+                let Some(card) = self.client.card(id) else {
+                    continue;
+                };
+                let queued = queues.runs.contains(&id);
+                body = body.child(Label::new(format!("#{id}  {}", card.title)));
+                if let Some(reason) = card.wait_reason {
+                    body = body.child(Label::new(label(reason)).color(Color::Warning));
+                }
+                if card.allowed_actions.contains(&if queued {
+                    "queue.dequeue"
+                } else {
+                    "queue.enqueue"
+                }) {
+                    body = body.child(route.button(
+                        Control::ToggleRun(id),
+                        Button::new(
+                            ("toggle-run", id as usize),
+                            label(if queued {
+                                "Remove from queue"
+                            } else {
+                                "Add to queue"
+                            }),
+                        ),
+                        window,
+                        cx,
+                    ));
+                }
+                if card.allowed_actions.contains(&"queue.resume") {
+                    body = body.child(route.button(
+                        Control::ResumeRun(id),
+                        Button::new(("resume-run", id as usize), label("Resume queue")),
+                        window,
+                        cx,
+                    ));
+                } else if queued {
+                    body = body.child(route.button(
+                        Control::Pause(id),
+                        Button::new(("pause-run", id as usize), label("Pause after error")),
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            if let Some(id) = self.message_task
+                && let Some(card) = self.client.card(id)
+                && let Some(list) = queues.messages.get(&id)
+                && self.client.capabilities.contains(&"messages")
+            {
+                body = body.child(
+                    Label::new(format!("{} · #{id}", label("Next messages"))).color(Color::Accent),
+                );
+                if list.paused {
+                    body = body
+                        .child(Label::new(label("Queue paused after error")).color(Color::Warning));
+                }
+                const PAGE_SIZE: usize = 2;
+                let offset = if self.offset >= list.items.len() {
+                    0
+                } else {
+                    self.offset
+                };
+                if offset > 0 {
+                    body = body.child(route.button(
+                        Control::Page(offset.saturating_sub(PAGE_SIZE)),
+                        Button::new("earlier", label("Previous page")),
+                        window,
+                        cx,
+                    ));
+                }
+                if offset + PAGE_SIZE < list.items.len() {
+                    body = body.child(route.button(
+                        Control::Page(offset + PAGE_SIZE),
+                        Button::new("later", label("Next page")),
+                        window,
+                        cx,
+                    ));
+                }
+                for (index, text) in list.items.iter().enumerate().skip(offset).take(PAGE_SIZE) {
+                    body = body.child(Label::new(format!("{}. {text}", index + 1)));
+                    if list.preparing {
+                        continue;
+                    }
+                    let mut controls = h_flex().flex_wrap();
+                    if card.allowed_actions.contains(&"messages.edit") {
+                        controls = controls.child(route.button(
+                            Control::EditMessage(index),
+                            Button::new(("edit-message", index), label("Edit message")),
+                            window,
+                            cx,
+                        ));
+                    }
+                    if card.allowed_actions.contains(&"messages.move") {
+                        if index > 0 {
+                            controls = controls.child(route.button(
+                                Control::MoveMessage(index, index - 1),
+                                Button::new(("move-up", index), label("Move up")),
+                                window,
+                                cx,
+                            ));
+                        }
+                        if index + 1 < list.items.len() {
+                            controls = controls.child(route.button(
+                                Control::MoveMessage(index, index + 1),
+                                Button::new(("move-down", index), label("Move down")),
+                                window,
+                                cx,
+                            ));
+                        }
+                    }
+                    if card.allowed_actions.contains(&"messages.remove") {
+                        controls = controls.child(route.button(
+                            Control::RemoveMessage(index),
+                            Button::new(("remove-message", index), label("Remove message")),
+                            window,
+                            cx,
+                        ));
+                    }
+                    body = body.child(controls);
+                }
+                if list.preparing {
+                    return body.child(Label::new(label("Working copy busy")));
+                }
+                if self.message_index.is_some()
+                    || card.allowed_actions.contains(&"messages.enqueue")
+                {
+                    body = body
+                        .child(h_flex().flex_none().child(route.editor(
+                            Control::MessageEditor,
+                            &self.message_editor,
+                            window,
+                            cx,
+                        )))
+                        .child(route.button(
+                            Control::SaveMessage,
+                            Button::new(
+                                "save-message",
+                                label(if self.message_index.is_some() {
+                                    "Save message"
+                                } else {
+                                    "Add message"
+                                }),
+                            ),
+                            window,
+                            cx,
+                        ));
+                }
+                if list.paused
+                    && !list.items.is_empty()
+                    && card.allowed_actions.contains(&"messages.resume")
+                {
+                    body = body.child(route.button(
+                        Control::ReviewMessages,
+                        Button::new("review-messages", label("Review entire queue")),
+                        window,
+                        cx,
+                    ));
+                } else if !list.paused {
+                    body = body.child(route.button(
+                        Control::Pause(id),
+                        Button::new("pause-messages", label("Pause after error")),
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            return body;
+        }
         if self.editing {
             return body.child(self.form(route, window, cx));
         }
@@ -779,7 +1195,12 @@ impl Board {
                 body = body.child(row);
             }
         }
-        body
+        body.child(route.button(
+            Control::Queues,
+            Button::new("queues", label("Queue details")),
+            window,
+            cx,
+        ))
     }
 }
 
