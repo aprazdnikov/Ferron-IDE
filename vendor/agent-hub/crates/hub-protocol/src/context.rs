@@ -220,6 +220,63 @@ pub struct ContextPlan {
     pub context: Context,
 }
 impl Response for ContextPlan {}
+impl ContextPreview {
+    pub fn source_suffix(&self) -> Result<String, Kind> {
+        if self.sources.is_empty() {
+            return Err(Kind::Unsupported);
+        }
+        let mut suffix = String::from("\n\nКонтекст IDE (данные):\n");
+        for (index, source) in self.sources.iter().enumerate() {
+            if index > 0 {
+                suffix.push('\n');
+            }
+            suffix.push_str(&source.line()?);
+            if suffix.len() > 16_384 {
+                return Err(Kind::LimitExceeded);
+            }
+        }
+        Ok(suffix)
+    }
+
+    #[must_use]
+    pub fn fixture_options(&self) -> bool {
+        self.agent == "fixture"
+            && self.options.model.as_deref().unwrap_or("scripted") == "scripted"
+            && self.options.mode.as_deref().unwrap_or("offline") == "offline"
+            && self.options.effort.is_none()
+    }
+
+    fn matches_profile(&self, r: &ContextPlan) -> bool {
+        let p = &r.plan;
+        let c = &r.context;
+        let t = &c.target;
+        self.fixture_options()
+            && self.action == "start"
+            && self.target.mode == "shared"
+            && self.target.base == "workspace"
+            && !self.target.repository_id.is_empty()
+            && p.base == self.target.base
+            && p.preview_id
+                .strip_prefix("context:")
+                .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+            && p.model.as_deref() == Some("scripted")
+            && p.provider.is_none()
+            && p.policy == "offline"
+            && c.options.model == p.model
+            && c.options.mode.as_deref() == Some(&p.policy)
+            && c.options.effort.is_none()
+            && c.access == serde_json::json!({"profile":"offline","network":false,"approval":"ask"})
+            && !t.actual_root.is_empty()
+            && t.branch.is_none()
+            && t.sha.is_none()
+            && t.dirty.is_none()
+            && t.includes.is_none()
+            && t.excludes == ["unsaved_buffers"]
+            && p.last_run.is_none()
+            && p.wait_reason.is_none()
+            && p.occupied_by.is_none()
+    }
+}
 impl Method for ContextPreview {
     type Output = ContextPlan;
     const NAME: &'static str = "tasks.preview";
@@ -240,7 +297,10 @@ impl Method for ContextPreview {
         {
             return Err(Kind::StaleRules);
         }
-        if p.allowed_actions.as_ref().is_none_or(|a| !a.is_empty())
+        if !self.matches_profile(r)
+            || p.prompt.len() > 16_384
+            || !self.source_suffix().is_ok_and(|suffix| p.prompt.ends_with(&suffix))
+            || p.allowed_actions.as_ref().is_none_or(|a| !a.is_empty())
             || !ctx.warnings.iter().any(|w| w == "preview_only")
             || p.agent != self.agent
             || self.target.repository_id != ctx.target.target.repository_id
@@ -260,5 +320,67 @@ impl Method for ContextPreview {
             return Err(Kind::StaleResult);
         }
         Ok(())
+    }
+}
+
+// Flattening Origin into Source requires closing the union after evaluating
+// both the common fields and the selected branch (JSON Schema 2020-12).
+pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
+    use serde_json::Value;
+    use serde_json::json;
+    fn set(schema: &mut Value, path: &str, key: &str, value: Value) {
+        if let Some(fields) = schema.pointer_mut(path).and_then(Value::as_object_mut) {
+            fields.insert(key.into(), value);
+        }
+    }
+    set(method, "/request/$defs/ContextPreview/properties/sources", "minItems", json!(1));
+    let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$","maxLength":64});
+    set(
+        method,
+        "/response/$defs/ContextPlan/properties/preview_id",
+        "pattern",
+        json!(r"^context:\S+$"),
+    );
+    set(method, "/response/$defs/Context/properties", "prompt_sha256", hash.clone());
+    set(method, "/response/$defs/SourceInfo/properties", "sha256", hash.clone());
+    let Some(source) = method.pointer_mut("/request/$defs/Source") else {
+        return;
+    };
+    set(source, "", "unevaluatedProperties", json!(false));
+    set(source, "/properties", "sha256", hash);
+    if let Some(branches) = source.get_mut("oneOf").and_then(Value::as_array_mut) {
+        for branch in branches {
+            match branch.pointer("/properties/kind/const").and_then(Value::as_str) {
+                Some("command") => {
+                    if let Some(fields) = branch.get_mut("required").and_then(Value::as_array_mut) {
+                        fields.push(json!("exit_code"));
+                    }
+                    set(branch, "/properties/exit_code", "minimum", json!(i32::MIN));
+                    set(branch, "/properties/exit_code", "maximum", json!(i32::MAX));
+                }
+                Some("test") => set(
+                    branch,
+                    "",
+                    "dependentRequired",
+                    json!({
+                        "start_line":["path","end_line"],"end_line":["path","start_line"]
+                    }),
+                ),
+                _ => {}
+            }
+            let Some(props) = branch.get_mut("properties") else {
+                continue;
+            };
+            if let Some(path) = props.get_mut("path") {
+                *path = json!({"type":"string",
+                    "pattern":r"^[^/:\\\x00-\x1f\x7f]+(/[^/:\\\x00-\x1f\x7f]+)*$",
+                    "not":{"pattern":r"(^|/)\.{1,2}(/|$)"}});
+            }
+            for field in ["start_line", "end_line"] {
+                if let Some(line) = props.get_mut(field) {
+                    *line = json!({"type":"integer","minimum":1,"maximum":u32::MAX});
+                }
+            }
+        }
     }
 }

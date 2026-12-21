@@ -6604,6 +6604,7 @@
                   "items": {
                     "$ref": "#/$defs/Source"
                   },
+                  "minItems": 1,
                   "type": "array"
                 },
                 "target": {
@@ -6649,6 +6650,10 @@
                       "type": "string"
                     },
                     "path": {
+                      "not": {
+                        "pattern": "(^|/)\\.{1,2}(/|$)"
+                      },
+                      "pattern": "^[^/:\\\\\\x00-\\x1f\\x7f]+(/[^/:\\\\\\x00-\\x1f\\x7f]+)*$",
                       "type": "string"
                     }
                   },
@@ -6661,8 +6666,8 @@
                 {
                   "properties": {
                     "end_line": {
-                      "format": "uint32",
-                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "minimum": 1,
                       "type": "integer"
                     },
                     "kind": {
@@ -6670,11 +6675,15 @@
                       "type": "string"
                     },
                     "path": {
+                      "not": {
+                        "pattern": "(^|/)\\.{1,2}(/|$)"
+                      },
+                      "pattern": "^[^/:\\\\\\x00-\\x1f\\x7f]+(/[^/:\\\\\\x00-\\x1f\\x7f]+)*$",
                       "type": "string"
                     },
                     "start_line": {
-                      "format": "uint32",
-                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "minimum": 1,
                       "type": "integer"
                     }
                   },
@@ -6695,8 +6704,8 @@
                       ]
                     },
                     "end_line": {
-                      "format": "uint32",
-                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "minimum": 1,
                       "type": "integer"
                     },
                     "kind": {
@@ -6704,6 +6713,10 @@
                       "type": "string"
                     },
                     "path": {
+                      "not": {
+                        "pattern": "(^|/)\\.{1,2}(/|$)"
+                      },
+                      "pattern": "^[^/:\\\\\\x00-\\x1f\\x7f]+(/[^/:\\\\\\x00-\\x1f\\x7f]+)*$",
                       "type": "string"
                     },
                     "severity": {
@@ -6716,8 +6729,8 @@
                       ]
                     },
                     "start_line": {
-                      "format": "uint32",
-                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "minimum": 1,
                       "type": "integer"
                     }
                   },
@@ -6731,6 +6744,16 @@
                   "type": "object"
                 },
                 {
+                  "dependentRequired": {
+                    "end_line": [
+                      "path",
+                      "start_line"
+                    ],
+                    "start_line": [
+                      "path",
+                      "end_line"
+                    ]
+                  },
                   "properties": {
                     "build_system": {
                       "type": [
@@ -6739,12 +6762,9 @@
                       ]
                     },
                     "end_line": {
-                      "format": "uint32",
-                      "minimum": 0,
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
+                      "maximum": 4294967295,
+                      "minimum": 1,
+                      "type": "integer"
                     },
                     "kind": {
                       "const": "test",
@@ -6754,10 +6774,11 @@
                       "type": "string"
                     },
                     "path": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
+                      "not": {
+                        "pattern": "(^|/)\\.{1,2}(/|$)"
+                      },
+                      "pattern": "^[^/:\\\\\\x00-\\x1f\\x7f]+(/[^/:\\\\\\x00-\\x1f\\x7f]+)*$",
+                      "type": "string"
                     },
                     "stack": {
                       "items": {
@@ -6769,12 +6790,9 @@
                       ]
                     },
                     "start_line": {
-                      "format": "uint32",
-                      "minimum": 0,
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
+                      "maximum": 4294967295,
+                      "minimum": 1,
+                      "type": "integer"
                     },
                     "test_name": {
                       "type": "string"
@@ -6800,6 +6818,8 @@
                     },
                     "exit_code": {
                       "format": "int32",
+                      "maximum": 2147483647,
+                      "minimum": -2147483648,
                       "type": [
                         "integer",
                         "null"
@@ -6829,13 +6849,16 @@
                     "kind",
                     "command",
                     "redacted",
-                    "truncated"
+                    "truncated",
+                    "exit_code"
                   ],
                   "type": "object"
                 }
               ],
               "properties": {
                 "sha256": {
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$",
                   "type": "string"
                 },
                 "text": {
@@ -6850,7 +6873,8 @@
                 "sha256",
                 "unsaved"
               ],
-              "type": "object"
+              "type": "object",
+              "unevaluatedProperties": false
             },
             "Target": {
               "additionalProperties": false,
@@ -6992,6 +7016,8 @@
                   "type": "integer"
                 },
                 "prompt_sha256": {
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$",
                   "type": "string"
                 },
                 "rules": {
@@ -7078,6 +7104,7 @@
                   "type": "string"
                 },
                 "preview_id": {
+                  "pattern": "^context:\\S+$",
                   "type": "string"
                 },
                 "project_id": {
@@ -7185,6 +7212,8 @@
                   "type": "string"
                 },
                 "sha256": {
+                  "maxLength": 64,
+                  "pattern": "^[0-9a-f]{64}$",
                   "type": "string"
                 }
               },

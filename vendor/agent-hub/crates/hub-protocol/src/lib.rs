@@ -673,6 +673,9 @@ fn schema<M: Method>() -> serde_json::Value {
             }),
         );
     }
+    if M::NAME == "tasks.preview" && M::CAPABILITY == "context" {
+        context::constrain_schema(&mut method);
+    }
     method
 }
 
