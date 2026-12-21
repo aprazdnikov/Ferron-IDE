@@ -1355,6 +1355,7 @@ impl Render for Board {
                 ));
             }
             if snapshot.messages
+                || self.queues.has_drafts(cx)
                 || view.tasks.iter().any(|card| {
                     card.allowed_actions.iter().any(|action| {
                         action.starts_with("queue.")

@@ -618,11 +618,13 @@ def recovery_scenario(stack, data, project, failure):
                 allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
 
     state = {}
-    count = {"edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    count = {"queue-edge":31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
     if count:
         card["status"] = "needs_review"
         if count == 32:
             card["allowed_actions"] = ["tasks.edit"]
+    if failure == "queue-edge":
+        card["allowed_actions"].append("queue.enqueue")
     edits = []
     copy = project / ".agent-hub-worktrees" / "1"
     copy.mkdir(parents=True)
@@ -662,6 +664,9 @@ def recovery_scenario(stack, data, project, failure):
                         result.pop("options")
                         if failure == "legacy":
                             result.pop("prompt")
+                elif method in ("tasks.preview", "queue.enqueue"):
+                    attempts.append(params)
+                    reply["error"] = dict(code=-32000, message="Rejected", data=dict(kind="limit_exceeded"))
                 elif method == "tasks.edit" and count:
                     edits.append(params)
                     card["revision"] = "2"
@@ -736,6 +741,26 @@ def recovery_scenario(stack, data, project, failure):
         capture("project")
         keys("Tab", "Return")
         capture("step")
+        assert not attempts and not edits
+    elif failure == "queue-edge":
+        keys(*["Tab"] * 7, "Return", "shift+Tab", "Return")
+        keys("Tab", "Tab")
+        xdo("type", "--delay", "45", "Local queue continuation")
+        keys("Tab", "shift+Tab")
+        capture("draft")
+        assert not attempts
+        snapshot = state["snapshot"]
+        card.update(revision="2", allowed_actions=["tasks.edit"])
+        snapshot["results"].append(dict(task_id="1", run=32, step=32, state="completed"))
+        snapshot["cursor"]["seq"] = "2"
+        event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
+        state["connection"].sendall(json.dumps(event).encode() + b"\n")
+        capture("changed")
+        keys("Escape", "shift+Tab", "Return")
+        capture("reopen")
+        keys("shift+Tab", "shift+Tab", "Return")
+        keys("Escape", "Escape", "Tab", "ctrl+v")
+        capture("paste")
         assert not attempts and not edits
     elif failure == "edge":
         keys("Tab", "Return")

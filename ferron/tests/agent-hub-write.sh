@@ -5,9 +5,9 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    all) scenarios=(queues pause preflight allow deny questions race cycle conflict started legacy partial edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
-    legacy-owner|queues|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|queues|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+    all) scenarios=(queues pause preflight allow deny questions race cycle conflict started legacy partial queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
+    legacy-owner|queues|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [legacy-owner|queues|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()

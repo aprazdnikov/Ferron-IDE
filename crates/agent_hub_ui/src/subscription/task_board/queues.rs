@@ -17,6 +17,8 @@ pub(super) enum ButtonAction {
     Remove(usize, u64),
     MessageInput,
     ContinuationInput,
+    CopyContinuation,
+    DiscardContinuation,
     Save,
     Recheck,
     AsNew,
@@ -141,6 +143,11 @@ fn preview_command(request: &Preview, plan: &Plan) -> Result<Command, &'static s
 }
 
 impl Queues {
+    pub(super) fn has_drafts(&self, cx: &App) -> bool {
+        self.drafts
+            .values()
+            .any(|draft| !draft.editor.read(cx).text(cx).is_empty())
+    }
     fn current(&self, card: &Card) -> Option<&MessagesReply> {
         self.messages
             .as_ref()
@@ -536,6 +543,24 @@ impl Board {
                 self.queues.drafts.get_mut(&key).ok_or(CHANGED)?.origin = Some(origin);
                 return Ok(());
             }
+            B::CopyContinuation | B::DiscardContinuation => {
+                let key = (task_id.clone(), false);
+                let draft = self.queues.drafts.get(&key).ok_or(CHANGED)?;
+                if action == B::CopyContinuation {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                        draft.editor.read(cx).text(cx),
+                    ));
+                } else {
+                    self.queues.drafts.insert(
+                        key,
+                        DraftEditor {
+                            origin: None,
+                            editor: field("Continuation instructions", 2, window, cx),
+                        },
+                    );
+                }
+                return Ok(());
+            }
             B::Copy | B::Discard | B::AsNew => {
                 let draft = self.queues.drafts.get_mut(&key).ok_or(CHANGED)?;
                 if action == B::Copy {
@@ -570,6 +595,9 @@ impl Board {
                 }
             }
             B::Enqueue | B::ContinuationInput => {
+                if attempt_count(&snapshot, card) >= 32 {
+                    return Err(LIMIT);
+                }
                 if attempt_count(&snapshot, card) > 0 {
                     instructions = Some(
                         self.queues
@@ -747,17 +775,29 @@ impl Board {
                 label("Revision"),
                 card.revision.0
             )));
-            if allowed(card, "queue.enqueue") {
-                if attempt_count(snapshot, card) > 0
-                    && let Some(draft) = self.queues.drafts.get(&(id.clone(), false))
-                {
-                    body = body.child(h_flex().flex_none().child(route.editor(
+            let attempts = attempt_count(snapshot, card);
+            let enqueue = allowed(card, "queue.enqueue") && attempts < 32;
+            if let Some(draft) = self.queues.drafts.get(&(id.clone(), false))
+                && ((enqueue && attempts > 0) || !draft.editor.read(cx).text(cx).is_empty())
+            {
+                body = body
+                    .child(Label::new(label("Continuation instructions")))
+                    .child(h_flex().flex_none().child(route.editor(
                         Control::Queue(B::ContinuationInput),
                         &draft.editor,
                         window,
                         cx,
                     )));
+                if !enqueue {
+                    body = body.child(
+                        Label::new(label(if attempts >= 32 { LIMIT } else { DENIED }))
+                            .color(Color::Warning),
+                    );
+                    button!(B::CopyContinuation, "Copy draft");
+                    button!(B::DiscardContinuation, "Discard local draft");
                 }
+            }
+            if enqueue {
                 button!(B::Enqueue, "Add to queue");
             }
             if allowed(card, "queue.dequeue") {
