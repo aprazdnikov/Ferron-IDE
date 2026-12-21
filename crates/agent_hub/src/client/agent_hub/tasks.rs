@@ -428,10 +428,14 @@ impl Worker {
         self.check()?;
         let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
+        let previewing_context = matches!(command, Command::Context(_));
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::StaleRevision)) => Err(Kind::StaleRevision),
+            Err(hub_client::Error::Protocol(
+                kind @ (Kind::StaleResult | Kind::StaleRules | Kind::LimitExceeded),
+            )) if previewing_context => Err(kind),
             Err(hub_client::Error::Protocol(
                 kind @ (Kind::WrongProject | Kind::AccessDenied | Kind::Expired),
             )) => Err(kind),

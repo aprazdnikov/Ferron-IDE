@@ -1,4 +1,11 @@
 {
+  "ui-context-no-external-provider": "Без внешнего провайдера",
+  "ui-context-plan-size": "Размер плана",
+  "ui-context-plan-at-least": "План не менее",
+  "ui-context-project-rules-require-an-isolated-copy": "Правила проекта требуют отдельной рабочей копии",
+  "ui-context-matches-disk": "Совпадает с диском",
+  "ui-context-differs-from-disk": "Отличается от диска",
+  "ui-context-disk-comparison-unavailable": "Нет данных для сравнения с диском",
   "ui-hub-context-redacted-output": "Очищенный вывод",
   "ui-hub-context-refresh-rules": "Обновить правила",
   "ui-hub-context-paste-only-redacted-data": "Удалите секреты перед вставкой. Команды не выполняются.",

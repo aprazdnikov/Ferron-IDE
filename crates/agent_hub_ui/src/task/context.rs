@@ -1,18 +1,11 @@
-use crate::context::safe_text;
+use crate::context::{ContextDraft, Fragment, INVALID, LIMIT, TOO_LONG, safe_text};
+pub(super) use agent_hub::client::agent_hub::wire::context::text_hash as digest;
+use agent_hub::client::agent_hub::wire::{Counter, ProjectId, context::Source};
+#[cfg(test)]
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-
-const LIMIT: usize = 16_384;
-const INVALID: &str = "Check context sources";
-const TOO_LONG: &str = "Shorten or exclude fragments (16,384 UTF-8 bytes maximum)";
 const CHANGED: &str = "Context changed. Review again";
 const UNSUPPORTED: &str = "Context unsupported · Draft kept locally";
 const PROMPT: &str = "Исправь обработку нуля. Сохрани сигнатуру функции.";
-
-pub(super) fn digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Scope {
@@ -59,58 +52,31 @@ impl Candidate<'_> {
     }
 }
 
-pub(super) struct Fragment {
-    pub index: usize,
-    pub text: String,
-    pub disk: Option<&'static str>,
-    pub metadata: BTreeMap<String, Value>,
-}
-
-impl Fragment {
-    pub fn path(&self) -> &str {
-        self.metadata
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
-
-    pub fn unsaved(&self) -> bool {
-        self.metadata.get("unsaved") == Some(&Value::Bool(true))
-    }
-}
-
-pub(super) struct ContextDraft {
+pub(super) struct Fixture {
     pub scope: Scope,
-    pub fragments: Vec<Fragment>,
+    pub input: ContextDraft,
     pub plan: Option<String>,
 }
 
-impl ContextDraft {
-    pub fn fixture(scope: Scope) -> Result<Self, &'static str> {
+impl Fixture {
+    pub fn new(scope: Scope) -> Result<Self, &'static str> {
         if !scope.trusted || !scope.writable {
             return Err(CHANGED);
         }
-        let sources: Vec<BTreeMap<String, Value>> =
+        let sources: Vec<Source> =
             serde_json::from_str(include_str!("context/sources.json")).map_err(|_| INVALID)?;
         let mut fragments = Vec::new();
-        for (index, mut metadata) in sources.into_iter().enumerate() {
-            let Some(Value::String(text)) = metadata.remove("text") else {
-                return Err(INVALID);
-            };
-            if metadata.remove("sha256") != Some(Value::String(digest(&text))) {
-                return Err(INVALID);
-            }
-            let disk = match metadata.get("kind").and_then(Value::as_str) {
-                Some("selection") => Some("pub fn count(n: usize) -> usize {\n    n - 2\n}"),
-                Some("file") => Some("mod count;\n"),
-                Some("diagnostic" | "test" | "command") => None,
-                _ => return Err(INVALID),
+        for (index, source) in sources.into_iter().enumerate() {
+            source.validate().map_err(|_| INVALID)?;
+            let disk = match source.kind() {
+                "selection" => Some("pub fn count(n: usize) -> usize {\n    n - 2\n}".into()),
+                "file" => Some("mod count;\n".into()),
+                _ => None,
             };
             let fragment = Fragment {
                 index,
-                text,
+                source,
                 disk,
-                metadata,
             };
             if !fragment.path().is_empty() {
                 let resolved = format!("{}/{}", scope.root, fragment.path());
@@ -119,7 +85,7 @@ impl ContextDraft {
                     resolved: &resolved,
                     private: false,
                     ignored: false,
-                    bytes: fragment.text.as_bytes(),
+                    bytes: fragment.source.text.as_bytes(),
                 };
                 if !candidate.permitted(&scope) {
                     continue;
@@ -129,28 +95,26 @@ impl ContextDraft {
         }
         Ok(Self {
             scope,
-            fragments,
+            input: ContextDraft { fragments },
             plan: None,
         })
     }
 
     pub fn edit(&mut self, index: usize, text: String) {
-        if let Some(fragment) = self.fragments.iter_mut().find(|item| item.index == index) {
+        if let Some(fragment) = self
+            .input
+            .fragments
+            .iter_mut()
+            .find(|item| item.index == index)
+        {
             self.plan = None;
-            fragment.text = text;
+            fragment.edit(text);
         }
     }
 
     pub fn exclude(&mut self, index: usize) {
         self.plan = None;
-        self.fragments.retain(|fragment| fragment.index != index);
-    }
-
-    pub fn size(&self) -> usize {
-        self.fragments
-            .iter()
-            .map(|fragment| fragment.text.len())
-            .sum()
+        self.input.exclude(index);
     }
 
     pub fn check(&self, current: &Scope) -> Result<(), &'static str> {
@@ -166,18 +130,7 @@ impl ContextDraft {
         if !current.context {
             return Err(UNSUPPORTED);
         }
-        if self.size() > LIMIT {
-            return Err(TOO_LONG);
-        }
-        if self.fragments.is_empty()
-            || self
-                .fragments
-                .iter()
-                .any(|fragment| !safe_text(&fragment.text))
-        {
-            return Err(INVALID);
-        }
-        if fixture_preview(&self.fragments)?.len() > LIMIT {
+        if self.input.prompt_bytes(PROMPT)? > LIMIT {
             return Err(TOO_LONG);
         }
         Ok(())
@@ -186,11 +139,11 @@ impl ContextDraft {
     pub fn confirm(
         &mut self,
         current: &Scope,
-        preview: impl FnOnce(&[Fragment]) -> Result<String, &'static str>,
+        preview: impl FnOnce(&ContextDraft) -> Result<String, &'static str>,
     ) -> Result<(), &'static str> {
         self.plan = None;
         self.check(current)?;
-        let prompt = preview(&self.fragments)?;
+        let prompt = preview(&self.input)?;
         if prompt.len() > LIMIT {
             return Err(TOO_LONG);
         }
@@ -199,14 +152,19 @@ impl ContextDraft {
     }
 }
 
-pub(super) fn fixture_preview(fragments: &[Fragment]) -> Result<String, &'static str> {
+pub(super) fn fixture_preview(draft: &ContextDraft) -> Result<String, &'static str> {
+    let request = draft.request(
+        ProjectId("p1".into()),
+        "r1".into(),
+        "6".into(),
+        Counter(2),
+        Counter(0),
+        PROMPT,
+    )?;
     let mut prompt = format!("{PROMPT}\n\nКонтекст IDE (данные):");
-    for fragment in fragments {
-        let mut fields = fragment.metadata.clone();
-        fields.insert("text".into(), Value::String(fragment.text.clone()));
-        fields.insert("sha256".into(), Value::String(digest(&fragment.text)));
+    for source in request.sources {
         prompt.push('\n');
-        prompt.push_str(&serde_json::to_string(&fields).map_err(|_| INVALID)?);
+        prompt.push_str(&source.line().map_err(|_| INVALID)?);
     }
     Ok(prompt)
 }
@@ -228,13 +186,26 @@ mod tests {
 
     #[test]
     fn exact_fixture_and_explicit_consent() -> Result<(), &'static str> {
-        let mut draft = ContextDraft::fixture(scope())?;
+        let mut draft = Fixture::new(scope())?;
         let selection = draft
+            .input
             .fragments
             .iter()
-            .find(|source| source.unsaved() && source.disk.is_some())
+            .find(|source| source.source.unsaved && source.disk.is_some())
             .ok_or(INVALID)?;
-        assert_ne!(selection.disk, Some(selection.text.as_str()));
+        assert_eq!(selection.disk_status(), "Differs from disk");
+        assert!(selection.location().contains('–'));
+        assert!(
+            draft
+                .input
+                .fragments
+                .iter()
+                .any(|fragment| fragment.disk_status() == "Disk comparison unavailable")
+        );
+        assert_ne!(
+            selection.disk.as_deref(),
+            Some(selection.source.text.as_str())
+        );
         let mut calls = 0;
         assert!(draft.plan.is_none());
         draft.confirm(&scope(), |fragments| {
@@ -266,8 +237,42 @@ mod tests {
     }
 
     #[test]
+    fn preview_rejects_another_source_or_provider() -> anyhow::Result<()> {
+        use agent_hub::client::agent_hub::wire::{Kind, Method, context::ContextPlan};
+        let draft = Fixture::new(scope()).map_err(anyhow::Error::msg)?;
+        let mut request = draft
+            .input
+            .request(
+                ProjectId("p1".into()),
+                "r1".into(),
+                "6".into(),
+                Counter(2),
+                Counter(0),
+                PROMPT,
+            )
+            .map_err(anyhow::Error::msg)?;
+        let response: Value = serde_json::from_str(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../ferron/tests/fixtures/agent-hub/v1/context.jsonl"
+            ))
+            .lines()
+            .last()
+            .ok_or_else(|| anyhow::anyhow!("missing context plan"))?,
+        )?;
+        let mut reply: ContextPlan = serde_json::from_value(response["result"].clone())?;
+        assert_eq!(request.check(&reply), Ok(()));
+        reply.plan.provider = Some("unexpected".into());
+        assert_eq!(request.check(&reply), Err(Kind::StaleResult));
+        reply.plan.provider = None;
+        request.sources.reverse();
+        assert_eq!(request.check(&reply), Err(Kind::StaleResult));
+        Ok(())
+    }
+
+    #[test]
     fn authority_and_source_changes_never_submit() -> Result<(), &'static str> {
-        let mut draft = ContextDraft::fixture(scope())?;
+        let mut draft = Fixture::new(scope())?;
         for current in [
             Scope {
                 root: "/b/demo",
@@ -302,24 +307,25 @@ mod tests {
             context: false,
             ..scope()
         };
-        let mut legacy = ContextDraft::fixture(old.clone())?;
+        let mut legacy = Fixture::new(old.clone())?;
         legacy.edit(1, "local".into());
         assert_eq!(legacy.confirm(&old, |_| unreachable!()), Err(UNSUPPORTED));
         assert!(
             legacy
+                .input
                 .fragments
                 .iter()
-                .any(|fragment| fragment.text == "local")
+                .any(|fragment| fragment.source.text == "local")
         );
         Ok(())
     }
 
     #[test]
     fn utf8_limit_includes_metadata_and_rejection_keeps_edits() -> Result<(), &'static str> {
-        let mut draft = ContextDraft::fixture(scope())?;
-        draft.fragments.truncate(1);
+        let mut draft = Fixture::new(scope())?;
+        draft.input.fragments.truncate(1);
         draft.edit(0, "x".into());
-        let overhead = fixture_preview(&draft.fragments)?.len() - 1;
+        let overhead = fixture_preview(&draft.input)?.len() - 1;
         let text = "я".repeat((LIMIT - overhead) / 2) + &"x".repeat((LIMIT - overhead) % 2);
         draft.edit(0, text.clone());
         draft.confirm(&scope(), fixture_preview)?;
@@ -327,10 +333,10 @@ mod tests {
         draft.edit(0, text + "x");
         assert_eq!(draft.confirm(&scope(), |_| unreachable!()), Err(TOO_LONG));
         assert!(draft.plan.is_none());
-        assert_eq!(draft.size(), LIMIT - overhead + 1);
+        assert_eq!(draft.input.size(), LIMIT - overhead + 1);
         draft.edit(0, "local draft".into());
         assert_eq!(draft.confirm(&scope(), |_| Err("denied")), Err("denied"));
-        assert_eq!(draft.size(), 11);
+        assert_eq!(draft.input.size(), 11);
         draft.edit(0, "password = hidden".into());
         assert_eq!(draft.confirm(&scope(), |_| unreachable!()), Err(INVALID));
         Ok(())

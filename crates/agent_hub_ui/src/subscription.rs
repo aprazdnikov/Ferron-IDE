@@ -87,6 +87,9 @@ pub(super) struct Subscription {
     profile: Option<PathBuf>,
     settings: AgentHubSettingsContent,
     session: Option<Session>,
+    // Session replacement also replaces the pinned profile and directory handles.
+    context_drafts:
+        std::collections::HashMap<crate::context::DraftKey, crate::context::ContextDraft>,
     failed: bool,
     profile_error: bool,
     profile_picker: Option<Task<()>>,
@@ -223,6 +226,7 @@ impl Subscription {
             profile,
             settings,
             session: None,
+            context_drafts: Default::default(),
             failed: false,
             profile_error: false,
             profile_picker: None,
@@ -287,6 +291,7 @@ impl Subscription {
     }
 
     fn change_selection(&mut self) {
+        self.context_drafts.clear();
         if let Some(session) = self.session.take() {
             self.revoke_unconfirmed |= session.state().phase == Phase::RevokeFailed;
         }
@@ -294,6 +299,7 @@ impl Subscription {
     }
 
     fn clear_access(&mut self) {
+        self.context_drafts.clear();
         if let Some(session) = self.session.take() {
             self.revoke_unconfirmed |= session.has_binding()
                 || matches!(
@@ -331,6 +337,19 @@ impl Subscription {
         {
             self.clear_access();
         }
+        if self.session.as_ref().is_none_or(|session| {
+            matches!(
+                session.state().phase,
+                Phase::Denied
+                    | Phase::Expired
+                    | Phase::Revoked
+                    | Phase::Forgetting
+                    | Phase::ProfileChanged
+                    | Phase::RevokeFailed
+            )
+        }) {
+            self.context_drafts.clear();
+        }
         if self.apply_profile_settings && !self.forgetting() {
             self.apply_profile_settings = false;
             self.profile = configured_profile(&self.settings);
@@ -364,6 +383,7 @@ impl Subscription {
             .is_none_or(|session| !session.can_reconnect(&selection))
         {
             let endpoint = Endpoint::isolated(&selection.profile, Path::new(&selection.profile))?;
+            self.context_drafts.clear();
             self.session = Some(Session::new(endpoint, selection)?);
         }
         if let Some(session) = &mut self.session {
@@ -561,6 +581,7 @@ impl Render for Subscription {
                         .map(|(_, access)| access)
                         .unwrap_or_default();
                     if let Some(session) = &mut this.session {
+                        this.context_drafts.clear();
                         session.forget(access)
                     }
                     cx.notify();

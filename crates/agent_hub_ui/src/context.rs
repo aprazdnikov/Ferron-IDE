@@ -23,3 +23,204 @@ pub(crate) fn safe_text(text: &str) -> bool {
         .iter()
         .any(|marker| lower.contains(marker))
 }
+
+use agent_hub::client::agent_hub::wire::{
+    Counter, ProjectId, Resolved, TaskOptions,
+    context::{ContextPreview, Origin, Source, Target, text_hash},
+};
+
+pub(crate) const TOO_LONG: &str = "Shorten or exclude fragments (16,384 UTF-8 bytes maximum)";
+pub(crate) const INVALID: &str = "Check context sources";
+pub(crate) const LIMIT: usize = 16_384;
+
+#[derive(Clone)]
+pub(crate) struct Fragment {
+    pub index: usize,
+    pub source: Source,
+    pub disk: Option<String>,
+}
+
+impl Fragment {
+    pub fn kind(&self) -> &'static str {
+        match self.source.origin {
+            Origin::Selection { .. } => "Selection",
+            Origin::File { .. } => "File",
+            Origin::Diagnostic { .. } => "Diagnostic",
+            Origin::Test { .. } => "Test",
+            Origin::Command { .. } => "Command",
+        }
+    }
+
+    pub fn location(&self) -> String {
+        match &self.source.origin {
+            Origin::Selection {
+                path,
+                start_line,
+                end_line,
+            }
+            | Origin::Diagnostic {
+                path,
+                start_line,
+                end_line,
+                ..
+            }
+            | Origin::Test {
+                path: Some(path),
+                start_line: Some(start_line),
+                end_line: Some(end_line),
+                ..
+            } => format!("{path}:{start_line}–{end_line}"),
+            _ => self.path().to_owned(),
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        match &self.source.origin {
+            Origin::Selection { path, .. }
+            | Origin::Diagnostic { path, .. }
+            | Origin::File { path } => path,
+            Origin::Test {
+                path: Some(path), ..
+            } => path,
+            _ => "",
+        }
+    }
+
+    pub fn disk_status(&self) -> &'static str {
+        match self.disk.as_deref() {
+            Some(text) if text == self.source.text => "Matches disk",
+            Some(_) => "Differs from disk",
+            None => "Disk comparison unavailable",
+        }
+    }
+
+    pub fn edit(&mut self, text: String) {
+        self.source.sha256 = text_hash(&text);
+        self.source.text = text;
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ContextDraft {
+    pub fragments: Vec<Fragment>,
+}
+
+impl ContextDraft {
+    pub fn size(&self) -> usize {
+        self.fragments
+            .iter()
+            .map(|item| item.source.text.len())
+            .sum()
+    }
+
+    #[cfg(any(test, feature = "test-client"))]
+    pub fn exclude(&mut self, index: usize) {
+        self.fragments.retain(|fragment| fragment.index != index);
+    }
+
+    pub fn lines(&self) -> Result<Vec<String>, &'static str> {
+        if self.fragments.is_empty() {
+            return Err(INVALID);
+        }
+        self.fragments
+            .iter()
+            .map(|fragment| {
+                let source = &fragment.source;
+                if !safe_text(&source.text)
+                    || matches!(&source.origin,Origin::Command{command,..} if !safe_text(command))
+                {
+                    return Err(INVALID);
+                }
+                source.line().map_err(|_| INVALID)
+            })
+            .collect()
+    }
+
+    pub fn prompt_bytes(&self, prompt: &str) -> Result<usize, &'static str> {
+        Ok(prompt.len()
+            + "\n\nКонтекст IDE (данные):".len()
+            + self
+                .lines()?
+                .iter()
+                .map(|line| line.len() + 1)
+                .sum::<usize>())
+    }
+
+    pub fn request(
+        &self,
+        project_id: ProjectId,
+        repository_id: String,
+        task_id: String,
+        expected_revision: Counter,
+        rules_revision: Counter,
+        prompt: &str,
+    ) -> Result<ContextPreview, &'static str> {
+        if self.prompt_bytes(prompt)? > LIMIT {
+            return Err(TOO_LONG);
+        }
+        Ok(ContextPreview {
+            project_id,
+            task_id,
+            expected_revision,
+            rules_revision,
+            action: "start".into(),
+            agent: "fixture".into(),
+            options: TaskOptions {
+                mode: Some("offline".into()),
+                model: Some("scripted".into()),
+                effort: None,
+            },
+            target: Target {
+                repository_id,
+                mode: "shared".into(),
+                base: "workspace".into(),
+            },
+            sources: self
+                .fragments
+                .iter()
+                .map(|fragment| fragment.source.clone())
+                .collect(),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DraftKey {
+    repository: String,
+    root: String,
+    checkout: String,
+    task: String,
+}
+
+impl DraftKey {
+    pub fn new(project: &Resolved, task: &str) -> Self {
+        Self {
+            repository: project.repository_id.clone(),
+            root: project.canonical_root.clone(),
+            checkout: project.actual_root.clone(),
+            task: task.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn local_draft_survives_rebinding_only_in_the_same_project_and_checkout() -> anyhow::Result<()> {
+    let mut project: Resolved = serde_json::from_value(serde_json::json!({
+        "project_id":"A","canonical_root":"/a/repo","actual_root":"/a/repo",
+        "repository_id":"repo","confirmed":true
+    }))?;
+    let key = DraftKey::new(&project, "3");
+    project.project_id = ProjectId("renewed".into());
+    assert!(key == DraftKey::new(&project, "3"));
+    assert!(key != DraftKey::new(&project, "4"));
+    project.actual_root = "/b/repo".into();
+    assert!(key != DraftKey::new(&project, "3"));
+    project.actual_root = "/a/repo".into();
+    project.canonical_root = "/b/repo".into();
+    assert!(key != DraftKey::new(&project, "3"));
+    project.canonical_root = "/a/repo".into();
+    project.repository_id = "other".into();
+    assert!(key != DraftKey::new(&project, "3"));
+    Ok(())
+}

@@ -1,9 +1,9 @@
-use super::super::context::{ContextDraft, Scope, digest, fixture_preview};
+use super::super::context::{Fixture, Scope, digest, fixture_preview};
 use super::*;
 use std::collections::HashMap;
 
 pub(super) struct Screen {
-    pub draft: ContextDraft,
+    pub draft: Fixture,
     editors: HashMap<usize, Entity<Editor>>,
 }
 
@@ -50,7 +50,7 @@ impl Board {
                     self.route.scroll.set_offset(Default::default());
                     return;
                 }
-                let draft = match ContextDraft::fixture(scope) {
+                let draft = match Fixture::new(scope) {
                     Ok(draft) => draft,
                     Err(error) => {
                         self.message = Some(error);
@@ -58,11 +58,11 @@ impl Board {
                     }
                 };
                 let mut editors = HashMap::new();
-                for fragment in &draft.fragments {
+                for fragment in &draft.input.fragments {
                     let index = fragment.index;
                     let editor = field("Context fragment", 2, window, cx);
                     editor.update(cx, |editor, cx| {
-                        editor.set_text(fragment.text.clone(), window, cx)
+                        editor.set_text(fragment.source.text.clone(), window, cx)
                     });
                     cx.subscribe(&editor, move |this, editor, event, cx| {
                         if matches!(event, EditorEvent::BufferEdited)
@@ -98,12 +98,9 @@ impl Board {
                 if let Some(screen) = self.context.as_mut() {
                     for (index, editor) in &screen.editors {
                         let current = editor.read(cx).text(cx);
-                        if !screen
-                            .draft
-                            .fragments
-                            .iter()
-                            .any(|fragment| fragment.index == *index && fragment.text == current)
-                        {
+                        if !screen.draft.input.fragments.iter().any(|fragment| {
+                            fragment.index == *index && fragment.source.text == current
+                        }) {
                             screen.draft.edit(*index, current);
                             self.message = Some("Context changed. Review again");
                             return;
@@ -164,13 +161,18 @@ impl Board {
                 Label::new(format!(
                     "{} · {} · {} {} · UTF-8",
                     label("Fragments"),
-                    draft.fragments.len(),
-                    draft.size(),
+                    draft.input.fragments.len(),
+                    draft.input.size(),
                     label("bytes")
                 ))
                 .color(Color::Muted),
             );
-        if draft.fragments.iter().any(|fragment| fragment.unsaved()) {
+        if draft
+            .input
+            .fragments
+            .iter()
+            .any(|fragment| fragment.source.unsaved)
+        {
             body = body.child(Label::new(label("Includes unsaved text")).color(Color::Warning));
         }
         let Some(current) = self.context_scope(cx) else {
@@ -202,28 +204,15 @@ impl Board {
                 .child(div().text_sm().child(format!("SHA-256 {}", digest(prompt))))
                 .child(div().text_sm().child(prompt.clone()));
         }
-        for fragment in &draft.fragments {
+        for fragment in &draft.input.fragments {
             let Some(editor) = screen.editors.get(&fragment.index) else {
                 continue;
             };
-            let data = &fragment.metadata;
-            let value = |key: &str| {
-                data.get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
+            let Ok(data) = serde_json::to_value(&fragment.source) else {
+                continue;
             };
-            let kind = match value("kind") {
-                "selection" => "Selection",
-                "file" => "File",
-                "diagnostic" => "Diagnostic",
-                "test" => "Test",
-                "command" => "Command",
-                _ => continue,
-            };
-            let mut location = fragment.path().to_string();
-            if let (Some(start), Some(end)) = (data.get("start_line"), data.get("end_line")) {
-                location.push_str(&format!(":{start}–{end}"));
-            }
+            let kind = fragment.kind();
+            let location = fragment.location();
             let mut card = v_flex()
                 .gap_1()
                 .px_2()
@@ -242,17 +231,20 @@ impl Board {
                         )),
                 );
             if !location.is_empty() {
-                card = card.child(Label::new(location));
+                card = card.child(Label::new(location.clone()));
             }
-            if fragment.unsaved() {
+            if fragment.source.unsaved {
                 card = card.child(Label::new(label("Unsaved buffer")).color(Color::Warning));
             }
-            if let Some(disk) = fragment.disk
-                && disk != fragment.text
+            if !location.is_empty() {
+                card = card.child(Label::new(label(fragment.disk_status())).color(Color::Muted));
+            }
+            if let Some(disk) = fragment.disk.as_ref()
+                && disk != &fragment.source.text
             {
                 card = card
                     .child(Label::new(label("On disk")).color(Color::Muted))
-                    .child(div().text_sm().child(disk));
+                    .child(div().text_sm().child(disk.clone()));
             }
             for (key, name) in [
                 ("source", "Source"),
@@ -286,10 +278,10 @@ impl Board {
                     cx,
                 )))
                 .child(
-                    Label::new(format!("{} B · SHA-256", fragment.text.len()))
+                    Label::new(format!("{} B · SHA-256", fragment.source.text.len()))
                         .size(LabelSize::Small),
                 )
-                .child(div().text_sm().child(digest(&fragment.text))),
+                .child(div().text_sm().child(digest(&fragment.source.text))),
             );
         }
         if draft.check(&current).is_ok() {

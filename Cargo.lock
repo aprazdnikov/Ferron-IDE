@@ -409,7 +409,6 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
- "sha2 0.10.9",
  "tempfile",
  "theme",
  "theme_settings",

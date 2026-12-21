@@ -1,4 +1,11 @@
 {
+  "ui-context-no-external-provider": "No external provider",
+  "ui-context-plan-size": "Plan size",
+  "ui-context-plan-at-least": "Plan at least",
+  "ui-context-project-rules-require-an-isolated-copy": "Project rules require an isolated copy",
+  "ui-context-matches-disk": "Matches disk",
+  "ui-context-differs-from-disk": "Differs from disk",
+  "ui-context-disk-comparison-unavailable": "Disk comparison unavailable",
   "ui-hub-context-redacted-output": "Redacted output",
   "ui-hub-context-refresh-rules": "Refresh rules",
   "ui-hub-context-paste-only-redacted-data": "Paste only redacted data. Commands will not run.",

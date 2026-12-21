@@ -1031,7 +1031,12 @@ impl Form<Control> for Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
-        if self.busy {
+        if self.busy
+            && !matches!(
+                control,
+                Control::Context(context_preview::ButtonAction::Back)
+            )
+        {
             return;
         }
         self.message = None;
@@ -1756,7 +1761,7 @@ impl Render for Board {
                         );
                     } else if allowed(card, "tasks.preview") {
                         if self.context_available(&snapshot, card)
-                            || self.contexts.has(&card.task_id)
+                            || self.has_context(&snapshot, &card.task_id, cx)
                         {
                             body = body.child(route.button(
                                 Control::Context(context_preview::ButtonAction::Open),
