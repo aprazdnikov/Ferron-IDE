@@ -58,14 +58,19 @@ impl Default for Queues {
         Self {
             runs: vec![3],
             paused: vec![],
-            messages: HashMap::from([(
-                2,
-                Messages {
-                    items: vec!["README".into(), "cargo fmt".into(), "cargo test".into()],
-                    paused: true,
-                    preparing: false,
-                },
-            )]),
+            messages: [2, 7]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id,
+                        Messages {
+                            items: vec!["README".into(), "cargo fmt".into(), "cargo test".into()],
+                            paused: id == 7,
+                            preparing: false,
+                        },
+                    )
+                })
+                .collect(),
         }
     }
 }
@@ -117,7 +122,7 @@ impl Queues {
             if list.items.len() > 1 {
                 actions.push("messages.move");
             }
-            if list.paused {
+            if list.paused && card.section != Section::Running {
                 actions.push("messages.resume");
             }
         }
@@ -167,7 +172,10 @@ impl Queues {
                     }
                 }
                 Mutation::ResumeMessages(all)
-                    if list.paused && !all.is_empty() && *all == list.items =>
+                    if card.section != Section::Running
+                        && list.paused
+                        && !all.is_empty()
+                        && *all == list.items =>
                 {
                     list.paused = false
                 }
@@ -218,6 +226,7 @@ impl TestClient {
     pub(super) fn queue_review(&self, id: u32, change: Mutation) -> Result<Review, Fault> {
         let card = self.card(id).ok_or(DENIED)?;
         if !self.allowed(None)
+            || (matches!(change, Mutation::ResumeMessages(_)) && card.section == Section::Running)
             || !card.allowed_actions.contains(&change.method())
             || (change.method().starts_with("messages.")
                 && !self.capabilities.contains(&"messages"))
@@ -249,7 +258,8 @@ impl TestClient {
             .find(|card| card.id == id)
             .ok_or(DENIED)?;
         let queues = &mut project.server.queues;
-        if !queues.runs.contains(&id)
+        if card.section != Section::Running
+            && !queues.runs.contains(&id)
             && let Some(list) = queues.messages.get_mut(&id)
         {
             list.paused = true
@@ -322,31 +332,46 @@ mod tests {
     #[test]
     fn absolute_indices_and_review_bind_all_messages() -> Result<(), Fault> {
         let mut client = TestClient::new();
+        let running = client.card(2).ok_or(DENIED)?;
+        assert!(!running.allowed_actions.contains(&"messages.resume"));
+        assert!(
+            client
+                .queue_review(
+                    2,
+                    Mutation::ResumeMessages(vec![
+                        "README".into(),
+                        "cargo fmt".into(),
+                        "cargo test".into()
+                    ])
+                )
+                .is_err()
+        );
+        assert_eq!(client.pause_after_error(2), Err(DENIED));
         let initial = client
             .project()
             .ok_or(DENIED)?
             .server
             .queues
             .messages
-            .get(&2)
+            .get(&7)
             .ok_or(DENIED)?
             .items
             .clone();
-        let stale = client.queue_review(2, Mutation::ResumeMessages(initial))?;
+        let stale = client.queue_review(7, Mutation::ResumeMessages(initial))?;
         for change in [
             Mutation::Edit(2, "last".into()),
             Mutation::Move(2, 0),
             Mutation::Remove(1),
             Mutation::Append("next".into()),
         ] {
-            let review = client.queue_review(2, change)?;
+            let review = client.queue_review(7, change)?;
             client.confirm_queue(review)?;
         }
         assert_eq!(client.confirm_queue(stale), Err(CHANGED));
-        let partial = client.queue_review(2, Mutation::ResumeMessages(vec!["last".into()]))?;
+        let partial = client.queue_review(7, Mutation::ResumeMessages(vec!["last".into()]))?;
         assert_eq!(client.confirm_queue(partial), Err(CHANGED));
         let full = client.queue_review(
-            2,
+            7,
             Mutation::ResumeMessages(vec!["last".into(), "cargo fmt".into(), "next".into()]),
         )?;
         client.confirm_queue(full)?;
@@ -354,7 +379,7 @@ mod tests {
         let run = client.queue_review(3, Mutation::ResumeRun)?;
         client.confirm_queue(run)?;
         let queues = &client.project().ok_or(DENIED)?.server.queues;
-        assert!(queues.paused.is_empty() && !queues.messages.get(&2).ok_or(DENIED)?.paused);
+        assert!(queues.paused.is_empty() && !queues.messages.get(&7).ok_or(DENIED)?.paused);
         assert_eq!(queues.runs, [3]);
         Ok(())
     }

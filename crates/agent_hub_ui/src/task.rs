@@ -159,7 +159,6 @@ impl TestClient {
                         "messages.move",
                         "messages.remove",
                         "messages.edit",
-                        "messages.resume",
                     ],
                 },
                 Card {
@@ -244,6 +243,30 @@ impl TestClient {
                         state: "Completed",
                     }],
                     allowed_actions: vec![],
+                },
+                Card {
+                    options: Options::default(),
+                    id: 7,
+                    preview_actions: &[],
+                    title: "Paused checks".into(),
+                    prompt: "Paused checks".into(),
+                    revision: 3,
+                    section: Section::History,
+                    archived: false,
+                    wait_reason: None,
+                    attempts: vec![Attempt {
+                        run: 1,
+                        step: 1,
+                        state: "Interrupted",
+                    }],
+                    allowed_actions: vec![
+                        "messages.list",
+                        "messages.enqueue",
+                        "messages.move",
+                        "messages.remove",
+                        "messages.edit",
+                        "messages.resume",
+                    ],
                 },
             ],
         };
@@ -572,6 +595,7 @@ mod tests {
                 Section::Running,
                 Section::Queue,
                 Section::Ready,
+                Section::History,
                 Section::History
             ]
         );
