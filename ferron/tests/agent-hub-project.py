@@ -611,7 +611,8 @@ def recovery_scenario(stack, data, project, failure):
     card = dict(task_id="1", status="planned", title="Existing", revision="1",
                 allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
 
-    count = {"limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    state = {}
+    count = {"edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
     if count:
         card["status"] = "needs_review"
         if count == 32:
@@ -644,6 +645,7 @@ def recovery_scenario(stack, data, project, failure):
                                   results=[dict(task_id="1", run=number, step=number, state="completed")
                                            for number in range(1, count + 1)],
                                   cursor=dict(epoch="one", seq=card["revision"]))
+                    state.update(snapshot=subscription, connection=connection)
                 elif method == "worktrees.list":
                     result = dict(project_id="a", worktrees=[dict(project_id="a", canonical_root=str(project),
                                   actual_root=str(copy), repository_id="repo", confirmed=True)])
@@ -728,6 +730,26 @@ def recovery_scenario(stack, data, project, failure):
         capture("project")
         keys("Tab", "Return")
         capture("step")
+        assert not attempts and not edits
+    elif failure == "edge":
+        keys("Tab", "Return")
+        xdo("type", "--delay", "45", "Local resume here")
+        card.update(revision="2", allowed_actions=["tasks.edit"])
+        snapshot = state["snapshot"]
+        snapshot["results"].append(dict(task_id="1", run=32, step=32, state="completed"))
+        snapshot["cursor"]["seq"] = "2"
+        event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
+        state["connection"].sendall(json.dumps(event).encode() + b"\n")
+        capture("limit-change")
+        keys("shift+Tab", "Return")
+        capture("limit-compare")
+        keys("shift+Tab", "shift+Tab", "Return")
+        capture("limit-keep")
+        keys("Escape", "Tab", "Return")
+        capture("limit-reopen")
+        keys("shift+Tab", "shift+Tab", "Return")
+        keys("Escape", "Tab", "ctrl+v")
+        capture("limit-paste")
         assert not attempts and not edits
     elif count:
         keys("Tab", "Return")

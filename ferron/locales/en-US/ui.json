@@ -1,4 +1,5 @@
 {
+  "ui-hub-task-discard-local-draft": "Discard local draft",
   "ui-hub-task-copy-draft": "Copy draft",
   "ui-hub-task-use-draft-for-continuation": "Use draft for continuation",
   "ui-hub-task-the-task-has-already-run-the-original-instructions-are-read-only": "The task has already run. The original instructions are read-only.",

@@ -1,4 +1,5 @@
 {
+  "ui-hub-task-discard-local-draft": "Удалить локальный черновик",
   "ui-hub-task-copy-draft": "Скопировать черновик",
   "ui-hub-task-use-draft-for-continuation": "Перенести в продолжение",
   "ui-hub-task-the-task-has-already-run-the-original-instructions-are-read-only": "Задача уже запускалась. Исходное поручение доступно только для чтения.",

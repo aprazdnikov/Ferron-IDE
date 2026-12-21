@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    DiscardDraft,
     CopyDraft,
     Transfer,
     Step(String, NonZeroU32),
@@ -918,6 +919,15 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::DiscardDraft => {
+                if let Some(card) = self.card(&snapshot)
+                    && attempt_count(&snapshot, card) >= 32
+                {
+                    self.drafts.remove(&Some(card.task_id.clone()));
+                    self.prompt = field("Step instructions", 3, window, cx);
+                    self.root.focus(window, cx);
+                }
+            }
             Control::CopyDraft => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 self.prompt.read(cx).text(cx),
             )),
@@ -1471,6 +1481,24 @@ impl Render for Board {
                 }
                 if attempts.len() >= 32 {
                     body = body.child(Label::new(label("Attempt limit reached (32)")));
+                    let local = self.prompt.read(cx).text(cx);
+                    if !local.is_empty() {
+                        body = body
+                            .child(Label::new(label("Local draft")).color(Color::Accent))
+                            .child(Label::new(local))
+                            .child(route.button(
+                                Control::CopyDraft,
+                                Button::new("copy-limit", label("Copy draft")),
+                                window,
+                                cx,
+                            ))
+                            .child(route.button(
+                                Control::DiscardDraft,
+                                Button::new("discard-limit", label("Discard local draft")),
+                                window,
+                                cx,
+                            ));
+                    }
                 } else {
                     if !attempts.is_empty() && allowed(card, "tasks.preview") {
                         body = body
