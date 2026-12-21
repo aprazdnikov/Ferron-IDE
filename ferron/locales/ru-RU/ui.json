@@ -1,4 +1,6 @@
 {
+  "ui-hub-all-slots": "Все слоты выполнения заняты",
+  "ui-hub-retry-busy": "Hub занят. Повторите предпросмотр",
   "ui-hub-accepted": "Результат принят",
   "ui-hub-deferred": "Проверка отложена",
   "ui-hub-desktop-settings": "Настройки подключения к Desktop",

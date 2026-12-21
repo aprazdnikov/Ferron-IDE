@@ -797,13 +797,20 @@ impl Board {
                         plan.agent,
                         plan.model.as_deref().unwrap_or_default(),
                         plan.policy
-                    )))
-                    .child(Label::new(plan.prompt.clone()));
-                if plan.wait_reason.is_some() {
+                    )));
+                if let Some(reason) = plan.wait_reason.as_deref() {
                     body = body.child(
-                        Label::new(label("Waiting for a free working copy")).color(Color::Warning),
+                        Label::new(waiting_label(
+                            QueueState::Waiting,
+                            reason,
+                            plan.occupied_by.as_deref(),
+                            &snapshot.view,
+                            cx,
+                        ))
+                        .color(Color::Warning),
                     );
                 }
+                body = body.child(Label::new(plan.prompt.clone()));
             }
             for (index, text) in review.all.iter().enumerate() {
                 body = body.child(Label::new(format!("{}. {text}", index + 1)));
@@ -956,18 +963,11 @@ impl Board {
         }
         body = body.child(Label::new(label("Run queue")).color(Color::Accent));
         for (index, item) in snapshot.view.queue.iter().enumerate() {
-            let state = match item.reason.as_str() {
-                "workspace_busy" => "Working copy busy",
-                "previous_session" => "Paused after a previous session",
-                "paused" => "Queue paused after error",
-                _ if matches!(item.state, QueueState::Paused) => "Paused",
-                _ => "Waiting",
-            };
             body = body.child(Label::new(format!(
                 "{}. #{} · {}",
                 index + 1,
                 item.task_id,
-                label(state)
+                queued_label(item, &snapshot.view, cx)
             )));
         }
         for card in ordered(&snapshot.view.tasks, self.archive, "") {

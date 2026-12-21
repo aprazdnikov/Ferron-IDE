@@ -1,4 +1,6 @@
 {
+  "ui-hub-all-slots": "All execution slots are busy",
+  "ui-hub-retry-busy": "Hub is busy. Preview again",
   "ui-hub-accepted": "Review accepted",
   "ui-hub-deferred": "Review deferred",
   "ui-hub-desktop-settings": "Desktop connection settings",

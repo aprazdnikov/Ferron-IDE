@@ -182,6 +182,56 @@ impl Confirmation {
     }
 }
 
+fn waiting_text<'a>(
+    state: QueueState,
+    reason: &str,
+    owner: Option<&'a str>,
+    cards: &[Card],
+) -> (&'static str, Option<&'a str>) {
+    match (state, reason) {
+        (QueueState::Paused, "previous_session") => ("Paused after a previous session", None),
+        (QueueState::Paused, "paused") => ("Queue paused after error", None),
+        (QueueState::Paused, _) => ("Paused", None),
+        (QueueState::Waiting, "slots_full") => ("All execution slots are busy", None),
+        (QueueState::Waiting, "workspace_busy") => (
+            "Working copy busy",
+            owner.filter(|id| {
+                !id.is_empty()
+                    && cards
+                        .iter()
+                        .any(|card| !card.archived && card.task_id == *id)
+            }),
+        ),
+        (QueueState::Waiting, _) => ("Waiting", None),
+        (QueueState::Unknown, _) => ("Unknown", None),
+    }
+}
+
+fn waiting_label(
+    state: QueueState,
+    reason: &str,
+    owner: Option<&str>,
+    view: &View,
+    cx: &App,
+) -> String {
+    let (caption, id) = waiting_text(state, reason, owner, &view.tasks);
+    let caption = UiLanguage::label(cx, caption);
+    match id {
+        Some(id) => format!("{caption} · #{id}"),
+        None => caption.to_owned(),
+    }
+}
+
+fn queued_label(item: &Queued, view: &View, cx: &App) -> String {
+    waiting_label(
+        item.state,
+        &item.reason,
+        item.occupied_by.as_deref(),
+        view,
+        cx,
+    )
+}
+
 fn reason(kind: Kind) -> &'static str {
     match kind {
         Kind::AccessDenied | Kind::WrongProject | Kind::Expired => "No write access",
@@ -189,7 +239,7 @@ fn reason(kind: Kind) -> &'static str {
         Kind::OutcomeUnknown => "Outcome unknown. Verify manually",
         Kind::StaleRevision | Kind::StaleRun | Kind::StaleResult => "Task changed. Reopen the task",
         Kind::StaleRules => "Rules changed. Preview again",
-        Kind::Busy => "Working copy busy",
+        Kind::Busy => "Hub is busy. Preview again",
         Kind::Unsupported => "Task action unavailable",
         Kind::LimitExceeded => "Hub limit exceeded",
         _ => "Hub request failed",
@@ -1407,18 +1457,7 @@ impl Render for Board {
                     row = row.child(Label::new(label("Running")).color(Color::Accent))
                 }
                 for item in view.queue.iter().filter(|entry| entry.task_id == *id) {
-                    let state = match item.state {
-                        QueueState::Waiting => "Waiting",
-                        QueueState::Paused => "Paused",
-                        QueueState::Unknown => "Unknown",
-                    };
-                    let cause = match item.reason.as_str() {
-                        "workspace_busy" => label("Working copy busy"),
-                        "previous_session" => label("Paused after a previous session"),
-                        "" | "paused" => label(state),
-                        other => other,
-                    };
-                    row = row.child(Label::new(cause.to_owned()).color(Color::Warning));
+                    row = row.child(Label::new(queued_label(item, view, cx)).color(Color::Warning));
                 }
                 let mut seen = std::collections::HashSet::new();
                 for item in view
@@ -1781,6 +1820,19 @@ impl Render for Board {
                 && Arc::ptr_eq(&confirmation.snapshot, &snapshot)
             {
                 let plan = &confirmation.plan;
+                if !confirmation.permitted() {
+                    let reason = match plan.wait_reason.as_deref() {
+                        Some(reason) => waiting_label(
+                            QueueState::Waiting,
+                            reason,
+                            plan.occupied_by.as_deref(),
+                            view,
+                            cx,
+                        ),
+                        None => label("Launch not permitted by plan").to_owned(),
+                    };
+                    body = body.child(Label::new(reason).color(Color::Warning));
+                }
                 body = body.child(
                     v_flex()
                         .flex_none()
@@ -1813,12 +1865,6 @@ impl Render for Board {
                         window,
                         cx,
                     ))
-                } else {
-                    let reason = match plan.wait_reason.as_deref() {
-                        Some("workspace_busy") => "Working copy busy",
-                        _ => "Launch not permitted by plan",
-                    };
-                    body = body.child(Label::new(label(reason)).color(Color::Warning));
                 }
             }
         }
@@ -1832,6 +1878,33 @@ impl Render for Board {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wait_reason_never_discloses_hidden_or_unrelated_tasks() -> anyhow::Result<()> {
+        let cards: Vec<Card> = serde_json::from_value(json!([
+            {"task_id":"6","title":"Owner","revision":"1","status":"planned","archived":false,"allowed_actions":[]}
+        ]))?;
+        let text = |reason, owner| waiting_text(QueueState::Waiting, reason, owner, &cards);
+        assert_eq!(
+            text("slots_full", Some("6")),
+            ("All execution slots are busy", None)
+        );
+        assert_eq!(
+            text("workspace_busy", Some("6")),
+            ("Working copy busy", Some("6"))
+        );
+        for owner in [None, Some("secret")] {
+            assert_eq!(text("workspace_busy", owner), ("Working copy busy", None));
+        }
+        for reason in ["", "future"] {
+            assert_eq!(text(reason, Some("6")), ("Waiting", None));
+        }
+        assert_eq!(
+            waiting_text(QueueState::Paused, "workspace_busy", Some("6"), &cards),
+            ("Paused", None)
+        );
+        Ok(())
+    }
 
     #[test]
     fn search_uses_visible_order_and_skips_unavailable_cards() -> anyhow::Result<()> {
