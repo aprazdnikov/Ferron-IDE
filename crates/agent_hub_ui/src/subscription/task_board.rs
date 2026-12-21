@@ -13,10 +13,22 @@ use gpui::{Entity, FocusHandle, Focusable};
 use settings::UiLanguage;
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 use ui::prelude::*;
+use util::ResultExt;
 use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    Compare,
+    Keep,
+    Reload,
+    Options,
+    OptionField(usize),
+    SaveOptions,
+    Check,
+    Finish,
+    Filter,
+    Copies,
+    Visit(String),
     Search,
     Archive,
     New,
@@ -84,6 +96,7 @@ impl Action {
             _ => return Err("Choose a source attempt"),
         };
         Ok(Preview {
+            index: None,
             project_id: snapshot.view.project_id.clone(),
             task_id: card.task_id.clone(),
             expected_revision: card.revision,
@@ -172,6 +185,89 @@ fn reason(kind: Kind) -> &'static str {
     }
 }
 
+const FIELDS: [&str; 3] = ["Model", "Mode", "Effort"];
+
+#[derive(Clone, Default)]
+struct Fields {
+    prompt: Option<String>,
+    options: Option<[String; 3]>,
+}
+impl Fields {
+    fn from_reply(reply: GetTaskReply) -> Self {
+        Self {
+            prompt: reply.prompt,
+            options: reply
+                .options
+                .and_then(|options| Some([options.model?, options.mode?, options.effort?])),
+        }
+    }
+    fn describe(&self, cx: &App) -> String {
+        let mut lines = self.prompt.clone().into_iter().collect::<Vec<_>>();
+        if let Some(values) = &self.options {
+            for (name, value) in FIELDS.into_iter().zip(values) {
+                lines.push(format!("{} · {value}", UiLanguage::label(cx, name)));
+            }
+        }
+        lines.join("\n")
+    }
+}
+
+fn merge_options(
+    original: Option<&[String; 3]>,
+    mut local: [String; 3],
+    current: &[String; 3],
+) -> [String; 3] {
+    for (index, (value, new)) in local.iter_mut().zip(current).enumerate() {
+        if original
+            .and_then(|values| values.get(index))
+            .is_none_or(|old| old == value)
+        {
+            value.clone_from(new);
+        }
+    }
+    local
+}
+
+struct Draft {
+    title: String,
+    text: String,
+    action: Action,
+    revision: Option<Counter>,
+    options: [String; 3],
+}
+
+struct Recovery {
+    command: Command,
+    text: String,
+    error: Kind,
+}
+
+const FILTERS: [&str; 7] = [
+    "All tasks",
+    "Running",
+    "Needs attention",
+    "Queued",
+    "Ready results",
+    "No attempts",
+    "Task history",
+];
+fn actionable(card: &Card) -> bool {
+    allowed(card, "tasks.preview") || allowed(card, "tasks.edit")
+}
+
+fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
+    let query = query.to_lowercase();
+    let mut result = cards
+        .iter()
+        .filter(|card| {
+            card.archived == archive
+                && format!("#{} {}", card.task_id, card.title.to_lowercase()).contains(&query)
+        })
+        .collect::<Vec<_>>();
+    result.sort_by_key(|card| std::cmp::Reverse(card.task_id.parse::<u64>().unwrap_or_default()));
+    result
+}
+
 pub(super) struct Board {
     pub(super) overview: bool,
     source: Entity<Subscription>,
@@ -185,12 +281,18 @@ pub(super) struct Board {
     editing: bool,
     selected: Option<(String, Counter)>,
     action: Action,
-    known: HashMap<String, (Counter, String)>,
-    drafts: HashMap<Option<String>, (String, String, Action, Option<Counter>)>,
+    known: HashMap<String, (Counter, Fields)>,
+    drafts: HashMap<Option<String>, Draft>,
+    comparison: Option<(Counter, Fields)>,
+    fields: [Entity<Editor>; 3],
+    options_open: bool,
+    recovery: Option<Recovery>,
+    filter: usize,
+    copies: Vec<(String, agent_hub::memory::Directory)>,
     confirmation: Option<Confirmation>,
     message: Option<&'static str>,
     busy: bool,
-    uncertain: bool,
+
     _keys: gpui::Subscription,
 }
 
@@ -203,6 +305,9 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&source, |this, _, cx| {
+            if this.snapshot(cx).is_none() {
+                this.copies.clear();
+            }
             if this.confirmation.as_ref().is_some_and(|plan| {
                 this.snapshot(cx)
                     .is_none_or(|snapshot| !Arc::ptr_eq(&snapshot, &plan.snapshot))
@@ -244,7 +349,7 @@ impl Board {
                             .checked_sub(1)
                             .unwrap_or(stops.len() - 1)
                     } else {
-                        current.map_or(0, |i| (i + 1) % stops.len())
+                        current.map_or(0, |index| (index + 1) % stops.len())
                     };
                     if let Some(stop) = stops.get(index) {
                         stop.focus.focus(window, cx);
@@ -280,7 +385,12 @@ impl Board {
             confirmation: None,
             message: None,
             busy: false,
-            uncertain: false,
+            comparison: None,
+            fields: FIELDS.map(|name| field(name, 1, window, cx)),
+            options_open: false,
+            recovery: None,
+            filter: 0,
+            copies: vec![],
             _keys: cx.intercept_keystrokes(listener),
         }
     }
@@ -297,6 +407,41 @@ impl Board {
             .iter()
             .find(|card| card.task_id == *id && card.revision.0 == revision.0)
     }
+    fn visible<'a>(&self, snapshot: &'a Snapshot, cx: &App) -> Vec<&'a Card> {
+        let view = &snapshot.view;
+        ordered(&view.tasks, self.archive, &self.search.read(cx).text(cx))
+            .into_iter()
+            .filter(|card| {
+                let id = &card.task_id;
+                let active = view.active.iter().any(|entry| &entry.task_id == id);
+                let latest = view
+                    .results
+                    .iter()
+                    .filter(|entry| &entry.task_id == id)
+                    .max_by_key(|entry| entry.run);
+                match self.filter {
+                    1 => active,
+                    2 => view.pending.iter().any(|entry| &entry.task_id == id),
+                    3 => view.queue.iter().any(|entry| &entry.task_id == id),
+                    4 => {
+                        !active
+                            && latest
+                                .is_some_and(|entry| matches!(entry.state, RunState::Completed))
+                    }
+                    5 => latest.is_none(),
+                    6 => latest.is_some() && !active,
+                    _ => true,
+                }
+            })
+            .collect()
+    }
+
+    fn values(&self, cx: &App) -> [String; 3] {
+        self.fields
+            .each_ref()
+            .map(|editor| editor.read(cx).text(cx))
+    }
+
     fn open(
         &mut self,
         card: Option<&Card>,
@@ -305,6 +450,9 @@ impl Board {
         cx: &mut Context<Self>,
     ) {
         self.editing = true;
+        self.comparison = None;
+        self.options_open = false;
+        let mut options = Default::default();
         self.confirmation = None;
         self.selected = card.map(|card| (card.task_id.clone(), card.revision));
         let id = card.map(|card| card.task_id.clone());
@@ -319,18 +467,26 @@ impl Board {
                 .any(|attempt| attempt.task_id == card.task_id)
             {
                 self.action = Action::Resume;
-            } else if let Some((revision, text)) = self.known.get(&card.task_id)
+            }
+            if let Some((revision, base)) = self.known.get(&card.task_id)
                 && revision.0 == card.revision.0
             {
-                prompt = text.clone();
+                if self.action == Action::Start {
+                    prompt = base.prompt.clone().unwrap_or_default();
+                }
+                options = base.options.clone().unwrap_or_default();
             }
         }
-        if let Some((saved_title, saved_text, action, revision)) = self.drafts.get(&id)
-            && revision.map(|value| value.0) == card.map(|card| card.revision.0)
-        {
-            title = saved_title.clone();
-            prompt = saved_text.clone();
-            self.action = *action;
+        if let Some(draft) = self.drafts.get(&id) {
+            title = draft.title.clone();
+            prompt = draft.text.clone();
+            self.action = draft.action;
+            options = draft.options.clone();
+            self.selected = id.zip(draft.revision);
+        }
+        self.fields = FIELDS.map(|name| field(name, 1, window, cx));
+        for (editor, value) in self.fields.iter().zip(options) {
+            editor.update(cx, |editor, cx| editor.set_text(value, window, cx));
         }
         self.title = field("Task title", 1, window, cx);
         self.prompt = field(
@@ -347,7 +503,7 @@ impl Board {
             .update(cx, |editor, cx| editor.set_text(title, window, cx));
         self.prompt
             .update(cx, |editor, cx| editor.set_text(prompt, window, cx));
-        for editor in [&self.title, &self.prompt] {
+        for editor in [&self.title, &self.prompt].into_iter().chain(&self.fields) {
             cx.subscribe(editor, |this, _, event, cx| {
                 if matches!(event, EditorEvent::BufferEdited) {
                     this.confirmation = None;
@@ -375,8 +531,71 @@ impl Board {
                     && self
                         .known
                         .get(&card.task_id)
-                        .is_some_and(|(revision, _)| revision.0 == card.revision.0)
+                        .is_some_and(|(revision, base)| {
+                            revision.0 == card.revision.0 && base.prompt.is_some()
+                        })
             })
+    }
+
+    fn details(
+        &mut self,
+        card: &Card,
+        snapshot: Arc<Snapshot>,
+        compare: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.source.read(cx).session.as_ref() else {
+            return;
+        };
+        let id = card.task_id.clone();
+        let revision = card.revision;
+        let future = session.submit(
+            snapshot.clone(),
+            Command::Get(GetTask {
+                project_id: snapshot.view.project_id.clone(),
+                task_id: id.clone(),
+            }),
+        );
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = future.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                this.message = match result {
+                    Ok(Response::Details(reply))
+                        if reply.project_id.0 == snapshot.view.project_id.0
+                            && reply.task.task_id == id
+                            && reply.task.revision.0 == revision.0
+                            && allowed(&reply.task, "tasks.edit") =>
+                    {
+                        if let Some(now) = this.snapshot(cx)
+                            && let Some(card) = now.view.tasks.iter().find(|card| {
+                                card.task_id == id
+                                    && card.revision.0 == revision.0
+                                    && allowed(card, "tasks.edit")
+                            })
+                        {
+                            let fields = Fields::from_reply(reply);
+                            if compare {
+                                this.comparison = Some((revision, fields));
+                            } else {
+                                this.known.insert(id, (revision, fields));
+                                this.open(Some(card), &now, window, cx);
+                            }
+                            None
+                        } else {
+                            Some(reason(Kind::StaleRevision))
+                        }
+                    }
+                    Err(kind) => Some(reason(kind)),
+                    _ => Some("Task action unavailable"),
+                };
+                cx.notify()
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn submit(
@@ -393,6 +612,39 @@ impl Board {
         let action = self.action;
         let mut preview = None;
         let command = match control {
+            Control::Copies => Command::Copies(Worktrees { project_id }),
+            Control::Check => Command::Lookup(OperationGet {
+                project_id,
+                operation_id: self
+                    .recovery
+                    .as_ref()
+                    .and_then(|pending| pending.command.operation())
+                    .ok_or("Task action unavailable")?,
+            }),
+            Control::SaveOptions | Control::OptionField(_) => {
+                let card = card
+                    .filter(|card| allowed(card, "tasks.edit"))
+                    .ok_or("Task action unavailable")?;
+                let [model, mode, effort] = self.values(cx);
+                let Some((revision, base)) = self.known.get(&card.task_id) else {
+                    return Err("Task action unavailable");
+                };
+                if revision.0 != card.revision.0 || base.options.is_none() {
+                    return Err("Task changed. Reopen the task");
+                }
+                Command::Edit(Edit {
+                    project_id,
+                    operation_id,
+                    task_id: card.task_id.clone(),
+                    expected_revision: card.revision,
+                    prompt: None,
+                    options: Some(TaskOptions {
+                        model: Some(model),
+                        mode: Some(mode),
+                        effort: Some(effort),
+                    }),
+                })
+            }
             Control::Create if self.selected.is_none() => {
                 if title.trim().is_empty() || title.len() > 256 {
                     return Err("Enter a title (up to 256 bytes)");
@@ -434,9 +686,17 @@ impl Board {
                     && self
                         .known
                         .get(&card.task_id)
-                        .is_some_and(|(_, known)| *known != text)
+                        .is_some_and(|(_, known)| known.prompt.as_ref() != Some(&text))
                 {
                     return Err("Save instructions first");
+                }
+                if self
+                    .known
+                    .get(&card.task_id)
+                    .and_then(|(_, base)| base.options.as_ref())
+                    .is_some_and(|options| *options != self.values(cx))
+                {
+                    return Err("Save task options first");
                 }
                 let request = action.preview(&snapshot, card, text.clone())?;
                 preview = Some(request.clone());
@@ -458,7 +718,7 @@ impl Board {
             .session
             .as_ref()
             .ok_or("No write access")?
-            .submit(snapshot.clone(), command);
+            .submit(snapshot.clone(), command.clone());
         self.confirmation = None;
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -488,6 +748,58 @@ impl Board {
                                 Some("Preview expired. Preview again")
                             }
                         }
+                        Ok(Response::Copies(reply))
+                            if reply.project_id.0 == snapshot.view.project_id.0 =>
+                        {
+                            this.copies = reply
+                                .worktrees
+                                .into_iter()
+                                .filter(|copy| {
+                                    copy.confirmed
+                                        && copy.project_id.0 == snapshot.view.project_id.0
+                                        && copy.repository_id == snapshot.project.repository_id
+                                        && copy.canonical_root == snapshot.project.canonical_root
+                                })
+                                .filter_map(|copy| {
+                                    let root = std::path::Path::new(&copy.actual_root);
+                                    let directory =
+                                        agent_hub::memory::Directory::capture(root).log_err()?;
+                                    Some((copy.actual_root, directory))
+                                })
+                                .collect();
+                            this.copies.is_empty().then_some("No working copies")
+                        }
+                        Ok(Response::Receipt(receipt)) if control == Control::Check => {
+                            if this
+                                .recovery
+                                .as_ref()
+                                .and_then(|pending| pending.command.operation())
+                                .is_some_and(|id| id.0 == receipt.operation_id.0)
+                                && receipt.project_id.0 == snapshot.view.project_id.0
+                            {
+                                if let Some(Recovery {
+                                    command: Command::Create(created),
+                                    ..
+                                }) = this.recovery.take()
+                                {
+                                    if this.drafts.get(&None).is_some_and(|draft| {
+                                        draft.title == created.title && draft.text == created.prompt
+                                    }) {
+                                        this.drafts.remove(&None);
+                                    }
+                                    if this.editing
+                                        && this.selected.is_none()
+                                        && this.title.read(cx).text(cx) == created.title
+                                        && this.prompt.read(cx).text(cx) == created.prompt
+                                    {
+                                        this.editing = false;
+                                    }
+                                }
+                                Some("Receipt found")
+                            } else {
+                                Some(reason(Kind::OperationConflict))
+                            }
+                        }
                         Ok(Response::Receipt(receipt)) => {
                             let card = receipt.task;
                             this.drafts
@@ -499,7 +811,23 @@ impl Board {
                                 Some("Run accepted")
                             } else {
                                 this.selected = Some((card.task_id.clone(), card.revision));
-                                this.known.insert(card.task_id, (card.revision, text));
+                                let mut base = this
+                                    .known
+                                    .remove(&card.task_id)
+                                    .map(|(_, base)| base)
+                                    .unwrap_or_default();
+                                if matches!(
+                                    command,
+                                    Command::Edit(Edit {
+                                        options: Some(_),
+                                        ..
+                                    })
+                                ) {
+                                    base.options = Some(this.values(cx));
+                                } else {
+                                    base.prompt = Some(text);
+                                }
+                                this.known.insert(card.task_id, (card.revision, base));
                                 Some(if control == Control::Create {
                                     "Task created"
                                 } else {
@@ -507,9 +835,22 @@ impl Board {
                                 })
                             }
                         }
+                        Ok(_) => Some("Hub request failed"),
                         Err(kind) => {
-                            this.uncertain =
-                                matches!(kind, Kind::OutcomeUnknown | Kind::OperationConflict);
+                            if control == Control::Check
+                                && let Some(pending) = this.recovery.as_mut()
+                            {
+                                pending.error = kind;
+                            }
+                            if matches!(kind, Kind::OutcomeUnknown | Kind::OperationConflict)
+                                && command.operation().is_some()
+                            {
+                                this.recovery = Some(Recovery {
+                                    command,
+                                    text,
+                                    error: kind,
+                                });
+                            }
                             Some(reason(kind))
                         }
                     };
@@ -538,28 +879,129 @@ impl Form<Control> for Board {
             Control::Archive => self.archive = !self.archive,
             Control::New => self.open(None, &snapshot, window, cx),
             Control::Search | Control::Open(_) => {
-                let query = self.search.read(cx).text(cx).to_lowercase();
-                if let Some(card) = snapshot.view.tasks.iter().find(|card| {
-                    card.archived == self.archive
+                if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
+                    actionable(card)
                         && match &control {
                             Control::Open(id) => card.task_id == *id,
-                            _ => format!("#{} {}", card.task_id, card.title.to_lowercase())
-                                .contains(&query),
+                            _ => true,
                         }
                 }) {
-                    self.open(Some(card), &snapshot, window, cx)
+                    self.open(Some(card), &snapshot, window, cx);
+                    if allowed(card, "tasks.edit")
+                        && !self.drafts.contains_key(&Some(card.task_id.clone()))
+                    {
+                        self.details(card, snapshot.clone(), false, window, cx);
+                    }
+                }
+            }
+            Control::Options => self.options_open = !self.options_open,
+            Control::Filter => self.filter = (self.filter + 1) % FILTERS.len(),
+            Control::Finish => self.recovery = None,
+            Control::Visit(path) => {
+                if self.copies.iter().any(|(candidate, directory)| {
+                    candidate == &path && directory.matches(std::path::Path::new(&path))
+                }) && let Ok(root) = std::fs::canonicalize(&path)
+                    && root.is_dir()
+                    && root == std::path::Path::new(&path)
+                    && let Some(owner) = self.source.read(cx).owner.upgrade()
+                {
+                    workspace::open_paths(
+                        &[root],
+                        owner.read(cx).app_state().clone(),
+                        workspace::OpenOptions {
+                            open_mode: workspace::OpenMode::NewWindow,
+                            add_dirs_to_sidebar: false,
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                    .detach_and_log_err(cx);
+                } else {
+                    self.message = Some("No working copies")
+                }
+            }
+            Control::Compare | Control::Keep | Control::Reload => {
+                if let Some((id, _)) = &self.selected
+                    && let Some(card) = snapshot
+                        .view
+                        .tasks
+                        .iter()
+                        .find(|card| card.task_id == *id && allowed(card, "tasks.edit"))
+                {
+                    if control == Control::Compare {
+                        self.details(card, snapshot.clone(), true, window, cx);
+                    } else if let Some((revision, base)) = self
+                        .comparison
+                        .take()
+                        .filter(|(revision, _)| revision.0 == card.revision.0)
+                    {
+                        self.drafts.remove(&Some(id.clone()));
+                        if control == Control::Keep {
+                            let old = self.known.get(id).map(|(_, base)| base);
+                            if self.action == Action::Start
+                                && let Some(prompt) = base.prompt.as_ref()
+                                && old
+                                    .and_then(|base| base.prompt.as_ref())
+                                    .is_none_or(|value| *value == self.prompt.read(cx).text(cx))
+                            {
+                                self.prompt.update(cx, |editor, cx| {
+                                    editor.set_text(prompt.clone(), window, cx)
+                                });
+                            }
+                            if let Some(values) = &base.options {
+                                let merged = merge_options(
+                                    old.and_then(|base| base.options.as_ref()),
+                                    self.values(cx),
+                                    values,
+                                );
+                                for (editor, value) in self.fields.iter().zip(merged) {
+                                    editor.update(cx, |editor, cx| {
+                                        editor.set_text(value, window, cx)
+                                    });
+                                }
+                            }
+                        }
+                        self.known.insert(id.clone(), (revision, base));
+                        if control == Control::Reload {
+                            self.open(Some(card), &snapshot, window, cx);
+                        } else {
+                            self.selected = Some((card.task_id.clone(), revision));
+                        }
+                    }
                 }
             }
             Control::Back => {
-                self.drafts.insert(
-                    self.selected.as_ref().map(|(id, _)| id.clone()),
-                    (
-                        self.title.read(cx).text(cx),
-                        self.prompt.read(cx).text(cx),
-                        self.action,
-                        self.selected.as_ref().map(|(_, revision)| *revision),
-                    ),
-                );
+                let key = self.selected.as_ref().map(|(id, _)| id.clone());
+                let text = self.prompt.read(cx).text(cx);
+                let options = self.values(cx);
+                let base = key
+                    .as_ref()
+                    .and_then(|id| self.known.get(id))
+                    .map(|(_, fields)| fields);
+                let dirty = key.is_none()
+                    || (self.action != Action::Start && !text.is_empty())
+                    || base.is_some_and(|base| {
+                        (self.action == Action::Start
+                            && base.prompt.as_ref().is_some_and(|prompt| prompt != &text))
+                            || base
+                                .options
+                                .as_ref()
+                                .is_some_and(|original| original != &options)
+                    });
+                if dirty {
+                    self.drafts.insert(
+                        key,
+                        Draft {
+                            title: self.title.read(cx).text(cx),
+                            text,
+                            action: self.action,
+                            revision: self.selected.as_ref().map(|(_, revision)| *revision),
+                            options,
+                        },
+                    );
+                } else {
+                    self.drafts.remove(&key);
+                }
                 self.confirmation = None;
                 self.editing = false;
                 self.root.focus(window, cx);
@@ -581,7 +1023,11 @@ impl Form<Control> for Board {
                 self.prompt.focus_handle(cx).focus(window, cx)
             }
             Control::Title => self.prompt.focus_handle(cx).focus(window, cx),
-            _ if self.uncertain => self.message = Some("Review the task in Hub before retrying"),
+            _ if self.recovery.is_some()
+                && !matches!(control, Control::Check | Control::Copies) =>
+            {
+                self.message = Some("Review the task in Hub before retrying")
+            }
             _ => {
                 let command = if control == Control::Prompt {
                     if self.selected.is_none() {
@@ -628,16 +1074,36 @@ impl Render for Board {
                 .size(LabelSize::Small)
                 .truncate(),
         );
-        if let Some(message) = self.message {
+        if let Some(message) = self.message
+            && self
+                .recovery
+                .as_ref()
+                .is_none_or(|pending| reason(pending.error) != message)
+        {
             body = body.child(Label::new(label(message)))
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
         }
-        if self.uncertain {
-            return body.child(
-                Label::new(label("Review the task in Hub before retrying")).color(Color::Warning),
-            );
+        if let Some(pending) = &self.recovery
+            && let Some(id) = pending.command.operation()
+        {
+            body = body
+                .child(Label::new(label(reason(pending.error))).color(Color::Warning))
+                .child(Label::new(id.0.to_string()).size(LabelSize::Small))
+                .child(Label::new(pending.text.clone()))
+                .child(route.button(
+                    Control::Check,
+                    Button::new("check", label("Check receipt")),
+                    window,
+                    cx,
+                ))
+                .child(route.button(
+                    Control::Finish,
+                    Button::new("finish", label("Finish manual review")),
+                    window,
+                    cx,
+                ));
         }
         if !self.editing {
             body = body
@@ -658,19 +1124,37 @@ impl Render for Board {
                     window,
                     cx,
                 ));
-            let query = self.search.read(cx).text(cx).to_lowercase();
-            let mut cards = view
-                .tasks
-                .iter()
-                .filter(|card| {
-                    card.archived == self.archive
-                        && format!("#{} {}", card.task_id, card.title.to_lowercase())
-                            .contains(&query)
-                })
-                .collect::<Vec<_>>();
-            cards.sort_by_key(|card| {
-                std::cmp::Reverse(card.task_id.parse::<u64>().unwrap_or_default())
-            });
+            body = body.child(
+                h_flex()
+                    .flex_wrap()
+                    .child(route.button(
+                        Control::Filter,
+                        Button::new(
+                            "filter",
+                            label(FILTERS.get(self.filter).copied().unwrap_or("All tasks")),
+                        ),
+                        window,
+                        cx,
+                    ))
+                    .child(route.button(
+                        Control::Copies,
+                        Button::new("copies", label("Working copies")),
+                        window,
+                        cx,
+                    )),
+            );
+            for (path, _) in &self.copies {
+                body = body.child(route.button(
+                    Control::Visit(path.clone()),
+                    Button::new(SharedString::from(path.clone()), path.clone()),
+                    window,
+                    cx,
+                ));
+            }
+            let cards = self.visible(&snapshot, cx);
+            if cards.is_empty() {
+                body = body.child(Label::new(label("No matching tasks")))
+            }
             for card in cards {
                 let id = &card.task_id;
                 let mut row = v_flex()
@@ -682,6 +1166,20 @@ impl Render for Board {
                     .child(Label::new(format!("#{id}  {}", card.title)).truncate());
                 if view.active.iter().any(|entry| entry.task_id == *id) {
                     row = row.child(Label::new(label("Running")).color(Color::Accent))
+                }
+                for item in view.queue.iter().filter(|entry| entry.task_id == *id) {
+                    let state = match item.state {
+                        QueueState::Waiting => "Waiting",
+                        QueueState::Paused => "Paused",
+                        QueueState::Unknown => "Unknown",
+                    };
+                    let cause = match item.reason.as_str() {
+                        "workspace_busy" => label("Working copy busy"),
+                        "previous_session" => label("Paused after a previous session"),
+                        "" | "paused" => label(state),
+                        other => other,
+                    };
+                    row = row.child(Label::new(cause.to_owned()).color(Color::Warning));
                 }
                 for item in view.pending.iter().filter(|entry| entry.task_id == *id) {
                     row = row
@@ -726,7 +1224,7 @@ impl Render for Board {
                         .size(LabelSize::Small),
                     );
                 }
-                if allowed(card, "tasks.preview") || allowed(card, "tasks.edit") {
+                if actionable(card) {
                     row = row.child(route.button(
                         Control::Open(id.clone()),
                         Button::new(
@@ -779,6 +1277,47 @@ impl Render for Board {
                     .iter()
                     .filter(|attempt| attempt.task_id == card.task_id)
                     .collect::<Vec<_>>();
+                if allowed(card, "tasks.edit")
+                    && let Some((revision, base)) = self.known.get(&card.task_id)
+                    && revision.0 == card.revision.0
+                    && let Some(options) = &base.options
+                {
+                    body = body.child(
+                        route.button(
+                            Control::Options,
+                            Button::new("options", label("Task options"))
+                                .toggle_state(self.options_open),
+                            window,
+                            cx,
+                        ),
+                    );
+                    if self.options_open {
+                        for (index, (name, editor)) in
+                            FIELDS.into_iter().zip(&self.fields).enumerate()
+                        {
+                            body = body.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .child(Label::new(label(name)))
+                                    .child(route.editor(
+                                        Control::OptionField(index),
+                                        editor,
+                                        window,
+                                        cx,
+                                    )),
+                            );
+                        }
+                        if *options != self.values(cx) {
+                            body = body.child(route.button(
+                                Control::SaveOptions,
+                                Button::new("save-options", label("Save task options")),
+                                window,
+                                cx,
+                            ));
+                        }
+                    }
+                }
                 if attempts.len() >= 32 {
                     body = body.child(Label::new(label("Attempt limit reached (32)")));
                 } else {
@@ -819,10 +1358,9 @@ impl Render for Board {
                     }
                     if self.action == Action::Start
                         && self.show_prompt(&snapshot)
-                        && self
-                            .known
-                            .get(&card.task_id)
-                            .is_some_and(|(_, text)| *text != self.prompt.read(cx).text(cx))
+                        && self.known.get(&card.task_id).is_some_and(|(_, base)| {
+                            base.prompt.as_ref() != Some(&self.prompt.read(cx).text(cx))
+                        })
                     {
                         body = body.child(
                             route.button(
@@ -846,8 +1384,72 @@ impl Render for Board {
                     }
                 }
             } else {
-                body = body
-                    .child(Label::new(label("Task changed. Reopen the task")).color(Color::Warning))
+                body = body.child(
+                    Label::new(label("Task changed. Compare revisions")).color(Color::Warning),
+                );
+                if let Some((id, old)) = &self.selected {
+                    let original = self.known.get(id).map(|(_, base)| base);
+                    body = body.child(
+                        Label::new(format!("{} · {}", label("Original version"), old.0))
+                            .color(Color::Accent),
+                    );
+                    if let Some(base) = original {
+                        body = body.child(Label::new(base.describe(cx)));
+                    }
+                    let local = Fields {
+                        prompt: Some(self.prompt.read(cx).text(cx)),
+                        options: original
+                            .and_then(|base| base.options.as_ref())
+                            .map(|_| self.values(cx)),
+                    };
+                    body = body
+                        .child(Label::new(label("Local draft")).color(Color::Accent))
+                        .child(Label::new(local.describe(cx)));
+                    if let Some(latest) = view
+                        .tasks
+                        .iter()
+                        .find(|card| card.task_id == *id && allowed(card, "tasks.edit"))
+                    {
+                        if let Some((revision, base)) = self
+                            .comparison
+                            .as_ref()
+                            .filter(|(revision, _)| revision.0 == latest.revision.0)
+                        {
+                            body = body
+                                .child(
+                                    Label::new(format!(
+                                        "{} · {}",
+                                        label("Current version"),
+                                        revision.0
+                                    ))
+                                    .color(Color::Accent),
+                                )
+                                .child(Label::new(base.describe(cx)));
+                            if base.prompt.is_some() && base.options.is_some() {
+                                body = body
+                                    .child(route.button(
+                                        Control::Keep,
+                                        Button::new("keep", label("Keep my changes")),
+                                        window,
+                                        cx,
+                                    ))
+                                    .child(route.button(
+                                        Control::Reload,
+                                        Button::new("reload", label("Use current version")),
+                                        window,
+                                        cx,
+                                    ));
+                            }
+                        } else {
+                            body = body.child(route.button(
+                                Control::Compare,
+                                Button::new("compare", label("Compare revisions")),
+                                window,
+                                cx,
+                            ));
+                        }
+                    }
+                }
             }
             if let Some(confirmation) = &self.confirmation
                 && Arc::ptr_eq(&confirmation.snapshot, &snapshot)
@@ -904,6 +1506,48 @@ impl Render for Board {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn search_uses_visible_order_and_skips_unavailable_cards() -> anyhow::Result<()> {
+        for query in ["Same", "Задача"] {
+            let cards: Vec<Card> = serde_json::from_value(json!([
+                {"task_id":"4","title":format!("{query} older"),"revision":"1","status":"planned","archived":false,"allowed_actions":["tasks.edit"]},
+                {"task_id":"5","title":format!("{query} newest"),"revision":"1","status":"planned","archived":false,"allowed_actions":["tasks.preview"]},
+                {"task_id":"6","title":query,"revision":"1","status":"planned","archived":false,"allowed_actions":[]},
+                {"task_id":"7","title":query,"revision":"1","status":"planned","archived":true,"allowed_actions":["tasks.edit"]}
+            ]))?;
+            let visible = ordered(&cards, false, query);
+            assert_eq!(
+                visible
+                    .iter()
+                    .map(|card| card.task_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["6", "5", "4"]
+            );
+            assert_eq!(
+                visible
+                    .into_iter()
+                    .find(|card| actionable(card))
+                    .map(|card| card.task_id.as_str()),
+                Some("5")
+            );
+            assert!(!ordered(&cards, true, query).into_iter().any(actionable));
+            assert!(ordered(&cards, false, "missing").is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rebase_only_overrides_changed_fields() {
+        let old = ["old", "code", ""].map(String::from);
+        let local = ["mine", "code", ""].map(String::from);
+        let current = ["new", "plan", "high"].map(String::from);
+        assert_eq!(
+            merge_options(Some(&old), local.clone(), &current),
+            ["mine", "plan", "high"]
+        );
+        assert_eq!(merge_options(None, local, &current), current);
+    }
 
     #[test]
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {

@@ -438,7 +438,8 @@ def resume(stack, env, neighbor, data):
         grant("probe-grant", 2)
         wait_for((profile / "subscribed").exists, "initial subscription")
         click(70, 137)
-        xdo("type", "Work")
+        xdo("type", "--delay", "100", "Work")
+        time.sleep(0.35)
         click(249, 139)
         xdo("type", "offline")
         click(438, 139)
@@ -592,10 +593,126 @@ def resume(stack, env, neighbor, data):
     print("PASS one completed attempt")
 
 
+def recovery_scenario(stack, data, project, failure):
+    import socket
+    import threading
+
+    server = stack.enter_context(socket.socket(socket.AF_UNIX))
+    run = data / "run"
+    run.mkdir(mode=0o700)
+    for folder in (data.parent, data, run):
+        folder.chmod(0o700)
+    path = run / "ferron.sock"
+    server.bind(str(path))
+    stack.callback(path.unlink, missing_ok=True)
+    path.chmod(0o600)
+    server.listen(4)
+    attempts, lookups = [], []
+    card = dict(task_id="1", status="planned", title="Existing", revision="1",
+                allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
+
+    def serve(connection):
+        with connection.makefile("rb") as stream:
+            for frame in stream:
+                request = json.loads(frame)
+                method, params = request["method"], request["params"]
+                reply = dict(jsonrpc="2.0", id=request["id"])
+                if method == "system.hello":
+                    result = dict(version="1.1", app_version="1.6", capabilities=["tasks.read", "tasks.write"],
+                                  limits=dict(frame_bytes=1048576, prompt_bytes=16384, title_bytes=256))
+                elif method in ("access.request", "access.status", "access.bind"):
+                    result = dict(request_id="r", project_id="a", actions=["tasks.read", "tasks.write"],
+                                  binding_id="fixture", state="granted")
+                elif method == "projects.resolve":
+                    result = dict(project_id="a", canonical_root=str(project), actual_root=str(project),
+                                  repository_id="repo", confirmed=True)
+                elif method == "agents.list":
+                    result = dict(project_id="a", agents=[])
+                elif method == "events.subscribe":
+                    result = dict(project_id="a", tasks=[card], active=[], pending=[], results=[], queue=[],
+                                  cursor=dict(epoch="one", seq=card["revision"]))
+                elif method == "tasks.get":
+                    result = dict(project_id="a", task=card, prompt="Old" if card["revision"] == "1" else "Remote",
+                                  options=dict(model="", mode="", effort=""))
+                elif method == "tasks.edit":
+                    attempts.append(params["operation_id"])
+                    card["revision"] = "2"
+                    reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="stale_revision"))
+                elif method == "tasks.create":
+                    attempts.append(params["operation_id"])
+                    return
+                elif method == "operations.get":
+                    lookups.append(params["operation_id"])
+                    if len(lookups) == 1:
+                        reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind=failure))
+                    else:
+                        result = dict(operation_id=attempts[0], project_id="a",
+                                      task=dict(card, task_id="2", title="Example"), active=None)
+                else:
+                    raise ValueError(method)
+                if "error" not in reply:
+                    reply["result"] = result
+                connection.sendall(json.dumps(reply).encode() + b"\n")
+
+    def accept():
+        while server.fileno() != -1:
+            connection, _ = server.accept()
+            with connection:
+                serve(connection)
+
+    threading.Thread(target=accept, daemon=True).start()
+    window = open_project(stack, "Main", project)
+
+    def keys(*names):
+        xdo("key", "--delay", "140", *names)
+        time.sleep(0.7)
+
+    keys("ctrl+alt+shift+j")
+    if english:
+        click(1150, 163)
+    else:
+        keys("Tab", "Return")
+    time.sleep(1)
+    focus(window)
+    if failure == "stale_revision":
+        keys("shift+Tab", "Return")
+        keys("ctrl+a")
+        xdo("type", "--delay", "70", "Local")
+        keys("Return")
+        time.sleep(2)
+        keys("shift+Tab", "Return")
+        capture("stale-compare")
+        assert card["revision"] == "2" and len(attempts) == 1 and not lookups
+    else:
+        keys("Tab", "Tab", "Tab", "Return")
+        xdo("type", "--delay", "70", "Example")
+        keys("Tab")
+        xdo("type", "--delay", "70", "Original")
+        keys("Tab", "Return")
+        time.sleep(3)
+        capture("after-loss")
+        keys("Escape")
+        keys("ctrl+alt+shift+j")
+        keys("ctrl+alt+shift+j")
+        capture("after-reopen")
+        assert len(attempts) == 1 and attempts == lookups
+        if failure == "operation_conflict":
+            keys("Tab", "Tab", "Return")
+            assert lookups == attempts
+        else:
+            keys("Tab", "Return")
+            assert lookups == attempts * 2
+        capture("resolved")
+        assert len(attempts) == 1
+    print("PASS recovery without resubmission", failure)
+
+
 def write_scenario(stack, env, data):
     assert "AGENT_HUB_FIXTURE" not in env
     project = profile / "repo"
     project.mkdir()
+    if failure := os.environ.get("F03_RECOVERY"):
+        return recovery_scenario(stack, data, project, failure)
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
@@ -634,6 +751,117 @@ def write_scenario(stack, env, data):
     assert task()["prompt"] == "Original"
     click(1100, 220)
     keys("ctrl+a")
+    if os.environ.get("F03_CONFLICT"):
+        import socket
+        import uuid
+
+        type_text("My-unsaved-instructions")
+        connection = stack.enter_context(socket.socket(socket.AF_UNIX))
+        connection.settimeout(8)
+        connection.connect(str(data / "run/ferron.sock"))
+        stream = stack.enter_context(connection.makefile("rb"))
+
+        def call(method, **params):
+            identifier = str(uuid.uuid4())
+            if method in ("tasks.create", "tasks.edit", "access.request"):
+                params["operation_id"] = str(uuid.uuid4())
+            request = dict(jsonrpc="2.0", method=method, id=identifier, params=params)
+            connection.sendall(json.dumps(request).encode() + b"\n")
+            while True:
+                reply = json.loads(stream.readline())
+                if reply.get("method") == "events.changed":
+                    continue
+                assert reply.get("id") == identifier and "result" in reply, method
+                return reply["result"]
+
+        call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+        request = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"])
+        time.sleep(0.8)
+        rows = permissions(desktop, "second-consent", ["granted", "pending"])
+        click(180, rows[1])
+        time.sleep(0.8)
+        grant = call("access.status", request_id=request["request_id"])
+        assert grant["state"] == "granted"
+        scope = grant["project_id"]
+        call("events.subscribe", project_id=scope)
+        call("tasks.edit", project_id=scope, task_id="3", expected_revision="1",
+             prompt="Another-persons-edit")
+        focus(window)
+        time.sleep(0.6)
+        capture("conflict")
+        keys("Escape")
+        keys("shift+Tab", "Return")
+        keys("shift+Tab", "Return")
+        capture("comparison")
+        assert task()["prompt"] == "Another-persons-edit"
+        keys("shift+Tab", "shift+Tab", "Return")
+        capture("rebased")
+        assert task()["prompt"] == "Another-persons-edit"
+        keys("shift+Tab", "Return")
+        assert task()["prompt"] == "My-unsaved-instructions"
+        keys("Escape")
+        for title in ("Same older", "Same newest"):
+            call("tasks.create", project_id=scope, title=title, prompt="sample")
+        time.sleep(0.7)
+        keys("Tab")
+        type_text("Same")
+        capture("matches")
+        keys("Return")
+        time.sleep(0.5)
+        capture("selected")
+        keys("ctrl+a")
+        type_text("Selected newest")
+        keys("Return")
+        assert task()["title"] == "Same newest" and task()["prompt"] == "Selected newest"
+        keys("Tab", "Tab", "Return")
+        keys("Tab")
+        type_text("test-model")
+        capture("options")
+        keys("Return")
+        result = call("tasks.get", project_id=scope, task_id="5")
+        assert result["options"] == dict(model="test-model", mode="", effort=""), result["options"]
+        assert result["prompt"] == "Selected newest" and result["task"]["revision"] == "3"
+        assert call("tasks.get", project_id=scope, task_id="4")["prompt"] == "sample"
+        keys("Escape")
+        keys("Tab", "ctrl+a")
+        type_text("No match")
+        keys("Return")
+        capture("no-match")
+        keys("ctrl+a", "BackSpace", "Tab", "Return")
+        capture("archive-search")
+        keys("Return")
+        keys("shift+Tab")
+        type_text("Same")
+        keys("Return")
+        time.sleep(0.6)
+        keys("ctrl+a")
+        type_text("Discard on revoke")
+        call("tasks.edit", project_id=scope, task_id="5", expected_revision="3", prompt="After revoke")
+        time.sleep(0.7)
+        capture("before-revoke")
+        rows = permissions(desktop, "two-grants", ["granted", "granted"])
+        click(70, rows[0])
+        time.sleep(1)
+        permissions(desktop, "one-grant", ["granted"])
+        focus(window)
+        capture("after-revoke")
+        keys("Tab", "Return")
+        time.sleep(0.8)
+        rows = permissions(desktop, "renew-write", ["granted", "pending"])
+        click(180, rows[1])
+        time.sleep(1)
+        focus(window)
+        keys("Tab")
+        type_text("Same")
+        keys("Return")
+        time.sleep(0.6)
+        capture("after-renew")
+        keys("End")
+        type_text(" renewed")
+        keys("Return")
+        assert task()["prompt"] == "After revoke renewed"
+        print("PASS compare, rebase, save, search, edit older task, options and revoke")
+        return
     type_text("Edited")
     keys("Return")
     capture("write-edited")

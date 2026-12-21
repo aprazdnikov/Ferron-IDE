@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${FERRON_TEST_HUB:?Set FERRON_TEST_HUB to the isolated Hub delivery binary}"
+test -x "$FERRON_TEST_HUB"
+sha256sum "$FERRON_TEST_HUB"
+case "${1:-all}" in
+    all) scenarios=(cycle conflict stale_revision outcome_unknown operation_conflict) ;;
+    cycle|conflict|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [cycle|conflict|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+esac
+for scenario in "${scenarios[@]}"; do
+    flags=()
+    case "$scenario" in
+        cycle) ;;
+        conflict) flags=(-e F03_CONFLICT=1) ;;
+        *) flags=(-e "F03_RECOVERY=$scenario") ;;
+    esac
+    for language in ru-RU en-US; do
+        echo "F03.2 $scenario $language"
+        ./ferron/tests/f5-desktop.sh ferron/tests/agent-hub-project.py \
+            -e "G02_LANGUAGE=$language" -e F03_WRITE=1 "${flags[@]}" \
+            -v "$(realpath "$FERRON_TEST_HUB"):/opt/agent-hub:ro"
+    done
+done
