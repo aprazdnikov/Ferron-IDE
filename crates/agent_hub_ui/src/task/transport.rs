@@ -76,7 +76,8 @@ impl Transport {
             } else {
                 &[]
             },
-            wait_reason: (card.section == Section::Queue).then_some("workspace_busy"),
+            wait_reason: (card.wait_reason == Some("Working copy busy"))
+                .then_some("workspace_busy"),
             occupied_by: None,
             options: card.options.clone(),
             prompt: match &request.action {
@@ -214,6 +215,7 @@ impl Transport {
                         .retain(|method| *method != "tasks.preview");
                 }
                 card.wait_reason = None;
+                self.queues.refresh(card);
                 card.revision += 2;
                 card.id
             }
@@ -386,7 +388,16 @@ mod tests {
         client.project_mut().ok_or(DENIED)?.server.fail_next = true;
         client.launch(id)?;
         let card = client.card(id).ok_or(DENIED)?;
-        assert_eq!(card.allowed_actions, ["tasks.edit", "tasks.preview"]);
+        assert_eq!(
+            card.allowed_actions,
+            [
+                "tasks.edit",
+                "tasks.preview",
+                "queue.enqueue",
+                "messages.list",
+                "messages.enqueue"
+            ]
+        );
         client.save_local(
             Some(id),
             Draft {
@@ -517,6 +528,9 @@ mod tests {
     #[test]
     fn busy_without_owner_and_stale_plans_cannot_launch() -> Result<(), Fault> {
         let mut client = TestClient::new();
+        assert!(!client.allowed(Some(3)));
+        let review = client.queue_review(3, super::super::queues::Mutation::Dequeue)?;
+        client.confirm_queue(review)?;
         client.save_local(
             Some(3),
             Draft {
@@ -564,7 +578,7 @@ mod tests {
         }
         assert_eq!(
             client.card(id).ok_or(DENIED)?.allowed_actions,
-            ["tasks.edit"]
+            ["tasks.edit", "messages.list"]
         );
         client.settings(id, Options::preset())?;
         assert_eq!(client.preview(id), Err(LIMIT));

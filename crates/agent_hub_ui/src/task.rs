@@ -173,7 +173,7 @@ impl TestClient {
                     archived: false,
                     wait_reason: Some("Working copy busy"),
                     attempts: vec![],
-                    allowed_actions: vec!["tasks.edit", "tasks.preview", "queue.dequeue"],
+                    allowed_actions: vec!["queue.dequeue"],
                 },
                 Card {
                     options: Options::default(),

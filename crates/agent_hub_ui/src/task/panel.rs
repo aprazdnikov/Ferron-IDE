@@ -8,6 +8,8 @@ use ui::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
+    Recheck,
+    AsNew,
     Page(usize),
     Queues,
     CloseQueues,
@@ -50,12 +52,19 @@ impl crate::task_route::Form<Control> for Board {
         Board::activate(self, control, window, cx)
     }
 }
+struct MessageOrigin {
+    index: usize,
+    revision: u64,
+    original: String,
+}
 pub(crate) struct Board {
     offset: usize,
     queues_open: bool,
     queue_review: Option<Review>,
     message_editor: Entity<Editor>,
-    message_index: Option<(usize, u64)>,
+    message_index: Option<MessageOrigin>,
+    message_drafts:
+        std::collections::HashMap<(&'static str, u32), (Entity<Editor>, Option<MessageOrigin>)>,
     message_task: Option<u32>,
     client: TestClient,
     search: Entity<Editor>,
@@ -86,6 +95,7 @@ impl Board {
             queues_open: false,
             queue_review: None,
             message_index: None,
+            message_drafts: Default::default(),
             message_task: None,
             message_editor: field("Message text", 1, window, cx),
             client: TestClient::new(),
@@ -165,6 +175,15 @@ impl Board {
             control,
             Control::Project(_) | Control::Revoke | Control::Connection | Control::CloseQueues
         ) {
+            if control == Control::Revoke {
+                self.message_drafts
+                    .retain(|(project, _), _| *project != self.client.project_id);
+            } else if let Some(task) = self.message_task {
+                self.message_drafts.insert(
+                    (self.client.project_id, task),
+                    (self.message_editor.clone(), self.message_index.take()),
+                );
+            }
             self.queues_open = false;
             self.queue_review = None;
             self.message_index = None;
@@ -189,6 +208,16 @@ impl Board {
                             .find(|card| card.allowed_actions.contains(&"messages.list"))
                     })
                     .map(|card| card.id);
+                if let Some(task) = self.message_task
+                    && let Some((editor, origin)) =
+                        self.message_drafts.remove(&(self.client.project_id, task))
+                {
+                    self.message_editor = editor;
+                    self.message_index = origin;
+                    if let Some(origin) = &self.message_index {
+                        self.offset = origin.index / 2 * 2;
+                    }
+                }
                 self.route.scroll.set_offset(Default::default());
                 self.root.focus(window, cx);
             }
@@ -199,6 +228,35 @@ impl Board {
             Control::Pause(id) => {
                 self.message = self.client.pause_after_error(id).err();
                 self.root.focus(window, cx);
+            }
+            Control::AsNew => {
+                self.message_index = None;
+                self.message_editor.focus_handle(cx).focus(window, cx);
+            }
+            Control::Recheck => {
+                if let Some(id) = self.message_task
+                    && let Some(origin) = &mut self.message_index
+                    && let Some(card) = self.client.card(id)
+                    && let Some(list) = self
+                        .client
+                        .project()
+                        .and_then(|project| project.server.queues.messages.get(&id))
+                {
+                    let mut matches = list
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, value)| **value == origin.original);
+                    if let Some((index, _)) = matches.next()
+                        && matches.next().is_none()
+                    {
+                        origin.index = index;
+                        origin.revision = card.revision;
+                        self.offset = index / 2 * 2;
+                    } else {
+                        self.message = Some(super::queues::CHANGED)
+                    }
+                }
             }
             Control::EditMessage(index) => {
                 if let Some(id) = self.message_task
@@ -211,7 +269,11 @@ impl Board {
                         .get(&id)
                         .and_then(|list| list.items.get(index))
                 {
-                    self.message_index = Some((index, card.revision));
+                    self.message_index = Some(MessageOrigin {
+                        index,
+                        revision: card.revision,
+                        original: text.clone(),
+                    });
                     self.message_editor
                         .update(cx, |editor, cx| editor.set_text(text.clone(), window, cx));
                     self.message_editor.focus_handle(cx).focus(window, cx);
@@ -401,15 +463,18 @@ impl Board {
                     ),
                     Control::MessageEditor | Control::SaveMessage => {
                         let text = self.message_editor.read(cx).text(cx);
-                        if let Some((index, revision)) = self.message_index {
-                            if self
-                                .client
-                                .card(id)
-                                .is_none_or(|card| card.revision != revision)
-                            {
+                        if let Some(origin) = &self.message_index {
+                            if self.client.card(id).is_none_or(|card| {
+                                card.revision != origin.revision
+                                    || queues
+                                        .messages
+                                        .get(&id)
+                                        .and_then(|list| list.items.get(origin.index))
+                                        != Some(&origin.original)
+                            }) {
                                 return Err(super::queues::CHANGED);
                             }
-                            Mutation::Edit(index, text)
+                            Mutation::Edit(origin.index, text)
                         } else {
                             Mutation::Append(text)
                         }
@@ -425,9 +490,6 @@ impl Board {
             Mutation::Move(..) | Mutation::Remove(_) | Mutation::Dequeue
         ) {
             self.client.confirm_queue(review)?;
-            if self.message_index.take().is_some() {
-                self.message_editor = field("Message text", 1, window, cx);
-            }
         } else {
             self.queue_review = Some(review);
         }
@@ -1051,6 +1113,28 @@ impl Board {
                 }
                 if list.preparing {
                     return body.child(Label::new(label("Working copy busy")));
+                }
+                if let Some(origin) = &self.message_index
+                    && origin.revision != card.revision
+                {
+                    body = body
+                        .child(
+                            Label::new(label("Message changed. Compare before saving"))
+                                .color(Color::Warning),
+                        )
+                        .child(Label::new(origin.original.clone()))
+                        .child(route.button(
+                            Control::Recheck,
+                            Button::new("recheck", label("Recheck message")),
+                            window,
+                            cx,
+                        ))
+                        .child(route.button(
+                            Control::AsNew,
+                            Button::new("new-message", label("Send as new message")),
+                            window,
+                            cx,
+                        ));
                 }
                 if self.message_index.is_some()
                     || card.allowed_actions.contains(&"messages.enqueue")

@@ -70,6 +70,53 @@ impl Default for Queues {
     }
 }
 impl Queues {
+    pub(super) fn refresh(&mut self, card: &mut Card) {
+        let id = card.id;
+        let actions = &mut card.allowed_actions;
+        let room =
+            card.attempts.len() + self.messages.get(&id).map_or(0, |list| list.items.len()) < 32;
+        if self.runs.contains(&id) {
+            *actions = vec!["queue.dequeue"];
+            if room && self.paused.contains(&id) {
+                actions.push("queue.resume");
+            }
+            return;
+        }
+        actions.retain(|name| !name.starts_with("messages.") && !name.starts_with("queue."));
+        if card.attempts.len() >= 32 {
+            actions.retain(|name| *name != "tasks.preview");
+        }
+        if room
+            && card.section != Section::Running
+            && self
+                .messages
+                .get(&id)
+                .is_none_or(|list| list.items.is_empty())
+        {
+            actions.push("queue.enqueue");
+        }
+        if card.attempts.is_empty() {
+            return;
+        }
+        let list = self.messages.entry(id).or_default();
+        actions.push("messages.list");
+        if list.preparing {
+            return;
+        }
+        if room {
+            actions.push("messages.enqueue");
+        }
+        if !list.items.is_empty() {
+            actions.extend(["messages.edit", "messages.remove"]);
+            if list.items.len() > 1 {
+                actions.push("messages.move");
+            }
+            if list.paused {
+                actions.push("messages.resume");
+            }
+        }
+    }
+
     pub(super) fn apply(&mut self, card: &mut Card, review: &Review) -> Result<(), Fault> {
         if card.revision != review.revision {
             return Err(CHANGED);
@@ -95,7 +142,7 @@ impl Queues {
                     if let Mutation::Edit(index, _) = review.change {
                         list.items.get_mut(index).ok_or(CHANGED)?.clone_from(text);
                     } else {
-                        if list.items.len() >= 32 {
+                        if list.items.len() + card.attempts.len() >= 32 {
                             return Err("Hub limit exceeded");
                         }
                         list.items.push(text.clone());
@@ -119,7 +166,14 @@ impl Queues {
             }
         } else {
             match review.change {
-                Mutation::Enqueue if !self.runs.contains(&id) => {
+                Mutation::Enqueue
+                    if !self.runs.contains(&id)
+                        && card.attempts.len() < 32
+                        && self
+                            .messages
+                            .get(&id)
+                            .is_none_or(|list| list.items.is_empty()) =>
+                {
                     self.runs.push(id);
                     card.section = Section::Queue;
                     card.allowed_actions.retain(|name| *name != "queue.enqueue");
@@ -129,10 +183,13 @@ impl Queues {
                     self.runs.retain(|task| *task != id);
                     self.paused.retain(|task| *task != id);
                     card.section = Section::Attention;
-                    card.wait_reason = None;
-                    card.allowed_actions
-                        .retain(|name| !name.starts_with("queue."));
-                    card.allowed_actions.push("queue.enqueue");
+                    if card.wait_reason != Some("Working copy busy") {
+                        card.wait_reason = None;
+                    }
+                    card.allowed_actions = vec!["tasks.edit"];
+                    if card.attempts.len() < 32 {
+                        card.allowed_actions.push("tasks.preview");
+                    }
                 }
                 Mutation::ResumeRun if self.paused.contains(&id) => {
                     self.paused.retain(|task| *task != id);
@@ -142,6 +199,7 @@ impl Queues {
                 _ => return Err(DENIED),
             }
         }
+        self.refresh(card);
         card.revision += 1;
         Ok(())
     }
@@ -182,7 +240,9 @@ impl TestClient {
             .find(|card| card.id == id)
             .ok_or(DENIED)?;
         let queues = &mut project.server.queues;
-        if let Some(list) = queues.messages.get_mut(&id) {
+        if !queues.runs.contains(&id)
+            && let Some(list) = queues.messages.get_mut(&id)
+        {
             list.paused = true
         } else if queues.runs.contains(&id) && !queues.paused.contains(&id) {
             queues.paused.push(id);
@@ -191,6 +251,7 @@ impl TestClient {
         } else {
             return Err(DENIED);
         }
+        queues.refresh(card);
         card.revision += 1;
         Ok(())
     }
@@ -208,6 +269,16 @@ mod tests {
         client.select("p1");
         client.confirm_queue(review)?;
         assert_eq!(client.project().ok_or(DENIED)?.server.queues.runs, [3, 1]);
+        assert_eq!(
+            client.card(1).ok_or(DENIED)?.allowed_actions,
+            ["queue.dequeue"]
+        );
+        assert!(
+            client
+                .settings(1, super::super::Options::default())
+                .is_err()
+        );
+        assert!(!client.allowed(Some(1)));
         let remove = client.queue_review(3, Mutation::Dequeue)?;
         client.confirm_queue(remove)?;
         assert_eq!(client.project().ok_or(DENIED)?.server.queues.runs, [1]);
@@ -215,6 +286,27 @@ mod tests {
             .capabilities
             .retain(|capability| *capability != "messages");
         assert_eq!(client.queue_review(2, Mutation::Remove(0)), Err(DENIED));
+        Ok(())
+    }
+
+    #[test]
+    fn attempts_and_messages_share_slots() -> Result<(), Fault> {
+        let mut client = TestClient::new();
+        for index in 3..31 {
+            let change = client.queue_review(2, Mutation::Append(index.to_string()))?;
+            client.confirm_queue(change)?;
+        }
+        assert_eq!(
+            client.queue_review(2, Mutation::Append("overflow".into())),
+            Err(DENIED)
+        );
+        let remove = client.queue_review(2, Mutation::Remove(30))?;
+        client.confirm_queue(remove)?;
+        assert!(
+            client
+                .queue_review(2, Mutation::Append("last".into()))
+                .is_ok()
+        );
         Ok(())
     }
 

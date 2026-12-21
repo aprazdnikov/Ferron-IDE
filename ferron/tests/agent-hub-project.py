@@ -1105,6 +1105,20 @@ def tasks_scenario(stack, roots):
         assert first_page != second_page
         tabs(10)
         keys("Return", "ctrl+a")
+        type_text("UNSAVED-Q2")
+        if os.environ.get("F03_DRAFT"):
+            shot("before-dequeue")
+            click(1110, 307)
+            shot("after-dequeue")
+            keys("Escape", "shift+Tab", "Return")
+            shot("restored-draft")
+            keys("Tab", "Return")
+            keys("Tab", "Return")
+            keys("shift+Tab", "Return")
+            shot("reconnected-draft")
+            print("PASS independent draft navigation")
+            return
+        keys("ctrl+a")
         type_text("Updated third")
         keys("Return")
         shot("edit-third")
@@ -1117,6 +1131,9 @@ def tasks_scenario(stack, roots):
         keys("Escape")
         print("PASS queue pages, third message and full review")
         return
+    keys("shift+Tab", "Return")
+    tabs(6)
+    keys("Return", "Escape")
     initial = shot("sections", 292, 40)
     tabs(9)
     keys("Return", "Return")
