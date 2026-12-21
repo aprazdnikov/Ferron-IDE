@@ -907,6 +907,17 @@ def write_scenario(stack, env, data):
         capture("comparison")
         assert task()["prompt"] == "Another-persons-edit"
         keys("shift+Tab", "shift+Tab", "Return")
+        if os.environ.get("F03_LEGACY_OWNER"):
+            details = call("tasks.get", project_id=scope, task_id="3")
+            assert "prompt" not in details and "options" not in details
+            keys("Tab", "Return")
+            capture("legacy-reloaded")
+            keys("Escape")
+            keys("Tab", "ctrl+v")
+            capture("copied-text")
+            assert task()["prompt"] == "Another-persons-edit" and not task()["runs"]
+            print("PASS legacy owner, copy draft and reload without writes")
+            return
         capture("rebased")
         assert task()["prompt"] == "Another-persons-edit"
         keys("shift+Tab", "Return")
