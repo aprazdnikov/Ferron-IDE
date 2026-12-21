@@ -13,6 +13,7 @@ Linux-сборка запускается под именем Ferron IDE с от
 | --- | --- |
 | [План Ferron IDE](ferron/PLAN.md) | Выбор архитектуры, этапы, условия приёмки и первый набор задач |
 | [Локализация](ferron/LOCALIZATION.md) | Переключение языка, каталоги, поиск команд, контроль качества |
+| [Agent Hub](ferron/AGENT-HUB.md) | Уведомления, звук, крупные запросы и причины ожидания |
 | [Языковые профили](ferron/profiles/README.md) | Python, JavaScript, TypeScript, Go, Java и Kotlin, запуск проверочных проектов |
 | [Разработка на Rust](ferron/DEBUGGING.md) | Отладка через GDB, [задачи Cargo, терминал и Git](ferron/DEBUGGING.md#f4) |
 | [Расширения и совместимость](ferron/EXTENSIONS.md) | Zed, LSP, DAP, сценарии JetBrains, границы эксперимента с JVM |
