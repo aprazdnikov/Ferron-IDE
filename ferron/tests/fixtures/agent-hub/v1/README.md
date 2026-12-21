@@ -289,19 +289,36 @@ tasks.get показывает только текущее состояние, �
 сравните ревизию и archived с сохранённой квитанцией. Старый владелец может
 вернуть operation_conflict для новых меток при повторной отправке.
 
-### Проект контракта interactions
+### Решения interactions · IPC 1.1
 
-Эта сборка не объявляет interactions. Пока capability и право отсутствуют,
-не отправляйте решения. approvals.list(project_id) возвращает pending с
-запросами разрешений. Вопросы также приходят через events.changed.
-В approvals.respond передайте allow (bool), в questions.respond для одного
-вопроса answer (непустая строка до 16 КиБ UTF-8). Общие поля project_id,
-task_id, expected_revision, run_token, request_id и новый operation_id.
-Исходный deadline в UTC не продлевается при переподключении. Проверяйте
-тип и токен. Один request_id принимает одно решение во всех каналах,
-включая Desktop и Telegram. Победитель получает Receipt, второй клиент
-с другим operation_id получает already_resolved. Тот же operation_id
-и тело воспроизводят квитанцию без повторного решения. Иное тело даёт
-operation_conflict, истёкший срок — expired, чужой токен — stale_run.
-Отказ, истечение срока или отмена не разрешают действие. Примеры ответов
-и гонки двух клиентов в tasks.jsonl, пары 19–24.
+Запрашивайте только при наличии capability interactions. Порядок actions
+в access.request — tasks.read, необязательный tasks.write, необязательный
+messages (требует tasks.write), затем interactions. Доступ tasks.write сам
+по себе не даёт права ответа. Можно выдать только tasks.read и interactions.
+После подтверждения в Desktop вызовите events.subscribe. Старые клиенты
+получают прежнее краткое pending. Дополнительные поля опциональны при чтении.
+
+approvals.list(project_id) возвращает только разрешения. Полный pending
+в events.subscribe и events.changed содержит также вопросы. Сверяйте
+task_id, revision, request_id, run_token, kind и deadline (UTC). Инициатор
+initiator обозначает агента, cwd — каталог его шага. Для разрешения tool
+обозначает инструмент, command — показанное агентом описание команды
+или действия, оно может быть сокращено самим адаптером. Не исполняйте
+его. text — краткая подпись. Для вопросов questions содержит в исходном
+порядке header, text, options с label и description, multiple и free_input.
+
+В approvals.respond передайте allow (bool), в questions.respond передайте
+answer строкой для одного вопроса либо массивом строк по одной на каждый
+вопрос в исходном порядке (1–8). Для нескольких вариантов одного вопроса
+передайте их подписи одной строкой. Разрешён свободный текст. Каждый
+ответ непустой, до 16384 байт UTF-8. Общие поля project_id, task_id,
+expected_revision из revision, run_token, request_id и новый operation_id.
+Исходный deadline не продлевается при переподключении. Один request_id
+принимает одно решение между Desktop, Telegram и IPC. Победитель получает
+Receipt о принятии ответа, это не результат работы CLI. Второй клиент
+получает already_resolved. Тот же operation_id и тело воспроизводят
+квитанцию без повторного решения. Иное тело даёт operation_conflict,
+истёкший срок — expired, чужой токен или остановка — stale_run.
+Для сверки operations.get также требуется interactions. При outcome_unknown
+не повторяйте действие автоматически. Старые версии не поддерживают
+сверку решений. Примеры в control.jsonl и tasks.jsonl, пары 19–24.

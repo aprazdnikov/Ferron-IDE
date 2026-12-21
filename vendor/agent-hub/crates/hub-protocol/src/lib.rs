@@ -285,7 +285,32 @@ pub struct Active {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Question {
+    pub header: String,
+    pub text: String,
+    pub options: Vec<Choice>,
+    pub multiple: bool,
+    pub free_input: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Pending {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Counter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
     pub task_id: String,
     pub run_token: RunToken,
     pub request_id: String,
@@ -465,6 +490,22 @@ pub struct Approve {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum QuestionReply {
+    Single(String),
+    Group(Vec<String>),
+}
+impl From<String> for QuestionReply {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+impl From<&str> for QuestionReply {
+    fn from(value: &str) -> Self {
+        Self::Single(value.into())
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Answer {
     pub project_id: ProjectId,
     pub operation_id: OperationId,
@@ -472,7 +513,7 @@ pub struct Answer {
     pub expected_revision: Counter,
     pub request_id: String,
     pub run_token: RunToken,
-    pub answer: String,
+    pub answer: QuestionReply,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

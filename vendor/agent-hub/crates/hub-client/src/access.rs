@@ -228,7 +228,14 @@ impl Call for hub_protocol::Health {
 }
 impl Call for hub_protocol::Retry {}
 impl Call for hub_protocol::Resume {}
-impl Call for hub_protocol::OperationGet {}
+impl Call for hub_protocol::OperationGet {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        let session = session.ok_or(Kind::AccessDenied)?;
+        session
+            .require(&self.project_id, "tasks.write")
+            .or_else(|_| session.require(&self.project_id, "interactions"))
+    }
+}
 impl Call for hub_protocol::Edit {}
 impl Call for hub_protocol::QueueEnqueue {}
 impl Call for hub_protocol::QueueDequeue {}
