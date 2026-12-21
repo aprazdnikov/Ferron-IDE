@@ -5,14 +5,15 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    all) scenarios=(cycle conflict started legacy partial edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
-    legacy-owner|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+    all) scenarios=(queues pause preflight cycle conflict started legacy partial edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
+    legacy-owner|queues|pause|preflight|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [legacy-owner|queues|pause|preflight|cycle|conflict|started|legacy|partial|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()
     case "$scenario" in
         cycle) ;;
+        queues|pause|preflight) flags=(-e "F03_LIVE_QUEUE=$scenario") ;;
         legacy-owner) flags=(-e F03_LEGACY_OWNER=1 -e F03_CONFLICT=1) ;;
         started) flags=(-e F03_STARTED=1 -e F03_CONFLICT=1) ;;
         conflict) flags=(-e F03_CONFLICT=1) ;;

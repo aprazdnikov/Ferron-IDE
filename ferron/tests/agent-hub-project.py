@@ -201,7 +201,13 @@ def open_project(stack, name, project, neighbor=None):
         disable_ai=False,
         base_keymap="JetBrains", auto_update=False, enable_language_server=False,
         session=dict(trust_all_worktrees=True),
-        agent_hub=dict(enabled=True, profile=None if settings_case == "disabled" else str(profile), binary=binary),
+        agent_hub=dict(
+            enabled=True,
+            profile=None if settings_case == "disabled" else (
+                "/tmp/queue-client" if os.getenv("F03_LIVE_QUEUE") else str(profile)
+            ),
+            binary=binary,
+        ),
     )))
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
         "ctrl-alt-q": "zed::Quit",
@@ -821,6 +827,68 @@ def recovery_scenario(stack, data, project, failure):
     print("PASS recovery without resubmission", failure)
 
 
+def queue_proxy(stack, data):
+    import socket
+    import threading
+
+    endpoint = Path("/tmp/queue-client/data/agent-hub/run/ferron.sock")
+    endpoint.parent.mkdir(parents=True)
+    for folder in endpoint.parents:
+        if folder == Path("/tmp"):
+            break
+        folder.chmod(0o700)
+    listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+    listener.bind(str(endpoint))
+    endpoint.chmod(0o600)
+    listener.listen()
+    writes, checks, stops = [], [], []
+
+    def proxy():
+        while listener.fileno() >= 0:
+            with listener.accept()[0] as ide, socket.socket(socket.AF_UNIX) as owner:
+                owner.connect(str(data / "run/ferron.sock"))
+                buffers = {ide: b"", owner: b""}
+                lost = None
+                try:
+                    while True:
+                        for source in select.select([ide, owner], [], [])[0]:
+                            chunk = source.recv(65536)
+                            if not chunk:
+                                raise EOFError
+                            buffers[source] += chunk
+                            while b"\n" in buffers[source]:
+                                line, buffers[source] = buffers[source].split(b"\n", 1)
+                                message = json.loads(line)
+                                if source is ide:
+                                    if message["method"] == "messages.enqueue":
+                                        if not writes:
+                                            lost = message["id"]
+                                        writes.append(message["params"]["operation_id"])
+                                    elif message["method"] == "tasks.stop":
+                                        stops.append(message["params"])
+                                    elif message["method"] == "operations.get":
+                                        checks.append(message["params"]["operation_id"])
+                                    owner.sendall(line + b"\n")
+                                else:
+                                    if lost and message.get("id") == lost:
+                                        assert message["result"]["operation_id"] == writes[0]
+                                        raise EOFError
+                                    if os.getenv("F03_LIVE_QUEUE") == "preflight":
+                                        # The release owner has no barrier before numbering a run.
+                                        # Keep the live token and revision, hide only its number.
+                                        view = message.get("params", message.get("result"))
+                                        if isinstance(view, dict) and isinstance(view.get("active"), list):
+                                            for active in view["active"]:
+                                                active["run"] = None
+                                            line = json.dumps(message).encode()
+                                    ide.sendall(line + b"\n")
+                except (OSError, EOFError):
+                    continue
+
+    threading.Thread(target=proxy, daemon=True).start()
+    return writes, checks, stops
+
+
 def write_scenario(stack, env, data):
     assert "AGENT_HUB_FIXTURE" not in env
     project = profile / "repo"
@@ -830,11 +898,13 @@ def write_scenario(stack, env, data):
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
+    if os.getenv("F03_LIVE_QUEUE"):
+        writes, checks, stops = queue_proxy(stack, data)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
-        xdo("key", "--delay", "130", *names)
-        time.sleep(0.5)
+        xdo("key", "--delay", "65" if os.getenv("F03_LIVE_QUEUE") else "130", *names)
+        time.sleep(0.4)
 
     def type_text(text):
         xdo("type", "--delay", "40", text)
@@ -845,7 +915,10 @@ def write_scenario(stack, env, data):
 
     keys("ctrl+alt+shift+j")
     capture("write-request")
-    if english:
+    queues = os.environ.get("F03_LIVE_QUEUE")
+    if queues:
+        keys("Tab", "Tab", "Return")
+    elif english:
         click(1150, 163)
     else:
         keys("Tab", "Return")
@@ -855,21 +928,23 @@ def write_scenario(stack, env, data):
     time.sleep(1)
     focus(window)
     capture("write-list")
-    keys("Tab", "Tab", "Tab", "Return")
-    capture("write-new")
-    type_text("Example")
-    keys("Tab")
-    type_text("Original")
-    keys("Tab", "Return")
-    capture("write-created")
-    assert task()["prompt"] == "Original"
-    click(1100, 220)
-    keys("ctrl+a")
-    if os.environ.get("F03_CONFLICT"):
+    if not queues:
+        keys("Tab", "Tab", "Tab", "Return")
+        capture("write-new")
+        type_text("Example")
+        keys("Tab")
+        type_text("Original")
+        keys("Tab", "Return")
+        capture("write-created")
+        assert task()["prompt"] == "Original"
+        click(1100, 220)
+        keys("ctrl+a")
+    if queues or os.environ.get("F03_CONFLICT"):
         import socket
         import uuid
 
-        type_text("My-unsaved-instructions")
+        if not queues:
+            type_text("My-unsaved-instructions")
         connection = stack.enter_context(socket.socket(socket.AF_UNIX))
         connection.settimeout(8)
         connection.connect(str(data / "run/ferron.sock"))
@@ -889,7 +964,7 @@ def write_scenario(stack, env, data):
                 return reply["result"]
 
         call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
-        request = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"])
+        request = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"] + (["messages"] if queues else []))
         time.sleep(0.8)
         rows = permissions(desktop, "second-consent", ["granted", "pending"])
         click(180, rows[1])
@@ -898,6 +973,148 @@ def write_scenario(stack, env, data):
         assert grant["state"] == "granted"
         scope = grant["project_id"]
         call("events.subscribe", project_id=scope)
+        if queues:
+            for title in ("Running", "Waiting"):
+                call("tasks.create", project_id=scope, title=title, prompt="sample")
+            payload = dict(project_id=scope, task_id="3", expected_revision="1")
+            plan = call("tasks.preview", **payload)
+            call("tasks.start", **payload, operation_id=str(uuid.uuid4()),
+                 preview_id=plan["preview_id"], rules_revision=plan["rules_revision"])
+            time.sleep(1.5)
+            focus(window)
+
+            def select(position):
+                keys(*(["Tab" if position > 0 else "shift+Tab"] * abs(position)), "Return")
+
+            def messages():
+                return call("messages.list", project_id=scope, task_id="3")["messages"]
+
+            select(7)
+            capture("queues")
+            if queues == "pause":
+                payload = dict(project_id=scope, task_id="4", expected_revision="1")
+                plan = call("tasks.preview", **payload, action="queue.enqueue")
+                call("queue.enqueue", **payload, operation_id=str(uuid.uuid4()),
+                     preview_id=plan["preview_id"], rules_revision=plan["rules_revision"])
+                call("access.revoke", project_id=scope, operation_id=str(uuid.uuid4()),
+                     binding_id=grant["binding_id"])
+                time.sleep(1)
+                select(-2)
+                select(-1)
+                time.sleep(2)
+                capture("launch-paused")
+                assert task()["queue"]["error"]
+                assert not task()["runs"]
+                select(2)
+                capture("launch-detail")
+                select(-1)
+                capture("launch-review")
+                select(-1)
+                time.sleep(1)
+                capture("launch-active")
+                focus(desktop)
+                click(567, 140)
+                time.sleep(1.5)
+                assert len(task()["runs"]) == 1 and task()["runs"][0]["state"] == "completed"
+                print("PASS revoked launch paused, reviewed and resumed exactly once")
+                return
+            if queues == "preflight":
+                view = call("events.subscribe", project_id=scope)
+                active = view["active"]
+                assert len(active) == 1
+                revision = next(card["revision"] for card in view["tasks"] if card["task_id"] == "3")
+                select(-2)
+                capture("preflight")
+                select(-1)
+                time.sleep(1)
+                capture("interrupted")
+                assert not call("events.subscribe", project_id=scope)["active"]
+                assert len(stops) == 1 and stops[0]["run_token"] == active[0]["run_token"]
+                assert stops[0]["expected_revision"] == revision and "run" not in stops[0]
+                print("PASS simulated null run, real stop by exact revision and token")
+                return
+            select(-1)
+            capture("running")
+            keys("shift+Tab", "shift+Tab", "shift+Tab")
+            type_text("First")
+            keys("Return")
+            capture("review")
+            select(-1)
+            capture("accepted")
+            wait_for(lambda: checks, "receipt lookup")
+            assert len(writes) == 1 and writes == checks
+            print("PASS dropped message receipt", checks, flush=True)
+            assert messages() == ["First"]
+            select(-1)
+            keys("shift+Tab", "shift+Tab", "shift+Tab")
+            type_text("Second")
+            keys("Return")
+            select(-1)
+            capture("second")
+            assert messages() == ["First", "Second"], messages()
+            select(-1)
+            capture("messages")
+            select(4)
+            assert messages() == ["Second", "First"], messages()
+            select(-1)
+            select(3)
+            keys("ctrl+end")
+            type_text("Edited")
+            keys("Return")
+            capture("edited")
+            select(-1)
+            assert messages() == ["SecondEdited", "First"], messages()
+            select(-1)
+            select(8)
+            assert messages() == ["SecondEdited"], messages()
+
+            def runs():
+                return call("queue.list", project_id=scope)["queue"]
+
+            select(3)
+            select(-1)
+            capture("enqueue")
+            select(-1)
+            capture("queued")
+            assert [entry["task_id"] for entry in runs()] == ["4"], runs()
+            select(2)
+            select(-1)
+            capture("removed")
+            assert not runs()
+            select(-2)
+            capture("stop")
+            select(-1)
+            time.sleep(1)
+            capture("stopped")
+            assert not call("events.subscribe", project_id=scope)["active"]
+            assert call("messages.list", project_id=scope, task_id="3")["paused"]
+            select(-1)
+            capture("paused")
+            select(-1)
+            capture("resume")
+            select(-1)
+            time.sleep(1)
+            focus(desktop)
+            click(567, 140)
+            time.sleep(1.5)
+            assert messages() == []
+            assert not call("events.subscribe", project_id=scope)["active"]
+            focus(window)
+            select(2)
+            select(-1)
+            capture("archive")
+            assert call("tasks.get", project_id=scope, task_id="4")["task"]["archived"]
+            keys("Escape")
+            select(2)
+            select(5)
+            capture("restore")
+            select(2)
+            select(-1)
+            capture("restored")
+            assert not call("tasks.get", project_id=scope, task_id="4")["task"]["archived"]
+            assert len(stops) == 1
+            print("PASS live queues, stop, resume, archive and restore")
+            return
         if os.environ.get("F03_STARTED"):
             payload = dict(project_id=scope, task_id="3", expected_revision="1")
             plan = call("tasks.preview", **payload)
@@ -1107,15 +1324,17 @@ def tasks_scenario(stack, roots):
         keys("Return", "ctrl+a")
         type_text("UNSAVED-Q2")
         if os.environ.get("F03_DRAFT"):
-            shot("before-dequeue")
+            top = 621 if english else 645
+            draft = shot("before-dequeue", top, 16, 73)
+            assert len(set(draft)) > 20
             click(1110, 307)
-            shot("after-dequeue")
+            assert shot("after-dequeue", top - 32, 16, 73) == draft
             keys("Escape", "shift+Tab", "Return")
-            shot("restored-draft")
+            assert shot("restored-draft", top - 32, 16, 73) == draft
             keys("Tab", "Return")
             keys("Tab", "Return")
             keys("shift+Tab", "Return")
-            shot("reconnected-draft")
+            assert shot("reconnected-draft", top - 32, 16, 73) == draft
             print("PASS independent draft navigation")
             return
         keys("ctrl+a")
