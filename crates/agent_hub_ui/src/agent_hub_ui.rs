@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod context;
 mod memory;
 #[cfg(target_os = "linux")]
 mod subscription;

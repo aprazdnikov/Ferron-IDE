@@ -1,3 +1,4 @@
+use crate::context::safe_text;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -31,32 +32,6 @@ struct Candidate<'a> {
     private: bool,
     ignored: bool,
     bytes: &'a [u8],
-}
-
-fn safe_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    !text.trim().is_empty()
-        && !text
-            .chars()
-            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-        && ![
-            "private key",
-            "password",
-            "secret",
-            "api_key",
-            "api-key",
-            "apikey",
-            "token",
-            "bearer ",
-            "authorization:",
-            "ghp_",
-            "github_pat_",
-            "sk-",
-            "akia",
-            "://",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
 }
 
 impl Candidate<'_> {
@@ -254,6 +229,12 @@ mod tests {
     #[test]
     fn exact_fixture_and_explicit_consent() -> Result<(), &'static str> {
         let mut draft = ContextDraft::fixture(scope())?;
+        let selection = draft
+            .fragments
+            .iter()
+            .find(|source| source.unsaved() && source.disk.is_some())
+            .ok_or(INVALID)?;
+        assert_ne!(selection.disk, Some(selection.text.as_str()));
         let mut calls = 0;
         assert!(draft.plan.is_none());
         draft.confirm(&scope(), |fragments| {
@@ -262,10 +243,13 @@ mod tests {
         })?;
         assert_eq!(calls, 1);
         let frame: Value = serde_json::from_str(
-            include_str!("context/preview.jsonl")
-                .lines()
-                .last()
-                .ok_or(INVALID)?,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../ferron/tests/fixtures/agent-hub/v1/context.jsonl"
+            ))
+            .lines()
+            .last()
+            .ok_or(INVALID)?,
         )
         .map_err(|_| INVALID)?;
         let prompt = draft.plan.as_deref().ok_or(INVALID)?;

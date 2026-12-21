@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub enum Command {
+    Rules(context::RulesQuery),
+    Context(Box<context::ContextPreview>),
     Messages(ProjectId, String),
     QueueEnqueue(QueueEnqueue),
     QueueDequeue(QueueDequeue),
@@ -28,6 +30,8 @@ pub enum Command {
 }
 
 pub enum Response {
+    Rules(context::Rules),
+    Context(Box<context::ContextPlan>),
     Messages(MessagesReply),
     Details(GetTaskReply),
     Copies(WorktreesReply),
@@ -57,6 +61,8 @@ impl Command {
             Self::Stop(value) => Some(value.operation_id.clone()),
             Self::Archive(value) => Some(value.operation_id.clone()),
             Self::Messages(..)
+            | Self::Rules(_)
+            | Self::Context(_)
             | Self::Get(_)
             | Self::Copies(_)
             | Self::Preview(_)
@@ -132,6 +138,49 @@ impl Command {
                 });
         }
         let (id, revision, method, project) = match self {
+            Self::Rules(request) => {
+                return snapshot.writable
+                    && snapshot.context
+                    && snapshot.project.confirmed
+                    && request.project_id == snapshot.view.project_id;
+            }
+            Self::Context(request) => {
+                if !snapshot.writable
+                    || !snapshot.project.confirmed
+                    || !snapshot.context
+                    || request.target.repository_id != snapshot.project.repository_id
+                    || request.target.mode != "shared"
+                    || request.target.base != "workspace"
+                    || request.action != "start"
+                    || request.agent != "fixture"
+                    || request.options.mode.as_deref() != Some("offline")
+                    || request.options.model.as_deref() != Some("scripted")
+                    || request.options.effort.is_some()
+                    || request.sources.is_empty()
+                    || request
+                        .sources
+                        .iter()
+                        .any(|source| source.validate().is_err())
+                    || snapshot
+                        .view
+                        .results
+                        .iter()
+                        .any(|result| result.task_id == request.task_id)
+                    || snapshot
+                        .view
+                        .active
+                        .iter()
+                        .any(|active| active.task_id == request.task_id)
+                {
+                    return false;
+                }
+                (
+                    &request.task_id,
+                    request.expected_revision,
+                    "tasks.preview",
+                    &request.project_id,
+                )
+            }
             Self::Messages(project, id) => {
                 return snapshot.messages
                     && project == &snapshot.view.project_id
@@ -258,6 +307,10 @@ impl Command {
             Self::Answer(value) => client.call(value),
             Self::Stop(value) => client.call(value),
             Self::Archive(value) => client.call(value),
+            Self::Rules(value) => return client.call(value).map(Response::Rules),
+            Self::Context(value) => {
+                return client.call(*value).map(Box::new).map(Response::Context);
+            }
             Self::Get(value) => return client.call(value).map(Response::Details),
             Self::Copies(value) => return client.call(value).map(Response::Copies),
             Self::Preview(value) => return client.call(value).map(Response::Plan),
@@ -300,7 +353,12 @@ impl Session {
     ) -> impl Future<Output = Reply> + use<> {
         let disconnected = if matches!(
             command,
-            Command::Messages(..) | Command::Preview(_) | Command::Get(_) | Command::Copies(_)
+            Command::Rules(_)
+                | Command::Context(_)
+                | Command::Messages(..)
+                | Command::Preview(_)
+                | Command::Get(_)
+                | Command::Copies(_)
         ) {
             Kind::Unavailable
         } else {
@@ -447,11 +505,61 @@ mod tests {
     }
 
     #[test]
+    fn context_needs_a_confirmed_writable_unstarted_draft() -> anyhow::Result<()> {
+        let mut snapshot = Snapshot {
+            session_id: uuid::Uuid::new_v4(),
+            writable: true,
+            context: true,
+            messages: false,
+            interactions: false,
+            generation: 1,
+            project: serde_json::from_value(
+                json!({"project_id":"p1","canonical_root":"/a","actual_root":"/a","repository_id":"r1","confirmed":true}),
+            )?,
+            view: serde_json::from_value(json!({
+                "project_id":"p1","cursor":{"epoch":"first","seq":"1"},
+                "tasks":[{"task_id":"6","revision":"2","title":"Test","status":"planned","archived":false,"allowed_actions":["tasks.preview"]}],
+                "active":[],"queue":[],"pending":[],"results":[]
+            }))?,
+        };
+        let request: serde_json::Value = serde_json::from_str(
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../ferron/tests/fixtures/agent-hub/v1/context.jsonl"
+            ))
+            .lines()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("missing preview"))?,
+        )?;
+        let command = Command::Context(serde_json::from_value(request["params"].clone())?);
+        assert!(command.valid_for(&snapshot));
+        assert!(command.operation().is_none());
+        snapshot.context = false;
+        assert!(!command.valid_for(&snapshot));
+        snapshot.context = true;
+        snapshot.writable = false;
+        assert!(!command.valid_for(&snapshot));
+        snapshot.writable = true;
+        snapshot.project.confirmed = false;
+        assert!(!command.valid_for(&snapshot));
+        snapshot.project.confirmed = true;
+        snapshot.project.repository_id = "other".into();
+        assert!(!command.valid_for(&snapshot));
+        snapshot.project.repository_id = "r1".into();
+        snapshot.view.active = serde_json::from_value(
+            json!([{"task_id":"6","run_token":"live","run":null,"role":"agent"}]),
+        )?;
+        assert!(!command.valid_for(&snapshot));
+        Ok(())
+    }
+
+    #[test]
     fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {
         let project_id = ProjectId("A".into());
         let mut snapshot = Snapshot {
             session_id: uuid::Uuid::new_v4(),
             writable: true,
+            context: false,
             messages: false,
             interactions: false,
             generation: 1,

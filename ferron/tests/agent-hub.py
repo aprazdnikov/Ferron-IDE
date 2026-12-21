@@ -49,14 +49,17 @@ def verify_package(package):
             if method == "events.changed":
                 schema = schemas[method]
             elif method:
-                pending[message["id"]] = method
-                schema = schemas["methods"][method]["request"]
+                definition = schemas["methods"][method]
+                if method == "tasks.preview" and "sources" in message["params"]:
+                    definition = definition["context"]
+                pending[message["id"]] = definition
+                schema = definition["request"]
             elif "error" in message:
                 if path.name != "errors.jsonl":
                     pending.pop(message["id"])
                 schema = schemas["error"]
             else:
-                schema = schemas["methods"][pending.pop(message["id"])]["response"]
+                schema = pending.pop(message["id"])["response"]
             Draft202012Validator.check_schema(schema)
             Draft202012Validator(schema).validate(message)
             count += 1

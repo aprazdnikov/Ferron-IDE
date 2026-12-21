@@ -120,7 +120,7 @@ impl Connection {
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
         let welcome = if write {
-            client.hello_write()
+            client.hello_context()
         } else {
             client.hello()
         }
@@ -145,7 +145,7 @@ impl Connection {
             "Invalid Hub limits"
         );
         if write
-            && (welcome.version != "1.1"
+            && (!matches!(welcome.version.as_str(), "1.1" | "1.2")
                 || !welcome
                     .capabilities
                     .iter()

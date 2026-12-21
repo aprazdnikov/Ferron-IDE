@@ -45,6 +45,7 @@ pub enum Phase {
 pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
+    pub context: bool,
     pub messages: bool,
     pub interactions: bool,
     pub generation: u64,
@@ -717,6 +718,22 @@ impl Worker {
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
             writable: shared.tasks.write,
+            context: shared.tasks.write
+                && project.confirmed
+                && connection.welcome().version == "1.2"
+                && connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "context")
+                && shared.state.agents.as_ref().is_some_and(|agents| {
+                    agents.iter().any(|agent| {
+                        agent.backend == "fixture"
+                            && agent.state == "available"
+                            && agent.mode.as_deref() == Some("offline")
+                            && agent.model.as_deref() == Some("scripted")
+                    })
+                }),
             messages: shared.tasks.messages,
             interactions: shared.tasks.interactions,
             session_id: shared.session_id,
@@ -878,7 +895,7 @@ mod tests {
     fn write_grant(listener: &UnixListener, root: &Path, bind: bool) -> Result<Server> {
         let mut server = Server::accept(listener)?;
         let hello=server.reply("system.hello",json!({"version":"1.1","app_version":"1.6","capabilities":["tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
-        assert_eq!(hello["max_version"], "1.1");
+        assert_eq!(hello["max_version"], "1.2");
         let grant = json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"});
         let request = server.reply(
             if bind {

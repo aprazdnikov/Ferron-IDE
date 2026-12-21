@@ -100,6 +100,7 @@ pub(crate) fn supports(method: &str, advertised: &[String]) -> bool {
 
 fn capability(method: &str) -> Option<&'static str> {
     match method {
+        "projects.rules" => Some("context"),
         "events.subscribe" | "projects.resolve" | "agents.list" | "projects.list"
         | "tasks.list" | "tasks.get" | "queue.list" | "worktrees.list" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" | "tasks.retry" | "tasks.resume"
