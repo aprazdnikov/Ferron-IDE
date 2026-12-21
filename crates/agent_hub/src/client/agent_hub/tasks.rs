@@ -69,6 +69,18 @@ impl Command {
         }
     }
 
+    pub fn receipt_permitted(&self, snapshot: &Snapshot) -> bool {
+        match self {
+            Self::Approve(_) | Self::Answer(_) => snapshot.interactions,
+            Self::MessagesEdit(_)
+            | Self::MessagesEnqueue(_)
+            | Self::MessagesMove(_)
+            | Self::MessagesRemove(_)
+            | Self::MessagesResume(_) => snapshot.writable && snapshot.messages,
+            _ => snapshot.writable,
+        }
+    }
+
     pub fn confirms(&self, receipt: &Receipt, project: &ProjectId) -> bool {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
@@ -113,6 +125,7 @@ impl Command {
                     item.task_id == *task
                         && item.request_id == *request
                         && item.kind == kind
+                        && item.details_error.is_none()
                         && item.run_token.0 == token.0
                         && item.revision.is_some_and(|current| current.0 == revision.0)
                         && unexpired(item)

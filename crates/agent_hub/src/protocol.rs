@@ -92,6 +92,7 @@ pub(crate) fn supports(method: &str, advertised: &[String]) -> bool {
         | AccessStatus::NAME
         | Bind::NAME
         | Revoke::NAME => true,
+        "operations.get" if advertised.iter().any(|name| name == "interactions") => true,
         _ => capability(method)
             .is_some_and(|required| advertised.iter().any(|name| name == required)),
     }

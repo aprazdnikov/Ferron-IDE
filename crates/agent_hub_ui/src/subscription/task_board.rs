@@ -672,6 +672,7 @@ impl Board {
                 operation_id: self
                     .recovery
                     .as_ref()
+                    .filter(|pending| pending.command.receipt_permitted(&snapshot))
                     .and_then(|pending| pending.command.operation())
                     .ok_or("Task action unavailable")?,
             }),
@@ -1431,7 +1432,12 @@ impl Render for Board {
                         ));
                     } else {
                         row = row.child(
-                            Label::new(label("Confirm in Agent Hub Desktop")).color(Color::Warning),
+                            Label::new(label(if item.details_error.is_some() {
+                                "Request too large. Open in Agent Hub Desktop"
+                            } else {
+                                "Confirm in Agent Hub Desktop"
+                            }))
+                            .color(Color::Warning),
                         )
                     }
                 }

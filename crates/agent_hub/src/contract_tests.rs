@@ -546,6 +546,12 @@ fn capability_matrix_matches_schema() -> Result<(), Failure> {
         if capability.is_empty() {
             continue;
         }
+        if let Some(alternatives) = definition["capability_any_of"].as_array() {
+            for alternative in alternatives {
+                welcome["capabilities"] = json!([alternative]);
+                assert!(Client::hello(&welcome)?.supports(method), "{method}");
+            }
+        }
         welcome["capabilities"] = json!([capability]);
         assert!(Client::hello(&welcome)?.supports(method), "{method}");
         welcome["capabilities"] = json!(["future"]);

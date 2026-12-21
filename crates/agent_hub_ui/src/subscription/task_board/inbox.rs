@@ -13,6 +13,9 @@ pub(super) struct Key {
 
 impl Key {
     pub(super) fn from_pending(item: &Pending) -> Option<Self> {
+        if item.details_error.is_some() {
+            return None;
+        }
         item.revision?;
         let mut content = serde_json::to_value(item).log_err()?;
         // A queue mutation changes the task revision without replacing the question.
