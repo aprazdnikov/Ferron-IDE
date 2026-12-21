@@ -235,6 +235,27 @@
         ],
         "type": "string"
       },
+      "Kind": {
+        "enum": [
+          "incompatible_version",
+          "unsupported",
+          "access_denied",
+          "wrong_project",
+          "stale_revision",
+          "stale_rules",
+          "stale_run",
+          "already_resolved",
+          "expired",
+          "operation_conflict",
+          "outcome_unknown",
+          "limit_exceeded",
+          "busy",
+          "unavailable",
+          "stale_result",
+          "unknown"
+        ],
+        "type": "string"
+      },
       "Pending": {
         "properties": {
           "command": {
@@ -251,6 +272,17 @@
           },
           "deadline": {
             "type": "string"
+          },
+          "details_error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Kind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A non-actionable notification. No partial tool or question data is exposed."
           },
           "initiator": {
             "type": [
@@ -1314,6 +1346,27 @@
             ],
             "type": "string"
           },
+          "Kind": {
+            "enum": [
+              "incompatible_version",
+              "unsupported",
+              "access_denied",
+              "wrong_project",
+              "stale_revision",
+              "stale_rules",
+              "stale_run",
+              "already_resolved",
+              "expired",
+              "operation_conflict",
+              "outcome_unknown",
+              "limit_exceeded",
+              "busy",
+              "unavailable",
+              "stale_result",
+              "unknown"
+            ],
+            "type": "string"
+          },
           "Pending": {
             "properties": {
               "command": {
@@ -1330,6 +1383,17 @@
               },
               "deadline": {
                 "type": "string"
+              },
+              "details_error": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Kind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A non-actionable notification. No partial tool or question data is exposed."
               },
               "initiator": {
                 "type": [
@@ -1877,6 +1941,27 @@
             ],
             "type": "string"
           },
+          "Kind": {
+            "enum": [
+              "incompatible_version",
+              "unsupported",
+              "access_denied",
+              "wrong_project",
+              "stale_revision",
+              "stale_rules",
+              "stale_run",
+              "already_resolved",
+              "expired",
+              "operation_conflict",
+              "outcome_unknown",
+              "limit_exceeded",
+              "busy",
+              "unavailable",
+              "stale_result",
+              "unknown"
+            ],
+            "type": "string"
+          },
           "Pending": {
             "properties": {
               "command": {
@@ -1893,6 +1978,17 @@
               },
               "deadline": {
                 "type": "string"
+              },
+              "details_error": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Kind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A non-actionable notification. No partial tool or question data is exposed."
               },
               "initiator": {
                 "type": [
@@ -3427,6 +3523,33 @@
     },
     "operations.get": {
       "capability": "tasks.write",
+      "capability_any_of": [
+        "tasks.write",
+        "interactions"
+      ],
+      "receipt_grants": {
+        "approvals.respond": [
+          "tasks.read",
+          "interactions"
+        ],
+        "messages.*": [
+          "tasks.read",
+          "tasks.write",
+          "messages"
+        ],
+        "questions.respond": [
+          "tasks.read",
+          "interactions"
+        ],
+        "queue.*": [
+          "tasks.read",
+          "tasks.write"
+        ],
+        "tasks.*": [
+          "tasks.read",
+          "tasks.write"
+        ]
+      },
       "request": {
         "$defs": {
           "OperationGet": {
@@ -7825,7 +7948,10 @@
     "messages.remove",
     "messages.resume",
     "tasks.stop",
-    "tasks.archive"
+    "tasks.archive",
+    "approvals.list",
+    "approvals.respond",
+    "questions.respond"
   ],
   "version": "1.0"
 }

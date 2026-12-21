@@ -134,7 +134,12 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-        if M::CAPABILITY.is_empty() || hello.capabilities.iter().any(|c| c == M::CAPABILITY) {
+        if M::CAPABILITY.is_empty()
+            || hello
+                .capabilities
+                .iter()
+                .any(|c| c == M::CAPABILITY || (M::NAME == "operations.get" && c == "interactions"))
+        {
             Ok(())
         } else {
             Err(Kind::Unsupported.into())

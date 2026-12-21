@@ -3,5 +3,5 @@
 5c47daa69c821bf2155ce60213aa0cf3321280d0cad970f9c6cb88b61f502e9d  crates/hub-client/Cargo.toml
 5aab39ecc46517bc7bfd44c1520ce5c2c603f578e04e4bc52be36341f2f6d219  crates/hub-protocol/Cargo.toml
 9a8ffd924bb6da3cf1fe41bd5a7c560868d4f6f4c05c1c56a5599f7882a2190f  crates/hub-client/src/access.rs
-99fab5a4292177c3bce7124f6b9728c078fa84bf78e2aed60ca92a781d53eef9  crates/hub-client/src/lib.rs
-897cc5e52de9bec4b269158f299f8b9209ca9596c7e6917e66deac902361eb8a  crates/hub-protocol/src/lib.rs
+9f8bcba1de0ca75e32c8fdf56399afc61861d6dbf51665a75fb2496e52424fd5  crates/hub-client/src/lib.rs
+053c63984e6dd307ab7755902c13eb7931ab8fe9739f61af036d2cad09e87edb  crates/hub-protocol/src/lib.rs
