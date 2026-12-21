@@ -1,4 +1,11 @@
 {
+  "ui-hub-task-copy-draft": "Copy draft",
+  "ui-hub-task-use-draft-for-continuation": "Use draft for continuation",
+  "ui-hub-task-the-task-has-already-run-the-original-instructions-are-read-only": "The task has already run. The original instructions are read-only.",
+  "ui-hub-task-hub-did-not-provide-all-editable-fields-copy-your-draft-before-reloading": "Hub did not provide all editable fields. Copy your draft before reloading.",
+  "ui-hub-task-could-not-open-working-copy": "Could not open working copy",
+  "ui-hub-task-receipt-belongs-to-another-operation": "Receipt belongs to another operation",
+  "ui-hub-task-project-filter": "Project filter",
   "ui-hub-task-paused-after-a-previous-session": "Paused after a previous session",
   "ui-hub-task-task-changed-compare-revisions": "Task changed. Compare revisions",
   "ui-hub-task-unknown": "Unknown",

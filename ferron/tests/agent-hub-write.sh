@@ -5,14 +5,15 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    all) scenarios=(cycle conflict stale_revision outcome_unknown operation_conflict) ;;
-    cycle|conflict|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [cycle|conflict|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+    all) scenarios=(cycle conflict started legacy partial limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
+    cycle|conflict|started|legacy|partial|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [cycle|conflict|started|legacy|partial|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()
     case "$scenario" in
         cycle) ;;
+        started) flags=(-e F03_STARTED=1 -e F03_CONFLICT=1) ;;
         conflict) flags=(-e F03_CONFLICT=1) ;;
         *) flags=(-e "F03_RECOVERY=$scenario") ;;
     esac

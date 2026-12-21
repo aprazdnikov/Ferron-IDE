@@ -1,4 +1,11 @@
 {
+  "ui-hub-task-copy-draft": "Скопировать черновик",
+  "ui-hub-task-use-draft-for-continuation": "Перенести в продолжение",
+  "ui-hub-task-the-task-has-already-run-the-original-instructions-are-read-only": "Задача уже запускалась. Исходное поручение доступно только для чтения.",
+  "ui-hub-task-hub-did-not-provide-all-editable-fields-copy-your-draft-before-reloading": "Hub не вернул все поля. Скопируйте черновик перед обновлением.",
+  "ui-hub-task-could-not-open-working-copy": "Не удалось открыть рабочую копию",
+  "ui-hub-task-receipt-belongs-to-another-operation": "Квитанция относится к другой команде",
+  "ui-hub-task-project-filter": "Фильтр проекта",
   "ui-hub-task-paused-after-a-previous-session": "Приостановлено после прошлой сессии",
   "ui-hub-task-task-changed-compare-revisions": "Задача изменилась. Сравните версии",
   "ui-hub-task-unknown": "Неизвестно",

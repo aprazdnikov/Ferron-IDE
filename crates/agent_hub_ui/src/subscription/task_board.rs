@@ -18,6 +18,11 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    CopyDraft,
+    Transfer,
+    Step(String, NonZeroU32),
+    ProjectFilter,
+    ProjectQuery,
     Compare,
     Keep,
     Reload,
@@ -251,6 +256,14 @@ const FILTERS: [&str; 7] = [
     "No attempts",
     "Task history",
 ];
+fn attempt_count(snapshot: &Snapshot, card: &Card) -> usize {
+    snapshot
+        .view
+        .results
+        .iter()
+        .filter(|attempt| attempt.task_id == card.task_id)
+        .count()
+}
 fn actionable(card: &Card) -> bool {
     allowed(card, "tasks.preview") || allowed(card, "tasks.edit")
 }
@@ -274,6 +287,7 @@ pub(super) struct Board {
     session: Uuid,
     root: FocusHandle,
     route: Route<Control>,
+    project_filter: Option<Entity<Editor>>,
     search: Entity<Editor>,
     title: Entity<Editor>,
     prompt: Entity<Editor>,
@@ -373,6 +387,7 @@ impl Board {
             session,
             root,
             route: Route::default(),
+            project_filter: None,
             search,
             title: field("Task title", 1, window, cx),
             prompt: field("Task instructions", 3, window, cx),
@@ -409,6 +424,15 @@ impl Board {
     }
     fn visible<'a>(&self, snapshot: &'a Snapshot, cx: &App) -> Vec<&'a Card> {
         let view = &snapshot.view;
+        if let Some(filter) = &self.project_filter
+            && !snapshot
+                .project
+                .actual_root
+                .to_lowercase()
+                .contains(&filter.read(cx).text(cx).trim().to_lowercase())
+        {
+            return Vec::new();
+        }
         ordered(&view.tasks, self.archive, &self.search.read(cx).text(cx))
             .into_iter()
             .filter(|card| {
@@ -524,17 +548,23 @@ impl Board {
     }
 
     fn show_prompt(&self, snapshot: &Snapshot) -> bool {
-        self.selected.is_none()
-            || self.action != Action::Start
-            || self.card(snapshot).is_some_and(|card| {
-                allowed(card, "tasks.edit")
-                    && self
-                        .known
-                        .get(&card.task_id)
-                        .is_some_and(|(revision, base)| {
-                            revision.0 == card.revision.0 && base.prompt.is_some()
-                        })
-            })
+        if self.selected.is_none() {
+            return true;
+        }
+        let Some(card) = self.card(snapshot) else {
+            return false;
+        };
+        let count = attempt_count(snapshot, card);
+        if count > 0 {
+            return count < 32 && self.action != Action::Start && allowed(card, "tasks.preview");
+        }
+        allowed(card, "tasks.edit")
+            && self
+                .known
+                .get(&card.task_id)
+                .is_some_and(|(revision, base)| {
+                    revision.0 == card.revision.0 && base.prompt.is_some()
+                })
     }
 
     fn details(
@@ -581,7 +611,11 @@ impl Board {
                                 this.comparison = Some((revision, fields));
                             } else {
                                 this.known.insert(id, (revision, fields));
+                                let action = this.action;
                                 this.open(Some(card), &now, window, cx);
+                                if matches!(action, Action::Retry(_)) {
+                                    this.action = action;
+                                }
                             }
                             None
                         } else {
@@ -773,6 +807,12 @@ impl Board {
                             if this
                                 .recovery
                                 .as_ref()
+                                .is_some_and(|pending| pending.error == Kind::OperationConflict)
+                            {
+                                Some("Receipt belongs to another operation")
+                            } else if this
+                                .recovery
+                                .as_ref()
                                 .and_then(|pending| pending.command.operation())
                                 .is_some_and(|id| id.0 == receipt.operation_id.0)
                                 && receipt.project_id.0 == snapshot.view.project_id.0
@@ -840,7 +880,9 @@ impl Board {
                             if control == Control::Check
                                 && let Some(pending) = this.recovery.as_mut()
                             {
-                                pending.error = kind;
+                                if pending.error != Kind::OperationConflict {
+                                    pending.error = kind;
+                                }
                             }
                             if matches!(kind, Kind::OutcomeUnknown | Kind::OperationConflict)
                                 && command.operation().is_some()
@@ -876,17 +918,50 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::CopyDraft => cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                self.prompt.read(cx).text(cx),
+            )),
+            Control::ProjectFilter => {
+                if self.project_filter.take().is_none() {
+                    let filter = field("Project filter", 1, window, cx);
+                    cx.subscribe(&filter, |_, _, event, cx| {
+                        if matches!(event, EditorEvent::BufferEdited) {
+                            cx.notify()
+                        }
+                    })
+                    .detach();
+                    filter.focus_handle(cx).focus(window, cx);
+                    self.project_filter = Some(filter);
+                }
+            }
             Control::Archive => self.archive = !self.archive,
             Control::New => self.open(None, &snapshot, window, cx),
-            Control::Search | Control::Open(_) => {
+            Control::Search | Control::ProjectQuery | Control::Open(_) | Control::Step(_, _) => {
                 if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
                     actionable(card)
                         && match &control {
-                            Control::Open(id) => card.task_id == *id,
+                            Control::Open(id) | Control::Step(id, _) => card.task_id == *id,
                             _ => true,
                         }
                 }) {
+                    if let Control::Step(_, run) = control {
+                        if !allowed(card, "tasks.preview")
+                            || attempt_count(&snapshot, card) >= 32
+                            || !snapshot
+                                .view
+                                .results
+                                .iter()
+                                .any(|entry| entry.task_id == card.task_id && entry.run == run)
+                        {
+                            return;
+                        }
+                    }
                     self.open(Some(card), &snapshot, window, cx);
+                    if let Control::Step(_, run) = control
+                        && self.card(&snapshot).is_some()
+                    {
+                        self.action = Action::Retry(run);
+                    }
                     if allowed(card, "tasks.edit")
                         && !self.drafts.contains_key(&Some(card.task_id.clone()))
                     {
@@ -905,7 +980,7 @@ impl Form<Control> for Board {
                     && root == std::path::Path::new(&path)
                     && let Some(owner) = self.source.read(cx).owner.upgrade()
                 {
-                    workspace::open_paths(
+                    let opening = workspace::open_paths(
                         &[root],
                         owner.read(cx).app_state().clone(),
                         workspace::OpenOptions {
@@ -914,13 +989,30 @@ impl Form<Control> for Board {
                             ..Default::default()
                         },
                         cx,
-                    )
-                    .detach_and_log_err(cx);
+                    );
+                    cx.spawn(async move |this, cx| {
+                        let failed = match opening.await {
+                            Err(_) => true,
+                            Ok(result) => result
+                                .opened_items
+                                .into_iter()
+                                .flatten()
+                                .any(|item| item.is_err()),
+                        };
+                        if failed {
+                            this.update(cx, |this, cx| {
+                                this.message = Some("Could not open working copy");
+                                cx.notify()
+                            })
+                            .log_err();
+                        }
+                    })
+                    .detach();
                 } else {
-                    self.message = Some("No working copies")
+                    self.message = Some("Could not open working copy")
                 }
             }
-            Control::Compare | Control::Keep | Control::Reload => {
+            Control::Compare | Control::Keep | Control::Transfer | Control::Reload => {
                 if let Some((id, _)) = &self.selected
                     && let Some(card) = snapshot
                         .view
@@ -935,8 +1027,32 @@ impl Form<Control> for Board {
                         .take()
                         .filter(|(revision, _)| revision.0 == card.revision.0)
                     {
+                        let count = attempt_count(&snapshot, card);
+                        if control != Control::Reload
+                            && (base.prompt.is_none() || base.options.is_none())
+                        {
+                            return;
+                        }
+                        if control == Control::Transfer {
+                            if count == 0 || count >= 32 || !allowed(card, "tasks.preview") {
+                                return;
+                            }
+                            self.action = Action::Resume;
+                            self.prompt.update(cx, |editor, cx| {
+                                editor.set_placeholder_text(
+                                    UiLanguage::label(cx, "Continuation instructions"),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        } else if control == Control::Keep
+                            && self.action == Action::Start
+                            && count > 0
+                        {
+                            return;
+                        }
                         self.drafts.remove(&Some(id.clone()));
-                        if control == Control::Keep {
+                        if control != Control::Reload {
                             let old = self.known.get(id).map(|(_, base)| base);
                             if self.action == Action::Start
                                 && let Some(prompt) = base.prompt.as_ref()
@@ -966,6 +1082,11 @@ impl Form<Control> for Board {
                             self.open(Some(card), &snapshot, window, cx);
                         } else {
                             self.selected = Some((card.task_id.clone(), revision));
+                            if control == Control::Transfer && self.show_prompt(&snapshot) {
+                                self.prompt.focus_handle(cx).focus(window, cx)
+                            } else {
+                                self.root.focus(window, cx)
+                            }
                         }
                     }
                 }
@@ -1143,6 +1264,23 @@ impl Render for Board {
                         cx,
                     )),
             );
+            body = body.child(
+                route.button(
+                    Control::ProjectFilter,
+                    Button::new("project-filter", label("Project filter"))
+                        .toggle_state(self.project_filter.is_some()),
+                    window,
+                    cx,
+                ),
+            );
+            if let Some(filter) = &self.project_filter {
+                body = body.child(h_flex().flex_none().child(route.editor(
+                    Control::ProjectQuery,
+                    filter,
+                    window,
+                    cx,
+                )));
+            }
             for (path, _) in &self.copies {
                 body = body.child(route.button(
                     Control::Visit(path.clone()),
@@ -1198,11 +1336,24 @@ impl Render for Board {
                 for attempt in attempts {
                     if step != Some(attempt.step) {
                         step = Some(attempt.step);
-                        row = row.child(
-                            Label::new(format!("{} {}", label("Saved step"), attempt.step))
-                                .color(Color::Accent)
-                                .size(LabelSize::Small),
-                        )
+                        let title = format!("{} {}", label("Saved step"), attempt.step);
+                        if allowed(card, "tasks.preview") && attempt_count(&snapshot, card) < 32 {
+                            row = row.child(route.button(
+                                Control::Step(id.clone(), attempt.run),
+                                Button::new(
+                                    SharedString::from(format!("step-{id}-{}", attempt.step)),
+                                    title,
+                                ),
+                                window,
+                                cx,
+                            ));
+                        } else {
+                            row = row.child(
+                                Label::new(title)
+                                    .color(Color::Accent)
+                                    .size(LabelSize::Small),
+                            );
+                        }
                     }
                     let state = match attempt.state {
                         RunState::Completed => "Completed",
@@ -1425,21 +1576,42 @@ impl Render for Board {
                                     .color(Color::Accent),
                                 )
                                 .child(Label::new(base.describe(cx)));
-                            if base.prompt.is_some() && base.options.is_some() {
-                                body = body
-                                    .child(route.button(
-                                        Control::Keep,
-                                        Button::new("keep", label("Keep my changes")),
-                                        window,
-                                        cx,
-                                    ))
-                                    .child(route.button(
-                                        Control::Reload,
-                                        Button::new("reload", label("Use current version")),
+                            body = body.child(route.button(
+                                Control::CopyDraft,
+                                Button::new("copy-draft", label("Copy draft")),
+                                window,
+                                cx,
+                            ));
+                            let count = attempt_count(&snapshot, latest);
+                            if base.prompt.is_none() || base.options.is_none() {
+                                body=body.child(Label::new(label("Hub did not provide all editable fields. Copy your draft before reloading.")).color(Color::Warning));
+                            } else if count > 0 && self.action == Action::Start {
+                                body=body.child(Label::new(label("The task has already run. The original instructions are read-only.")));
+                                if count < 32 && allowed(latest, "tasks.preview") {
+                                    body = body.child(route.button(
+                                        Control::Transfer,
+                                        Button::new(
+                                            "transfer",
+                                            label("Use draft for continuation"),
+                                        ),
                                         window,
                                         cx,
                                     ));
+                                }
+                            } else {
+                                body = body.child(route.button(
+                                    Control::Keep,
+                                    Button::new("keep", label("Keep my changes")),
+                                    window,
+                                    cx,
+                                ));
                             }
+                            body = body.child(route.button(
+                                Control::Reload,
+                                Button::new("reload", label("Use current version")),
+                                window,
+                                cx,
+                            ));
                         } else {
                             body = body.child(route.button(
                                 Control::Compare,

@@ -611,6 +611,17 @@ def recovery_scenario(stack, data, project, failure):
     card = dict(task_id="1", status="planned", title="Existing", revision="1",
                 allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
 
+    count = {"limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    if count:
+        card["status"] = "needs_review"
+        if count == 32:
+            card["allowed_actions"] = ["tasks.edit"]
+    edits = []
+    copy = project / ".agent-hub-worktrees" / "1"
+    copy.mkdir(parents=True)
+    (copy / "example.txt").write_text("Selected working copy")
+    options = dict(model="alpha", mode="custom", effort="high")
+
     def serve(connection):
         with connection.makefile("rb") as stream:
             for frame in stream:
@@ -629,21 +640,43 @@ def recovery_scenario(stack, data, project, failure):
                 elif method == "agents.list":
                     result = dict(project_id="a", agents=[])
                 elif method == "events.subscribe":
-                    result = dict(project_id="a", tasks=[card], active=[], pending=[], results=[], queue=[],
+                    subscription = result = dict(project_id="a", tasks=[card], active=[], pending=[], queue=[],
+                                  results=[dict(task_id="1", run=number, step=number, state="completed")
+                                           for number in range(1, count + 1)],
                                   cursor=dict(epoch="one", seq=card["revision"]))
+                elif method == "worktrees.list":
+                    result = dict(project_id="a", worktrees=[dict(project_id="a", canonical_root=str(project),
+                                  actual_root=str(copy), repository_id="repo", confirmed=True)])
                 elif method == "tasks.get":
                     result = dict(project_id="a", task=card, prompt="Old" if card["revision"] == "1" else "Remote",
-                                  options=dict(model="", mode="", effort=""))
+                                  options=options)
+                    if card["revision"] == "2" and failure in ("legacy", "partial"):
+                        result.pop("options")
+                        if failure == "legacy":
+                            result.pop("prompt")
+                elif method == "tasks.edit" and count:
+                    edits.append(params)
+                    card["revision"] = "2"
+                    subscription["cursor"]["seq"] = card["revision"]
+                    event = dict(jsonrpc="2.0", method="events.changed", params=subscription)
+                    connection.sendall(json.dumps(event).encode() + b"\n")
+                    result = dict(project_id="a", operation_id=params["operation_id"], task=card, active=None)
                 elif method == "tasks.edit":
                     attempts.append(params["operation_id"])
                     card["revision"] = "2"
                     reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="stale_revision"))
                 elif method == "tasks.create":
                     attempts.append(params["operation_id"])
-                    return
+                    if failure == "operation_conflict":
+                        reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind=failure))
+                    else:
+                        return
                 elif method == "operations.get":
                     lookups.append(params["operation_id"])
-                    if len(lookups) == 1:
+                    if failure == "operation_conflict":
+                        result = dict(operation_id=attempts[0], project_id="a",
+                                      task=dict(card, title="Existing" if len(lookups) == 1 else "Example"), active=None)
+                    elif len(lookups) == 1:
                         reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind=failure))
                     else:
                         result = dict(operation_id=attempts[0], project_id="a",
@@ -674,7 +707,47 @@ def recovery_scenario(stack, data, project, failure):
         keys("Tab", "Return")
     time.sleep(1)
     focus(window)
-    if failure == "stale_revision":
+    if failure in ("visit", "replace"):
+        keys(*["Tab"] * 5, "Return")
+        capture("copies")
+        if failure == "replace":
+            copy.rename(copy.with_name("old"))
+            copy.mkdir()
+        windows = xdo("search", "--onlyvisible", "--class", ".*").splitlines()
+        keys(*["Tab"] * 7, "Return")
+        time.sleep(2)
+        capture("visit-result")
+        opened = xdo("search", "--onlyvisible", "--class", ".*").splitlines()
+        assert bool(set(opened) - set(windows)) == (failure == "visit"), opened
+    elif failure == "step":
+        keys(*["Tab"] * 6, "Return")
+        xdo("type", "missing")
+        capture("other-project")
+        keys("ctrl+a")
+        xdo("type", "repo")
+        capture("project")
+        keys("Tab", "Return")
+        capture("step")
+        assert not attempts and not edits
+    elif count:
+        keys("Tab", "Return")
+        capture("opened")
+        keys("Escape")
+        capture("escaped")
+        keys("Tab", "Return")
+        if count == 31:
+            keys("Escape")
+            capture("escaped-again")
+        else:
+            keys("shift+Tab", "Return")
+            capture("options")
+            keys("Tab", "ctrl+a")
+            xdo("type", "--delay", "70", "beta")
+            keys("Return")
+            capture("edited")
+            assert len(edits) == 1 and edits[0]["options"] == dict(options, model="beta"), edits
+        assert not attempts
+    elif failure in ("stale_revision", "legacy", "partial"):
         keys("shift+Tab", "Return")
         keys("ctrl+a")
         xdo("type", "--delay", "70", "Local")
@@ -682,23 +755,42 @@ def recovery_scenario(stack, data, project, failure):
         time.sleep(2)
         keys("shift+Tab", "Return")
         capture("stale-compare")
+        if failure != "stale_revision":
+            keys("shift+Tab", "shift+Tab", "Return")
+            keys("Tab", "Return")
+            capture("reload")
+            keys("Escape")
+            capture("back")
         assert card["revision"] == "2" and len(attempts) == 1 and not lookups
     else:
         keys("Tab", "Tab", "Tab", "Return")
         xdo("type", "--delay", "70", "Example")
         keys("Tab")
         xdo("type", "--delay", "70", "Original")
-        keys("Tab", "Return")
+        def draft_pixels():
+            pixels = screen()
+            return b"".join(pixels[(y*1400+1060)*4:(y*1400+1120)*4] for y in range(188, 221))
+        keys("Tab")
+        capture("original")
+        original = draft_pixels()
+        keys("Return")
         time.sleep(3)
         capture("after-loss")
         keys("Escape")
         keys("ctrl+alt+shift+j")
         keys("ctrl+alt+shift+j")
         capture("after-reopen")
-        assert len(attempts) == 1 and attempts == lookups
+        assert len(attempts) == 1
         if failure == "operation_conflict":
+            assert not lookups
+            for index in range(2):
+                keys("Tab", "Return")
+                capture(f"other-receipt-{index}")
+                assert lookups == attempts * (index + 1)
             keys("Tab", "Tab", "Return")
-            assert lookups == attempts
+            keys("Tab", "Tab", "Tab", "Return")
+            capture("retained")
+            assert draft_pixels() == original and len(set(original)) > 20
         else:
             keys("Tab", "Return")
             assert lookups == attempts * 2
@@ -784,6 +876,26 @@ def write_scenario(stack, env, data):
         assert grant["state"] == "granted"
         scope = grant["project_id"]
         call("events.subscribe", project_id=scope)
+        if os.environ.get("F03_STARTED"):
+            payload = dict(project_id=scope, task_id="3", expected_revision="1")
+            plan = call("tasks.preview", **payload)
+            call("tasks.start", **payload, operation_id=str(uuid.uuid4()),
+                 preview_id=plan["preview_id"], rules_revision=plan["rules_revision"])
+            time.sleep(1)
+            focus(desktop)
+            click(567, 140)
+            time.sleep(1.5)
+            assert task()["runs"][-1]["state"] == "completed"
+            focus(window)
+            keys("shift+Tab", "Return")
+            capture("first-run")
+            keys("shift+Tab", "shift+Tab", "Return")
+            capture("transfer")
+            keys("Tab", "Return")
+            capture("continuation-plan")
+            assert task()["prompt"] == "Original" and len(task()["runs"]) == 1
+            print("PASS first attempt from another client, no automatic continuation")
+            return
         call("tasks.edit", project_id=scope, task_id="3", expected_revision="1",
              prompt="Another-persons-edit")
         focus(window)
