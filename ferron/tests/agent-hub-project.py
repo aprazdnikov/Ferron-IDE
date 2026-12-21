@@ -1276,7 +1276,14 @@ def write_scenario(stack, env, data):
             wait_for(lambda: checks, "receipt lookup")
             assert len(writes) == 1 and writes == checks
             print("PASS dropped message receipt", checks, flush=True)
+            def check_message_actions(*, paused):
+                actions = set(call("tasks.get", project_id=scope, task_id="3")["task"]["allowed_actions"])
+                assert actions.isdisjoint({"tasks.edit", "tasks.preview", "queue.enqueue"}), actions
+                assert {"messages.list", "messages.enqueue", "messages.edit", "messages.remove"} <= actions, actions
+                assert ("messages.resume" in actions) == paused, actions
+
             assert messages() == ["First continued"]
+            check_message_actions(paused=False)
             select(-1)
             keys(*["shift+Tab"] * 4)
             type_text("Second")
@@ -1322,6 +1329,7 @@ def write_scenario(stack, env, data):
             assert not call("events.subscribe", project_id=scope)["active"]
             assert call("messages.list", project_id=scope, task_id="3")["paused"]
             select(-1)
+            check_message_actions(paused=True)
             capture("paused")
             select(-1)
             capture("resume")
