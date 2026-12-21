@@ -7,7 +7,7 @@ use agent_settings::AgentSettings;
 use audio::{Audio, Sound};
 use gpui::{BorrowAppContext, EntityId, SystemNotification};
 use settings::{NotifyWhenAgentWaiting, Settings};
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -69,7 +69,8 @@ struct Scope {
 #[derive(Default)]
 struct Alerts {
     windows: HashMap<EntityId, (Scope, HashSet<Event>)>,
-    delivered: HashMap<(Scope, Event), SharedString>,
+    history: HashMap<Scope, VecDeque<Event>>,
+    visible: HashMap<(Scope, Event), SharedString>,
 }
 impl gpui::Global for Alerts {}
 
@@ -86,9 +87,22 @@ impl Alerts {
             let initial = previous.as_ref().is_none_or(|(old, _)| old != &scope);
             for event in &events {
                 let key = (scope.clone(), event.clone());
-                if let Entry::Vacant(slot) = self.delivered.entry(key) {
+                if let Entry::Vacant(slot) = self.visible.entry(key) {
                     let tag: SharedString = format!("hub-{}", Uuid::new_v4()).into();
                     slot.insert(tag.clone());
+                    if matches!(
+                        event,
+                        Event::Ready(..) | Event::Failed(..) | Event::Request(_)
+                    ) {
+                        let history = self.history.entry(scope.clone()).or_default();
+                        if history.contains(event) {
+                            continue;
+                        }
+                        if history.len() >= 2048 {
+                            history.pop_front();
+                        }
+                        history.push_back(event.clone());
+                    }
                     // Do not announce historical results when opening a project.
                     if !initial || matches!(event, Event::Request(_)) {
                         additions.push((event.clone(), tag))
@@ -97,7 +111,9 @@ impl Alerts {
             }
             self.windows.insert(owner, (scope, events));
         }
-        self.delivered.retain(|(scope, event), tag| {
+        self.history
+            .retain(|scope, _| self.windows.values().any(|(active, _)| scope == active));
+        self.visible.retain(|(scope, event), tag| {
             let live = self
                 .windows
                 .values()
@@ -222,6 +238,43 @@ async fn one_notification_two_windows(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.delivered_system_notifications().is_empty());
+    cx.update(|cx| {
+        let ready = |run| HashSet::from([Event::Ready("one".into(), run)]);
+        for (events, count) in [
+            (ready(1), 1),
+            (HashSet::new(), 0),
+            (ready(1), 0),
+            (HashSet::new(), 0),
+            (ready(1), 0),
+            (ready(2), 1),
+        ] {
+            let notices = [&first, &second]
+                .into_iter()
+                .map(|owner| {
+                    alerts
+                        .sync(owner.entity_id(), Some((scope.clone(), events.clone())), cx)
+                        .len()
+                })
+                .sum::<usize>();
+            assert_eq!(notices, count);
+        }
+        let other = Scope {
+            root: "/other".into(),
+            ..scope.clone()
+        };
+        alerts.sync(first.entity_id(), Some((other.clone(), HashSet::new())), cx);
+        assert_eq!(
+            alerts
+                .sync(first.entity_id(), Some((other, ready(1))), cx)
+                .len(),
+            1
+        );
+        assert!(alerts.history.contains_key(&scope));
+        alerts.sync(second.entity_id(), None, cx);
+        assert!(!alerts.history.contains_key(&scope));
+        alerts.sync(first.entity_id(), None, cx);
+        assert!(alerts.history.is_empty());
+    });
 }
 
 #[test]
