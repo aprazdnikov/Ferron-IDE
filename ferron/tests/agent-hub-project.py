@@ -920,6 +920,8 @@ def queue_proxy(stack, data, on_decision):
     writes, checks, stops, decisions = [], [], [], []
 
     archive = os.getenv("F03_LIVE_QUEUE") == "archive-receipt"
+    drop_method = {"archive-receipt": "tasks.archive", "decision-receipt": "approvals.respond"}.get(
+        os.getenv("F03_LIVE_QUEUE"), "messages.enqueue")
     previews = []
     def proxy():
         while listener.fileno() >= 0:
@@ -941,11 +943,11 @@ def queue_proxy(stack, data, on_decision):
                                 if source is ide:
                                     if message["method"] == "tasks.preview":
                                         previews.append(message["params"])
-                                    if message["method"] == ("tasks.archive" if archive else "messages.enqueue"):
+                                    if message["method"] == drop_method:
                                         if not writes:
                                             lost = message["id"]
                                         writes.append(message["params"]["operation_id"])
-                                    elif message["method"] in ("approvals.respond", "questions.respond"):
+                                    if message["method"] in ("approvals.respond", "questions.respond"):
                                         decisions.append(message["params"])
                                         on_decision()
                                     elif message["method"] == "tasks.stop":
@@ -1043,7 +1045,7 @@ def write_scenario(stack, env, data):
     keys("ctrl+alt+shift+j")
     capture("write-request")
     queues = os.environ.get("F03_LIVE_QUEUE")
-    decision = telegram or queues in ("allow", "deny", "questions", "race", "answer-revision", "windows")
+    decision = telegram or queues in ("allow", "deny", "decision-receipt", "questions", "race", "answer-revision", "windows")
     if decision:
         keys("Tab", "Tab", "Tab", "Return")
     elif queues:
@@ -1349,6 +1351,11 @@ def write_scenario(stack, env, data):
                 if queues == "telegram-race":
                     assert not reply["allow"]
                     print("Race winner", "Telegram" if telegram_won else "Ferron")
+                if queues == "decision-receipt":
+                    wait_for(lambda: checks, "lookup after lost decision receipt")
+                    assert checks == writes == [reply["operation_id"]], (writes, checks)
+                    capture("recovered")
+                    print("PASS decision receipt recovered without resubmission")
                 print("PASS decision", queues)
                 return
             select(7)
