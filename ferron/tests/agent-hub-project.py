@@ -621,7 +621,7 @@ def recovery_scenario(stack, data, project, failure):
     reads = []
     lease = failure in ("short-lease", "lease-aba", "lease-denied", "lease-reverse", "lease-restricted")
     restricted = failure in ("lease-reverse", "lease-restricted")
-    preparation = failure in ("claim", "message-claim", "reservation")
+    preparation = failure in ("claim", "message-claim", "message-late", "reservation")
     if preparation:
         fixture = Path(__file__).parent / "fixtures/agent-hub/v1/preparation.jsonl"
         examples = {entry["id"]: entry["result"] for entry in map(json.loads, fixture.read_text().splitlines())
@@ -641,8 +641,8 @@ def recovery_scenario(stack, data, project, failure):
             card["allowed_actions"].extend(["messages.list", "messages.enqueue"])
     if failure == "reservation":
         card.update(task_id="7", revision="2", allowed_actions=["tasks.preview"])
-    if failure == "message-claim":
-        card.update(revision="5", allowed_actions=["messages.list", "tasks.stop"])
+    if failure in ("message-claim", "message-late"):
+        card.update(revision="5", allowed_actions=["tasks.stop"] if failure == "message-claim" else ["messages.list", "messages.enqueue"])
         count = 1
     if restricted:
         card["allowed_actions"].remove("messages.enqueue")
@@ -652,11 +652,14 @@ def recovery_scenario(stack, data, project, failure):
     (copy / "example.txt").write_text("Selected working copy")
     options = dict(model="alpha", mode="custom", effort="high")
 
+    message_calls = []
     def serve(connection):
         with connection.makefile("rb") as stream:
             for frame in stream:
                 request = json.loads(frame)
                 method, params = request["method"], request["params"]
+                if method.startswith("messages."):
+                    message_calls.append(method)
                 reply = dict(jsonrpc="2.0", id=request["id"])
                 if method == "system.hello":
                     result = dict(version="1.1", app_version="1.6", capabilities=actions,
@@ -685,7 +688,13 @@ def recovery_scenario(stack, data, project, failure):
                         time.sleep(0.35)
                     result = dict(project_id="a", task_id="1", revision=card["revision"], rules_revision="1",
                                   messages=[], paused=False, allowed_actions=reads[-1])
-                    if failure == "message-claim":
+                    if failure == "message-late":
+                        card["allowed_actions"] = ["tasks.stop"]
+                        subscription["active"] = [dict(examples["1"]["active"][0], task_id="1")]
+                        subscription["cursor"]["seq"] = "6"
+                        event = dict(jsonrpc="2.0", method="events.changed", params=subscription)
+                        connection.sendall(json.dumps(event).encode() + b"\n")
+                        time.sleep(0.35)
                         result = dict(examples["3"], project_id="a")
                     if lease and (len(reads) == 1 or failure == "lease-denied" and len(reads) <= 3):
                         temporary = ["messages.list"]
@@ -780,11 +789,12 @@ def recovery_scenario(stack, data, project, failure):
         else:
             keys(*["Tab"] * 7, "Return")
             capture("queue")
-            if failure == "message-claim":
-                keys("shift+Tab", "Return")
+            if failure in ("message-claim", "message-late"):
+                if failure == "message-late":
+                    keys("shift+Tab", "Return")
                 time.sleep(1.0)
                 capture("messages")
-                assert 1 <= len(reads) <= 3, reads
+                assert message_calls == (["messages.list"] if failure == "message-late" else []), message_calls
             assert not attempts
         print("PASS preparation contract", failure)
         return
