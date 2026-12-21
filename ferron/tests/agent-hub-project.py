@@ -870,7 +870,7 @@ def recovery_scenario(stack, data, project, failure):
     print("PASS recovery without resubmission", failure)
 
 
-def queue_proxy(stack, data):
+def queue_proxy(stack, data, on_decision):
     import socket
     import threading
 
@@ -914,6 +914,7 @@ def queue_proxy(stack, data):
                                         writes.append(message["params"]["operation_id"])
                                     elif message["method"] in ("approvals.respond", "questions.respond"):
                                         decisions.append(message["params"])
+                                        on_decision()
                                     elif message["method"] == "tasks.stop":
                                         stops.append(message["params"])
                                     elif message["method"] == "operations.get":
@@ -985,14 +986,14 @@ def write_scenario(stack, env, data):
     project.mkdir()
     if failure := os.environ.get("F03_RECOVERY"):
         return recovery_scenario(stack, data, project, failure)
-    telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first")
+    telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race")
     if telegram:
         stand = TelegramStand(stack, env)
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops, decisions, previews = queue_proxy(stack, data)
+        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -1121,11 +1122,14 @@ def write_scenario(stack, env, data):
                     stand.send("follow " + pending["task_id"])
                     message = stand.wait("card", lambda event: button in event["buttons"])
                     press = f"press {message['id']} {button}"
-                    if queues == "telegram":
+                    telegram_won = queues == "telegram"
+                    if telegram_won:
                         stand.send(press)
                         assert stand.wait("callback")["text"] == "Ответ принят"
                     else:
                         select(2)
+                        if queues == "telegram-race":
+                            telegram_won = stand.wait("callback")["text"] == "Ответ принят"
                     stand.wait("closed", lambda event: event["id"] == message["id"])
                     stand.send(press)
                     assert stand.wait("callback")["text"] != "Ответ принят"
@@ -1208,10 +1212,13 @@ def write_scenario(stack, env, data):
                     assert reply["expected_revision"] == pending["revision"]
                     if queues == "questions":
                         assert reply["answer"] == ["Debug", "Debug"]
-                expected = "allowed" if queues in ("windows", "allow", "telegram") else (
+                expected = "allowed" if queues in ("windows", "allow") or (telegram and telegram_won) else (
                     "answered" if queues == "questions" else "denied"
                 )
                 assert "fixture: " + expected in json.dumps(task())
+                if queues == "telegram-race":
+                    assert not reply["allow"]
+                    print("Race winner", "Telegram" if telegram_won else "Ferron")
                 print("PASS decision", queues)
                 return
             select(7)
@@ -2060,7 +2067,7 @@ def main():
             permissions(desktop, "all-forgotten", [])
             print("PASS scoped task list, repeated selection, independent bind, live and disconnected revoke")
     finally:
-        if os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first"):
+        if os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race"):
             with ExitStack() as restarted:
                 owner = TelegramStand(restarted, env)
                 owner.send("status")
