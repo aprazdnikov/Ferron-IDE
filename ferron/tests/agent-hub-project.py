@@ -953,7 +953,7 @@ def write_scenario(stack, env, data):
     keys("ctrl+alt+shift+j")
     capture("write-request")
     queues = os.environ.get("F03_LIVE_QUEUE")
-    decision = queues in ("allow", "deny", "questions", "race")
+    decision = queues in ("allow", "deny", "questions", "race", "answer-revision")
     if decision:
         keys("Tab", "Tab", "Tab", "Return")
     elif queues:
@@ -1036,7 +1036,7 @@ def write_scenario(stack, env, data):
                 assert checks == writes * 3 and len(writes) == 1
                 print("PASS archive mismatches retained, one write, three lookups")
                 return
-            if queues == "questions":
+            if queues in ("questions","answer-revision"):
                 (project / ".fixture-questions").touch()
             for title in (("Running",) if decision else ("Running", "Waiting")):
                 call("tasks.create", project_id=scope, title=title, prompt="sample")
@@ -1067,6 +1067,37 @@ def write_scenario(stack, env, data):
                          request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=False)
                     time.sleep(1)
                     keys("Return")
+                elif queues == "answer-revision":
+                    keys("Tab", "Tab", "Tab")
+                    type_text("My grouped answer")
+                    keys("Tab", "Return")
+                    capture("typed")
+                    payload = dict(project_id=scope, task_id="3", expected_revision=pending["revision"],
+                                   instructions="A follow-up")
+                    plan = call("tasks.preview", **payload, action="messages.enqueue")
+                    call("messages.enqueue", **payload, operation_id=str(uuid.uuid4()),
+                         preview_id=plan["preview_id"], rules_revision=plan["rules_revision"])
+                    current = call("events.subscribe", project_id=scope)["pending"][0]
+                    assert pending["revision"] != current["revision"]
+                    assert dict(pending, revision=current["revision"]) == current
+                    capture("retained")
+                    assert not decisions
+                    select(-1)
+                    wait_for(lambda: decisions, "explicit response")
+                    assert len(decisions) == 1
+                    assert decisions[0]["expected_revision"] == current["revision"]
+                    assert decisions[0]["answer"] == ["My grouped answer", "Debug"], decisions
+                    time.sleep(1)
+                    view = call("events.subscribe", project_id=scope)
+                    assert pending["request_id"] not in [item["request_id"] for item in view["pending"]]
+                    if view["active"]:
+                        card = next(card for card in view["tasks"] if card["task_id"] == "3")
+                        call("tasks.stop", project_id=scope, task_id="3", expected_revision=card["revision"],
+                             operation_id=str(uuid.uuid4()), run_token=view["active"][0]["run_token"])
+                        time.sleep(1)
+                    capture("resolved")
+                    print("PASS grouped answers retained on queue revision, explicit send")
+                    return
                 elif queues == "questions":
                     select(2)
                     keys("Tab", "Tab", "Return")

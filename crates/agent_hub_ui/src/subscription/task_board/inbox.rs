@@ -6,18 +6,22 @@ pub(super) struct Key {
     task: String,
     token: RunToken,
     request: String,
-    revision: u64,
+    content: Arc<serde_json::Value>,
     deadline: String,
     kind: Decision,
 }
 
 impl Key {
     pub(super) fn from_pending(item: &Pending) -> Option<Self> {
+        item.revision?;
+        let mut content = serde_json::to_value(item).log_err()?;
+        // A queue mutation changes the task revision without replacing the question.
+        content.as_object_mut()?.remove("revision");
         Some(Self {
             task: item.task_id.clone(),
             token: item.run_token.clone(),
             request: item.request_id.clone(),
-            revision: item.revision?.0,
+            content: Arc::new(content),
             deadline: item.deadline.clone(),
             kind: item.kind,
         })
@@ -32,11 +36,9 @@ impl Key {
         {
             return None;
         }
-        snapshot
-            .view
-            .pending
-            .iter()
-            .find(|item| Self::from_pending(item).as_ref() == Some(self))
+        snapshot.view.pending.iter().find(|item| {
+            item.request_id == self.request && Self::from_pending(item).as_ref() == Some(self)
+        })
     }
 }
 
@@ -118,7 +120,7 @@ impl Board {
         let task_id = key.task.clone();
         let request_id = key.request.clone();
         let run_token = key.token.clone();
-        let expected_revision = Counter(key.revision);
+        let expected_revision = item.revision.ok_or(missing)?;
         let (command, text) = match action {
             Action::Allow(_, allow) if item.kind == Decision::Approval => (
                 Command::Approve(Approve {

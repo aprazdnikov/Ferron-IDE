@@ -5,15 +5,15 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    all) scenarios=(queues archive-receipt pause preflight allow deny questions race cycle conflict started legacy partial queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
-    legacy-owner|queues|archive-receipt|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|queues|archive-receipt|pause|preflight|allow|deny|questions|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+    all) scenarios=(queues archive-receipt pause preflight allow deny questions answer-revision race cycle conflict started legacy partial queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
+    legacy-owner|queues|archive-receipt|pause|preflight|allow|deny|questions|answer-revision|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [legacy-owner|queues|archive-receipt|pause|preflight|allow|deny|questions|answer-revision|race|cycle|conflict|started|legacy|partial|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()
     case "$scenario" in
         cycle) ;;
-        queues|archive-receipt|pause|preflight|allow|deny|questions|race) flags=(-e "F03_LIVE_QUEUE=$scenario") ;;
+        queues|archive-receipt|pause|preflight|allow|deny|questions|answer-revision|race) flags=(-e "F03_LIVE_QUEUE=$scenario") ;;
         legacy-owner) flags=(-e F03_LEGACY_OWNER=1 -e F03_CONFLICT=1) ;;
         started) flags=(-e F03_STARTED=1 -e F03_CONFLICT=1) ;;
         conflict) flags=(-e F03_CONFLICT=1) ;;
