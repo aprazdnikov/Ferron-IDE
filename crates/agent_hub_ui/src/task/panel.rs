@@ -19,6 +19,7 @@ enum Control {
     Title,
     Prompt,
     Run(u32),
+    SwitchStep,
     Create,
     Launch,
     Settings,
@@ -245,6 +246,26 @@ impl Board {
                 self.reset_form(window, cx);
             }
             Control::Title => self.prompt.focus_handle(cx).focus(window, cx),
+            Control::SwitchStep => {
+                self.source_run = if self.source_run.is_some() {
+                    None
+                } else {
+                    self.task
+                        .and_then(|id| self.client.card(id))
+                        .and_then(|card| card.attempts.last())
+                        .map(|attempt| attempt.run)
+                };
+                let hint = if self.source_run.is_some() {
+                    "Retry instructions (optional)"
+                } else {
+                    "Continuation instructions"
+                };
+                self.prompt.update(cx, |editor, cx| {
+                    editor.set_placeholder_text(UiLanguage::label(cx, hint), window, cx)
+                });
+                self.keep(cx);
+                self.prompt.focus_handle(cx).focus(window, cx);
+            }
             Control::Run(run) => {
                 self.source_run = Some(run);
                 self.keep(cx);
@@ -381,9 +402,12 @@ impl Board {
         self.source_run = draft.source_run;
         self.title
             .update(cx, |editor, cx| editor.set_text(draft.title, window, cx));
-        let hint = match card.map(|card| card.section) {
-            Some(Section::History) => "Retry instructions (optional)",
-            Some(Section::Ready) => "Continuation instructions",
+        let hint = match (
+            self.source_run,
+            card.is_some_and(|card| !card.attempts.is_empty()),
+        ) {
+            (Some(_), _) => "Retry instructions (optional)",
+            (None, true) => "Continuation instructions",
             _ => "Task instructions",
         };
         self.prompt.update(cx, |editor, cx| {
@@ -425,10 +449,35 @@ impl Board {
                 )),
         );
         if let Some(id) = self.task {
-            form = form
+            let mut title = h_flex()
+                .justify_between()
                 .child(Label::new(format!("#{id}  {}", self.title.read(cx).text(cx))).truncate());
+            if self.client.allowed(Some(id))
+                && self
+                    .client
+                    .card(id)
+                    .is_some_and(|card| !card.attempts.is_empty())
+            {
+                title = title.child(
+                    route.button(
+                        Control::SwitchStep,
+                        Button::new(
+                            "switch-step",
+                            label(if self.source_run.is_some() {
+                                "Continue task"
+                            } else {
+                                "Retry attempt"
+                            }),
+                        )
+                        .size(ButtonSize::Compact),
+                        window,
+                        cx,
+                    ),
+                );
+            }
+            form = form.child(title);
             if let Some(card) = self.client.card(id)
-                && card.section == Section::History
+                && self.source_run.is_some()
             {
                 form =
                     form.child(Label::new(label("Source attempt")).color(Color::Muted))
@@ -544,15 +593,10 @@ impl Board {
             .and_then(|id| self.client.current_plan(id))
             .filter(|_| self.client.draft(self.task) == Some(&self.draft(cx)))
         {
-            let (action, instructions) = match &plan.request.action {
-                Action::Start => (label("Start task").to_owned(), None),
-                Action::Retry { run, instructions } => (
-                    format!("{} #{run}", label("Retry attempt")),
-                    instructions.as_ref(),
-                ),
-                Action::Resume { instructions } => {
-                    (label("Continue task").to_owned(), Some(instructions))
-                }
+            let action = match &plan.request.action {
+                Action::Start => label("Start task").to_owned(),
+                Action::Retry { run, .. } => format!("{} #{run}", label("Retry attempt")),
+                Action::Resume { .. } => label("Continue task").to_owned(),
             };
             form = form.child(
                 v_flex()
@@ -563,9 +607,6 @@ impl Board {
                     .child(Label::new(label("Plan preview")).color(Color::Accent))
                     .child(Label::new(action))
                     .child(Label::new(plan.prompt.clone()))
-                    .when_some(instructions, |view, text| {
-                        view.child(Label::new(text.clone()))
-                    })
                     .child(
                         Label::new(format!(
                             "{} {} · {} {}",
@@ -779,7 +820,9 @@ impl Board {
                     );
                 }
                 let mut step = None;
-                for attempt in &card.attempts {
+                let mut attempts = card.attempts.clone();
+                attempts.sort_by_key(|attempt| (attempt.step, attempt.run));
+                for attempt in &attempts {
                     if step != Some(attempt.step) {
                         step = Some(attempt.step);
                         row = row.child(

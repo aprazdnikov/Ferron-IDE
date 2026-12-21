@@ -56,6 +56,7 @@ pub(super) struct Transport {
 
 impl Transport {
     pub(super) fn preview(
+        &self,
         card: &Card,
         request: Preview,
         sequence: u64,
@@ -64,11 +65,27 @@ impl Transport {
         Plan {
             preview_id: format!("preview-{sequence}"),
             rules_revision,
-            allowed_actions: card.preview_actions,
+            allowed_actions: if card.preview_actions.contains(&request.action.method()) {
+                match request.action {
+                    Action::Start => &["tasks.start"],
+                    Action::Resume { .. } => &["tasks.resume"],
+                    Action::Retry { .. } => &["tasks.retry"],
+                }
+            } else {
+                &[]
+            },
             wait_reason: (card.section == Section::Queue).then_some("workspace_busy"),
             occupied_by: None,
             options: card.options.clone(),
-            prompt: card.prompt.clone(),
+            prompt: match &request.action {
+                Action::Start => card.prompt.clone(),
+                Action::Resume { instructions } => instructions.clone(),
+                Action::Retry { run, instructions } => instructions
+                    .as_ref()
+                    .or_else(|| self.instructions.get(&(card.id, *run)))
+                    .unwrap_or(&card.prompt)
+                    .clone(),
+            },
             request,
         }
     }
@@ -151,27 +168,26 @@ impl Transport {
                 }
                 let last = card.attempts.iter().max_by_key(|attempt| attempt.run);
                 let next = last.map_or(1, |attempt| attempt.run + 1);
-                let (step, text) = match &request.action {
-                    Action::Start => (1, card.prompt.clone()),
-                    Action::Resume { instructions } => {
-                        (last.ok_or(STALE)?.step + 1, instructions.clone())
+                let step = match &request.action {
+                    Action::Start => 1,
+                    Action::Resume { .. } => {
+                        card.attempts
+                            .iter()
+                            .map(|attempt| attempt.step)
+                            .max()
+                            .ok_or(STALE)?
+                            + 1
                     }
-                    Action::Retry { run, instructions } => {
-                        let source = card
-                            .attempts
+                    Action::Retry { run, .. } => {
+                        card.attempts
                             .iter()
                             .find(|attempt| attempt.run == *run)
-                            .ok_or(STALE)?;
-                        (
-                            source.step,
-                            instructions
-                                .clone()
-                                .or_else(|| self.instructions.get(&(card.id, *run)).cloned())
-                                .unwrap_or_else(|| card.prompt.clone()),
-                        )
+                            .ok_or(STALE)?
+                            .step
                     }
                 };
-                self.instructions.insert((card.id, next), text);
+                self.instructions
+                    .insert((card.id, next), plan.prompt.clone());
                 let failed = std::mem::take(&mut self.fail_next);
                 card.attempts.push(Attempt {
                     run: next,
@@ -183,11 +199,7 @@ impl Transport {
                 } else {
                     Section::Ready
                 };
-                card.preview_actions = if failed {
-                    &["tasks.retry"]
-                } else {
-                    &["tasks.resume"]
-                };
+                card.preview_actions = &["tasks.retry", "tasks.resume"];
                 if card.attempts.len() == 32 {
                     card.allowed_actions
                         .retain(|method| *method != "tasks.preview");
@@ -547,6 +559,101 @@ mod tests {
         client.settings(id, Options::preset())?;
         assert_eq!(client.preview(id), Err(LIMIT));
         assert_eq!(client.launch(id), Err(LIMIT));
+        Ok(())
+    }
+
+    #[test]
+    fn retry_reuses_confirmed_replacement_and_invalidates_source() -> Result<(), Fault> {
+        let mut client = TestClient::new();
+        client.save_local(None, draft("Original"));
+        let id = client.create()?;
+        for (run, text) in [(None, "Original"), (Some(1), "Replacement")] {
+            client.save_local(
+                Some(id),
+                Draft {
+                    source_run: run,
+                    ..draft(text)
+                },
+            );
+            client.preview(id)?;
+            client.project_mut().ok_or(DENIED)?.server.fail_next = true;
+            client.launch(id)?;
+        }
+        for (run, text) in [(1, "Original"), (2, "Replacement")] {
+            client.save_local(
+                Some(id),
+                Draft {
+                    source_run: Some(run),
+                    ..draft("")
+                },
+            );
+            assert!(client.current_plan(id).is_none());
+            client.preview(id)?;
+            assert_eq!(client.checked_plan(id)?.prompt, text);
+        }
+        client.launch(id)?;
+        assert_eq!(
+            client
+                .project()
+                .ok_or(DENIED)?
+                .server
+                .instructions
+                .get(&(id, 3))
+                .map(String::as_str),
+            Some("Replacement")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn both_actions_and_nonconsecutive_steps() -> Result<(), Fault> {
+        let mut client = TestClient::new();
+        client.save_local(None, draft("Original"));
+        let id = client.create()?;
+        client.save_local(Some(id), draft("Original"));
+        client.preview(id)?;
+        client.launch(id)?;
+        for (source, failed) in [(None, true), (Some(1), false), (None, false)] {
+            for choice in [Some(1), None, source] {
+                client.save_local(
+                    Some(id),
+                    Draft {
+                        source_run: choice,
+                        ..draft("Next")
+                    },
+                );
+                client.preview(id)?;
+                let method = if choice.is_some() {
+                    "tasks.retry"
+                } else {
+                    "tasks.resume"
+                };
+                assert_eq!(client.checked_plan(id)?.allowed_actions, [method]);
+            }
+            client.project_mut().ok_or(DENIED)?.server.fail_next = failed;
+            client.launch(id)?;
+        }
+        assert_eq!(
+            client
+                .card(id)
+                .ok_or(DENIED)?
+                .attempts
+                .iter()
+                .map(|attempt| attempt.step)
+                .collect::<Vec<_>>(),
+            [1, 2, 1, 3]
+        );
+        client
+            .project_mut()
+            .ok_or(DENIED)?
+            .cards
+            .last_mut()
+            .ok_or(DENIED)?
+            .preview_actions = &["tasks.retry"];
+        client.save_local(Some(id), draft("Next"));
+        assert_eq!(client.preview(id), Err(BLOCKED));
+        client.select("p2");
+        assert!(client.launch(id).is_err());
         Ok(())
     }
 }

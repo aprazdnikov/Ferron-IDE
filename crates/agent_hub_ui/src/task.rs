@@ -170,7 +170,7 @@ impl TestClient {
                 Card {
                     options: Options::default(),
                     id: 4,
-                    preview_actions: &["tasks.resume"],
+                    preview_actions: &["tasks.retry", "tasks.resume"],
                     title: "Review changes".into(),
                     prompt: "Review changes".into(),
                     revision: 8,
@@ -199,7 +199,7 @@ impl TestClient {
                 Card {
                     options: Options::default(),
                     id: 5,
-                    preview_actions: &["tasks.retry"],
+                    preview_actions: &["tasks.retry", "tasks.resume"],
                     title: "Check schema".into(),
                     prompt: "Check schema".into(),
                     revision: 4,
@@ -387,8 +387,8 @@ impl TestClient {
         if draft.prompt.len() > 16384 {
             return Err(LONG);
         }
-        let action = match card.section {
-            Section::History => {
+        let action = match (card.attempts.is_empty(), draft.source_run) {
+            (false, Some(_)) => {
                 let run = draft
                     .source_run
                     .filter(|run| card.attempts.iter().any(|attempt| attempt.run == *run))
@@ -398,7 +398,7 @@ impl TestClient {
                     instructions: (!draft.prompt.trim().is_empty()).then(|| draft.prompt.clone()),
                 }
             }
-            Section::Ready => {
+            (false, None) => {
                 if draft.prompt.trim().is_empty() {
                     return Err("Enter continuation instructions");
                 }
@@ -406,7 +406,7 @@ impl TestClient {
                     instructions: draft.prompt.clone(),
                 }
             }
-            Section::Attention | Section::Queue => {
+            (true, None) => {
                 draft.validate()?;
                 if draft.prompt != card.prompt {
                     return Err("Save instructions first");
@@ -427,7 +427,7 @@ impl TestClient {
         self.plan = None;
         let request = self.request(id)?;
         self.next_preview += 1;
-        let plan = Transport::preview(
+        let plan = self.project().ok_or(DENIED)?.server.preview(
             self.card(id).ok_or(DENIED)?,
             request,
             self.next_preview,

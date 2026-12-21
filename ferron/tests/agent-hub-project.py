@@ -658,7 +658,7 @@ def tasks_scenario(stack, roots):
     keys("shift+Tab", "Return")
     assert shot("resume-plan", 427, 18, 145) == heading
     assert region(454) not in (start_action, retry_action)
-    assert region(685) == launch
+    assert region(658) == launch
     keys("Tab", "Return")
     assert shot("continued", 243, 18, 145) == continuation
     keys("Escape")
