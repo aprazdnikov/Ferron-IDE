@@ -621,7 +621,12 @@ def recovery_scenario(stack, data, project, failure):
     reads = []
     lease = failure in ("short-lease", "lease-aba", "lease-denied", "lease-reverse", "lease-restricted")
     restricted = failure in ("lease-reverse", "lease-restricted")
-    dual = failure == "dual-draft" or lease
+    preparation = failure in ("claim", "message-claim", "reservation")
+    if preparation:
+        fixture = Path(__file__).parent / "fixtures/agent-hub/v1/preparation.jsonl"
+        examples = {entry["id"]: entry["result"] for entry in map(json.loads, fixture.read_text().splitlines())
+                    if "result" in entry}
+    dual = failure == "dual-draft" or lease or preparation
     actions = ["tasks.read", "tasks.write"] + (["messages"] if dual else [])
     count = {"review-status": 1, "queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
     if lease:
@@ -634,6 +639,11 @@ def recovery_scenario(stack, data, project, failure):
         card["allowed_actions"].append("queue.enqueue")
         if dual:
             card["allowed_actions"].extend(["messages.list", "messages.enqueue"])
+    if failure == "reservation":
+        card.update(task_id="7", revision="2", allowed_actions=["tasks.preview"])
+    if failure == "message-claim":
+        card.update(revision="5", allowed_actions=["messages.list", "tasks.stop"])
+        count = 1
     if restricted:
         card["allowed_actions"].remove("messages.enqueue")
     edits = []
@@ -664,6 +674,10 @@ def recovery_scenario(stack, data, project, failure):
                                   results=[dict(task_id="1", run=number, step=number, state="completed")
                                            for number in range(1, count + 1)],
                                   cursor=dict(epoch="one", seq=card["revision"]))
+                    if failure == "claim":
+                        subscription.update(examples["1"], project_id="a")
+                    if failure == "message-claim":
+                        subscription["active"] = [dict(examples["1"]["active"][0], task_id="1")]
                     state.update(snapshot=subscription, connection=connection)
                 elif method == "messages.list":
                     reads.append(list(card["allowed_actions"]))
@@ -671,6 +685,8 @@ def recovery_scenario(stack, data, project, failure):
                         time.sleep(0.35)
                     result = dict(project_id="a", task_id="1", revision=card["revision"], rules_revision="1",
                                   messages=[], paused=False, allowed_actions=reads[-1])
+                    if failure == "message-claim":
+                        result = dict(examples["3"], project_id="a")
                     if lease and (len(reads) == 1 or failure == "lease-denied" and len(reads) <= 3):
                         temporary = ["messages.list"]
                         if restricted:
@@ -693,6 +709,9 @@ def recovery_scenario(stack, data, project, failure):
                         result.pop("options")
                         if failure == "legacy":
                             result.pop("prompt")
+                elif method == "tasks.preview" and failure == "reservation":
+                    attempts.append(params)
+                    result = dict(examples["4"], project_id="a")
                 elif method in ("tasks.preview", "queue.enqueue"):
                     attempts.append(params)
                     reply["error"] = dict(code=-32000, message="Rejected", data=dict(kind="limit_exceeded"))
@@ -751,6 +770,24 @@ def recovery_scenario(stack, data, project, failure):
         keys("Tab", "Return")
     time.sleep(1)
     focus(window)
+    if preparation:
+        capture("card")
+        if failure == "reservation":
+            keys(*["Tab"] * 8, "Return")
+            keys("shift+Tab", "Return")
+            capture("plan")
+            assert len(attempts) == 1 and attempts[0]["task_id"] == "7", attempts
+        else:
+            keys(*["Tab"] * 7, "Return")
+            capture("queue")
+            if failure == "message-claim":
+                keys("shift+Tab", "Return")
+                time.sleep(1.0)
+                capture("messages")
+                assert 1 <= len(reads) <= 3, reads
+            assert not attempts
+        print("PASS preparation contract", failure)
+        return
     if lease:
         keys(*["Tab"] * 7, "Return", "shift+Tab", "Return")
         time.sleep(1.0)

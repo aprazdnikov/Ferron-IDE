@@ -192,6 +192,7 @@ fn waiting_text<'a>(
         (QueueState::Paused, "previous_session") => ("Paused after a previous session", None),
         (QueueState::Paused, "paused") => ("Queue paused after error", None),
         (QueueState::Paused, _) => ("Paused", None),
+        (QueueState::Waiting, "preparing") => ("Preparing run", None),
         (QueueState::Waiting, "slots_full") => ("All execution slots are busy", None),
         (QueueState::Waiting, "workspace_busy") => (
             "Working copy busy",
@@ -1453,11 +1454,20 @@ impl Render for Board {
                 {
                     row = row.child(Label::new(label(state)).color(color));
                 }
-                if view.active.iter().any(|entry| entry.task_id == *id) {
-                    row = row.child(Label::new(label("Running")).color(Color::Accent))
-                }
-                for item in view.queue.iter().filter(|entry| entry.task_id == *id) {
-                    row = row.child(Label::new(queued_label(item, view, cx)).color(Color::Warning));
+                if let Some(item) = view.queue.iter().find(|entry| entry.task_id == *id) {
+                    let color = if item.state == QueueState::Waiting && item.reason == "preparing" {
+                        Color::Accent
+                    } else {
+                        Color::Warning
+                    };
+                    row = row.child(Label::new(queued_label(item, view, cx)).color(color));
+                } else if let Some(active) = view.active.iter().find(|entry| entry.task_id == *id) {
+                    let status = if active.run.is_none() {
+                        "Preparing run"
+                    } else {
+                        "Running"
+                    };
+                    row = row.child(Label::new(label(status)).color(Color::Accent))
                 }
                 let mut seen = std::collections::HashSet::new();
                 for item in view
@@ -1896,6 +1906,7 @@ mod tests {
         for owner in [None, Some("secret")] {
             assert_eq!(text("workspace_busy", owner), ("Working copy busy", None));
         }
+        assert_eq!(text("preparing", Some("6")), ("Preparing run", None));
         for reason in ["", "future"] {
             assert_eq!(text(reason, Some("6")), ("Waiting", None));
         }

@@ -940,6 +940,14 @@ impl Board {
             if let Some(list) = list {
                 if list.paused {
                     body = body.child(Label::new(label("Paused")).color(Color::Warning));
+                } else if list.allowed_actions.is_empty()
+                    && snapshot
+                        .view
+                        .active
+                        .iter()
+                        .any(|active| active.task_id == *id && active.run.is_none())
+                {
+                    body = body.child(Label::new(label("Preparing run")).color(Color::Accent));
                 }
                 if list.messages.is_empty() {
                     body = body.child(Label::new(label("No queued messages")));

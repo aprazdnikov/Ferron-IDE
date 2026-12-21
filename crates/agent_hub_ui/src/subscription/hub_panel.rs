@@ -79,7 +79,11 @@ impl<'a> Lists<'a> {
                         .copied()
                         .unwrap_or(&entry.task_id),
                     task: &entry.task_id,
-                    detail: "In progress",
+                    detail: if entry.run.is_none() {
+                        "Preparing run"
+                    } else {
+                        "In progress"
+                    },
                     run: entry.run.map(|run| run.get()),
                 });
             }
