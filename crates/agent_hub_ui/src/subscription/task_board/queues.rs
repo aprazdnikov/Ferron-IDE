@@ -15,6 +15,8 @@ pub(super) enum ButtonAction {
     Edit(usize, u64),
     Move(usize, usize, u64),
     Remove(usize, u64),
+    MessageInput,
+    ContinuationInput,
     Save,
     Recheck,
     AsNew,
@@ -548,7 +550,7 @@ impl Board {
                 }
                 return Ok(());
             }
-            B::Save => {
+            B::Save | B::MessageInput => {
                 let draft = self.queues.drafts.get(&key).ok_or(CHANGED)?;
                 instructions = Some(draft.editor.read(cx).text(cx));
                 if let Some(origin) = &draft.origin {
@@ -567,7 +569,7 @@ impl Board {
                     "messages.enqueue"
                 }
             }
-            B::Enqueue => {
+            B::Enqueue | B::ContinuationInput => {
                 if attempt_count(&snapshot, card) > 0 {
                     instructions = Some(
                         self.queues
@@ -750,7 +752,7 @@ impl Board {
                     && let Some(draft) = self.queues.drafts.get(&(id.clone(), false))
                 {
                     body = body.child(h_flex().flex_none().child(route.editor(
-                        Control::Queue(B::Enqueue),
+                        Control::Queue(B::ContinuationInput),
                         &draft.editor,
                         window,
                         cx,
@@ -829,7 +831,7 @@ impl Board {
                     }
                 }
                 body = body.child(h_flex().flex_none().child(route.editor(
-                    Control::Queue(B::Save),
+                    Control::Queue(B::MessageInput),
                     &draft.editor,
                     window,
                     cx,

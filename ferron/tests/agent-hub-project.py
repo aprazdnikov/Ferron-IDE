@@ -843,6 +843,7 @@ def queue_proxy(stack, data):
     listener.listen()
     writes, checks, stops, decisions = [], [], [], []
 
+    previews = []
     def proxy():
         while listener.fileno() >= 0:
             with listener.accept()[0] as ide, socket.socket(socket.AF_UNIX) as owner:
@@ -860,6 +861,8 @@ def queue_proxy(stack, data):
                                 line, buffers[source] = buffers[source].split(b"\n", 1)
                                 message = json.loads(line)
                                 if source is ide:
+                                    if message["method"] == "tasks.preview":
+                                        previews.append(message["params"])
                                     if message["method"] == "messages.enqueue":
                                         if not writes:
                                             lost = message["id"]
@@ -888,7 +891,7 @@ def queue_proxy(stack, data):
                     continue
 
     threading.Thread(target=proxy, daemon=True).start()
-    return writes, checks, stops, decisions
+    return writes, checks, stops, decisions, previews
 
 
 def write_scenario(stack, env, data):
@@ -901,7 +904,7 @@ def write_scenario(stack, env, data):
     desktop = open_desktop_window()
     time.sleep(1.3)
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops, decisions = queue_proxy(stack, data)
+        writes, checks, stops, decisions, previews = queue_proxy(stack, data)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -1087,38 +1090,46 @@ def write_scenario(stack, env, data):
                 return
             select(-1)
             capture("running")
-            keys("shift+Tab", "shift+Tab", "shift+Tab")
+            keys(*["shift+Tab"] * 4)
             type_text("First")
+            keys("space")
+            type_text("continued")
+            keys("Tab", "shift+Tab")
+            capture("typed")
+            assert not previews and not writes
             keys("Return")
             capture("review")
+            assert [plan["instructions"] for plan in previews] == ["First continued"]
+            assert not writes
             select(-1)
             capture("accepted")
             wait_for(lambda: checks, "receipt lookup")
             assert len(writes) == 1 and writes == checks
             print("PASS dropped message receipt", checks, flush=True)
-            assert messages() == ["First"]
+            assert messages() == ["First continued"]
             select(-1)
-            keys("shift+Tab", "shift+Tab", "shift+Tab")
+            keys(*["shift+Tab"] * 4)
             type_text("Second")
             keys("Return")
             select(-1)
             capture("second")
-            assert messages() == ["First", "Second"], messages()
+            assert messages() == ["First continued", "Second"], messages()
             select(-1)
             capture("messages")
             select(4)
-            assert messages() == ["Second", "First"], messages()
+            assert messages() == ["Second", "First continued"], messages()
             select(-1)
             select(3)
             keys("ctrl+end")
-            type_text("Edited")
+            type_text(" edited again")
+            assert len(previews) == 2
             keys("Return")
             capture("edited")
             select(-1)
-            assert messages() == ["SecondEdited", "First"], messages()
+            assert messages() == ["Second edited again", "First continued"], messages()
             select(-1)
             select(8)
-            assert messages() == ["SecondEdited"], messages()
+            assert messages() == ["Second edited again"], messages()
 
             def runs():
                 return call("queue.list", project_id=scope)["queue"]
