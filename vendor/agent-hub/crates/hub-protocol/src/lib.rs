@@ -150,7 +150,10 @@ impl Hello {
                 b.parse().map_err(|_| Kind::IncompatibleVersion)?,
             ))
         }
-        if (version(&self.min_version)?..=version(&self.max_version)?).contains(&(1, 0)) {
+        let range = version(&self.min_version)?..=version(&self.max_version)?;
+        if range.contains(&(1, 1)) {
+            Ok("1.1")
+        } else if range.contains(&(1, 0)) {
             Ok("1.0")
         } else {
             Err(Kind::IncompatibleVersion)
@@ -340,10 +343,54 @@ pub struct Create {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskOptions {
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Edit {
+    pub project_id: ProjectId,
+    pub operation_id: OperationId,
+    pub task_id: String,
+    pub expected_revision: Counter,
+    pub prompt: Option<String>,
+    pub options: Option<TaskOptions>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OperationGet {
+    pub project_id: ProjectId,
+    pub operation_id: OperationId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Retry {
+    pub project_id: ProjectId,
+    pub operation_id: OperationId,
+    pub task_id: String,
+    pub expected_revision: Counter,
+    pub rules_revision: Counter,
+    pub preview_id: String,
+    pub run: NonZeroU32,
+    pub instructions: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Resume {
+    pub project_id: ProjectId,
+    pub operation_id: OperationId,
+    pub task_id: String,
+    pub expected_revision: Counter,
+    pub rules_revision: Counter,
+    pub preview_id: String,
+    pub instructions: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Preview {
     pub project_id: ProjectId,
     pub task_id: String,
     pub expected_revision: Counter,
+    pub action: Option<String>,
+    pub run: Option<NonZeroU32>,
+    pub instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -358,6 +405,11 @@ pub struct Plan {
     pub provider: Option<String>,
     pub policy: String,
     pub base: String,
+    pub revision: Option<Counter>,
+    pub allowed_actions: Option<Vec<String>>,
+    pub wait_reason: Option<String>,
+    pub occupied_by: Option<String>,
+    pub last_run: Option<NonZeroU32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -534,7 +586,7 @@ macro_rules! methods {
         #[must_use]
         pub fn schemas() -> serde_json::Value {
             serde_json::json!({
-                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list"],
+                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get"],
                 "methods": { $($name: schema::<$ty>()),* },
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
@@ -665,6 +717,14 @@ Resolve => Resolved, "projects.resolve", "tasks.read"
 Subscribe => View, "events.subscribe", "tasks.read", project_id;
 Create => Receipt, "tasks.create", "tasks.write", project_id
     => |q: &Create, r: &Receipt| r.verify(&q.operation_id, None, None);
+Edit => Receipt, "tasks.edit", "tasks.write", project_id
+    => |q: &Edit, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), None);
+Retry => Receipt, "tasks.retry", "tasks.write", project_id
+    => |q: &Retry, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), None);
+Resume => Receipt, "tasks.resume", "tasks.write", project_id
+    => |q: &Resume, r: &Receipt| r.verify(&q.operation_id, Some(&q.task_id), None);
+OperationGet => Receipt, "operations.get", "tasks.write", project_id
+    => |q: &OperationGet, r: &Receipt| r.verify(&q.operation_id, None, None);
 Preview => Plan, "tasks.preview", "tasks.write", project_id
     => |q: &Preview, r: &Plan| correlate(q.task_id == r.task_id, Kind::StaleRevision);
 Start => Receipt, "tasks.start", "tasks.write", project_id

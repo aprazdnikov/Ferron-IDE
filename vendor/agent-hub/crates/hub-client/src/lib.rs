@@ -60,15 +60,21 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
     }
     pub fn hello(&mut self) -> Result<Welcome> {
+        self.negotiate("1.0")
+    }
+    pub fn hello_write(&mut self) -> Result<Welcome> {
+        self.negotiate("1.1")
+    }
+    fn negotiate(&mut self, max: &str) -> Result<Welcome> {
         if self.id != 0 {
             return Err(Kind::Unsupported.into());
         }
         let reply = self.exchange(&Hello {
             client: "ferron".into(),
             min_version: "1.0".into(),
-            max_version: "1.0".into(),
+            max_version: max.into(),
         })?;
-        if reply.version != "1.0" {
+        if reply.version != "1.0" && reply.version != max {
             return Err(Kind::IncompatibleVersion.into());
         }
         self.welcome = Some(reply.clone());

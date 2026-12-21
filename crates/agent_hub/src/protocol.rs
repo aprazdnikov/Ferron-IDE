@@ -101,7 +101,8 @@ fn capability(method: &str) -> Option<&'static str> {
     match method {
         "events.subscribe" | "projects.resolve" | "agents.list" | "projects.list"
         | "tasks.list" | "tasks.get" | "queue.list" | "worktrees.list" => Some("tasks.read"),
-        "tasks.create" | "tasks.preview" | "tasks.start" => Some("tasks.write"),
+        "tasks.create" | "tasks.preview" | "tasks.start" | "tasks.retry" | "tasks.resume"
+        | "tasks.edit" | "operations.get" => Some("tasks.write"),
         "questions.respond" | "approvals.respond" => Some("interactions"),
         "results.get" | "tasks.rework" => Some("review"),
         _ => None,

@@ -226,3 +226,7 @@ impl Call for hub_protocol::Health {
         Ok(())
     }
 }
+impl Call for hub_protocol::Retry {}
+impl Call for hub_protocol::Resume {}
+impl Call for hub_protocol::OperationGet {}
+impl Call for hub_protocol::Edit {}
