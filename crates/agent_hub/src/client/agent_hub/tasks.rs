@@ -69,6 +69,18 @@ impl Command {
         }
     }
 
+    pub fn confirms(&self, receipt: &Receipt, project: &ProjectId) -> bool {
+        self.operation().as_ref() == Some(&receipt.operation_id)
+            && receipt.project_id == *project
+            && match self {
+                Self::Archive(request) => {
+                    request.task_id == receipt.task.task_id
+                        && request.archived == receipt.task.archived
+                }
+                _ => true,
+            }
+    }
+
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
         let decision = match self {
             Self::Approve(value) => Some((
@@ -400,6 +412,26 @@ impl Worker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn archive_receipt_must_confirm_task_and_direction() -> anyhow::Result<()> {
+        let mut receipt: Receipt = serde_json::from_value(
+            json!({"project_id":"A","task":{"task_id":"1","revision":"7","title":"Test","status":"planned","archived":false,"allowed_actions":[]},"active":null,"operation_id":uuid::Uuid::new_v4()}),
+        )?;
+        let command = Command::Archive(Archive {
+            project_id: receipt.project_id.clone(),
+            operation_id: receipt.operation_id.clone(),
+            task_id: "1".into(),
+            expected_revision: Counter(6),
+            archived: true,
+        });
+        assert!(!command.confirms(&receipt, &receipt.project_id));
+        receipt.task.archived = true;
+        assert!(command.confirms(&receipt, &receipt.project_id));
+        receipt.task.task_id = "2".into();
+        assert!(!command.confirms(&receipt, &receipt.project_id));
+        Ok(())
+    }
 
     #[test]
     fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {

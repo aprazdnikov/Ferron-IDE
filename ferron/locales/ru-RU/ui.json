@@ -1,4 +1,5 @@
 {
+  "ui-hub-unverified-archive": "Квитанция архива не совпадает. Повторите сверку после обновления Hub",
   "ui-hub-decision-send-answers": "Отправить ответы",
   "ui-hub-decision-typed-answer-replaces-selected-options": "Введённый ответ заменит выбранные варианты",
   "ui-hub-decision-select-one-or-more-options": "Выберите один или несколько вариантов",

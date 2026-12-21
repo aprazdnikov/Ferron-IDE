@@ -246,6 +246,8 @@ struct Draft {
     options: [String; 3],
 }
 
+const UNVERIFIED_ARCHIVE: &str = "Archive receipt does not match. Check again with an updated Hub";
+
 struct Recovery {
     command: Command,
     text: String,
@@ -828,13 +830,11 @@ impl Board {
                                 .is_some_and(|pending| pending.error == Kind::OperationConflict)
                             {
                                 Some("Receipt belongs to another operation")
-                            } else if this
-                                .recovery
-                                .as_ref()
-                                .and_then(|pending| pending.command.operation())
-                                .is_some_and(|id| id.0 == receipt.operation_id.0)
-                                && receipt.project_id.0 == snapshot.view.project_id.0
-                            {
+                            } else if this.recovery.as_ref().is_some_and(|pending| {
+                                pending
+                                    .command
+                                    .confirms(&receipt, &snapshot.view.project_id)
+                            }) {
                                 if let Some(pending) = this.recovery.as_ref()
                                     && matches!(
                                         pending.command,
@@ -875,6 +875,10 @@ impl Board {
                                     }
                                 }
                                 Some("Receipt found")
+                            } else if this.recovery.as_ref().is_some_and(|pending| {
+                                matches!(pending.command, Command::Archive(_))
+                            }) {
+                                Some(UNVERIFIED_ARCHIVE)
                             } else {
                                 Some(reason(Kind::OperationConflict))
                             }

@@ -309,10 +309,7 @@ impl Board {
                         }
                     }
                     Ok(Response::Receipt(receipt))
-                        if command
-                            .operation()
-                            .is_some_and(|op| op == receipt.operation_id)
-                            && receipt.project_id == snapshot.view.project_id =>
+                        if command.confirms(&receipt, &snapshot.view.project_id) =>
                     {
                         this.queue_receipt(&command, &text, cx);
                         match command {
@@ -328,6 +325,14 @@ impl Board {
                             Command::Archive(_) => Some("Task updated in archive"),
                             _ => Some("Queue updated"),
                         }
+                    }
+                    Ok(Response::Receipt(_)) if matches!(command, Command::Archive(_)) => {
+                        this.recovery = Some(Recovery {
+                            command,
+                            text,
+                            error: Kind::OutcomeUnknown,
+                        });
+                        Some(UNVERIFIED_ARCHIVE)
                     }
                     Ok(_) => Some("Hub request failed"),
                     Err(error) => {

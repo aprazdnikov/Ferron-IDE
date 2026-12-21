@@ -868,12 +868,14 @@ def queue_proxy(stack, data):
     listener.listen()
     writes, checks, stops, decisions = [], [], [], []
 
+    archive = os.getenv("F03_LIVE_QUEUE") == "archive-receipt"
     previews = []
     def proxy():
         while listener.fileno() >= 0:
             with listener.accept()[0] as ide, socket.socket(socket.AF_UNIX) as owner:
                 owner.connect(str(data / "run/ferron.sock"))
                 buffers = {ide: b"", owner: b""}
+                lookup = None
                 lost = None
                 try:
                     while True:
@@ -888,7 +890,7 @@ def queue_proxy(stack, data):
                                 if source is ide:
                                     if message["method"] == "tasks.preview":
                                         previews.append(message["params"])
-                                    if message["method"] == "messages.enqueue":
+                                    if message["method"] == ("tasks.archive" if archive else "messages.enqueue"):
                                         if not writes:
                                             lost = message["id"]
                                         writes.append(message["params"]["operation_id"])
@@ -897,9 +899,14 @@ def queue_proxy(stack, data):
                                     elif message["method"] == "tasks.stop":
                                         stops.append(message["params"])
                                     elif message["method"] == "operations.get":
+                                        lookup = message["id"]
                                         checks.append(message["params"]["operation_id"])
                                     owner.sendall(line + b"\n")
                                 else:
+                                    if archive and lookup and message.get("id") == lookup and len(checks) <= 2:
+                                        assert message["result"]["task"]["archived"]
+                                        message["result"]["task"]["archived"] = False
+                                        line = json.dumps(message).encode()
                                     if lost and message.get("id") == lost:
                                         assert message["result"]["operation_id"] == writes[0]
                                         raise EOFError
@@ -1012,6 +1019,23 @@ def write_scenario(stack, env, data):
         scope = grant["project_id"]
         call("events.subscribe", project_id=scope)
         if queues:
+            if queues == "archive-receipt":
+                call("tasks.create", project_id=scope, title="Archive", prompt="sample")
+                time.sleep(1)
+                focus(window)
+                keys(*["Tab"] * 7, "Return", "Tab", "Tab", "Return")
+                keys("shift+Tab", "Return")
+                wait_for(lambda: checks, "automatic archive lookup")
+                capture("mismatch")
+                assert call("tasks.get", project_id=scope, task_id="3")["task"]["archived"]
+                keys("Tab", "Return")
+                capture("manual-mismatch")
+                assert len(writes) == 1 and checks == writes * 2
+                keys("Tab", "Return")
+                capture("verified")
+                assert checks == writes * 3 and len(writes) == 1
+                print("PASS archive mismatches retained, one write, three lookups")
+                return
             if queues == "questions":
                 (project / ".fixture-questions").touch()
             for title in (("Running",) if decision else ("Running", "Waiting")):
