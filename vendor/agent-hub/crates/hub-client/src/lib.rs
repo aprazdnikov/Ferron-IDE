@@ -36,6 +36,7 @@ pub struct Client<R, W> {
     id: u64,
     welcome: Option<Welcome>,
     view: Option<View>,
+    subscription: Option<ProjectId>,
     access: Option<Session>,
     clock: Box<dyn Fn() -> jiff::Timestamp + Send + Sync>,
 }
@@ -55,6 +56,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             id: 0,
             welcome: None,
             view: None,
+            subscription: None,
             access: None,
             clock: Box::new(clock),
         }
@@ -91,8 +93,40 @@ impl<R: BufRead, W: Write> Client<R, W> {
             .require(&project_id, Subscribe::CAPABILITY)?;
         self.view = None;
         let view = self.exchange(&Subscribe { project_id })?;
+        self.subscription = Some(view.project_id.clone());
         self.view = Some(view);
         Ok(())
+    }
+    /// Read all pages at one revision. After `StaleRevision`, subscribe again
+    /// and restart from the beginning. Never expose a partial list on error.
+    pub fn messages_all(
+        &mut self,
+        project_id: ProjectId,
+        task_id: String,
+    ) -> Result<hub_protocol::MessagesReply> {
+        let mut query = hub_protocol::MessagesList {
+            project_id,
+            task_id,
+            offset: None,
+            limit: None,
+            expected_revision: None,
+        };
+        let mut all = self.call(query.clone())?;
+        query.expected_revision = Some(all.revision);
+        while let Some(next) = all.next_offset {
+            query.offset = Some(next);
+            let page = self.call(query.clone())?;
+            if page.rules_revision.0 != all.rules_revision.0
+                || page.paused != all.paused
+                || page.allowed_actions != all.allowed_actions
+            {
+                self.view = None;
+                return Err(Kind::StaleRevision.into());
+            }
+            all.messages.extend(page.messages);
+            all.next_offset = page.next_offset;
+        }
+        Ok(all)
     }
     fn install(&mut self, mut view: View) {
         view.restrict_actions();
@@ -138,6 +172,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
     fn disconnect_project(&mut self) {
         self.view = None;
         self.access = None;
+        self.subscription = None;
     }
     fn exchange<M: Method>(&mut self, params: &M) -> Result<M::Output> {
         self.id += 1;
@@ -173,7 +208,20 @@ impl<R: BufRead, W: Write> Client<R, W> {
         loop {
             let msg: Value = read(&mut self.reader)?;
             if msg.get("method").is_some() {
-                self.apply(msg)?;
+                // Invalidating a snapshot does not unsubscribe the server. Drain
+                // already queued frames without publishing a partial snapshot.
+                if self.view.is_none()
+                    && let Some(project) = &self.subscription
+                {
+                    if msg.get("id").is_some() {
+                        self.disconnect_project();
+                        return Err(Kind::Unsupported.into());
+                    }
+                    let event: Event = serde_json::from_value(msg)?;
+                    project.check(&event.params.project_id)?;
+                } else {
+                    self.apply(msg)?;
+                }
                 continue;
             }
             if msg.get("id").and_then(Value::as_str) != Some(&request.id)

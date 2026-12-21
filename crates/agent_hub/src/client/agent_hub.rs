@@ -903,6 +903,79 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn lost_start_and_lost_lookup_only_retry_the_receipt() -> Result<()> {
+        use std::task::{Context as PollContext, Poll, Waker};
+        for failure in [
+            None,
+            Some(Kind::OutcomeUnknown),
+            Some(Kind::OperationConflict),
+        ] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.request_write(access(&selection))?;
+            let mut server = write_grant(&listener, &selection.canonical_root, false)?;
+            wait(&session, Phase::Ready)?;
+            let snapshot = session.state().snapshot.context("snapshot")?;
+            let operation_id = operation();
+            let start = tasks::Command::Start(wire::Start {
+                project_id: snapshot.view.project_id.clone(),
+                operation_id: operation_id.clone(),
+                task_id: "task".into(),
+                expected_revision: wire::Counter(1),
+                rules_revision: wire::Counter(1),
+                preview_id: "preview".into(),
+            });
+            let mut result = std::pin::pin!(session.submit(snapshot.clone(), start));
+            let sent: Value = wire::read(&mut server.0)?;
+            assert_eq!(sent["method"], "tasks.start");
+            drop(server);
+            let mut rebound = write_grant(&listener, &selection.canonical_root, true)?;
+            let lookup: Value = wire::read(&mut rebound.0)?;
+            assert_eq!(lookup["method"], "operations.get");
+            assert_eq!(
+                lookup["params"]["operation_id"],
+                sent["params"]["operation_id"]
+            );
+            if let Some(kind) = failure {
+                writeln!(
+                    rebound.0.get_mut(),
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":lookup["id"],"error":{"code":-32000,"message":"Request rejected","data":{"kind":kind}}})
+                )?;
+            }
+            drop(rebound);
+            let mut owner = write_grant(&listener, &selection.canonical_root, true)?;
+            wait(&session, Phase::Ready)?;
+            let mut context = PollContext::from_waker(Waker::noop());
+            assert!(
+                matches!(result.as_mut().poll(&mut context),Poll::Ready(Err(kind)) if kind==failure.unwrap_or(Kind::OutcomeUnknown))
+            );
+            let current = session.state().snapshot.context("reconnected")?;
+            assert_eq!(current.session_id, snapshot.session_id);
+            let mut manual = std::pin::pin!(session.submit(
+                current.clone(),
+                tasks::Command::Lookup(wire::OperationGet {
+                    project_id: current.view.project_id.clone(),
+                    operation_id: operation_id.clone()
+                })
+            ));
+            let request=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
+            assert_eq!(request, lookup["params"]);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Poll::Ready(value) = manual.as_mut().poll(&mut context) {
+                    assert!(
+                        matches!(value,Ok(tasks::Response::Receipt(receipt)) if receipt.operation_id==operation_id)
+                    );
+                    break;
+                }
+                ensure!(Instant::now() < deadline, "missing receipt");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn invalidated_write_view_opens_new_channel_before_subscribing() -> Result<()> {
         for kind in [Kind::StaleRevision, Kind::OutcomeUnknown, Kind::Unavailable] {
             let (_home, endpoint, listener, selection) = stand()?;
@@ -919,6 +992,7 @@ mod tests {
                 })
             } else {
                 tasks::Command::Preview(wire::Preview {
+                    index: None,
                     project_id,
                     task_id: "task".into(),
                     expected_revision: wire::Counter(1),
@@ -1393,12 +1467,23 @@ mod tests {
             anyhow::bail!("Expected only the Desktop task");
         };
         ensure!(
-            task.title == "Work"
-                && created.view.active.is_empty()
-                && created.view.results.is_empty()
-                && created.generation == initial.generation
-                && created.view.cursor.epoch == initial.view.cursor.epoch
-                && created.view.cursor.seq.0 > initial.view.cursor.seq.0
+            task.title == "Work",
+            "Unexpected Desktop title {:?}",
+            task.title
+        );
+        ensure!(created.view.active.is_empty(), "Already running");
+        ensure!(created.view.results.is_empty(), "Attempt already present");
+        ensure!(
+            created.generation == initial.generation,
+            "Subscription replaced"
+        );
+        ensure!(
+            created.view.cursor.epoch == initial.view.cursor.epoch,
+            "Owner changed"
+        );
+        ensure!(
+            created.view.cursor.seq.0 > initial.view.cursor.seq.0,
+            "Cursor did not advance"
         );
         fs::write(profile.join("created"), [])?;
         until(&|| {

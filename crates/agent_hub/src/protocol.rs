@@ -102,7 +102,11 @@ fn capability(method: &str) -> Option<&'static str> {
         "events.subscribe" | "projects.resolve" | "agents.list" | "projects.list"
         | "tasks.list" | "tasks.get" | "queue.list" | "worktrees.list" => Some("tasks.read"),
         "tasks.create" | "tasks.preview" | "tasks.start" | "tasks.retry" | "tasks.resume"
-        | "tasks.edit" | "operations.get" => Some("tasks.write"),
+        | "tasks.edit" | "operations.get" | "queue.enqueue" | "queue.dequeue" | "queue.resume" => {
+            Some("tasks.write")
+        }
+        "messages.list" | "messages.enqueue" | "messages.edit" | "messages.move"
+        | "messages.remove" | "messages.resume" => Some("messages"),
         "questions.respond" | "approvals.respond" => Some("interactions"),
         "results.get" | "tasks.rework" => Some("review"),
         _ => None,
@@ -511,6 +515,9 @@ impl Client {
     }
 
     pub fn can_act(&self, task_id: &str, method: &str) -> bool {
+        if method.starts_with("queue.") || method.starts_with("messages.") {
+            return false;
+        }
         self.snapshot.as_ref().is_some_and(|view| {
             self.permits(method, &view.project_id)
                 && view.tasks.iter().any(|task| {

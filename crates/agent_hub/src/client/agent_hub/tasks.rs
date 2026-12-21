@@ -1,7 +1,10 @@
 use super::{Connection, Phase, Session, Snapshot, Step, Worker, wire::*};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub enum Command {
+    Get(GetTask),
+    Copies(Worktrees),
     Create(Create),
     Edit(Edit),
     Preview(Preview),
@@ -12,14 +15,16 @@ pub enum Command {
 }
 
 pub enum Response {
+    Details(GetTaskReply),
+    Copies(WorktreesReply),
     Plan(Plan),
     Receipt(Receipt),
 }
 
 impl Command {
-    fn operation(&self) -> Option<OperationId> {
+    pub fn operation(&self) -> Option<OperationId> {
         match self {
-            Self::Preview(_) | Self::Lookup(_) => None,
+            Self::Get(_) | Self::Copies(_) | Self::Preview(_) | Self::Lookup(_) => None,
             Self::Create(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
             Self::Start(value) => Some(value.operation_id.clone()),
@@ -31,6 +36,8 @@ impl Command {
     fn execute(self, connection: &mut Connection) -> Result<Response, hub_client::Error> {
         let client = &mut connection.client;
         match self {
+            Self::Get(value) => return client.call(value).map(Response::Details),
+            Self::Copies(value) => return client.call(value).map(Response::Copies),
             Self::Preview(value) => return client.call(value).map(Response::Plan),
             Self::Create(value) => client.call(value),
             Self::Edit(value) => client.call(value),
@@ -67,7 +74,10 @@ impl Session {
         snapshot: Arc<Snapshot>,
         command: Command,
     ) -> impl Future<Output = Reply> + use<> {
-        let disconnected = if matches!(command, Command::Preview(_)) {
+        let disconnected = if matches!(
+            command,
+            Command::Preview(_) | Command::Get(_) | Command::Copies(_)
+        ) {
             Kind::Unavailable
         } else {
             Kind::OutcomeUnknown

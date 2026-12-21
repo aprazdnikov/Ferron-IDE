@@ -230,3 +230,12 @@ impl Call for hub_protocol::Retry {}
 impl Call for hub_protocol::Resume {}
 impl Call for hub_protocol::OperationGet {}
 impl Call for hub_protocol::Edit {}
+impl Call for hub_protocol::QueueEnqueue {}
+impl Call for hub_protocol::QueueDequeue {}
+impl Call for hub_protocol::QueueResume {}
+impl Call for hub_protocol::MessagesList {}
+impl Call for hub_protocol::MessagesEnqueue {}
+impl Call for hub_protocol::MessagesEdit {}
+impl Call for hub_protocol::MessagesMove {}
+impl Call for hub_protocol::MessagesRemove {}
+impl Call for hub_protocol::MessagesResume {}
