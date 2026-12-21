@@ -135,7 +135,7 @@ impl<'a> Lists<'a> {
     }
 }
 
-fn enabled(cx: &App) -> bool {
+pub(crate) fn enabled(cx: &App) -> bool {
     config(cx).enabled == Some(true) && !project::DisableAiSettings::get_global(cx).disable_ai
 }
 
@@ -169,12 +169,13 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     let source = panel(cx.entity(), workspace, cx);
     let hub = cx.new(|cx| {
         cx.observe(&source, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
         HubPanel {
             #[cfg(feature = "test-client")]
             board: (std::env::var("FERRON_HUB_TEST_CLIENT").as_deref() == Ok("1"))
-                .then(|| cx.new(|cx| crate::task::Board::new(window, cx))),
+                .then(|| cx.new(|cx| crate::task::Board::new(focus.clone(), window, cx))),
             source: source.clone(),
-            focus: cx.focus_handle(),
+            focus,
             filter: Filter::Running,
         }
     });
@@ -306,6 +307,10 @@ impl Render for HubPanel {
             .track_focus(&self.focus)
             .key_context("AgentHubPanel")
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {
+                if this.testing() {
+                    cx.propagate();
+                    return;
+                }
                 this.filter = match this.filter {
                     Filter::Running => Filter::Pending,
                     Filter::Pending => Filter::Ready,
@@ -314,6 +319,10 @@ impl Render for HubPanel {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                if this.testing() {
+                    cx.propagate();
+                    return;
+                }
                 this.filter = match this.filter {
                     Filter::Running => Filter::Ready,
                     Filter::Pending => Filter::Running,

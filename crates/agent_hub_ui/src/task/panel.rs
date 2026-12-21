@@ -1,38 +1,294 @@
-use super::{Access, Draft, Section, TestClient};
+use super::{Access, Action, Draft, Section, TestClient};
 use crate::memory::{field, input};
 use editor::{Editor, EditorEvent};
-use gpui::Entity;
+use gpui::{Entity, FocusHandle, Focusable, ScrollAnchor, ScrollHandle};
 use settings::UiLanguage;
 use ui::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Connection,
+    Revoke,
+    Project(&'static str),
+    Grant,
+    Search,
+    Archive,
+    New,
+    Card(u32),
+    Back,
+    Title,
+    Prompt,
+    Run(u32),
+    Check,
+    Save,
+    Preview,
+}
+
+struct Stop {
+    control: Control,
+    focus: FocusHandle,
+    anchor: ScrollAnchor,
+}
+
+#[derive(Default)]
+struct Route {
+    stops: Vec<Stop>,
+    previous: Vec<Stop>,
+    scroll: ScrollHandle,
+}
+
+impl Route {
+    fn button(
+        &mut self,
+        control: Control,
+        button: Button,
+        window: &Window,
+        cx: &Context<Board>,
+    ) -> impl IntoElement + use<> {
+        let focus = self
+            .previous
+            .iter()
+            .find(|stop| stop.control == control)
+            .map_or_else(|| cx.focus_handle(), |stop| stop.focus.clone());
+        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
+        let focused = focus.is_focused(window);
+        self.stops.push(Stop {
+            control,
+            focus: focus.clone(),
+            anchor: anchor.clone(),
+        });
+        div()
+            .id(("task-control", self.stops.len()))
+            .anchor_scroll(Some(anchor))
+            .rounded_md()
+            .border_1()
+            .border_color(if focused {
+                cx.theme().colors().border_focused
+            } else {
+                gpui::transparent_black()
+            })
+            .child(button.track_focus(&focus).on_click(
+                cx.listener(move |this, _, window, cx| this.activate(control, window, cx)),
+            ))
+    }
+
+    fn editor(
+        &mut self,
+        control: Control,
+        editor: &Entity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let focus = editor.focus_handle(cx);
+        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
+        let focused = focus.contains_focused(window, cx);
+        self.stops.push(Stop {
+            control,
+            focus,
+            anchor: anchor.clone(),
+        });
+        div()
+            .flex_1()
+            .min_w_0()
+            .id(("task-control", self.stops.len()))
+            .anchor_scroll(Some(anchor))
+            .rounded_md()
+            .border_1()
+            .border_color(if focused {
+                cx.theme().colors().border_focused
+            } else {
+                gpui::transparent_black()
+            })
+            .child(input(editor, cx))
+    }
+}
 
 pub(crate) struct Board {
     client: TestClient,
     search: Entity<Editor>,
     title: Entity<Editor>,
     prompt: Entity<Editor>,
-    isolated: bool,
+    source_run: Option<u32>,
     editing: bool,
     task: Option<u32>,
     archive: bool,
-    invalid: bool,
+    message: Option<&'static str>,
+    root: FocusHandle,
+    route: Route,
+    _keys: gpui::Subscription,
 }
 
 impl Board {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(root: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (search, title, prompt) = Self::editors(window, cx);
+        let listener = cx.listener(|this, event: &gpui::KeystrokeEvent, window, cx| {
+            if this.root.contains_focused(window, cx)
+                && super::super::subscription::hub_panel::enabled(cx)
+            {
+                this.key(&event.keystroke, window, cx);
+            }
+        });
         Self {
             client: TestClient::new(),
             search,
             title,
             prompt,
-            isolated: true,
+            source_run: None,
             editing: false,
             task: None,
             archive: false,
-            invalid: false,
+            message: None,
+            root,
+            route: Route::default(),
+            _keys: cx.intercept_keystrokes(listener),
         }
     }
 
+    fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = key.modifiers;
+        if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
+            return;
+        }
+        let stops = &self.route.stops;
+        let current = stops
+            .iter()
+            .position(|stop| stop.focus.contains_focused(window, cx));
+        let control = current
+            .and_then(|index| stops.get(index))
+            .map(|stop| stop.control);
+        match key.key.as_str() {
+            "escape" if self.editing => self.activate(Control::Back, window, cx),
+            "escape" if !self.search.read(cx).text(cx).is_empty() => {
+                self.search
+                    .update(cx, |editor, cx| editor.set_text("", window, cx));
+                self.root.focus(window, cx);
+            }
+            "enter" if !modifiers.shift => {
+                let Some(control) = control else {
+                    return;
+                };
+                self.activate(control, window, cx);
+            }
+            "up" | "down" if control == Some(Control::Prompt) => return,
+            "tab" | "up" | "down" if !stops.is_empty() => {
+                let backwards = key.key == "up" || key.key == "tab" && modifiers.shift;
+                let next = if backwards {
+                    current
+                        .unwrap_or(0)
+                        .checked_sub(1)
+                        .unwrap_or(stops.len() - 1)
+                } else {
+                    current.map_or(0, |index| (index + 1) % stops.len())
+                };
+                if let Some(stop) = stops.get(next) {
+                    stop.focus.focus(window, cx);
+                    stop.anchor.scroll_to(window, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = None;
+        match control {
+            Control::Project(id) => {
+                if self.client.project_id != id {
+                    self.keep(cx);
+                    self.client.select(id);
+                    self.archive = false;
+                    self.reset_form(window, cx);
+                }
+            }
+            Control::Grant => {
+                self.client.grant();
+                self.root.focus(window, cx);
+            }
+            Control::Revoke => {
+                self.client.set_access(Access::Revoked);
+                self.reset_form(window, cx);
+            }
+            Control::Connection => {
+                self.keep(cx);
+                self.client
+                    .set_access(if self.client.access() == Access::Online {
+                        Access::Offline
+                    } else {
+                        Access::Online
+                    });
+                self.root.focus(window, cx);
+            }
+            Control::New => self.edit(None, window, cx),
+            Control::Card(id) => self.edit(Some(id), window, cx),
+            Control::Search => {
+                let first = self
+                    .client
+                    .visible(&self.search.read(cx).text(cx), self.archive)
+                    .into_iter()
+                    .find(|card| self.client.allowed(Some(card.id)))
+                    .map(|card| card.id);
+                if let Some(id) = first {
+                    self.edit(Some(id), window, cx);
+                }
+            }
+            Control::Archive => {
+                self.archive = !self.archive;
+            }
+            Control::Back => {
+                self.keep(cx);
+                self.reset_form(window, cx);
+            }
+            Control::Title => self.prompt.focus_handle(cx).focus(window, cx),
+            Control::Run(run) => {
+                self.source_run = Some(run);
+                self.keep(cx);
+            }
+            Control::Prompt | Control::Check | Control::Save | Control::Preview => {
+                self.keep(cx);
+                if let Some(id) = self.task {
+                    if !self.client.allowed(Some(id)) {
+                        return;
+                    }
+                    if self.needs_save(cx) {
+                        if !self.client.save_on_fixture(id) {
+                            self.message = Some("Enter a title and instructions within Hub limits");
+                        }
+                        self.root.focus(window, cx);
+                    } else {
+                        self.client.preview(id);
+                        if self.client.current_plan(id).is_none() {
+                            self.message = Some("Plan unavailable");
+                        }
+                    }
+                } else {
+                    self.message = Some(if self.draft(cx).valid() {
+                        "Draft validated locally"
+                    } else {
+                        "Enter a title and instructions within Hub limits"
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn keep(&mut self, cx: &App) {
+        if self.editing {
+            self.client.save_local(self.task, self.draft(cx));
+        }
+    }
+
+    fn needs_save(&self, cx: &App) -> bool {
+        self.task.is_some_and(|id| {
+            self.client.can_edit(id)
+                && self
+                    .client
+                    .card(id)
+                    .is_some_and(|card| card.prompt != self.prompt.read(cx).text(cx))
+        })
+    }
     fn editors(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -50,10 +306,9 @@ impl Board {
             cx.subscribe(editor, |this, _, event, cx| {
                 if matches!(event, EditorEvent::BufferEdited) && this.editing {
                     let draft = this.draft(cx);
-                    if this.client.drafts.get(&(this.client.project_id, this.task)) != Some(&draft)
-                    {
+                    if this.client.draft(this.task) != Some(&draft) {
                         this.client.save_local(this.task, draft);
-                        this.invalid = false;
+                        this.message = None;
                     }
                     cx.notify();
                 }
@@ -67,7 +322,7 @@ impl Board {
         Draft {
             title: self.title.read(cx).text(cx),
             prompt: self.prompt.read(cx).text(cx),
-            isolated: self.isolated,
+            source_run: self.source_run,
         }
     }
 
@@ -77,125 +332,131 @@ impl Board {
         }
         self.task = task;
         self.editing = true;
-        self.invalid = false;
         self.client.plan = None;
-        let draft = self
-            .client
-            .drafts
-            .get(&(self.client.project_id, task))
-            .cloned()
-            .unwrap_or_else(|| Draft {
-                title: task
-                    .and_then(|id| self.client.card(id))
-                    .map_or("", |card| card.title)
-                    .into(),
-                prompt: if task.is_some() {
-                    "Edit sample".into()
-                } else {
-                    String::new()
-                },
-                isolated: task.is_none(),
-            });
-        self.isolated = draft.isolated;
-        self.title.update(cx, |editor, cx| {
-            editor.set_text(draft.title, window, cx);
-            editor.set_read_only(task.is_some());
+        let card = task.and_then(|id| self.client.card(id));
+        let draft = self.client.draft(task).cloned().unwrap_or_else(|| Draft {
+            title: card.map_or_else(String::new, |card| card.title.clone()),
+            prompt: card
+                .filter(|card| card.section == Section::Attention)
+                .map_or_else(String::new, |card| card.prompt.clone()),
+            source_run: card
+                .filter(|card| card.section == Section::History)
+                .and_then(|card| card.attempts.last())
+                .map(|attempt| attempt.run),
         });
-        self.prompt
-            .update(cx, |editor, cx| editor.set_text(draft.prompt, window, cx));
-        cx.notify();
+        self.source_run = draft.source_run;
+        self.title
+            .update(cx, |editor, cx| editor.set_text(draft.title, window, cx));
+        let hint = match card.map(|card| card.section) {
+            Some(Section::History) => "Retry instructions (optional)",
+            Some(Section::Ready) => "Continuation instructions",
+            _ => "Task instructions",
+        };
+        self.prompt.update(cx, |editor, cx| {
+            editor.set_placeholder_text(UiLanguage::label(cx, hint), window, cx);
+            editor.set_text(draft.prompt, window, cx);
+        });
+        let editor = if task.is_none() {
+            &self.title
+        } else {
+            &self.prompt
+        };
+        editor.focus_handle(cx).focus(window, cx);
+        self.route.scroll.set_offset(Default::default());
     }
 
     fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = false;
         self.task = None;
+        self.source_run = None;
         self.client.plan = None;
-        self.invalid = false;
-        // A cleared editor can still restore the previous project's text through Undo.
+        self.message = None;
+        // Replacing the editors also discards Undo across project and grant boundaries.
         (self.search, self.title, self.prompt) = Self::editors(window, cx);
-        cx.notify();
+        self.root.focus(window, cx);
+        self.route.scroll.set_offset(Default::default());
     }
 
-    fn form(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn form(&self, route: &mut Route, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let label = |text| UiLanguage::label(cx, text);
-        let mut form = v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(Label::new(label("Local draft")).weight(gpui::FontWeight::SEMIBOLD))
-                    .child(
-                        Button::new("back", label("Back to tasks"))
-                            .disabled(self.client.access != Access::Online)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.client.save_local(this.task, this.draft(cx));
-                                this.reset_form(window, cx);
-                            })),
-                    ),
-            )
-            .child(input(&self.title, cx))
-            .child(input(&self.prompt, cx))
-            .child(
-                Label::new(format!(
-                    "{} · fixture    {} · scripted",
-                    label("Task agent"),
-                    label("Model")
-                ))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
-            .child(
-                Label::new(format!(
-                    "{} · offline    {} · default",
-                    label("Rules profile"),
-                    label("Mode")
-                ))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
-            .child(
-                Button::new(
-                    "copy-mode",
-                    label(if self.isolated {
-                        "Isolated copy"
-                    } else {
-                        "Current workspace"
-                    }),
-                )
-                .toggle_state(self.isolated)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.isolated = !this.isolated;
-                    this.client.save_local(this.task, this.draft(cx));
-                    cx.notify();
-                })),
-            );
-        if self.client.allowed(self.task) {
-            form = form.child(
-                Button::new("preview", label("Preview plan"))
-                    .style(ButtonStyle::Filled)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.client.save_local(this.task, this.draft(cx));
-                        this.client.preview(this.task);
-                        this.invalid = this.client.current_plan(this.task).is_none();
-                        cx.notify();
-                    })),
-            );
+        let mut form = v_flex().gap_2().child(
+            h_flex()
+                .justify_between()
+                .child(Label::new(label("Local draft")).weight(gpui::FontWeight::SEMIBOLD))
+                .child(route.button(
+                    Control::Back,
+                    Button::new("back", label("Back to tasks")),
+                    window,
+                    cx,
+                )),
+        );
+        if let Some(id) = self.task {
+            form = form
+                .child(Label::new(format!("#{id}  {}", self.title.read(cx).text(cx))).truncate());
+            if let Some(card) = self.client.card(id)
+                && card.section == Section::History
+            {
+                form =
+                    form.child(Label::new(label("Source attempt")).color(Color::Muted))
+                        .child(h_flex().flex_wrap().children(card.attempts.iter().map(
+                            |attempt| {
+                                route.button(
+                                    Control::Run(attempt.run),
+                                    Button::new(
+                                        ("run", attempt.run as usize),
+                                        format!("#{}", attempt.run),
+                                    )
+                                    .toggle_state(self.source_run == Some(attempt.run)),
+                                    window,
+                                    cx,
+                                )
+                            },
+                        )));
+            }
+        } else {
+            form = form.child(route.editor(Control::Title, &self.title, window, cx));
         }
-        if self.invalid {
-            form = form.child(
-                Label::new(label("Enter a title and instructions within Hub limits"))
-                    .color(Color::Warning),
-            );
+        form = form.child(route.editor(Control::Prompt, &self.prompt, window, cx));
+        if let Some(id) = self.task {
+            if self.client.allowed(Some(id)) {
+                let (control, title) = if self.needs_save(cx) {
+                    (Control::Save, "Save on test client")
+                } else {
+                    (Control::Preview, "Preview plan")
+                };
+                form = form.child(route.button(
+                    control,
+                    Button::new("preview", label(title)).style(ButtonStyle::Filled),
+                    window,
+                    cx,
+                ));
+            }
+        } else {
+            form = form.child(route.button(
+                Control::Check,
+                Button::new("check", label("Validate draft")).style(ButtonStyle::Filled),
+                window,
+                cx,
+            ));
+        }
+        if let Some(message) = self.message {
+            form = form.child(Label::new(label(message)));
         }
         if let Some(plan) = self
-            .client
-            .current_plan(self.task)
-            .filter(|plan| plan.draft == self.draft(cx))
+            .task
+            .and_then(|id| self.client.current_plan(id))
+            .filter(|_| self.client.draft(self.task) == Some(&self.draft(cx)))
         {
-            let revision = plan.revision.map_or_else(
-                || label("New task").to_owned(),
-                |revision| format!("{} {revision}", label("Revision")),
-            );
+            let (action, instructions) = match &plan.request.action {
+                Action::Start => (label("Start task").to_owned(), None),
+                Action::Retry { run, instructions } => (
+                    format!("{} #{run}", label("Retry attempt")),
+                    instructions.as_ref(),
+                ),
+                Action::Resume { instructions } => {
+                    (label("Continue task").to_owned(), Some(instructions))
+                }
+            };
             form = form.child(
                 v_flex()
                     .p_2()
@@ -203,39 +464,59 @@ impl Board {
                     .gap_1()
                     .bg(cx.theme().colors().element_background)
                     .child(Label::new(label("Plan preview")).color(Color::Accent))
-                    .child(Label::new(plan.draft.title.clone()).truncate())
-                    .child(Label::new(plan.draft.prompt.clone()))
-                    .child(Label::new(label(if plan.draft.isolated {
-                        "Isolated copy"
-                    } else {
-                        "Current workspace"
-                    })))
+                    .child(Label::new(action))
+                    .child(Label::new(plan.prompt.clone()))
+                    .when_some(instructions, |view, text| {
+                        view.child(Label::new(text.clone()))
+                    })
                     .child(
                         Label::new(format!(
-                            "{revision} · {} {}",
+                            "{} {} · {} {}",
+                            label("Revision"),
+                            plan.request.expected_revision,
                             label("Rules revision"),
                             plan.rules_revision
                         ))
                         .size(LabelSize::Small),
                     )
                     .child(
-                        Label::new(format!("{} · default", label("Effort"))).size(LabelSize::Small),
+                        Label::new(format!(
+                            "{} · fixture    {} · scripted",
+                            label("Task agent"),
+                            label("Model")
+                        ))
+                        .size(LabelSize::Small),
                     )
-                    .child(Label::new(plan.allowed_actions.join(", ")).color(Color::Muted)),
+                    .child(
+                        Label::new(format!("{} · offline", label("Rules profile")))
+                            .size(LabelSize::Small),
+                    )
+                    .child(
+                        Label::new(format!("{} · {}", label("Mode"), label("Default")))
+                            .size(LabelSize::Small),
+                    )
+                    .child(
+                        Label::new(format!("{} · {}", label("Effort"), label("Default")))
+                            .size(LabelSize::Small),
+                    )
+                    .child(
+                        Label::new(plan.preview_id.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
             );
         }
         form
     }
-}
 
-impl Render for Board {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn contents(&self, route: &mut Route, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let label = |text| UiLanguage::label(cx, text);
         let mut body = v_flex()
             .id("test-board")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&route.scroll)
             .px_3()
             .pb_3()
             .gap_2()
@@ -244,87 +525,84 @@ impl Render for Board {
                     .color(Color::Warning)
                     .size(LabelSize::Small),
             );
-        if self.client.access == Access::Revoked {
-            return body.child(Label::new(label("Project access revoked")));
-        }
-        let online = self.client.access == Access::Online;
-        body = body.child(
-            h_flex()
-                .justify_between()
-                .child(
-                    Button::new(
-                        "connection",
-                        label(if online { "Disconnect" } else { "Reconnect" }),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.client
-                            .set_access(if this.client.access == Access::Online {
-                                Access::Offline
-                            } else {
-                                Access::Online
-                            });
-                        this.invalid = false;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    Button::new("revoke", label("Revoke access")).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.client.set_access(Access::Revoked);
-                            this.reset_form(window, cx);
-                        },
-                    )),
-                ),
-        );
-        if !online {
+        let access = self.client.access();
+        if access != Access::Revoked {
             body = body.child(
-                Label::new(label("Offline · Draft kept in this window")).color(Color::Muted),
+                h_flex()
+                    .justify_between()
+                    .child(route.button(
+                        Control::Connection,
+                        Button::new(
+                            "connection",
+                            label(if access == Access::Online {
+                                "Disconnect"
+                            } else {
+                                "Reconnect"
+                            }),
+                        ),
+                        window,
+                        cx,
+                    ))
+                    .child(route.button(
+                        Control::Revoke,
+                        Button::new("revoke", label("Revoke access")),
+                        window,
+                        cx,
+                    )),
             );
         }
         body = body.child(
             h_flex()
                 .gap_1()
                 .children(self.client.projects.iter().map(|project| {
-                    let id = project.id;
-                    Button::new(id, project.path)
-                        .toggle_state(id == self.client.project_id)
-                        .disabled(!online)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.client.access != Access::Online || this.client.project_id == id
-                            {
-                                return;
-                            }
-                            if this.editing {
-                                this.client.save_local(this.task, this.draft(cx));
-                            }
-                            this.client.select(id);
-                            this.archive = false;
-                            this.reset_form(window, cx);
-                        }))
+                    route.button(
+                        Control::Project(project.id),
+                        Button::new(project.id, project.path)
+                            .toggle_state(project.id == self.client.project_id),
+                        window,
+                        cx,
+                    )
                 })),
         );
-        if self.editing {
-            return body.child(self.form(cx));
+        if access == Access::Revoked {
+            return body
+                .child(Label::new(label("Project access revoked")))
+                .child(route.button(
+                    Control::Grant,
+                    Button::new("grant", label("Grant test access")),
+                    window,
+                    cx,
+                ));
         }
-        if !online {
+        if access == Access::Offline {
+            body = body.child(
+                Label::new(label("Offline · Draft kept in this window")).color(Color::Muted),
+            );
+        }
+        if self.editing {
+            return body.child(self.form(route, window, cx));
+        }
+        if access != Access::Online {
             return body;
         }
         body = body.child(
-            h_flex().gap_1().child(input(&self.search, cx)).child(
-                Button::new("archive", label("Archive"))
-                    .toggle_state(self.archive)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.archive = !this.archive;
-                        cx.notify();
-                    })),
-            ),
+            h_flex()
+                .gap_1()
+                .child(route.editor(Control::Search, &self.search, window, cx))
+                .child(route.button(
+                    Control::Archive,
+                    Button::new("archive", label("Archive")).toggle_state(self.archive),
+                    window,
+                    cx,
+                )),
         );
         if self.client.allowed(None) {
-            body = body.child(
-                Button::new("draft", label("New task"))
-                    .style(ButtonStyle::Filled)
-                    .on_click(cx.listener(|this, _, window, cx| this.edit(None, window, cx))),
-            );
+            body = body.child(route.button(
+                Control::New,
+                Button::new("draft", label("New task")).style(ButtonStyle::Filled),
+                window,
+                cx,
+            ));
         }
         let cards = self
             .client
@@ -387,16 +665,27 @@ impl Render for Board {
                     );
                 }
                 if self.client.allowed(Some(id)) {
-                    row = row.child(
-                        Button::new(("open-draft", id as usize), label("Draft and preview"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit(Some(id), window, cx)
-                            })),
-                    );
+                    row = row.child(route.button(
+                        Control::Card(id),
+                        Button::new(("open-draft", id as usize), label("Draft and preview")),
+                        window,
+                        cx,
+                    ));
                 }
                 body = body.child(row);
             }
         }
+        body
+    }
+}
+
+impl Render for Board {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut route = std::mem::take(&mut self.route);
+        route.previous = std::mem::take(&mut route.stops);
+        let body = self.contents(&mut route, window, cx).into_any_element();
+        route.previous.clear();
+        self.route = route;
         body
     }
 }
