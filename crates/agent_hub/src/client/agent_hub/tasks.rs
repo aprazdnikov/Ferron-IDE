@@ -3,6 +3,17 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub enum Command {
+    Messages(ProjectId, String),
+    QueueEnqueue(QueueEnqueue),
+    QueueDequeue(QueueDequeue),
+    QueueResume(QueueResume),
+    MessagesEnqueue(MessagesEnqueue),
+    MessagesEdit(MessagesEdit),
+    MessagesRemove(MessagesRemove),
+    MessagesMove(MessagesMove),
+    MessagesResume(MessagesResume),
+    Stop(Stop),
+    Archive(Archive),
     Get(GetTask),
     Copies(Worktrees),
     Create(Create),
@@ -15,6 +26,7 @@ pub enum Command {
 }
 
 pub enum Response {
+    Messages(MessagesReply),
     Details(GetTaskReply),
     Copies(WorktreesReply),
     Plan(Plan),
@@ -24,7 +36,21 @@ pub enum Response {
 impl Command {
     pub fn operation(&self) -> Option<OperationId> {
         match self {
-            Self::Get(_) | Self::Copies(_) | Self::Preview(_) | Self::Lookup(_) => None,
+            Self::QueueEnqueue(value) => Some(value.operation_id.clone()),
+            Self::QueueDequeue(value) => Some(value.operation_id.clone()),
+            Self::QueueResume(value) => Some(value.operation_id.clone()),
+            Self::MessagesEnqueue(value) => Some(value.operation_id.clone()),
+            Self::MessagesEdit(value) => Some(value.operation_id.clone()),
+            Self::MessagesRemove(value) => Some(value.operation_id.clone()),
+            Self::MessagesMove(value) => Some(value.operation_id.clone()),
+            Self::MessagesResume(value) => Some(value.operation_id.clone()),
+            Self::Stop(value) => Some(value.operation_id.clone()),
+            Self::Archive(value) => Some(value.operation_id.clone()),
+            Self::Messages(..)
+            | Self::Get(_)
+            | Self::Copies(_)
+            | Self::Preview(_)
+            | Self::Lookup(_) => None,
             Self::Create(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
             Self::Start(value) => Some(value.operation_id.clone()),
@@ -33,9 +59,132 @@ impl Command {
         }
     }
 
+    fn valid_for(&self, snapshot: &Snapshot) -> bool {
+        let (id, revision, method, project) = match self {
+            Self::Messages(project, id) => {
+                return snapshot.messages
+                    && project == &snapshot.view.project_id
+                    && snapshot.view.tasks.iter().any(|card| {
+                        card.task_id == *id
+                            && card
+                                .allowed_actions
+                                .iter()
+                                .any(|action| action == "messages.list")
+                    });
+            }
+            Self::Preview(request)
+                if request.action.as_deref().is_some_and(|action| {
+                    action.starts_with("messages.") || action.starts_with("queue.")
+                }) =>
+            {
+                (
+                    &request.task_id,
+                    request.expected_revision,
+                    request.action.as_deref().unwrap_or_default(),
+                    &request.project_id,
+                )
+            }
+            Self::Archive(request) => {
+                return request.project_id == snapshot.view.project_id
+                    && snapshot.view.tasks.iter().any(|card| {
+                        card.task_id == request.task_id
+                            && card.archived != request.archived
+                            && card.revision.0 == request.expected_revision.0
+                            && card
+                                .allowed_actions
+                                .iter()
+                                .any(|action| action == "tasks.archive")
+                    });
+            }
+            Self::Stop(request) => {
+                if !snapshot.view.active.iter().any(|active| {
+                    active.task_id == request.task_id && active.run_token.0 == request.run_token.0
+                }) {
+                    return false;
+                }
+                (
+                    &request.task_id,
+                    request.expected_revision,
+                    "tasks.stop",
+                    &request.project_id,
+                )
+            }
+            Self::QueueEnqueue(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "queue.enqueue",
+                &request.project_id,
+            ),
+            Self::QueueDequeue(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "queue.dequeue",
+                &request.project_id,
+            ),
+            Self::QueueResume(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "queue.resume",
+                &request.project_id,
+            ),
+            Self::MessagesEnqueue(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "messages.enqueue",
+                &request.project_id,
+            ),
+            Self::MessagesEdit(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "messages.edit",
+                &request.project_id,
+            ),
+            Self::MessagesRemove(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "messages.remove",
+                &request.project_id,
+            ),
+            Self::MessagesMove(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "messages.move",
+                &request.project_id,
+            ),
+            Self::MessagesResume(request) => (
+                &request.task_id,
+                request.expected_revision,
+                "messages.resume",
+                &request.project_id,
+            ),
+            _ => return true,
+        };
+        project == &snapshot.view.project_id
+            && (!method.starts_with("messages.") || snapshot.messages)
+            && snapshot.view.tasks.iter().any(|card| {
+                card.task_id == *id
+                    && !card.archived
+                    && card.revision.0 == revision.0
+                    && card.allowed_actions.iter().any(|action| action == method)
+            })
+    }
+
     fn execute(self, connection: &mut Connection) -> Result<Response, hub_client::Error> {
         let client = &mut connection.client;
         match self {
+            Self::Messages(project, task) => {
+                return client.messages_all(project, task).map(Response::Messages);
+            }
+            Self::QueueEnqueue(value) => client.call(value),
+            Self::QueueDequeue(value) => client.call(value),
+            Self::QueueResume(value) => client.call(value),
+            Self::MessagesEnqueue(value) => client.call(value),
+            Self::MessagesEdit(value) => client.call(value),
+            Self::MessagesRemove(value) => client.call(value),
+            Self::MessagesMove(value) => client.call(value),
+            Self::MessagesResume(value) => client.call(value),
+            Self::Stop(value) => client.call(value),
+            Self::Archive(value) => client.call(value),
             Self::Get(value) => return client.call(value).map(Response::Details),
             Self::Copies(value) => return client.call(value).map(Response::Copies),
             Self::Preview(value) => return client.call(value).map(Response::Plan),
@@ -60,6 +209,7 @@ struct Request {
 #[derive(Default)]
 pub(super) struct Queue {
     pub(super) write: bool,
+    pub(super) messages: bool,
     pending: Option<Request>,
 }
 impl Queue {
@@ -76,14 +226,16 @@ impl Session {
     ) -> impl Future<Output = Reply> + use<> {
         let disconnected = if matches!(
             command,
-            Command::Preview(_) | Command::Get(_) | Command::Copies(_)
+            Command::Messages(..) | Command::Preview(_) | Command::Get(_) | Command::Copies(_)
         ) {
             Kind::Unavailable
         } else {
             Kind::OutcomeUnknown
         };
         let (reply, receiver) = async_channel::bounded(1);
-        let queued = if snapshot.writable
+        let valid = command.valid_for(&snapshot);
+        let queued = if valid
+            && snapshot.writable
             && self.is_current(&snapshot)
             && let Ok(mut shared) = self.shared.lock()
             && shared.tasks.pending.is_none()
@@ -146,6 +298,7 @@ impl Worker {
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
+            Err(hub_client::Error::Protocol(Kind::StaleRevision)) => Err(Kind::StaleRevision),
             Err(hub_client::Error::Protocol(
                 kind @ (Kind::WrongProject | Kind::AccessDenied | Kind::Expired),
             )) => Err(kind),
@@ -188,5 +341,52 @@ impl Worker {
             return Err(Phase::Stale);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {
+        let project_id = ProjectId("A".into());
+        let mut snapshot = Snapshot {
+            session_id: uuid::Uuid::new_v4(),
+            writable: true,
+            messages: false,
+            generation: 1,
+            project: serde_json::from_value(
+                json!({"project_id":"A","canonical_root":"/a","actual_root":"/a","repository_id":"repo","confirmed":true}),
+            )?,
+            view: serde_json::from_value(json!({
+                "project_id":"A","cursor":{"epoch":"first","seq":"1"},
+                "tasks":[{"task_id":"1","revision":"7","title":"Test","status":"planned","archived":false,"allowed_actions":["tasks.stop","messages.list"]}],
+                "active":[{"task_id":"1","run_token":"first","run":null,"role":"agent"}],
+                "queue":[],"pending":[],"results":[]
+            }))?,
+        };
+        let stop = |token: &str, revision| {
+            Command::Stop(Stop {
+                project_id: project_id.clone(),
+                task_id: "1".into(),
+                operation_id: OperationId(uuid::Uuid::new_v4()),
+                expected_revision: Counter(revision),
+                run_token: RunToken(token.into()),
+            })
+        };
+        assert!(stop("first", 7).valid_for(&snapshot));
+        assert!(!stop("first", 6).valid_for(&snapshot));
+        assert!(!stop("other", 7).valid_for(&snapshot));
+        snapshot.view.active.clear();
+        assert!(!stop("first", 7).valid_for(&snapshot));
+        let list = Command::Messages(project_id, "1".into());
+        assert!(!list.valid_for(&snapshot));
+        snapshot.messages = true;
+        assert!(list.valid_for(&snapshot));
+        snapshot.view.tasks.clear();
+        assert!(!list.valid_for(&snapshot));
+        Ok(())
     }
 }

@@ -45,6 +45,7 @@ pub enum Phase {
 pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
+    pub messages: bool,
     pub generation: u64,
     pub project: Resolved,
     pub view: View,
@@ -234,7 +235,7 @@ impl Session {
         access: Access,
         installation: Option<Installation>,
     ) -> Result<()> {
-        self.open(access, installation, false)
+        self.open(access, installation, false, false)
     }
 
     pub fn request_write(&mut self, access: Access) -> Result<()> {
@@ -242,7 +243,15 @@ impl Session {
             !self.has_binding(),
             "Forget the old grant before requesting write access"
         );
-        self.open(access, None, true)
+        self.open(access, None, true, false)
+    }
+
+    pub fn request_messages(&mut self, access: Access) -> Result<()> {
+        ensure!(
+            !self.has_binding(),
+            "Forget the old grant before requesting message access"
+        );
+        self.open(access, None, true, true)
     }
 
     fn open(
@@ -250,6 +259,7 @@ impl Session {
         access: Access,
         installation: Option<Installation>,
         write: bool,
+        messages: bool,
     ) -> Result<()> {
         self.disconnect();
         if !access.permits(&self.selection, Channel::Hub) || !self.can_reconnect(&self.selection) {
@@ -267,6 +277,7 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
         if write || shared.binding.is_none() {
             shared.tasks.write = write;
+            shared.tasks.messages = messages;
             shared.session_id = uuid::Uuid::new_v4();
         }
         shared.state = State::new(Phase::Connecting);
@@ -545,7 +556,10 @@ impl Worker {
             })?;
         self.current()?.state.welcome = Some(Arc::new(connection.welcome().clone()));
         self.notify();
-        if !connection.supports("events.subscribe") {
+        let messages = self.current()?.tasks.messages;
+        if !connection.supports("events.subscribe")
+            || (messages && !connection.supports("messages.list"))
+        {
             return Err(Phase::Incompatible);
         }
         self.check()?;
@@ -566,7 +580,9 @@ impl Worker {
             connection.client.call(AccessRequest {
                 root: root.clone(),
                 operation_id: operation(),
-                actions: if write {
+                actions: if messages {
+                    vec!["tasks.read".into(), "tasks.write".into(), "messages".into()]
+                } else if write {
                     vec!["tasks.read".into(), "tasks.write".into()]
                 } else {
                     vec!["tasks.read".into()]
@@ -592,6 +608,7 @@ impl Worker {
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
         if previous.is_some_and(|(_, old)| old != project_id)
+            || (messages && !grant.actions.iter().any(|action| action == "messages"))
             || (write && !grant.actions.iter().any(|action| action == "tasks.write"))
             || !grant.actions.iter().any(|action| action == "tasks.read")
         {
@@ -637,7 +654,8 @@ impl Worker {
                 if reply.state != AccessState::Granted {
                     return Err(phase(reply.state));
                 }
-                if (write && !reply.actions.iter().any(|action| action == "tasks.write"))
+                if (messages && !reply.actions.iter().any(|action| action == "messages"))
+                    || (write && !reply.actions.iter().any(|action| action == "tasks.write"))
                     || !reply.actions.iter().any(|action| action == "tasks.read")
                 {
                     return Err(Phase::Revoked);
@@ -667,6 +685,7 @@ impl Worker {
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
             writable: shared.tasks.write,
+            messages: shared.tasks.messages,
             session_id: shared.session_id,
             generation: self.generation,
             project: project.clone(),
