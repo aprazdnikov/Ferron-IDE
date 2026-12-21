@@ -1,4 +1,4 @@
-"""Run with f5-desktop.sh and a read-only H02.3 binary at /opt/agent-hub."""
+"""Run with f5-desktop.sh and a read-only Hub delivery at /opt/agent-hub."""
 
 from contextlib import ExitStack
 import hashlib
@@ -139,7 +139,7 @@ def permissions(window, name, expected):
     buttons = []
     for y in range(240, 928 if external else 850):
         edge = pixel(30, y)
-        if edge == pixel(280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
+        if edge == pixel(380 if "F03_WRITE" in os.environ else 280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
         if edge in (pixel(30, y - 1), pixel(30, y + 1)) or pixel(30, y + 31) != edge:
             continue
@@ -218,7 +218,7 @@ def open_project(stack, name, project, neighbor=None):
     window = find(source.name)
     focus(window)
     time.sleep(1)
-    if keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
+    if "F03_WRITE" in os.environ or keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
         return window
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
@@ -592,6 +592,113 @@ def resume(stack, env, neighbor, data):
     print("PASS one completed attempt")
 
 
+def write_scenario(stack, env, data):
+    assert "AGENT_HUB_FIXTURE" not in env
+    project = profile / "repo"
+    project.mkdir()
+    launch(stack, [hub], env)
+    desktop = open_desktop_window()
+    time.sleep(1.3)
+    window = open_project(stack, "Main", project)
+
+    def keys(*names):
+        xdo("key", "--delay", "130", *names)
+        time.sleep(0.5)
+
+    def type_text(text):
+        xdo("type", "--delay", "40", text)
+        time.sleep(0.25)
+
+    def task():
+        return json.loads((data / "topics.tasks.json").read_bytes())["tasks"][-1]
+
+    keys("ctrl+alt+shift+j")
+    capture("write-request")
+    if english:
+        click(1150, 163)
+    else:
+        keys("Tab", "Return")
+    capture("write-wait")
+    time.sleep(0.7)
+    click(180, permissions(desktop, "write-consent", ["pending"])[0])
+    time.sleep(1)
+    focus(window)
+    capture("write-list")
+    keys("Tab", "Tab", "Tab", "Return")
+    capture("write-new")
+    type_text("Example")
+    keys("Tab")
+    type_text("Original")
+    keys("Tab", "Return")
+    capture("write-created")
+    assert task()["prompt"] == "Original"
+    click(1100, 220)
+    keys("ctrl+a")
+    type_text("Edited")
+    keys("Return")
+    capture("write-edited")
+    assert task()["prompt"] == "Edited"
+    keys("shift+Tab", "Return")
+    capture("write-plan")
+    instructions = {}
+
+    def execute(number):
+        keys("shift+Tab")
+        capture(f"write-confirm-{number}")
+        if number in (2, 4):
+            # In the fixed Xvfb layout the longer history moves the confirmed line up six rows.
+            pixels = screen()
+            top = 554 if number == 2 else 416
+            instructions[number] = b"".join(
+                pixels[(y*1400+1063)*4:(y*1400+1152)*4] for y in range(top, top+20))
+            assert len(set(instructions[number])) > 50
+            assert instructions[number] == instructions[2]
+        keys("Return")
+        capture(f"write-active-{number}")
+        assert len(task()["runs"]) == number
+        focus(desktop)
+        capture(f"write-decision-{number}")
+        click(567, 140)
+        time.sleep(1)
+        focus(window)
+        capture(f"write-done-{number}")
+        last = task()["runs"][-1]
+        print("RUN", number, last.get("step_number", last["id"]), last.get("retry_of"), last["state"])
+        assert last["state"] == "completed"
+
+    execute(1)
+    keys("shift+Tab", "Return")
+    capture("write-choices")
+    keys("shift+Tab", "Return")
+    type_text("Replacement")
+    keys("Tab", "Return")
+    capture("write-retry")
+    execute(2)
+    keys("shift+Tab", "Return")
+    type_text("Continuation")
+    keys("Tab", "Return")
+    capture("write-resume")
+    execute(3)
+    keys("shift+Tab", "Return")
+    keys("shift+Tab", "shift+Tab", "Return")
+    keys("Tab", "Return")
+    capture("write-reuse")
+    execute(4)
+    keys("shift+Tab", "Return")
+    type_text("Final")
+    keys("Tab", "Return")
+    capture("write-final-plan")
+    execute(5)
+    attempts = task()["runs"]
+    assert [run["step"] for run in attempts] == [
+        "Edited", "Replacement", "Continuation", "Replacement", "Final"]
+    assert [run.get("step_number", run["id"]) for run in attempts] == [1, 1, 2, 1, 3]
+    assert [run.get("retry_of") for run in attempts] == [None, 1, None, 2, None]
+    assert task()["prompt"] == "Edited"
+    assert all(not item["runs"] for item in json.loads((data / "topics.tasks.json").read_bytes())["tasks"][:-1])
+    print("PASS create, edit, start, retry, resume and reuse of attempt 2 through IPC")
+
+
 def tasks_scenario(stack, roots):
     def keys(*names):
         xdo("key", "--delay", "125", *names)
@@ -905,6 +1012,8 @@ def main():
                 return tasks_scenario(stack, roots)
             if "F03_PALETTE" in os.environ:
                 return palette_scenario(stack, selected)
+            if "F03_WRITE" in os.environ:
+                return write_scenario(stack, env, data)
             if "F03_PANEL" in os.environ:
                 return panel_scenario(stack, env)
             if keyboard:

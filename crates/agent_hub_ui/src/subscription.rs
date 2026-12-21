@@ -41,6 +41,7 @@ fn phase_label(phase: Phase) -> &'static str {
 
 mod diagnostics;
 pub(crate) mod hub_panel;
+mod task_board;
 pub use diagnostics::settings_panel;
 
 #[derive(Default)]
@@ -336,7 +337,7 @@ impl Subscription {
         cx.notify();
     }
 
-    fn connect(&mut self, start: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
+    fn connect(&mut self, start: bool, write: bool, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let Some((selection, access)) = self.permission(cx) else {
             anyhow::bail!("Access denied")
         };
@@ -359,7 +360,11 @@ impl Subscription {
             self.session = Some(Session::new(endpoint, selection)?);
         }
         if let Some(session) = &mut self.session {
-            session.connect_with(access, installation)?;
+            if write {
+                session.request_write(access)?
+            } else {
+                session.connect_with(access, installation)?
+            }
             self.revoke_unconfirmed = false;
             let changes = session.changes();
             self.refresh_task = Some(cx.spawn(async move |this, cx| {
@@ -528,7 +533,7 @@ impl Render for Subscription {
                 actions =
                     actions.child(Button::new(text, label(text)).disabled(!allowed).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.failed = this.connect(start, cx).is_err();
+                            this.failed = this.connect(start, false, cx).is_err();
                             cx.notify();
                         }),
                     ));
@@ -576,7 +581,11 @@ impl Render for Subscription {
                 )
                 .child(Label::new(format!(
                     "{} · {}",
-                    label("Hub project with read access"),
+                    label(if snapshot.writable {
+                        "Read and write"
+                    } else {
+                        "Hub project with read access"
+                    }),
                     snapshot.project.canonical_root
                 )))
                 .child(Label::new(format!(

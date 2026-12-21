@@ -140,7 +140,23 @@ pub(crate) fn enabled(cx: &App) -> bool {
 }
 
 impl Subscription {
-    fn current(&self, cx: &App) -> Result<Arc<Snapshot>, &'static str> {
+    fn can_request_write(&self, cx: &App) -> bool {
+        enabled(cx)
+            && self.permission(cx).is_some()
+            && self.session.as_ref().is_none_or(|session| {
+                !session.has_binding()
+                    && !matches!(
+                        session.state().phase,
+                        Phase::Ready
+                            | Phase::Connecting
+                            | Phase::Pending
+                            | Phase::Stale
+                            | Phase::Forgetting
+                    )
+            })
+    }
+
+    pub(super) fn current(&self, cx: &App) -> Result<Arc<Snapshot>, &'static str> {
         if !enabled(cx) {
             return Err("AI or Agent Hub is disabled");
         }
@@ -170,7 +186,33 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     let hub = cx.new(|cx| {
         cx.observe(&source, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
+        let keys = cx.listener(
+            |this: &mut HubPanel, event: &gpui::KeystrokeEvent, window, cx| {
+                if !this.focus.contains_focused(window, cx)
+                    || this.testing()
+                    || !this.source.read(cx).can_request_write(cx)
+                {
+                    return;
+                }
+                let key = &event.keystroke;
+                let modifiers = key.modifiers;
+                if modifiers.alt || modifiers.control || modifiers.platform || modifiers.function {
+                    return;
+                }
+                match key.key.as_str() {
+                    "tab" => this.grant.focus(window, cx),
+                    "enter" if this.grant.is_focused(window) => this.request_write(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            },
+        );
         HubPanel {
+            grant: cx.focus_handle(),
+            _keys: cx.intercept_keystrokes(keys),
+            live: None,
+            overview: false,
             #[cfg(feature = "test-client")]
             board: (std::env::var("FERRON_HUB_TEST_CLIENT").as_deref() == Ok("1"))
                 .then(|| cx.new(|cx| crate::task::Board::new(focus.clone(), window, cx))),
@@ -193,6 +235,10 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 }
 
 struct HubPanel {
+    grant: FocusHandle,
+    _keys: gpui::Subscription,
+    overview: bool,
+    live: Option<(uuid::Uuid, Entity<super::task_board::Board>)>,
     #[cfg(feature = "test-client")]
     board: Option<Entity<crate::task::Board>>,
     source: Entity<Subscription>,
@@ -201,6 +247,16 @@ struct HubPanel {
 }
 
 impl HubPanel {
+    fn request_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.read(cx).can_request_write(cx) {
+            self.focus.focus(window, cx);
+            self.source.update(cx, |source, cx| {
+                source.failed = source.connect(false, true, cx).is_err();
+                cx.notify();
+            });
+        }
+    }
+
     fn testing(&self) -> bool {
         #[cfg(feature = "test-client")]
         {
@@ -298,7 +354,7 @@ impl Panel for HubPanel {
 }
 
 impl Render for HubPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let source = self.source.read(cx);
         let owner = source.owner.clone();
         let label = |text| UiLanguage::label(cx, text);
@@ -363,13 +419,69 @@ impl Render for HubPanel {
         let snapshot = match source.current(cx) {
             Ok(snapshot) => snapshot,
             Err(reason) => {
-                return body.child(
-                    div()
-                        .p_3()
-                        .child(Label::new(label(reason)).color(Color::Muted)),
-                );
+                let state = source.session.as_ref().map(|session| session.state());
+                if !matches!(
+                    state.as_ref().map(|state| state.phase),
+                    Some(
+                        Phase::Connecting
+                            | Phase::Stale
+                            | Phase::Disconnected
+                            | Phase::TimedOut
+                            | Phase::Failed
+                    )
+                ) {
+                    self.live = None;
+                    self.overview = false;
+                }
+                let mut info = v_flex()
+                    .p_3()
+                    .gap_2()
+                    .child(Label::new(label(reason)).color(Color::Muted));
+                if source.can_request_write(cx)
+                    && let Some((selection, _)) = source.permission(cx)
+                {
+                    info = info
+                        .child(Label::new(selection.canonical_root.display().to_string()))
+                        .child(
+                            Button::new("request-write", label("Request read and write access"))
+                                .track_focus(&self.grant)
+                                .toggle_state(self.grant.is_focused(window))
+                                .style(ButtonStyle::Filled)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.request_write(window, cx)
+                                })),
+                        );
+                }
+                return body.child(info);
             }
         };
+        if snapshot.writable {
+            if self
+                .live
+                .as_ref()
+                .is_none_or(|(id, _)| *id != snapshot.session_id)
+            {
+                let board = cx.new(|cx| {
+                    super::task_board::Board::new(
+                        self.source.clone(),
+                        self.focus.clone(),
+                        snapshot.session_id,
+                        window,
+                        cx,
+                    )
+                });
+                self.live = Some((snapshot.session_id, board));
+            }
+            if !self.overview
+                && let Some((_, board)) = &self.live
+            {
+                return body.child(board.clone());
+            }
+        } else {
+            self.live = None;
+            self.overview = false;
+        }
+        let label = |text| UiLanguage::label(cx, text);
         let lists = Lists::new(&snapshot.view);
         let rows = lists.rows(self.filter);
         body = body
@@ -438,6 +550,26 @@ impl Render for HubPanel {
                     ),
             );
         }
+        if snapshot.writable {
+            list = list.child(Button::new("manage-tasks", label("Manage tasks")).on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.overview = false;
+                    if let Some((_, board)) = &this.live {
+                        board.update(cx, |board, _| board.overview = false);
+                    }
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            ));
+        } else {
+            list = list.child(
+                Label::new(label(
+                    "Forget the read connection before requesting write access.",
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            );
+        }
         body.child(list)
     }
 }
@@ -462,6 +594,7 @@ impl Render for Counters {
             return h_flex();
         };
         let lists = Lists::new(&snapshot.view);
+        let writable = snapshot.writable;
         h_flex().children(Filter::ALL.map(|filter| {
             let owner = source.owner.clone();
             filter
@@ -472,6 +605,12 @@ impl Render for Counters {
                             if let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx) {
                                 panel.update(cx, |panel, cx| {
                                     panel.filter = filter;
+                                    if writable {
+                                        panel.overview = true;
+                                        if let Some((_, board)) = &panel.live {
+                                            board.update(cx, |board, _| board.overview = true);
+                                        }
+                                    }
                                     cx.notify();
                                 });
                             }

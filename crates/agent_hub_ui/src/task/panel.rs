@@ -1,7 +1,7 @@
 use super::{Access, Action, Draft, LIMIT, Options, STALE, Section, TestClient};
-use crate::memory::{field, input};
+use crate::memory::field;
 use editor::{Editor, EditorEvent};
-use gpui::{Entity, FocusHandle, Focusable, ScrollAnchor, ScrollHandle};
+use gpui::{Entity, FocusHandle, Focusable};
 use settings::UiLanguage;
 use ui::prelude::*;
 
@@ -29,85 +29,12 @@ enum Control {
     Preview,
 }
 
-struct Stop {
-    control: Control,
-    focus: FocusHandle,
-    anchor: ScrollAnchor,
-}
-
-#[derive(Default)]
-struct Route {
-    stops: Vec<Stop>,
-    previous: Vec<Stop>,
-    scroll: ScrollHandle,
-}
-
-impl Route {
-    fn button(
-        &mut self,
-        control: Control,
-        button: Button,
-        window: &Window,
-        cx: &Context<Board>,
-    ) -> impl IntoElement + use<> {
-        let focus = self
-            .previous
-            .iter()
-            .find(|stop| stop.control == control)
-            .map_or_else(|| cx.focus_handle(), |stop| stop.focus.clone());
-        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
-        let focused = focus.is_focused(window);
-        self.stops.push(Stop {
-            control,
-            focus: focus.clone(),
-            anchor: anchor.clone(),
-        });
-        div()
-            .id(("task-control", self.stops.len()))
-            .anchor_scroll(Some(anchor))
-            .rounded_md()
-            .border_1()
-            .border_color(if focused {
-                cx.theme().colors().border_focused
-            } else {
-                gpui::transparent_black()
-            })
-            .child(button.track_focus(&focus).on_click(
-                cx.listener(move |this, _, window, cx| this.activate(control, window, cx)),
-            ))
-    }
-
-    fn editor(
-        &mut self,
-        control: Control,
-        editor: &Entity<Editor>,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement + use<> {
-        let focus = editor.focus_handle(cx);
-        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
-        let focused = focus.contains_focused(window, cx);
-        self.stops.push(Stop {
-            control,
-            focus,
-            anchor: anchor.clone(),
-        });
-        div()
-            .flex_1()
-            .min_w_0()
-            .id(("task-control", self.stops.len()))
-            .anchor_scroll(Some(anchor))
-            .rounded_md()
-            .border_1()
-            .border_color(if focused {
-                cx.theme().colors().border_focused
-            } else {
-                gpui::transparent_black()
-            })
-            .child(input(editor, cx))
+type Route = crate::task_route::Route<Control>;
+impl crate::task_route::Form<Control> for Board {
+    fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
+        Board::activate(self, control, window, cx)
     }
 }
-
 pub(crate) struct Board {
     client: TestClient,
     search: Entity<Editor>,
