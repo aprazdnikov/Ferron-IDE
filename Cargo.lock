@@ -405,6 +405,7 @@ dependencies = [
  "gpui",
  "menu",
  "project",
+ "serde_json",
  "settings",
  "tempfile",
  "theme",

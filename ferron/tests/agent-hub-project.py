@@ -14,6 +14,7 @@ import time
 from f5_desktop import run_desktop, wait_for, xdo
 
 profile = Path("/tmp/isolated")
+panel_scale = float(os.environ.get("F03_PANEL", "1"))
 settings_case = os.environ.get("G02_SETTINGS")
 keyboard = settings_case in ("keyboard", "disabled")
 english = os.environ.get("G02_LANGUAGE") == "en-US"
@@ -195,7 +196,9 @@ def open_project(stack, name, project, neighbor=None):
     config.mkdir(parents=True, exist_ok=True)
     binary = None if keyboard else "/opt/missing-hub" if settings_case == "missing" else hub
     (config / "settings.json").write_text(json.dumps(dict(
-        ui_language=os.environ.get("G02_LANGUAGE", "ru-RU"), theme="Ferron Studio Dark", disable_ai=False,
+        ui_language=os.environ.get("G02_LANGUAGE", "ru-RU"),
+        theme="Ferron Studio Light" if english and "F03_PANEL" in os.environ else "Ferron Studio Dark",
+        disable_ai=False,
         base_keymap="JetBrains", auto_update=False, enable_language_server=False,
         session=dict(trust_all_worktrees=True),
         agent_hub=dict(enabled=True, profile=None if settings_case == "disabled" else str(profile), binary=binary),
@@ -208,6 +211,8 @@ def open_project(stack, name, project, neighbor=None):
     source = project / (name + "-example.py")
     source.write_text("answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
+    if "F03_PANEL" in os.environ:
+        env["GPUI_X11_SCALE_FACTOR"] = str(panel_scale)
     roots = [project] if neighbor is None else [project, neighbor]
     launch(stack, ["target/debug/ferron", *roots, source], env)
     window = find(source.name)
@@ -217,7 +222,9 @@ def open_project(stack, name, project, neighbor=None):
         return window
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
-    if neighbor is None:
+    if "F03_PANEL" in os.environ:
+        click(round(700 - 185 * panel_scale), round((320 if english else 343) * panel_scale))
+    elif neighbor is None:
         click((640 if english else 745) if name == "A" else 515, 320 if english else 343)
     return window
 
@@ -585,6 +592,115 @@ def resume(stack, env, neighbor, data):
     print("PASS one completed attempt")
 
 
+def panel_scenario(stack, env):
+    project = profile / "repo"
+    project.mkdir()
+    launch(stack, [hub], env)
+    desktop = open_desktop_window()
+    time.sleep(1.3)
+    first = open_project(stack, "Main", project)
+
+    def grant(name):
+        click(180, permissions(desktop, name, ["pending"])[0])
+        time.sleep(0.8)
+
+    def region(left, top, width, height):
+        frame = screen()
+        return b"".join(frame[(y*1400+left)*4:(y*1400+left+width)*4]
+                        for y in range(top, top+height))
+
+    def title_pixels(left):
+        return region(left, round(188 * panel_scale), round(40 * panel_scale), round(16 * panel_scale))
+
+    title_x = 1065 if panel_scale == 1 else 898
+
+    def shot(name):
+        xdo("mousemove", "100", "500")
+        capture(name)
+        return region(title_x - 8, round(140 * panel_scale), 290, round(110 * panel_scale))
+
+    grant("panel-grant")
+    click(70, 137)
+    xdo("type", "Work")
+    click(249, 139)
+    xdo("type", "offline")
+    click(438, 139)
+    time.sleep(1)
+    click(300, 183)
+    time.sleep(1)
+    focus(first)
+    xdo("key", "Escape")
+    time.sleep(0.4)
+    xdo("key", "ctrl+alt+shift+j")
+    running = shot("panel-running")
+    title = title_pixels(title_x)
+    assert len(set(title)) > 10
+    if english:
+        xdo("key", "Down")
+    else:
+        click(978, 944)
+    pending = shot("panel-pending")
+    assert pending != running and title == title_pixels(title_x)
+    xdo("key", "Escape")
+    xdo("key", "End")
+    xdo("type", "0")
+    focus(desktop)
+    click(567, 140)
+    time.sleep(1)
+    focus(first)
+    if english:
+        xdo("key", "ctrl+alt+shift+j")
+        xdo("key", "Down")
+    else:
+        click(1014, 944)
+    ready = shot("panel-ready")
+    assert ready not in (running, pending) and title == title_pixels(title_x)
+    if not english:
+        click(943, 944)
+        shot("panel-empty")
+        assert title != title_pixels(title_x)
+        click(1014, 944)
+        assert shot("panel-result") == ready
+        click(70, permissions(desktop, "panel-revoke", ["granted"])[0])
+        time.sleep(1)
+        focus(first)
+        shot("panel-revoked")
+        assert title != title_pixels(title_x)
+        xdo("key", "ctrl+alt+j")
+        capture("panel-reconnect")
+        click(515, 343)
+        grant("panel-renew")
+        focus(first)
+        xdo("key", "Escape")
+        assert shot("panel-restored") == ready
+
+    edge = round(1400 - 358 * panel_scale)
+    # The resize handle starts just outside the dock border.
+    target = edge - round(160 * panel_scale) + 2
+    xdo("mousemove", str(edge), "500", "mousedown", "1", "sleep", "0.3",
+        "mousemove", str(edge - 15), "500", "sleep", "0.2",
+        "mousemove", str(target), "500",
+        "sleep", "0.3", "mouseup", "1")
+    shot("panel-wide")
+    # Logical coordinates can round to adjacent device pixels at fractional scale.
+    assert any(title == title_pixels(title_x - round(160 * panel_scale) + offset)
+               for offset in (-1, 0, 1))
+    settings = Path("/tmp/ide-Main/.config/ferron/settings.json")
+    content = json.loads(settings.read_text())
+    content["agent_hub_dock"] = "left"
+    settings.write_text(json.dumps(content))
+    time.sleep(1)
+    shot("panel-left")
+    left = 61 if panel_scale == 1 else 92
+    assert title == title_pixels(left)
+    content["disable_ai"] = True
+    settings.write_text(json.dumps(content))
+    time.sleep(1)
+    shot("panel-disabled")
+    assert title != title_pixels(left)
+    print("PASS panel filters", panel_scale)
+
+
 def main():
     if external:
         fixture("init")
@@ -611,6 +727,8 @@ def main():
         with ExitStack() as stack:
             selected = roots[0] / "src"
             selected.mkdir()
+            if "F03_PANEL" in os.environ:
+                return panel_scenario(stack, env)
             if keyboard:
                 keyboard_settings(stack, selected, env)
                 return

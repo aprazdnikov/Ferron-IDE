@@ -1,0 +1,550 @@
+use super::{Subscription, config, panel, phase_label};
+use crate::{ConnectProject, TogglePanel};
+use agent_hub::client::agent_hub::{Decision, Phase, RunState, Snapshot, View};
+use db::kvp::KeyValueStore;
+use gpui::{Action, Entity, EventEmitter, FocusHandle, Focusable};
+use settings::{DockSide, Settings, SettingsStore, UiLanguage};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use ui::{Tooltip, prelude::*};
+use util::ResultExt as _;
+use workspace::{
+    HideStatusItem, ItemHandle, StatusItemView, Workspace,
+    dock::{DockPosition, Panel, PanelEvent, PanelSizeState},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Running,
+    Pending,
+    Ready,
+}
+
+impl Filter {
+    const ALL: [Self; 3] = [Self::Running, Self::Pending, Self::Ready];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Running => "Running tasks",
+            Self::Pending => "Pending decisions",
+            Self::Ready => "Ready results",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        let (icon, color) = match self {
+            Self::Running => (IconName::PlayFilled, Color::Accent),
+            Self::Pending => (IconName::CircleHelp, Color::Warning),
+            Self::Ready => (IconName::CheckDouble, Color::Success),
+        };
+        Icon::new(icon).size(IconSize::Small).color(color)
+    }
+
+    fn button(self, count: usize, cx: &App) -> Button {
+        let title = UiLanguage::label(cx, self.title());
+        Button::new(self.title(), count.to_string())
+            .start_icon(self.icon())
+            .tooltip(Tooltip::text(format!("Agent Hub · {title}")))
+    }
+}
+
+struct Row<'a> {
+    title: &'a str,
+    task: &'a str,
+    detail: &'static str,
+    run: Option<u32>,
+}
+
+#[derive(Default)]
+struct Lists<'a> {
+    running: Vec<Row<'a>>,
+    pending: Vec<Row<'a>>,
+    ready: Vec<Row<'a>>,
+}
+
+impl<'a> Lists<'a> {
+    fn new(view: &'a View) -> Self {
+        let mut lists = Self::default();
+        let titles: HashMap<_, _> = view
+            .tasks
+            .iter()
+            .map(|card| (card.task_id.as_str(), card.title.as_str()))
+            .collect();
+        let mut active = HashSet::new();
+        for entry in &view.active {
+            if active.insert(&entry.task_id) {
+                lists.running.push(Row {
+                    title: titles
+                        .get(entry.task_id.as_str())
+                        .copied()
+                        .unwrap_or(&entry.task_id),
+                    task: &entry.task_id,
+                    detail: "In progress",
+                    run: entry.run.map(|run| run.get()),
+                });
+            }
+        }
+        let mut requests = HashSet::new();
+        for entry in &view.pending {
+            if requests.insert(&entry.request_id) {
+                lists.pending.push(Row {
+                    title: titles
+                        .get(entry.task_id.as_str())
+                        .copied()
+                        .unwrap_or(&entry.task_id),
+                    task: &entry.task_id,
+                    detail: match entry.kind {
+                        Decision::Question => "Agent question",
+                        Decision::Approval => "Permission request",
+                        Decision::Unknown => "Pending decisions",
+                    },
+                    run: None,
+                });
+            }
+        }
+        let mut latest = HashMap::new();
+        for attempt in &view.results {
+            let last = latest.entry(&attempt.task_id).or_insert(attempt);
+            if attempt.run > last.run {
+                *last = attempt;
+            }
+        }
+        for card in &view.tasks {
+            if !card.archived
+                && !active.contains(&card.task_id)
+                && let Some(last) = latest.get(&card.task_id)
+                && last.state == RunState::Completed
+            {
+                lists.ready.push(Row {
+                    title: &card.title,
+                    task: &card.task_id,
+                    detail: "Completed",
+                    run: Some(last.run.get()),
+                });
+            }
+        }
+        lists
+    }
+
+    fn rows(&self, filter: Filter) -> &[Row<'a>] {
+        match filter {
+            Filter::Running => &self.running,
+            Filter::Pending => &self.pending,
+            Filter::Ready => &self.ready,
+        }
+    }
+}
+
+fn enabled(cx: &App) -> bool {
+    config(cx).enabled == Some(true) && !project::DisableAiSettings::get_global(cx).disable_ai
+}
+
+impl Subscription {
+    fn current(&self, cx: &App) -> Result<Arc<Snapshot>, &'static str> {
+        if !enabled(cx) {
+            return Err("AI or Agent Hub is disabled");
+        }
+        if self.failed {
+            return Err(phase_label(Phase::Failed));
+        }
+        let session = self
+            .session
+            .as_ref()
+            .ok_or(phase_label(Phase::Disconnected))?;
+        if self
+            .permission(cx)
+            .is_none_or(|(selection, _)| session.selection() != &selection)
+        {
+            return Err(phase_label(Phase::Disconnected));
+        }
+        let state = session.state();
+        if state.phase != Phase::Ready {
+            return Err(phase_label(state.phase));
+        }
+        state.snapshot.ok_or(phase_label(Phase::Connecting))
+    }
+}
+
+pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let source = panel(cx.entity(), workspace, cx);
+    let hub = cx.new(|cx| {
+        cx.observe(&source, |_, _, cx| cx.notify()).detach();
+        HubPanel {
+            source: source.clone(),
+            focus: cx.focus_handle(),
+            filter: Filter::Running,
+        }
+    });
+    workspace.add_panel(hub, window, cx);
+    workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
+        workspace.toggle_panel_focus::<HubPanel>(window, cx);
+    });
+    let counters = cx.new(|cx| {
+        cx.observe(&source, |_, _, cx| cx.notify()).detach();
+        Counters(source)
+    });
+    workspace
+        .status_bar()
+        .update(cx, |bar, cx| bar.add_right_item(counters, window, cx));
+}
+
+struct HubPanel {
+    source: Entity<Subscription>,
+    focus: FocusHandle,
+    filter: Filter,
+}
+
+impl Focusable for HubPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl EventEmitter<PanelEvent> for HubPanel {}
+const LAST_SIZE: &str = "agent_hub_panel_size";
+
+impl Panel for HubPanel {
+    fn persistent_name() -> &'static str {
+        "Agent Hub"
+    }
+    fn panel_key() -> &'static str {
+        "AgentHubPanel"
+    }
+    fn position(&self, _: &Window, cx: &App) -> DockPosition {
+        match cx
+            .global::<SettingsStore>()
+            .merged_settings()
+            .agent_hub_dock
+        {
+            Some(DockSide::Left) => DockPosition::Left,
+            _ => DockPosition::Right,
+        }
+    }
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        position != DockPosition::Bottom
+    }
+    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
+        let fs = self.source.read(cx).project.read(cx).fs().clone();
+        settings::update_settings_file(fs, cx, move |settings, _| {
+            settings.agent_hub_dock = Some(if position == DockPosition::Left {
+                DockSide::Left
+            } else {
+                DockSide::Right
+            });
+        });
+    }
+    fn default_size(&self, _: &Window, _: &App) -> Pixels {
+        px(320.)
+    }
+    // A window opened from paths can get a new workspace ID. The dock overrides
+    // this fallback whenever it has a size for the specific workspace.
+    fn initial_size_state(&self, _: &Window, cx: &App) -> PanelSizeState {
+        KeyValueStore::global(cx)
+            .read_kvp(LAST_SIZE)
+            .log_err()
+            .flatten()
+            .and_then(|value| serde_json::from_str(&value).log_err())
+            .unwrap_or_default()
+    }
+
+    fn size_state_changed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let owner = self.source.read(cx).owner.clone();
+        cx.defer(move |cx| {
+            let Some(size) = owner
+                .upgrade()
+                .and_then(|owner| owner.read(cx).panel_size_state::<HubPanel>(cx))
+            else {
+                return;
+            };
+            let store = KeyValueStore::global(cx);
+            db::write_and_log(cx, move || async move {
+                store
+                    .write_kvp(LAST_SIZE.into(), serde_json::to_string(&size)?)
+                    .await
+            });
+        });
+    }
+
+    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
+        enabled(cx).then_some(IconName::ListTodo)
+    }
+    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+        Some("Agent Hub")
+    }
+    fn toggle_action(&self) -> Box<dyn Action> {
+        Box::new(TogglePanel)
+    }
+    fn activation_priority(&self) -> u32 {
+        12
+    }
+}
+
+impl Render for HubPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = self.source.read(cx);
+        let owner = source.owner.clone();
+        let label = |text| UiLanguage::label(cx, text);
+        let mut body = v_flex()
+            .size_full()
+            .track_focus(&self.focus)
+            .key_context("AgentHubPanel")
+            .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| {
+                this.filter = match this.filter {
+                    Filter::Running => Filter::Pending,
+                    Filter::Pending => Filter::Ready,
+                    Filter::Ready => Filter::Running,
+                };
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &menu::SelectPrevious, _, cx| {
+                this.filter = match this.filter {
+                    Filter::Running => Filter::Ready,
+                    Filter::Pending => Filter::Running,
+                    Filter::Ready => Filter::Pending,
+                };
+                cx.notify();
+            }))
+            .on_action(move |_: &menu::Cancel, window, cx| {
+                if let Some(owner) = owner.upgrade() {
+                    owner
+                        .read(cx)
+                        .active_pane()
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                }
+            })
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .child(Icon::new(IconName::ListTodo).color(Color::Accent))
+                    .child(Label::new("Agent Hub").weight(gpui::FontWeight::SEMIBOLD))
+                    .child(div().flex_1())
+                    .when(enabled(cx), |header| {
+                        header.child(Button::new("manage-hub", label("Connection")).on_click(
+                            |_, window, cx| window.dispatch_action(Box::new(ConnectProject), cx),
+                        ))
+                    }),
+            );
+        let snapshot = match source.current(cx) {
+            Ok(snapshot) => snapshot,
+            Err(reason) => {
+                return body.child(
+                    div()
+                        .p_3()
+                        .child(Label::new(label(reason)).color(Color::Muted)),
+                );
+            }
+        };
+        let lists = Lists::new(&snapshot.view);
+        let rows = lists.rows(self.filter);
+        body = body
+            .child(
+                v_flex()
+                    .px_3()
+                    .pb_2()
+                    .gap_2()
+                    .child(
+                        Label::new(snapshot.project.actual_root.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                    .child(h_flex().justify_between().gap_1().children(Filter::ALL.map(
+                        |filter| {
+                            filter
+                                .button(lists.rows(filter).len(), cx)
+                                .toggle_state(self.filter == filter)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.filter = filter;
+                                    cx.notify();
+                                }))
+                        },
+                    ))),
+            )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        Label::new(label(self.filter.title())).weight(gpui::FontWeight::SEMIBOLD),
+                    ),
+            );
+        let mut list = v_flex()
+            .id(self.filter.title())
+            .flex_1()
+            .overflow_y_scroll()
+            .px_3()
+            .gap_2();
+        if rows.is_empty() {
+            list = list.child(Label::new(label("No items in this list")).color(Color::Muted));
+        }
+        for row in rows {
+            let mut description = format!("#{} · {}", row.task, label(row.detail));
+            if let Some(run) = row.run {
+                description.push_str(&format!(" · {} {run}", label("Attempt")));
+            }
+            list = list.child(
+                v_flex()
+                    .flex_none()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().colors().border_variant)
+                    .bg(cx.theme().colors().element_background)
+                    .p_2()
+                    .gap_1()
+                    .child(Label::new(row.title.to_owned()).truncate())
+                    .child(
+                        Label::new(description)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+            );
+        }
+        body.child(list)
+    }
+}
+
+struct Counters(Entity<Subscription>);
+impl StatusItemView for Counters {
+    fn set_active_pane_item(
+        &mut self,
+        _: Option<&dyn ItemHandle>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
+        None
+    }
+}
+impl Render for Counters {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = self.0.read(cx);
+        let Ok(snapshot) = source.current(cx) else {
+            return h_flex();
+        };
+        let lists = Lists::new(&snapshot.view);
+        h_flex().children(Filter::ALL.map(|filter| {
+            let owner = source.owner.clone();
+            filter
+                .button(lists.rows(filter).len(), cx)
+                .on_click(move |_, window, cx| {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.update(cx, |workspace, cx| {
+                            if let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx) {
+                                panel.update(cx, |panel, cx| {
+                                    panel.filter = filter;
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    }
+                })
+        }))
+    }
+}
+
+#[test]
+fn lists_count_tasks_requests_and_latest_non_archived_results() -> anyhow::Result<()> {
+    use serde_json::json;
+    let tasks = (1..=5)
+        .map(|id| {
+            json!({
+                "task_id":id.to_string(),"title":format!("Task {id}"),"status":"planned",
+                "revision":"1","archived":id==4,"allowed_actions":[]
+            })
+        })
+        .collect::<Vec<_>>();
+    let active = json!({"task_id":"1","run_token":"a","run":null,"role":"implement"});
+    let pending = |id| json!({"task_id":"1","run_token":"a","request_id":id,"kind":"question","text":"test","deadline":""});
+    let result = |id, run, state| json!({"task_id":id,"run":run,"step":1,"state":state});
+    let view: View = serde_json::from_value(json!({
+        "project_id":"test","cursor":{"epoch":"test","seq":"1"},"tasks":tasks,"queue":[],
+        "active":[active,active],"pending":[pending("a"),pending("b"),pending("a")],
+        "results":[result("1",1,"completed"),result("2",2,"failed"),result("2",1,"completed"),
+            result("3",2,"completed"),result("3",1,"failed"),result("4",1,"completed"),result("5",1,"future")]
+    }))?;
+    let lists = Lists::new(&view);
+    assert_eq!(lists.running.len(), 1);
+    assert_eq!(lists.pending.len(), 2);
+    assert_eq!(lists.ready.len(), 1);
+    assert_eq!(
+        lists.ready.first().map(|row| (row.title, row.run)),
+        Some(("Task 3", Some(2)))
+    );
+    Ok(())
+}
+
+#[cfg(all(test, feature = "ferron-tests"))]
+#[gpui::test]
+async fn separate_windows_and_panel_focus(cx: &mut gpui::TestAppContext) {
+    use project::{FakeFs, Project};
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        project::DisableAiSettings::register(cx);
+        crate::init(cx);
+    });
+    let mut sources = Vec::new();
+    for _ in 0..2 {
+        let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (multi, window_context) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let owner = multi.read_with(window_context, |workspace, _| workspace.workspace().clone());
+        let hub = window_context.update(|window, cx| {
+            owner.update(cx, |workspace, cx| {
+                register(workspace, window, cx);
+                cx.notify();
+                workspace.panel::<HubPanel>(cx).expect("registered panel")
+            })
+        });
+        window_context.run_until_parked();
+        window_context.update(|window, cx| {
+            owner
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx)
+        });
+        window_context.run_until_parked();
+        window_context.dispatch_action(TogglePanel);
+        window_context.run_until_parked();
+        window_context.update(|window, cx| {
+            let hub = hub.read(cx);
+            assert_eq!(hub.position(window, cx), DockPosition::Right);
+            assert!(hub.focus.contains_focused(window, cx));
+            assert!(hub.source.read(cx).current(cx).is_err());
+            sources.push(hub.source.entity_id());
+        });
+        window_context.update(|window, cx| {
+            owner
+                .read(cx)
+                .dock_at_position(DockPosition::Right)
+                .clone()
+                .update(cx, |dock, cx| {
+                    dock.resize_panel_sizes(Some(px(480.)), None, window, cx)
+                });
+        });
+        window_context.run_until_parked();
+        window_context.update(|window, cx| {
+            assert_eq!(
+                hub.read(cx).initial_size_state(window, cx).size,
+                Some(px(480.))
+            )
+        });
+        window_context.dispatch_action(menu::Cancel);
+        window_context.run_until_parked();
+        window_context
+            .update(|window, cx| assert!(!hub.read(cx).focus.contains_focused(window, cx)));
+    }
+    assert_ne!(sources.first(), sources.last());
+}

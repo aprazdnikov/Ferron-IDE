@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use hub_protocol::{
     AccessRequest, AccessState, AccessStatus, Bind, Kind, OperationId, Resolve, Revoke,
 };
-pub use hub_protocol::{AgentInfo, Resolved, View, Welcome};
+pub use hub_protocol::{AgentInfo, Decision, Resolved, RunState, View, Welcome};
 use std::{
     path::PathBuf,
     sync::{

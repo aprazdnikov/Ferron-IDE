@@ -2,9 +2,11 @@ mod memory;
 #[cfg(target_os = "linux")]
 mod subscription;
 #[cfg(target_os = "linux")]
+pub use subscription::hub_panel::register;
+#[cfg(target_os = "linux")]
 pub use subscription::settings_panel;
 #[cfg(target_os = "linux")]
-actions!(agent_hub, [ConnectProject]);
+actions!(agent_hub, [ConnectProject, TogglePanel]);
 use gpui::{App, actions};
 use workspace::Workspace;
 actions!(agent_hub, [OpenMemory]);

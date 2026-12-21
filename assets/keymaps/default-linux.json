@@ -635,6 +635,7 @@
   {
     "context": "Workspace",
     "bindings": {
+      "ctrl-alt-shift-j": "agent_hub::TogglePanel",
       "alt-/": "which_key::ShowPendingBindings",
       // Move focus between the major regions of the window (editor, open
       // panels, status bar). Accessibility navigation; mirrors VS Code's

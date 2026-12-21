@@ -40,6 +40,7 @@ fn phase_label(phase: Phase) -> &'static str {
 }
 
 mod diagnostics;
+pub(crate) mod hub_panel;
 pub use diagnostics::settings_panel;
 
 #[derive(Default)]
@@ -310,6 +311,15 @@ impl Subscription {
         {
             self.path = None;
             self.explicit_root = false;
+        }
+        if self.path.is_none() && project.visible_worktrees(cx).count() == 1 {
+            self.path = project
+                .visible_worktrees(cx)
+                .next()
+                .map(|tree| ProjectPath {
+                    worktree_id: tree.read(cx).id(),
+                    path: RelPath::empty_arc(),
+                });
         }
         if let Some(session) = &self.session
             && self

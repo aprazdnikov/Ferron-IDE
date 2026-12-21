@@ -183,6 +183,7 @@ impl VsCodeSettings {
         SettingsContent {
             agent: self.agent_settings_content(),
             agent_hub: None,
+            agent_hub_dock: None,
             agent_servers: None,
             audio: None,
             auto_update: None,

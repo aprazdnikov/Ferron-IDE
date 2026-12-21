@@ -13,6 +13,8 @@ path = "src/agent_hub_ui.rs"
 doctest = false
 
 [dependencies]
+db.workspace = true
+serde_json.workspace = true
 agent_hub = { workspace = true, features = ["ferron"] }
 anyhow.workspace = true
 project.workspace = true
@@ -30,6 +32,5 @@ workspace.workspace = true
 ferron-tests = ["agent_hub/ferron-tests", "editor/test-support", "workspace/test-support"]
 
 [dev-dependencies]
-db.workspace = true
 tempfile.workspace = true
 theme_settings.workspace = true
