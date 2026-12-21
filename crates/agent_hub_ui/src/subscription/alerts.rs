@@ -7,7 +7,7 @@ use agent_settings::AgentSettings;
 use audio::{Audio, Sound};
 use gpui::{BorrowAppContext, EntityId, SystemNotification};
 use settings::{NotifyWhenAgentWaiting, Settings};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -86,9 +86,9 @@ impl Alerts {
             let initial = previous.as_ref().is_none_or(|(old, _)| old != &scope);
             for event in &events {
                 let key = (scope.clone(), event.clone());
-                if !self.delivered.contains_key(&key) {
+                if let Entry::Vacant(slot) = self.delivered.entry(key) {
                     let tag: SharedString = format!("hub-{}", Uuid::new_v4()).into();
-                    self.delivered.insert(key, tag.clone());
+                    slot.insert(tag.clone());
                     // Do not announce historical results when opening a project.
                     if !initial || matches!(event, Event::Request(_)) {
                         additions.push((event.clone(), tag))
