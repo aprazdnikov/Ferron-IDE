@@ -1,4 +1,6 @@
 {
+  "ui-hub-accepted": "Результат принят",
+  "ui-hub-deferred": "Проверка отложена",
   "ui-hub-desktop-settings": "Настройки подключения к Desktop",
   "ui-hub-large-request": "Запрос слишком большой. Откройте его в Agent Hub Desktop",
   "ui-hub-blocked-task": "Задача заблокирована",

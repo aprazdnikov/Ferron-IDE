@@ -5,9 +5,9 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    all) scenarios=(queues archive-receipt pause preflight allow deny questions windows answer-revision race cycle conflict started legacy partial dual-draft queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
-    legacy-owner|telegram|ide-first|telegram-race|queues|archive-receipt|pause|preflight|allow|deny|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|telegram|ide-first|telegram-race|queues|archive-receipt|pause|preflight|allow|deny|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
+    all) scenarios=(queues archive-receipt pause preflight allow deny questions windows answer-revision race cycle conflict started legacy partial dual-draft review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
+    legacy-owner|telegram|ide-first|telegram-race|queues|archive-receipt|pause|preflight|allow|deny|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
+    *) echo "Usage: $0 [legacy-owner|telegram|ide-first|telegram-race|queues|archive-receipt|pause|preflight|allow|deny|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()

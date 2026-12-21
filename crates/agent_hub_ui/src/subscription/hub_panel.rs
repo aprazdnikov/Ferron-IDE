@@ -1,6 +1,6 @@
 use super::{Subscription, config, panel, phase_label};
 use crate::{ConnectProject, TogglePanel};
-use agent_hub::client::agent_hub::{AccessScope, Decision, Phase, RunState, Snapshot, View};
+use agent_hub::client::agent_hub::{AccessScope, Decision, Phase, Snapshot, View};
 use db::kvp::KeyValueStore;
 use gpui::{Action, Entity, EventEmitter, FocusHandle, Focusable};
 use settings::{DockSide, Settings, SettingsStore, UiLanguage};
@@ -113,7 +113,8 @@ impl<'a> Lists<'a> {
             if !card.archived
                 && !active.contains(&card.task_id)
                 && let Some(last) = latest.get(&card.task_id)
-                && last.state == RunState::Completed
+                && !view.queue.iter().any(|entry| entry.task_id == card.task_id)
+                && super::alerts::ready(card, last.state)
             {
                 lists.ready.push(Row {
                     title: &card.title,
@@ -687,7 +688,7 @@ fn lists_count_tasks_requests_and_latest_non_archived_results() -> anyhow::Resul
     let tasks = (1..=5)
         .map(|id| {
             json!({
-                "task_id":id.to_string(),"title":format!("Task {id}"),"status":"planned",
+                "task_id":id.to_string(),"title":format!("Task {id}"),"status":"needs_review",
                 "revision":"1","archived":id==4,"allowed_actions":[]
             })
         })

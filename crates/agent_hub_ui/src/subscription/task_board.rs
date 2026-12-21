@@ -470,8 +470,8 @@ impl Board {
                     3 => view.queue.iter().any(|entry| &entry.task_id == id),
                     4 => {
                         !active
-                            && latest
-                                .is_some_and(|entry| matches!(entry.state, RunState::Completed))
+                            && !view.queue.iter().any(|entry| &entry.task_id == id)
+                            && latest.is_some_and(|entry| super::alerts::ready(card, entry.state))
                     }
                     5 => latest.is_none(),
                     6 => latest.is_some() && !active,

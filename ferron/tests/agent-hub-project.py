@@ -621,7 +621,7 @@ def recovery_scenario(stack, data, project, failure):
     reads = []
     dual = failure == "dual-draft"
     actions = ["tasks.read", "tasks.write"] + (["messages"] if dual else [])
-    count = {"queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    count = {"review-status": 1, "queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
     if count:
         card["status"] = "needs_review"
         if count == 32:
@@ -733,7 +733,17 @@ def recovery_scenario(stack, data, project, failure):
         keys("Tab", "Return")
     time.sleep(1)
     focus(window)
-    if failure in ("visit", "replace"):
+    if failure == "review-status":
+        snapshot = state["snapshot"]
+        capture("needs-review")
+        for sequence, status in enumerate(["accepted", "deferred", "needs_review"], 2):
+            card.update(status=status, revision=str(sequence))
+            snapshot["cursor"]["seq"] = str(sequence)
+            event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
+            state["connection"].sendall(json.dumps(event).encode() + b"\n")
+            capture(status)
+        assert not attempts and not edits
+    elif failure in ("visit", "replace"):
         keys(*["Tab"] * 5, "Return")
         capture("copies")
         if failure == "replace":

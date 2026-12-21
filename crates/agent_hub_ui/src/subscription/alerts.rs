@@ -1,7 +1,7 @@
 use super::*;
 use agent_hub::client::agent_hub::{
     Snapshot,
-    wire::{QueueState, RunState, View},
+    wire::{Card, QueueState, RunState, TaskStatus, View},
 };
 use agent_settings::AgentSettings;
 use audio::{Audio, Sound};
@@ -16,6 +16,8 @@ enum Event {
     Blocked(String),
     Failed(String, u32),
     Ready(String, u32),
+    Accepted,
+    Deferred,
 }
 
 impl Event {
@@ -24,6 +26,8 @@ impl Event {
             Self::Request(_) => "Pending decisions",
             Self::Blocked(_) => "Task blocked",
             Self::Failed(..) => "Task failed",
+            Self::Accepted => "Review accepted",
+            Self::Deferred => "Review deferred",
             Self::Ready(..) => "Ready for review",
         }
     }
@@ -32,6 +36,7 @@ impl Event {
 pub(super) fn outcome(view: &View, task: &str) -> Option<(&'static str, Color)> {
     latest(view, task).map(|event| {
         let color = match event {
+            Event::Accepted | Event::Deferred => Color::Muted,
             Event::Ready(..) => Color::Success,
             Event::Failed(..) => Color::Error,
             _ => Color::Warning,
@@ -40,7 +45,15 @@ pub(super) fn outcome(view: &View, task: &str) -> Option<(&'static str, Color)> 
     })
 }
 
+pub(super) fn ready(card: &Card, state: RunState) -> bool {
+    !card.archived && card.status == TaskStatus::NeedsReview && state == RunState::Completed
+}
+
 fn latest(view: &View, task: &str) -> Option<Event> {
+    let card = view
+        .tasks
+        .iter()
+        .find(|card| card.task_id == task && !card.archived)?;
     if view.active.iter().any(|entry| entry.task_id == task) {
         return None;
     }
@@ -53,7 +66,12 @@ fn latest(view: &View, task: &str) -> Option<Event> {
         .filter(|attempt| attempt.task_id == task)
         .max_by_key(|attempt| attempt.run)?;
     match attempt.state {
-        RunState::Completed => Some(Event::Ready(task.into(), attempt.run.get())),
+        state if ready(card, state) => Some(Event::Ready(task.into(), attempt.run.get())),
+        RunState::Completed => match card.status {
+            TaskStatus::Accepted => Some(Event::Accepted),
+            TaskStatus::Deferred => Some(Event::Deferred),
+            _ => None,
+        },
         RunState::Failed => Some(Event::Failed(task.into(), attempt.run.get())),
         _ => None,
     }
@@ -165,7 +183,8 @@ pub(super) fn update(
             view.tasks
                 .iter()
                 .filter(|card| !card.archived)
-                .filter_map(|card| latest(view, &card.task_id)),
+                .filter_map(|card| latest(view, &card.task_id))
+                .filter(|event| !matches!(event, Event::Accepted | Event::Deferred)),
         )
         .collect();
     let additions = cx.update_default_global(|alerts: &mut Alerts, cx| {
@@ -282,13 +301,32 @@ fn latest_attempt_and_queue_determine_attention() -> anyhow::Result<()> {
     use serde_json::json;
     let mut view: View = serde_json::from_value(json!({
         "project_id":"A","cursor":{"epoch":"one","seq":"2"},
-        "tasks":[], "active":[], "pending":[], "queue":[],
+        "tasks":[{"task_id":"one","title":"Task","revision":"1","status":"needs_review","archived":false,"allowed_actions":[]}], "active":[], "pending":[], "queue":[],
         "results":[{"task_id":"one","run":2,"step":1,"state":"failed"},
                    {"task_id":"one","run":1,"step":1,"state":"completed"}]
     }))?;
     assert_eq!(latest(&view, "one"), Some(Event::Failed("one".into(), 2)));
     view.results.retain(|attempt| attempt.run.get() == 1);
     assert_eq!(latest(&view, "one"), Some(Event::Ready("one".into(), 1)));
+    view.tasks
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing card"))?
+        .status = TaskStatus::Accepted;
+    assert_eq!(latest(&view, "one"), Some(Event::Accepted));
+    view.tasks
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing card"))?
+        .status = TaskStatus::Deferred;
+    assert_eq!(latest(&view, "one"), Some(Event::Deferred));
+    view.tasks
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing card"))?
+        .archived = true;
+    assert_eq!(latest(&view, "one"), None);
+    view.tasks
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing card"))?
+        .archived = false;
     view.queue.push(serde_json::from_value(
         json!({"task_id":"one","state":"paused","reason":"previous_session"}),
     )?);
