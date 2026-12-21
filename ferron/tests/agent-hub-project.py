@@ -650,10 +650,10 @@ def tasks_scenario(stack, roots):
     assert len(set(shot("empty-resume", 421, 18, 200))) > 20
     assert region(427) != heading
     type_text("Next step")
-    instructions = shot("instructions", 243, 18)
+    instructions = shot("instructions", 243, 18, 56)  # Exclude the blinking caret.
     defaults = region(327, 230)
     keys("Tab", "Return")
-    assert shot("settings", 243, 18) == instructions
+    assert shot("settings", 243, 18, 56) == instructions
     assert region(327, 230) != defaults
     keys("shift+Tab", "Return")
     assert shot("resume-plan", 427, 18, 145) == heading
