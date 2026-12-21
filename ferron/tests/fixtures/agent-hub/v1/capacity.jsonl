@@ -1,0 +1,12 @@
+{"jsonrpc":"2.0","id":"6start","method":"tasks.preview","params":{"project_id":"p1","task_id":"6","expected_revision":"2","action":"start"}}
+{"jsonrpc":"2.0","id":"6start","result":{"project_id":"p1","task_id":"6","preview_id":"plan6start","rules_revision":"0","prompt":"Edit sample","agent":"fixture","model":"scripted","provider":null,"policy":"offline","base":"workspace","revision":"2","allowed_actions":[],"wait_reason":"slots_full","occupied_by":null,"last_run":null}}
+{"jsonrpc":"2.0","id":"6queue.enqueue","method":"tasks.preview","params":{"project_id":"p1","task_id":"6","expected_revision":"2","action":"queue.enqueue"}}
+{"jsonrpc":"2.0","id":"6queue.enqueue","result":{"project_id":"p1","task_id":"6","preview_id":"plan6queue.enqueue","rules_revision":"0","prompt":"Edit sample","agent":"fixture","model":"scripted","provider":null,"policy":"offline","base":"workspace","revision":"2","allowed_actions":["queue.enqueue"],"wait_reason":"slots_full","occupied_by":null,"last_run":null}}
+{"jsonrpc":"2.0","id":"queue6","method":"queue.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"queue6","result":{"project_id":"p1","queue":[{"task_id":"6","state":"waiting","reason":"slots_full"}]}}
+{"jsonrpc":"2.0","id":"7start","method":"tasks.preview","params":{"project_id":"p1","task_id":"7","expected_revision":"2","action":"start"}}
+{"jsonrpc":"2.0","id":"7start","result":{"project_id":"p1","task_id":"7","preview_id":"plan7start","rules_revision":"0","prompt":"Edit sample","agent":"fixture","model":"scripted","provider":null,"policy":"offline","base":"workspace","revision":"2","allowed_actions":[],"wait_reason":"workspace_busy","occupied_by":"6","last_run":null}}
+{"jsonrpc":"2.0","id":"7queue.enqueue","method":"tasks.preview","params":{"project_id":"p1","task_id":"7","expected_revision":"2","action":"queue.enqueue"}}
+{"jsonrpc":"2.0","id":"7queue.enqueue","result":{"project_id":"p1","task_id":"7","preview_id":"plan7queue.enqueue","rules_revision":"0","prompt":"Edit sample","agent":"fixture","model":"scripted","provider":null,"policy":"offline","base":"workspace","revision":"2","allowed_actions":["queue.enqueue"],"wait_reason":"workspace_busy","occupied_by":"6","last_run":null}}
+{"jsonrpc":"2.0","id":"queue7","method":"queue.list","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"queue7","result":{"project_id":"p1","queue":[{"task_id":"7","state":"waiting","reason":"workspace_busy","occupied_by":"6"}]}}

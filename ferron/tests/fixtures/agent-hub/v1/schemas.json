@@ -381,6 +381,12 @@
       },
       "Queued": {
         "properties": {
+          "occupied_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "reason": {
             "type": "string"
           },
@@ -2087,6 +2093,12 @@
           },
           "Queued": {
             "properties": {
+              "occupied_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "reason": {
                 "type": "string"
               },
@@ -4739,6 +4751,12 @@
           },
           "Queued": {
             "properties": {
+              "occupied_by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "reason": {
                 "type": "string"
               },

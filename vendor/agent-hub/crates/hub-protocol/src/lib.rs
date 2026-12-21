@@ -327,6 +327,8 @@ pub struct Queued {
     pub task_id: String,
     pub state: QueueState,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupied_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
