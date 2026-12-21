@@ -1387,6 +1387,11 @@ impl Render for Board {
                     .rounded_md()
                     .bg(cx.theme().colors().element_background)
                     .child(Label::new(format!("#{id}  {}", card.title)).truncate());
+                if !card.archived
+                    && let Some((state, color)) = super::alerts::outcome(view, id)
+                {
+                    row = row.child(Label::new(label(state)).color(color));
+                }
                 if view.active.iter().any(|entry| entry.task_id == *id) {
                     row = row.child(Label::new(label("Running")).color(Color::Accent))
                 }

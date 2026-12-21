@@ -1,4 +1,7 @@
 {
+  "ui-hub-blocked-task": "Задача заблокирована",
+  "ui-hub-failed-task": "Ошибка выполнения",
+  "ui-hub-ready-review": "Готово к проверке",
   "ui-hub-unverified-archive": "Квитанция архива не совпадает. Повторите сверку после обновления Hub",
   "ui-hub-decision-send-answers": "Отправить ответы",
   "ui-hub-decision-typed-answer-replaces-selected-options": "Введённый ответ заменит выбранные варианты",

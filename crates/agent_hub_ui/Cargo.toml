@@ -13,6 +13,8 @@ path = "src/agent_hub_ui.rs"
 doctest = false
 
 [dependencies]
+agent_settings.workspace = true
+audio.workspace = true
 db.workspace = true
 serde_json.workspace = true
 agent_hub = { workspace = true, features = ["ferron"] }

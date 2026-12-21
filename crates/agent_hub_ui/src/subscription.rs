@@ -1,3 +1,4 @@
+mod alerts;
 use super::memory::config;
 use agent_hub::{
     Selection,
@@ -67,6 +68,7 @@ pub(super) fn panel(
 }
 
 pub(super) fn release(id: gpui::EntityId, cx: &mut App) {
+    alerts::remove(id, cx);
     if let Some(panel) = cx.default_global::<Sessions>().0.remove(&id) {
         panel.update(cx, |panel, cx| {
             panel.clear_access();

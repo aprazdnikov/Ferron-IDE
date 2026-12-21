@@ -1,4 +1,7 @@
 {
+  "ui-hub-blocked-task": "Task blocked",
+  "ui-hub-failed-task": "Task failed",
+  "ui-hub-ready-review": "Ready for review",
   "ui-hub-unverified-archive": "Archive receipt does not match. Check again with an updated Hub",
   "ui-hub-decision-send-answers": "Send answers",
   "ui-hub-decision-typed-answer-replaces-selected-options": "Typed answer replaces selected options",

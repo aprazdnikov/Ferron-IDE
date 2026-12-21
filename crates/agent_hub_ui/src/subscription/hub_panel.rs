@@ -242,6 +242,17 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             filter: Filter::Running,
         }
     });
+    let panel_id = hub.entity_id();
+    cx.observe_in(&source, window, move |workspace, source, window, cx| {
+        let visible = window.is_window_active()
+            && workspace.all_docks().iter().any(|dock| {
+                dock.read(cx)
+                    .visible_panel()
+                    .is_some_and(|panel| panel.panel_id() == panel_id)
+            });
+        super::alerts::update(&source, visible, cx);
+    })
+    .detach();
     workspace.add_panel(hub, window, cx);
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);
