@@ -987,7 +987,10 @@ def recovery_scenario(stack, data, project, failure):
     print("PASS recovery without resubmission", failure)
 
 
-def queue_proxy(stack, data, on_decision, trace=None):
+def queue_proxy(stack, data, on_decision, trace=None, connection=None):
+    if connection is None:
+        connection = {}
+    probe = os.getenv("F04_PROBE")
     import socket
     import threading
 
@@ -1029,6 +1032,10 @@ def queue_proxy(stack, data, on_decision, trace=None):
                                 if source is ide:
                                     if message["method"] == "tasks.preview":
                                         previews.append(message["params"])
+                                        if probe == "source":
+                                            changed = json.loads(line)
+                                            changed["params"]["sources"][0]["command"] = "cargo docs"
+                                            line = json.dumps(changed).encode()
                                     if message["method"] == drop_method:
                                         if not writes:
                                             lost = message["id"]
@@ -1041,6 +1048,11 @@ def queue_proxy(stack, data, on_decision, trace=None):
                                     elif message["method"] == "operations.get":
                                         lookup = message["id"]
                                         checks.append(message["params"]["operation_id"])
+                                    if connection.pop("drop", False):
+                                        raise EOFError
+                                    if message["method"] == "system.hello" and "ceiling" in connection:
+                                        message["params"]["max_version"] = connection["ceiling"]
+                                        line = json.dumps(message).encode()
                                     owner.sendall(line + b"\n")
                                 else:
                                     if archive and lookup and message.get("id") == lookup and len(checks) <= 2:
@@ -1058,6 +1070,31 @@ def queue_proxy(stack, data, on_decision, trace=None):
                                             for active in view["active"]:
                                                 active["run"] = None
                                             line = json.dumps(message).encode()
+                                    result = message.get("result")
+                                    if probe and isinstance(result, dict):
+                                        if "isolate_new_tasks" in result:
+                                            count = sum(out and frame.get("method") == "projects.rules" for out, frame in trace)
+                                            if count == 1 and probe == "rules":
+                                                result["rules_revision"] = "999"
+                                            if count == 2:
+                                                if probe == "isolate":
+                                                    result["isolate_new_tasks"] = True
+                                                if probe == "policy":
+                                                    result.update(enabled=True, text="Different rules")
+                                                if probe == "late":
+                                                    time.sleep(1)
+                                        if "context" in result:
+                                            if probe == "checkout":
+                                                result["context"]["target"]["actual_root"] = "/another/repo"
+                                            if probe == "options":
+                                                result.update(model="unexpected", provider="other", policy="wrong")
+                                                result["context"]["options"]["model"] = "changed"
+                                            if probe == "final-rules":
+                                                result["context"]["rules"].update(enabled=True, text="Different rules")
+                                            if probe in ("limit_exceeded", "stale_rules"):
+                                                del message["result"]
+                                                message["error"] = {"code": -32000, "message": "Request rejected", "data": {"kind": probe}}
+                                        line = json.dumps(message, ensure_ascii=False).encode()
                                     ide.sendall(line + b"\n")
                 except (OSError, EOFError):
                     continue
@@ -1113,9 +1150,10 @@ def write_scenario(stack, env, data):
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
+    connection = {}
     trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" else None
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, trace)
+        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, trace, connection)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -1169,22 +1207,111 @@ def write_scenario(stack, env, data):
             type_text("password=fixture")
             capture("context-blocked")
             keys("ctrl+a")
-            type_text("safe output")
+            probe = os.getenv("F04_PROBE")
+            boundary = probe in ("ascii", "utf8")
+            if boundary:
+                if probe == "utf8":
+                    # Avoid xdotool's temporary key mapping racing the editor's XKB refresh.
+                    subprocess.run(["setxkbmap", "ru"], check=True)
+                    try:
+                        time.sleep(0.5)
+                        keys("Cyrillic_ya")
+                    finally:
+                        subprocess.run(["setxkbmap", "us"], check=True)
+                    time.sleep(0.5)
+                xdo("type", "--delay", "20", "x" * (61 if probe == "utf8" else 63))
+                for power in range(8):
+                    if power == 4:
+                        type_text("y")
+                    keys("ctrl+a", "ctrl+c", "ctrl+End", "ctrl+v")
+                capture("over-limit")
+                keys("BackSpace")
+            else:
+                type_text("safe output")
             capture("context-edited")
             assert not previews and not any(out and "safe output" in str(frame) for out, frame in trace)
+            if probe in ("1.0", "1.1", "revoke"):
+                if probe == "revoke":
+                    click(70, permissions(desktop, "revoke", ["granted"])[0])
+                    focus(window)
+                else:
+                    connection.update(drop=True, ceiling=probe)
+                time.sleep(2.6)
+                capture("resumed")
+                if probe != "revoke":
+                    assert any(not out and frame.get("result", {}).get("version") == probe for out, frame in trace)
+                if probe != "1.1":
+                    connection.update(ceiling="1.2")
+                    if english:
+                        click(1150, 163)
+                    else:
+                        keys("Tab", "Return")
+                    time.sleep(1)
+                    rows = permissions(desktop, "repair-consent", ["pending"] if probe == "revoke" else ["granted", "pending"])
+                    click(180, rows[-1])
+                    time.sleep(1)
+                    focus(window)
+                    capture("regained")
+                    keys(*["Tab"] * 8, "Return")
+                    capture("reopened")
+                    keys("Tab", "Return")
+                else:
+                    keys("Tab", "Tab", "Return")
+                    capture("local-edit")
+                    keys("Tab", "Tab", "Return")
+                    capture("local-add")
+                    connection.update(drop=True, ceiling="1.2")
+                    time.sleep(2.6)
+                capture("restored")
+                assert not previews and task() == before
+                if probe != "1.1":
+                    keys(*["Tab"] * (6 if probe == "1.0" else 4), "Return")
+                    capture("verified")
+                    assert len(previews) == (1 if probe == "1.0" else 0)
+                    if probe == "1.0":
+                        assert previews[0]["sources"][0]["text"] == "safe output"
+                print("PASS reconnect", probe)
+                return
             keys("Tab", "Tab", "Return")
+            if probe == "late":
+                keys("Escape")
+                time.sleep(1)
             capture("context-plan")
+            assert sum(out and frame.get("method") == "projects.rules" for out, frame in trace) == 2
+            if probe in ("rules", "isolate", "policy", "late"):
+                assert not previews and not any(out and "safe output" in str(frame) for out, frame in trace)
+                assert task() == before
+                print("PASS withheld", probe)
+                return
+            if probe in ("source", "options", "checkout", "final-rules", "limit_exceeded", "stale_rules"):
+                time.sleep(1)
+                capture("refused")
+                assert len(previews) == 1 and task() == before
+                if probe == "limit_exceeded":
+                    keys("Tab", "Tab", "Tab", "Tab")
+                    type_text(" changed")
+                    capture("updated")
+                    assert len(previews) == 1
+                print("PASS no retransmission", probe)
+                return
             assert len(previews) == 1, len(previews)
             source, = previews[0]["sources"]
-            assert source["text"] == "safe output" and source["command"] == "cargo test"
+            if boundary:
+                assert len(source["text"].encode()) == 16143
+                assert ("я" in source["text"]) == (probe == "utf8")
+            else:
+                assert source["text"] == "safe output"
+            assert source["command"] == "cargo test"
             assert source["sha256"] == hashlib.sha256(source["text"].encode()).hexdigest()
             plan, = [frame["result"] for out, frame in trace if not out and "context" in frame.get("result", {})]
             assert plan["allowed_actions"] == [] and "preview_only" in plan["context"]["warnings"]
             assert plan["context"]["prompt_sha256"] == hashlib.sha256(plan["prompt"].encode()).hexdigest()
-            assert "safe output" in plan["prompt"] and plan["context"]["target"]["actual_root"] == str(project)
+            assert source["text"] in plan["prompt"] and plan["context"]["target"]["actual_root"] == str(project)
             assert plan["prompt"] == "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
                 source, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             assert not any(out and "password=fixture" in str(frame) for out, frame in trace)
+            if boundary:
+                assert plan["context"]["prompt_bytes"] == 16384
             keys("Escape", "Tab", "Tab", "Return")
             capture("context-excluded")
             assert len(previews) == 1
