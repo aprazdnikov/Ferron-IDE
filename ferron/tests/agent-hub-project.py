@@ -618,6 +618,7 @@ def recovery_scenario(stack, data, project, failure):
                 allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
 
     state = {}
+    reads = []
     dual = failure == "dual-draft"
     actions = ["tasks.read", "tasks.write"] + (["messages"] if dual else [])
     count = {"queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
@@ -659,8 +660,11 @@ def recovery_scenario(stack, data, project, failure):
                                   cursor=dict(epoch="one", seq=card["revision"]))
                     state.update(snapshot=subscription, connection=connection)
                 elif method == "messages.list":
+                    reads.append(list(card["allowed_actions"]))
+                    if dual and len(reads) == 4:
+                        time.sleep(0.35)
                     result = dict(project_id="a", task_id="1", revision=card["revision"], rules_revision="1",
-                                  messages=[], paused=False, allowed_actions=card["allowed_actions"])
+                                  messages=[], paused=False, allowed_actions=reads[-1])
                 elif method == "worktrees.list":
                     result = dict(project_id="a", worktrees=[dict(project_id="a", canonical_root=str(project),
                                   actual_root=str(copy), repository_id="repo", confirmed=True)])
@@ -763,14 +767,33 @@ def recovery_scenario(stack, data, project, failure):
         assert not attempts
         snapshot = state["snapshot"]
         if dual:
-            card.update(revision="2", allowed_actions=["messages.list"])
-            snapshot["cursor"]["seq"] = "2"
-            event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
-            state["connection"].sendall(json.dumps(event).encode() + b"\n")
+            writable = card["allowed_actions"]
+            def rights(sequence, allowed):
+                card["allowed_actions"] = allowed
+                snapshot["cursor"]["seq"] = str(sequence)
+                event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
+                state["connection"].sendall(json.dumps(event).encode() + b"\n")
+
+            rights(2, ["messages.list"])
             capture("busy")
+            rights(3, writable)
+            capture("released")
+            assert len(reads) == 3, reads
+            rights(4, ["messages.list"])
+            for _ in range(50):
+                if len(reads) == 4:
+                    break
+                time.sleep(0.02)
+            assert len(reads) == 4, reads
+            rights(5, writable)
+            time.sleep(0.8)
+            rights(6, list(reversed(writable)))
+            capture("late")
+            assert len(reads) == 5 and not attempts, (reads, attempts)
+
         card.update(revision="3" if dual else "2", allowed_actions=["tasks.edit"] + (["messages.list"] if dual else []))
         snapshot["results"].append(dict(task_id="1", run=32, step=32, state="completed"))
-        snapshot["cursor"]["seq"] = card["revision"]
+        snapshot["cursor"]["seq"] = "7" if dual else card["revision"]
         event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
         state["connection"].sendall(json.dumps(event).encode() + b"\n")
         capture("changed")

@@ -51,8 +51,31 @@ struct Confirmation {
     all: Vec<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct MessageAccess {
+    task: String,
+    revision: u64,
+    actions: std::collections::BTreeSet<String>,
+}
+
+impl From<&Card> for MessageAccess {
+    fn from(card: &Card) -> Self {
+        Self {
+            task: card.task_id.clone(),
+            revision: card.revision.0,
+            actions: card
+                .allowed_actions
+                .iter()
+                .filter(|name| name.starts_with("messages."))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Queues {
+    requested: Option<MessageAccess>,
     pub open: bool,
     task: Option<String>,
     messages: Option<MessagesReply>,
@@ -149,6 +172,9 @@ impl Queues {
             .any(|draft| !draft.editor.read(cx).text(cx).is_empty())
     }
     fn current(&self, card: &Card) -> Option<&MessagesReply> {
+        if self.requested.as_ref() != Some(&MessageAccess::from(card)) {
+            return None;
+        }
         self.messages
             .as_ref()
             .filter(|reply| reply.task_id == card.task_id && reply.revision.0 == card.revision.0)
@@ -160,6 +186,7 @@ impl Queues {
                 .is_some_and(|reply| reply.allowed_actions.iter().any(|name| name == method))
     }
     fn reset(&mut self) {
+        self.requested = None;
         self.reload = false;
         self.task = None;
         self.review = None;
@@ -202,6 +229,8 @@ impl Board {
             return;
         };
         let Some(card) = snapshot.view.tasks.iter().find(|card| card.task_id == id) else {
+            self.queues.messages = None;
+            self.queues.reload = true;
             return;
         };
         if !snapshot.messages || !allowed(card, "messages.list") {
@@ -209,8 +238,7 @@ impl Board {
             self.queues.reload = true;
             return;
         }
-        if self.queues.reload
-            || (self.queues.messages.is_some() && self.queues.current(card).is_none())
+        if self.queues.reload || self.queues.requested.as_ref() != Some(&MessageAccess::from(card))
         {
             self.queues.reload = false;
             self.queues.messages = None;
@@ -256,6 +284,16 @@ impl Board {
             return Err("Review the task in Hub before retrying");
         }
         let session = self.source.read(cx).session.as_ref().ok_or(DENIED)?;
+        if let Command::Messages(_, id) = &command {
+            let card = snapshot
+                .view
+                .tasks
+                .iter()
+                .find(|card| card.task_id == *id)
+                .ok_or(CHANGED)?;
+            self.queues.requested = Some(MessageAccess::from(card));
+            self.queues.reload = false;
+        }
         let future = session.submit(snapshot.clone(), command.clone());
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -265,10 +303,13 @@ impl Board {
                 this.message = match reply {
                     Ok(Response::Messages(list)) => {
                         if let Some(now) = this.snapshot(cx)
+                            && now.messages
                             && list.project_id == now.view.project_id
                             && this.queues.task.as_ref() == Some(&list.task_id)
                             && now.view.tasks.iter().any(|card| {
                                 card.task_id == list.task_id
+                                    && this.queues.requested.as_ref()
+                                        == Some(&MessageAccess::from(card))
                                     && card.revision.0 == list.revision.0
                                     && allowed(card, "messages.list")
                             })
@@ -345,7 +386,7 @@ impl Board {
                                 error,
                             });
                         }
-                        if error == Kind::StaleRevision {
+                        if error == Kind::StaleRevision && this.queues.messages.is_some() {
                             this.queues.reload = true;
                             this.queues.messages = None;
                         }
@@ -356,6 +397,7 @@ impl Board {
                         })
                     }
                 };
+                this.refresh_messages(cx);
                 cx.notify()
             })
             .log_err();
@@ -965,4 +1007,24 @@ impl Board {
         }
         body
     }
+}
+
+#[test]
+fn message_access_follows_actions_at_the_same_revision() -> anyhow::Result<()> {
+    let mut card: Card = serde_json::from_value(serde_json::json!({
+        "task_id":"a","revision":"1","title":"Test","status":"planned","archived":false,
+        "allowed_actions":["messages.list"]
+    }))?;
+    let read = MessageAccess::from(&card);
+    card.allowed_actions.push("queue.enqueue".into());
+    assert!(read == MessageAccess::from(&card));
+    card.allowed_actions.push("messages.enqueue".into());
+    let write = MessageAccess::from(&card);
+    assert!(read != write);
+    card.allowed_actions.reverse();
+    assert!(write == MessageAccess::from(&card));
+    card.allowed_actions
+        .retain(|name| name != "messages.enqueue");
+    assert!(write != MessageAccess::from(&card));
+    Ok(())
 }
