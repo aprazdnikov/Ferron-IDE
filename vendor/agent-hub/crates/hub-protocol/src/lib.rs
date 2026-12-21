@@ -1,4 +1,6 @@
 //! Ferron IPC v1. Only public projections belong here.
+pub mod context;
+use context::{Rules, RulesQuery};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, BufRead, Write};
@@ -152,7 +154,9 @@ impl Hello {
             ))
         }
         let range = version(&self.min_version)?..=version(&self.max_version)?;
-        if range.contains(&(1, 1)) {
+        if range.contains(&(1, 2)) {
+            Ok("1.2")
+        } else if range.contains(&(1, 1)) {
             Ok("1.1")
         } else if range.contains(&(1, 0)) {
             Ok("1.0")
@@ -642,6 +646,18 @@ fn schema<M: Method>() -> serde_json::Value {
         "response": schemars::schema_for!(Reply<M::Output>),
         "capability": M::CAPABILITY
     });
+    if M::CAPABILITY == "context"
+        && let Some(map) = method.as_object_mut()
+    {
+        map.insert("min_version".into(), serde_json::json!("1.2"));
+        map.insert("grants".into(), serde_json::json!(["tasks.read", "tasks.write"]));
+    }
+    if M::NAME == "tasks.preview"
+        && M::CAPABILITY == "tasks.write"
+        && let Some(map) = method.as_object_mut()
+    {
+        map.insert("context".into(), schema::<context::ContextPreview>());
+    }
     if M::NAME == "operations.get"
         && let Some(map) = method.as_object_mut()
     {
@@ -679,7 +695,7 @@ macro_rules! methods {
         #[must_use]
         pub fn schemas() -> serde_json::Value {
             serde_json::json!({
-                "version": "1.0", "ready": ["system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get", "queue.enqueue", "queue.dequeue", "queue.resume", "messages.list", "messages.enqueue", "messages.edit", "messages.move", "messages.remove", "messages.resume","tasks.stop","tasks.archive","approvals.list","approvals.respond","questions.respond"],
+                "version": "1.0", "ready": ["projects.rules","system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get", "queue.enqueue", "queue.dequeue", "queue.resume", "messages.list", "messages.enqueue", "messages.edit", "messages.move", "messages.remove", "messages.resume","tasks.stop","tasks.archive","approvals.list","approvals.respond","questions.respond"],
                 "methods": { $($name: schema::<$ty>()),* },
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
@@ -918,6 +934,7 @@ pub struct MessagesResume {
     pub preview_id: String,
 }
 methods! {
+RulesQuery => Rules, "projects.rules", "context", project_id;
 QueueEnqueue => Receipt, "queue.enqueue", "tasks.write", project_id => |q:&QueueEnqueue,r:&Receipt| r.verify(&q.operation_id,Some(&q.task_id),None);
 QueueDequeue => Receipt, "queue.dequeue", "tasks.write", project_id => |q:&QueueDequeue,r:&Receipt| r.verify(&q.operation_id,Some(&q.task_id),None);
 QueueResume => Receipt, "queue.resume", "tasks.write", project_id => |q:&QueueResume,r:&Receipt| r.verify(&q.operation_id,Some(&q.task_id),None);

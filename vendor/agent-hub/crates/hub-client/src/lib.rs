@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_context(&mut self) -> Result<Welcome> {
+        self.negotiate("1.2")
+    }
     fn negotiate(&mut self, max: &str) -> Result<Welcome> {
         if self.id != 0 {
             return Err(Kind::Unsupported.into());
@@ -76,7 +79,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
             min_version: "1.0".into(),
             max_version: max.into(),
         })?;
-        if reply.version != "1.0" && reply.version != max {
+        if reply.version != "1.0"
+            && reply.version != max
+            && !(max == "1.2" && reply.version == "1.1")
+        {
             return Err(Kind::IncompatibleVersion.into());
         }
         self.welcome = Some(reply.clone());
@@ -134,6 +140,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::CAPABILITY == "context" && hello.version != "1.2" {
+            return Err(Kind::Unsupported.into());
+        }
         if M::CAPABILITY.is_empty()
             || hello
                 .capabilities
@@ -148,7 +157,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
         params.authorize(self.access.as_ref())?;
-        if !matches!(M::CAPABILITY, "" | "tasks.read")
+        if !matches!(M::CAPABILITY, "" | "tasks.read" | "context")
             && params.project().is_some()
             && self.view.is_none()
         {

@@ -80,7 +80,13 @@ impl Session {
 pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
-        session.ok_or(Kind::AccessDenied)?.require(id, Self::CAPABILITY)
+        let grant = session.ok_or(Kind::AccessDenied)?;
+        if Self::CAPABILITY == "context" {
+            grant.require(id, "tasks.read")?;
+            grant.require(id, "tasks.write")
+        } else {
+            grant.require(id, Self::CAPABILITY)
+        }
     }
     fn accept(
         self,
@@ -94,6 +100,20 @@ pub trait Call: Method {
 
 impl Call for Create {}
 impl Call for Preview {}
+impl Call for hub_protocol::context::RulesQuery {}
+impl Call for hub_protocol::context::ContextPreview {
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        _: Timestamp,
+    ) -> Result<(), Kind> {
+        if session.as_ref().is_none_or(|s| s.root != reply.context.target.actual_root) {
+            return Err(Kind::WrongProject);
+        }
+        Ok(())
+    }
+}
 impl Call for Start {}
 impl Call for Approve {}
 impl Call for Answer {}
