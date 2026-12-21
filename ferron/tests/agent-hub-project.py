@@ -124,7 +124,7 @@ def check_tasks(visible=True, worktree=False):
 
 def permissions(window, name, expected):
     focus(window)
-    if external and len(expected) == 3:
+    if len(expected) == 3:
         # The team report can clip the last consent button at the bottom of the viewport.
         xdo("mousemove", "240", "780", "click", "--repeat", "3", "5")
     xdo("mousemove", "900", "280")
@@ -137,7 +137,7 @@ def permissions(window, name, expected):
 
     # Desktop draws two buttons for pending requests and one for each grant.
     buttons = []
-    for y in range(240, 928 if external else 850):
+    for y in range(240, 928 if external or len(expected) == 3 else 850):
         edge = pixel(30, y)
         if edge == pixel(380 if "F03_WRITE" in os.environ else 280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
             continue
@@ -204,7 +204,7 @@ def open_project(stack, name, project, neighbor=None):
         agent_hub=dict(
             enabled=True,
             profile=None if settings_case == "disabled" else (
-                "/tmp/queue-client" if os.getenv("F03_LIVE_QUEUE") else str(profile)
+                "/tmp/queue-client" if os.getenv("F03_LIVE_QUEUE") and name == "Main" else str(profile)
             ),
             binary=binary,
         ),
@@ -618,13 +618,17 @@ def recovery_scenario(stack, data, project, failure):
                 allowed_actions=["tasks.edit", "tasks.preview"], archived=False)
 
     state = {}
-    count = {"queue-edge":31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
+    dual = failure == "dual-draft"
+    actions = ["tasks.read", "tasks.write"] + (["messages"] if dual else [])
+    count = {"queue-edge": 31, "dual-draft": 31, "edge": 31, "limit31": 31, "limit32": 32, "step": 2}.get(failure, 0)
     if count:
         card["status"] = "needs_review"
         if count == 32:
             card["allowed_actions"] = ["tasks.edit"]
-    if failure == "queue-edge":
+    if dual or failure == "queue-edge":
         card["allowed_actions"].append("queue.enqueue")
+        if dual:
+            card["allowed_actions"].extend(["messages.list", "messages.enqueue"])
     edits = []
     copy = project / ".agent-hub-worktrees" / "1"
     copy.mkdir(parents=True)
@@ -638,10 +642,10 @@ def recovery_scenario(stack, data, project, failure):
                 method, params = request["method"], request["params"]
                 reply = dict(jsonrpc="2.0", id=request["id"])
                 if method == "system.hello":
-                    result = dict(version="1.1", app_version="1.6", capabilities=["tasks.read", "tasks.write"],
+                    result = dict(version="1.1", app_version="1.6", capabilities=actions,
                                   limits=dict(frame_bytes=1048576, prompt_bytes=16384, title_bytes=256))
                 elif method in ("access.request", "access.status", "access.bind"):
-                    result = dict(request_id="r", project_id="a", actions=["tasks.read", "tasks.write"],
+                    result = dict(request_id="r", project_id="a", actions=actions,
                                   binding_id="fixture", state="granted")
                 elif method == "projects.resolve":
                     result = dict(project_id="a", canonical_root=str(project), actual_root=str(project),
@@ -654,6 +658,9 @@ def recovery_scenario(stack, data, project, failure):
                                            for number in range(1, count + 1)],
                                   cursor=dict(epoch="one", seq=card["revision"]))
                     state.update(snapshot=subscription, connection=connection)
+                elif method == "messages.list":
+                    result = dict(project_id="a", task_id="1", revision=card["revision"], rules_revision="1",
+                                  messages=[], paused=False, allowed_actions=card["allowed_actions"])
                 elif method == "worktrees.list":
                     result = dict(project_id="a", worktrees=[dict(project_id="a", canonical_root=str(project),
                                   actual_root=str(copy), repository_id="repo", confirmed=True)])
@@ -714,7 +721,9 @@ def recovery_scenario(stack, data, project, failure):
         time.sleep(0.7)
 
     keys("ctrl+alt+shift+j")
-    if english:
+    if dual:
+        keys("Tab", "Tab", "Return")
+    elif english:
         click(1150, 163)
     else:
         keys("Tab", "Return")
@@ -742,23 +751,32 @@ def recovery_scenario(stack, data, project, failure):
         keys("Tab", "Return")
         capture("step")
         assert not attempts and not edits
-    elif failure == "queue-edge":
+    elif dual or failure == "queue-edge":
         keys(*["Tab"] * 7, "Return", "shift+Tab", "Return")
         keys("Tab", "Tab")
         xdo("type", "--delay", "45", "Local queue continuation")
         keys("Tab", "shift+Tab")
+        if dual:
+            keys("Tab", "Tab", "Tab")
+            xdo("type", "--delay", "45", "Independent message text")
         capture("draft")
         assert not attempts
         snapshot = state["snapshot"]
-        card.update(revision="2", allowed_actions=["tasks.edit"])
+        if dual:
+            card.update(revision="2", allowed_actions=["messages.list"])
+            snapshot["cursor"]["seq"] = "2"
+            event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
+            state["connection"].sendall(json.dumps(event).encode() + b"\n")
+            capture("busy")
+        card.update(revision="3" if dual else "2", allowed_actions=["tasks.edit"] + (["messages.list"] if dual else []))
         snapshot["results"].append(dict(task_id="1", run=32, step=32, state="completed"))
-        snapshot["cursor"]["seq"] = "2"
+        snapshot["cursor"]["seq"] = card["revision"]
         event = dict(jsonrpc="2.0", method="events.changed", params=snapshot)
         state["connection"].sendall(json.dumps(event).encode() + b"\n")
         capture("changed")
         keys("Escape", "shift+Tab", "Return")
         capture("reopen")
-        keys("shift+Tab", "shift+Tab", "Return")
+        keys("Tab", "Tab", "Tab", "Return")
         keys("Escape", "Escape", "Tab", "ctrl+v")
         capture("paste")
         assert not attempts and not edits
@@ -926,12 +944,50 @@ def queue_proxy(stack, data):
     return writes, checks, stops, decisions, previews
 
 
+class TelegramStand:
+    def __init__(self, stack, env):
+        self.owner = stack.enter_context(subprocess.Popen(
+            [hub, "--service"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            env=dict(env, AGENT_HUB_G03="console"), bufsize=0,
+        ))
+        stack.callback(self.owner.terminate)
+        self.events = []
+        self.wait("ready")
+        stack.callback(self.stop, env)
+
+    def stop(self, env):
+        subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
+        assert self.owner.wait(timeout=10) == 0
+
+    def send(self, command):
+        self.owner.stdin.write((command + "\n").encode())
+
+    def wait(self, name, matches=lambda event: True):
+        end = time.monotonic() + 12
+        stream = self.owner.stdout
+        while True:
+            for index, event in enumerate(self.events):
+                if event["event"] == name and matches(event):
+                    return self.events.pop(index)
+            remaining = end - time.monotonic()
+            assert remaining > 0 and select.select([stream], [], [], remaining)[0], name
+            line = stream.readline()
+            assert line, "G03 console unavailable"
+            if line.startswith(b"G03 "):
+                event = json.loads(line[4:])
+                assert event["event"] != "error", event
+                self.events.append(event)
+
+
 def write_scenario(stack, env, data):
     assert "AGENT_HUB_FIXTURE" not in env
     project = profile / "repo"
     project.mkdir()
     if failure := os.environ.get("F03_RECOVERY"):
         return recovery_scenario(stack, data, project, failure)
+    telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first")
+    if telegram:
+        stand = TelegramStand(stack, env)
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
@@ -953,7 +1009,7 @@ def write_scenario(stack, env, data):
     keys("ctrl+alt+shift+j")
     capture("write-request")
     queues = os.environ.get("F03_LIVE_QUEUE")
-    decision = queues in ("allow", "deny", "questions", "race", "answer-revision")
+    decision = telegram or queues in ("allow", "deny", "questions", "race", "answer-revision", "windows")
     if decision:
         keys("Tab", "Tab", "Tab", "Return")
     elif queues:
@@ -1060,7 +1116,39 @@ def write_scenario(stack, env, data):
                 select(8)
                 capture("decision")
                 pending = view["pending"][0]
-                if queues == "race":
+                if telegram:
+                    button = "te:a:" + uuid.UUID(pending["request_id"]).hex
+                    stand.send("follow " + pending["task_id"])
+                    message = stand.wait("card", lambda event: button in event["buttons"])
+                    press = f"press {message['id']} {button}"
+                    if queues == "telegram":
+                        stand.send(press)
+                        assert stand.wait("callback")["text"] == "Ответ принят"
+                    else:
+                        select(2)
+                    stand.wait("closed", lambda event: event["id"] == message["id"])
+                    stand.send(press)
+                    assert stand.wait("callback")["text"] != "Ответ принят"
+                    time.sleep(1)
+                    capture("closed")
+                    keys("Return")
+                elif queues == "windows":
+                    other = open_project(stack, "Observer", project)
+                    keys("ctrl+alt+shift+j", "Tab", "Tab", "Tab", "Return")
+                    time.sleep(1)
+                    rows = permissions(desktop, "observer-consent", ["granted", "granted", "pending"])
+                    click(180, rows[2])
+                    time.sleep(1)
+                    focus(other)
+                    select(8)
+                    capture("observer-pending")
+                    select(-1)
+                    time.sleep(1)
+                    capture("observer-resolved")
+                    focus(window)
+                    capture("main-resolved")
+                    keys("Return")
+                elif queues == "race":
                     assert call("approvals.list", project_id=scope)["pending"] == [pending]
                     call("approvals.respond", project_id=scope, task_id=pending["task_id"],
                          expected_revision=pending["revision"], run_token=pending["run_token"],
@@ -1082,7 +1170,7 @@ def write_scenario(stack, env, data):
                     assert dict(pending, revision=current["revision"]) == current
                     capture("retained")
                     assert not decisions
-                    select(-1)
+                    keys("Tab", "Tab", "Return")
                     wait_for(lambda: decisions, "explicit response")
                     assert len(decisions) == 1
                     assert decisions[0]["expected_revision"] == current["revision"]
@@ -1110,7 +1198,7 @@ def write_scenario(stack, env, data):
                 view = call("events.subscribe", project_id=scope)
                 assert not view["pending"] and not view["active"]
                 assert len(task()["runs"]) == 1 and task()["runs"][0]["state"] == "completed"
-                if queues == "race":
+                if queues in ("race", "windows", "telegram"):
                     assert not decisions
                 else:
                     assert len(decisions) == 1
@@ -1120,7 +1208,9 @@ def write_scenario(stack, env, data):
                     assert reply["expected_revision"] == pending["revision"]
                     if queues == "questions":
                         assert reply["answer"] == ["Debug", "Debug"]
-                expected = dict(allow="allowed", deny="denied", race="denied", questions="answered")[queues]
+                expected = "allowed" if queues in ("windows", "allow", "telegram") else (
+                    "answered" if queues == "questions" else "denied"
+                )
                 assert "fixture: " + expected in json.dumps(task())
                 print("PASS decision", queues)
                 return
@@ -1962,7 +2052,15 @@ def main():
             permissions(desktop, "all-forgotten", [])
             print("PASS scoped task list, repeated selection, independent bind, live and disconnected revoke")
     finally:
-        if (data / "run/ferron.sock").is_socket():
+        if os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first"):
+            with ExitStack() as restarted:
+                owner = TelegramStand(restarted, env)
+                owner.send("status")
+                assert owner.wait("status")["live"] == []
+                saved = json.loads((data / "topics.tasks.json").read_bytes())["tasks"][-1]
+                assert len(saved["runs"]) == 1 and saved["runs"][0]["state"] == "completed"
+                print("PASS G03 replacement owner has no pending decision or duplicate attempt")
+        elif (data / "run/ferron.sock").is_socket():
             subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
 
 
