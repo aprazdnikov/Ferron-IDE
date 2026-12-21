@@ -987,7 +987,7 @@ def recovery_scenario(stack, data, project, failure):
     print("PASS recovery without resubmission", failure)
 
 
-def queue_proxy(stack, data, on_decision):
+def queue_proxy(stack, data, on_decision, trace=None):
     import socket
     import threading
 
@@ -1024,6 +1024,8 @@ def queue_proxy(stack, data, on_decision):
                             while b"\n" in buffers[source]:
                                 line, buffers[source] = buffers[source].split(b"\n", 1)
                                 message = json.loads(line)
+                                if trace is not None:
+                                    trace.append((source is ide, message))
                                 if source is ide:
                                     if message["method"] == "tasks.preview":
                                         previews.append(message["params"])
@@ -1111,8 +1113,9 @@ def write_scenario(stack, env, data):
     launch(stack, [hub], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
+    trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" else None
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None)
+        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, trace)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -1128,7 +1131,7 @@ def write_scenario(stack, env, data):
 
     keys("ctrl+alt+shift+j")
     capture("write-request")
-    queues = os.environ.get("F03_LIVE_QUEUE")
+    queues = None if trace is not None else os.environ.get("F03_LIVE_QUEUE")
     decision = telegram or queues in ("allow", "deny", "decision-receipt", "questions", "race", "answer-revision", "windows")
     if decision:
         keys("Tab", "Tab", "Tab", "Return")
@@ -1153,6 +1156,41 @@ def write_scenario(stack, env, data):
         keys("Tab", "Return")
         capture("write-created")
         assert task()["prompt"] == "Original"
+        if trace is not None:
+            import hashlib
+
+            before = task()
+            keys("shift+Tab", "shift+Tab", "Return")
+            capture("context-local")
+            assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
+            keys("Tab", "Tab", "Tab")
+            type_text("cargo test")
+            keys("Tab")
+            type_text("password=fixture")
+            capture("context-blocked")
+            keys("ctrl+a")
+            type_text("safe output")
+            capture("context-edited")
+            assert not previews and not any(out and "safe output" in str(frame) for out, frame in trace)
+            keys("Tab", "Tab", "Return")
+            capture("context-plan")
+            assert len(previews) == 1, len(previews)
+            source, = previews[0]["sources"]
+            assert source["text"] == "safe output" and source["command"] == "cargo test"
+            assert source["sha256"] == hashlib.sha256(source["text"].encode()).hexdigest()
+            plan, = [frame["result"] for out, frame in trace if not out and "context" in frame.get("result", {})]
+            assert plan["allowed_actions"] == [] and "preview_only" in plan["context"]["warnings"]
+            assert plan["context"]["prompt_sha256"] == hashlib.sha256(plan["prompt"].encode()).hexdigest()
+            assert "safe output" in plan["prompt"] and plan["context"]["target"]["actual_root"] == str(project)
+            assert plan["prompt"] == "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
+                source, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            assert not any(out and "password=fixture" in str(frame) for out, frame in trace)
+            keys("Escape", "Tab", "Tab", "Return")
+            capture("context-excluded")
+            assert len(previews) == 1
+            assert task() == before and not any(out and frame.get("method") in ("tasks.start", "queue.enqueue") for out, frame in trace)
+            print("PASS context IPC 1.2 · consent, hash, checkout, preview only", plan["context"]["prompt_bytes"])
+            return
         click(1100, 220)
         keys("ctrl+a")
     if queues or os.environ.get("F03_CONFLICT"):
@@ -1245,7 +1283,7 @@ def write_scenario(stack, env, data):
                 focus(window)
                 select(8)
                 time.sleep(0.7)
-                keys("Tab", "Return")
+                keys("Tab", "Tab", "Return")
                 capture("direct-full")
                 assert previews and previews[-1]["task_id"] == first["task_id"], previews
                 keys("Escape")

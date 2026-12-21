@@ -1,4 +1,9 @@
 {
+  "ui-hub-context-redacted-output": "Очищенный вывод",
+  "ui-hub-context-refresh-rules": "Обновить правила",
+  "ui-hub-context-paste-only-redacted-data": "Удалите секреты перед вставкой. Команды не выполняются.",
+  "ui-hub-context-add-command-output": "Добавить вывод команды",
+  "ui-hub-context-send-to-hub-for-preview": "Отправить в Hub для просмотра",
   "ui-hub-context-check-context-sources": "Проверьте фрагменты контекста",
   "ui-hub-context-shorten-or-exclude-fragments": "Сократите или исключите фрагменты. Лимит 16 384 байта UTF-8",
   "ui-hub-context-context-changed-review-again": "Контекст изменился. Проверьте его снова",

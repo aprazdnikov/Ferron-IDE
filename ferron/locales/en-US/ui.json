@@ -1,4 +1,9 @@
 {
+  "ui-hub-context-redacted-output": "Redacted output",
+  "ui-hub-context-refresh-rules": "Refresh rules",
+  "ui-hub-context-paste-only-redacted-data": "Paste only redacted data. Commands will not run.",
+  "ui-hub-context-add-command-output": "Add command output",
+  "ui-hub-context-send-to-hub-for-preview": "Send to Hub for preview",
   "ui-hub-context-check-context-sources": "Check context sources",
   "ui-hub-context-shorten-or-exclude-fragments": "Shorten or exclude fragments (16,384 UTF-8 bytes maximum)",
   "ui-hub-context-context-changed-review-again": "Context changed. Review again",

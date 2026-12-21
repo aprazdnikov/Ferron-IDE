@@ -1,3 +1,4 @@
+mod context_preview;
 mod inbox;
 mod queues;
 use super::Subscription;
@@ -20,6 +21,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    Context(context_preview::ButtonAction),
     Decision(inbox::Action),
     Queue(queues::ButtonAction),
     DiscardDraft,
@@ -341,6 +343,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    contexts: context_preview::Drafts,
     inbox: Option<inbox::FormState>,
     queues: queues::Queues,
     pub(super) overview: bool,
@@ -381,6 +384,7 @@ impl Board {
     ) -> Self {
         cx.observe(&source, |this, _, cx| {
             this.reconcile_inbox(cx);
+            this.refresh_context(cx);
             this.observe_queues(cx);
             this.refresh_messages(cx);
             if this.snapshot(cx).is_none() {
@@ -413,6 +417,23 @@ impl Board {
                 .iter()
                 .position(|stop| stop.focus.contains_focused(window, cx));
             match key.key.as_str() {
+                "escape" if this.contexts.open => this.activate(
+                    Control::Context(context_preview::ButtonAction::Back),
+                    window,
+                    cx,
+                ),
+                "enter"
+                    if current
+                        .and_then(|index| stops.get(index))
+                        .is_some_and(|stop| {
+                            matches!(
+                                stop.control,
+                                Control::Context(context_preview::ButtonAction::Field(..))
+                            )
+                        }) =>
+                {
+                    return;
+                }
                 "escape" if this.inbox.is_some() => {
                     this.activate(Control::Decision(inbox::Action::Close), window, cx)
                 }
@@ -452,6 +473,7 @@ impl Board {
         })
         .detach();
         Self {
+            contexts: Default::default(),
             inbox: None,
             queues: Default::default(),
             overview: false,
@@ -1014,6 +1036,11 @@ impl Form<Control> for Board {
         }
         self.message = None;
         match control {
+            Control::Context(action) => {
+                if let Err(message) = self.context_action(action, snapshot, window, cx) {
+                    self.message = Some(message);
+                }
+            }
             Control::DesktopSettings(_) => {
                 window.dispatch_action(
                     Box::new(zed_actions::OpenSettingsAt {
@@ -1353,7 +1380,9 @@ impl Render for Board {
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
         }
-        if self.inbox.is_some() {
+        if self.contexts.open {
+            body = body.child(self.render_context(&snapshot, &mut route, window, cx));
+        } else if self.inbox.is_some() {
             body = body.child(self.render_inbox(&snapshot, &mut route, window, cx));
         } else if self.queues.open {
             body = body.child(self.render_queues(&snapshot, &mut route, window, cx));
@@ -1726,6 +1755,16 @@ impl Render for Board {
                             ),
                         );
                     } else if allowed(card, "tasks.preview") {
+                        if self.context_available(&snapshot, card)
+                            || self.contexts.has(&card.task_id)
+                        {
+                            body = body.child(route.button(
+                                Control::Context(context_preview::ButtonAction::Open),
+                                Button::new("context-open", label("Review local context")),
+                                window,
+                                cx,
+                            ));
+                        }
                         body = body.child(
                             route.button(
                                 Control::Preview,
@@ -1963,6 +2002,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
+                context: false,
                 session_id: Uuid::new_v4(),
                 generation: 1,
                 writable: true,
