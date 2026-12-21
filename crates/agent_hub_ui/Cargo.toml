@@ -17,6 +17,7 @@ agent_settings.workspace = true
 audio.workspace = true
 db.workspace = true
 serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
 agent_hub = { workspace = true, features = ["ferron"] }
 anyhow.workspace = true
 project.workspace = true
@@ -32,9 +33,10 @@ uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 
 [features]
-test-client = []
+test-client = ["dep:sha2"]
 ferron-tests = ["agent_hub/ferron-tests", "editor/test-support", "workspace/test-support"]
 
 [dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true
 theme_settings.workspace = true

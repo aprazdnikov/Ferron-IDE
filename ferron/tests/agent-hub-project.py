@@ -1782,6 +1782,45 @@ def tasks_scenario(stack, roots):
 
     first = open_project(stack, "Main", roots[0])
     keys("ctrl+alt+shift+j")
+    if os.environ.get("F04_CONTEXT"):
+        def panel(name):
+            return shot(name, 100, 710, 280)
+
+        keys("shift+Tab", "shift+Tab", "Return")
+        first_screen = panel("local")
+        keys("shift+Tab", "Return")
+        plan = panel("plan")
+        assert plan != first_screen
+        keys("Escape")
+        tabs(6)
+        keys("Return")
+        excluded = panel("excluded")
+        assert excluded != first_screen
+        tabs(7)
+        keys("ctrl+a")
+        type_text("mod safe;")
+        assert panel("edited") != excluded
+        tabs(7)
+        keys("Return")
+        changed = panel("changed-plan")
+        assert changed != plan
+        assert changed[:140*280*4] == plan[:140*280*4]
+        keys("Escape", "Tab", "Return")
+        panel("offline")
+        keys("Tab", "Return")
+        online = panel("online")
+        tabs(4)
+        keys("Return", "shift+Tab", "shift+Tab", "Return")
+        legacy = panel("legacy")
+        assert legacy != online
+        tabs(3)
+        keys("Return", "shift+Tab", "shift+Tab", "Return")
+        assert panel("restored") == online
+        keys("Tab", "Tab", "Return")
+        assert panel("revoked") != first_screen
+        assert not (profile / "data/agent-hub/run/ferron.sock").exists()
+        print("PASS local context · edit, exclude, preview, offline, revoke")
+        return
     if os.environ.get("F03_QUEUES"):
         keys("shift+Tab", "Return")
         first_page = shot("queues", 450, 340, 255)

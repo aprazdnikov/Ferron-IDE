@@ -1,3 +1,4 @@
+mod context;
 use super::queues::{Mutation, Review};
 use super::{Access, Action, Draft, LIMIT, Options, STALE, Section, TestClient};
 use crate::memory::field;
@@ -8,6 +9,11 @@ use ui::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Control {
+    Context,
+    ContextBack,
+    Fragment(usize),
+    Exclude(usize),
+    Consent,
     Recheck,
     AsNew,
     Page(usize),
@@ -58,6 +64,8 @@ struct MessageOrigin {
     original: String,
 }
 pub(crate) struct Board {
+    context: Option<context::Screen>,
+    contexts: std::collections::HashMap<&'static str, context::Screen>,
     offset: usize,
     queues_open: bool,
     queue_review: Option<Review>,
@@ -91,6 +99,8 @@ impl Board {
             }
         });
         Self {
+            context: None,
+            contexts: Default::default(),
             offset: 0,
             queues_open: false,
             queue_review: None,
@@ -126,6 +136,8 @@ impl Board {
             .and_then(|index| stops.get(index))
             .map(|stop| stop.control);
         match key.key.as_str() {
+            "escape" if self.context.is_some() => self.activate(Control::ContextBack, window, cx),
+            "up" | "down" | "enter" if matches!(control, Some(Control::Fragment(_))) => return,
             "escape" if self.queues_open => self.activate(
                 if self.queue_review.is_some() {
                     Control::CancelQueue
@@ -190,7 +202,23 @@ impl Board {
             self.message_task = None;
             self.message_editor = field("Message text", 1, window, cx);
         }
+        if control == Control::Revoke {
+            self.context = None;
+            self.contexts.remove(self.client.project_id);
+        } else if matches!(control, Control::Project(_)) {
+            self.keep_context();
+        }
+        if control == Control::Connection
+            && let Some(screen) = self.context.as_mut()
+        {
+            screen.draft.plan = None;
+        }
         match control {
+            Control::Context
+            | Control::ContextBack
+            | Control::Fragment(_)
+            | Control::Exclude(_)
+            | Control::Consent => self.context_action(control, window, cx),
             Control::Page(offset) => {
                 self.offset = offset;
                 self.root.focus(window, cx);
@@ -921,6 +949,9 @@ impl Board {
                 Label::new(label("Offline · Draft kept in this window")).color(Color::Muted),
             );
         }
+        if let Some(screen) = &self.context {
+            return body.child(self.context_screen(screen, route, window, cx));
+        }
         if self.queues_open
             && access == Access::Online
             && let Some(project) = self.client.project()
@@ -1279,6 +1310,14 @@ impl Board {
                 }
                 body = body.child(row);
             }
+        }
+        if self.client.allowed(None) {
+            body = body.child(route.button(
+                Control::Context,
+                Button::new("context", label("Review local context")),
+                window,
+                cx,
+            ));
         }
         body.child(route.button(
             Control::Queues,

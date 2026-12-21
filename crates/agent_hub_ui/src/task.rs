@@ -16,6 +16,7 @@ struct Attempt {
     state: &'static str,
 }
 
+mod context;
 mod queues;
 mod transport;
 use transport::*;
@@ -49,6 +50,8 @@ enum Access {
 }
 
 struct Project {
+    #[cfg(feature = "test-client")]
+    supports_context: bool,
     server: Transport,
     subscribed: bool,
     revisions: HashMap<u32, u64>,
@@ -115,6 +118,8 @@ struct TestClient {
 impl TestClient {
     fn fixtures() -> Vec<Project> {
         let project = |id, path, title: &str| Project {
+            #[cfg(feature = "test-client")]
+            supports_context: id == "p1",
             id,
             path,
             access: Access::Online,
