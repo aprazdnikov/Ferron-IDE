@@ -1,4 +1,4 @@
-use super::{Access, Action, Draft, Section, TestClient};
+use super::{Access, Action, Draft, LIMIT, Options, STALE, Section, TestClient};
 use crate::memory::{field, input};
 use editor::{Editor, EditorEvent};
 use gpui::{Entity, FocusHandle, Focusable, ScrollAnchor, ScrollHandle};
@@ -19,7 +19,11 @@ enum Control {
     Title,
     Prompt,
     Run(u32),
-    Check,
+    Create,
+    Launch,
+    Settings,
+    Reconcile,
+    Refresh,
     Save,
     Preview,
 }
@@ -245,29 +249,60 @@ impl Board {
                 self.source_run = Some(run);
                 self.keep(cx);
             }
-            Control::Prompt | Control::Check | Control::Save | Control::Preview => {
+            Control::Refresh => {
+                if let Some(id) = self.task
+                    && let Some(project) = self.client.project_mut()
+                {
+                    project.revisions.remove(&id);
+                }
+                self.keep(cx);
+                self.root.focus(window, cx);
+            }
+            Control::Launch | Control::Reconcile | Control::Create => {
+                let result = match control {
+                    Control::Reconcile => self.client.reconcile(),
+                    Control::Launch => self
+                        .task
+                        .ok_or(super::DENIED)
+                        .and_then(|id| self.client.launch(id)),
+                    _ => {
+                        self.keep(cx);
+                        self.client.create()
+                    }
+                };
+                match result {
+                    Ok(id) => {
+                        self.reset_form(window, cx);
+                        self.edit(Some(id), window, cx);
+                    }
+                    Err(error) => self.message = Some(error),
+                }
+            }
+            Control::Settings => {
+                self.keep(cx);
+                if let Some(id) = self.task
+                    && let Some(card) = self.client.card(id)
+                {
+                    let options = if card.options == Options::default() {
+                        Options::preset()
+                    } else {
+                        Options::default()
+                    };
+                    self.message = self.client.settings(id, options).err();
+                    self.root.focus(window, cx);
+                }
+            }
+            Control::Prompt | Control::Save | Control::Preview => {
                 self.keep(cx);
                 if let Some(id) = self.task {
-                    if !self.client.allowed(Some(id)) {
-                        return;
-                    }
                     if self.needs_save(cx) {
-                        if !self.client.save_on_fixture(id) {
-                            self.message = Some("Enter a title and instructions within Hub limits");
-                        }
+                        self.message = self.client.save_prompt(id).err();
                         self.root.focus(window, cx);
                     } else {
-                        self.client.preview(id);
-                        if self.client.current_plan(id).is_none() {
-                            self.message = Some("Plan unavailable");
-                        }
+                        self.message = self.client.preview(id).err();
                     }
                 } else {
-                    self.message = Some(if self.draft(cx).valid() {
-                        "Draft validated locally"
-                    } else {
-                        "Enter a title and instructions within Hub limits"
-                    });
+                    self.activate(Control::Create, window, cx);
                 }
             }
         }
@@ -283,10 +318,9 @@ impl Board {
     fn needs_save(&self, cx: &App) -> bool {
         self.task.is_some_and(|id| {
             self.client.can_edit(id)
-                && self
-                    .client
-                    .card(id)
-                    .is_some_and(|card| card.prompt != self.prompt.read(cx).text(cx))
+                && self.client.card(id).is_some_and(|card| {
+                    card.attempts.is_empty() && card.prompt != self.prompt.read(cx).text(cx)
+                })
         })
     }
     fn editors(
@@ -327,7 +361,7 @@ impl Board {
     }
 
     fn edit(&mut self, task: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.client.allowed(task) {
+        if !self.client.allowed(task) && !task.is_some_and(|id| self.client.can_edit(id)) {
             return;
         }
         self.task = task;
@@ -337,7 +371,7 @@ impl Board {
         let draft = self.client.draft(task).cloned().unwrap_or_else(|| Draft {
             title: card.map_or_else(String::new, |card| card.title.clone()),
             prompt: card
-                .filter(|card| card.section == Section::Attention)
+                .filter(|card| card.attempts.is_empty())
                 .map_or_else(String::new, |card| card.prompt.clone()),
             source_run: card
                 .filter(|card| card.section == Section::History)
@@ -416,9 +450,72 @@ impl Board {
         } else {
             form = form.child(route.editor(Control::Title, &self.title, window, cx));
         }
-        form = form.child(route.editor(Control::Prompt, &self.prompt, window, cx));
+        let card = self.task.and_then(|id| self.client.card(id));
+        if card.is_some_and(|card| card.attempts.len() >= 32) {
+            form = form.child(Label::new(label(LIMIT)));
+        } else {
+            form = form.child(route.editor(Control::Prompt, &self.prompt, window, cx));
+        }
+        if self
+            .client
+            .project()
+            .is_some_and(|project| project.pending.is_some())
+        {
+            return form
+                .child(Label::new(label(
+                    self.message.unwrap_or("Response lost. Check operation"),
+                )))
+                .child(route.button(
+                    Control::Reconcile,
+                    Button::new("reconcile", label("Check operation")),
+                    window,
+                    cx,
+                ));
+        }
+        if self
+            .task
+            .is_some_and(|id| self.client.revision(id) == Err(STALE))
+        {
+            return form.child(Label::new(label(STALE))).child(route.button(
+                Control::Refresh,
+                Button::new("refresh", label("Update draft revision")),
+                window,
+                cx,
+            ));
+        }
         if let Some(id) = self.task {
-            if self.client.allowed(Some(id)) {
+            if self.client.can_edit(id)
+                && let Some(card) = card
+            {
+                let preset = card.options == Options::default();
+                let settings = if preset {
+                    label("Default").to_string()
+                } else {
+                    format!(
+                        "{} · {} · {}",
+                        card.options.model, card.options.mode, card.options.effort
+                    )
+                };
+                form = form
+                    .child(
+                        Label::new(format!("{} · {}", label("Task settings"), settings))
+                            .size(LabelSize::Small),
+                    )
+                    .child(route.button(
+                        Control::Settings,
+                        Button::new(
+                            "settings",
+                            label(if preset {
+                                "Apply test settings"
+                            } else {
+                                "Reset task settings"
+                            }),
+                        ),
+                        window,
+                        cx,
+                    ));
+            }
+            if self.client.allowed(Some(id)) && card.is_some_and(|card| card.attempts.len() < 32) {
                 let (control, title) = if self.needs_save(cx) {
                     (Control::Save, "Save on test client")
                 } else {
@@ -433,8 +530,8 @@ impl Board {
             }
         } else {
             form = form.child(route.button(
-                Control::Check,
-                Button::new("check", label("Validate draft")).style(ButtonStyle::Filled),
+                Control::Create,
+                Button::new("check", label("Create on test client")).style(ButtonStyle::Filled),
                 window,
                 cx,
             ));
@@ -492,12 +589,28 @@ impl Board {
                             .size(LabelSize::Small),
                     )
                     .child(
-                        Label::new(format!("{} · {}", label("Mode"), label("Default")))
-                            .size(LabelSize::Small),
+                        Label::new(format!(
+                            "{} · {}",
+                            label("Mode"),
+                            if plan.options.mode.is_empty() {
+                                label("Default")
+                            } else {
+                                &plan.options.mode
+                            }
+                        ))
+                        .size(LabelSize::Small),
                     )
                     .child(
-                        Label::new(format!("{} · {}", label("Effort"), label("Default")))
-                            .size(LabelSize::Small),
+                        Label::new(format!(
+                            "{} · {}",
+                            label("Effort"),
+                            if plan.options.effort.is_empty() {
+                                label("Default")
+                            } else {
+                                &plan.options.effort
+                            }
+                        ))
+                        .size(LabelSize::Small),
                     )
                     .child(
                         Label::new(plan.preview_id.clone())
@@ -505,6 +618,27 @@ impl Board {
                             .color(Color::Muted),
                     ),
             );
+            if let Some(reason) = plan.wait_reason {
+                let message = if reason == "workspace_busy" {
+                    label("Working copy busy")
+                } else {
+                    label("Waiting for a working copy")
+                };
+                form = form.child(
+                    Label::new(
+                        plan.occupied_by
+                            .map_or_else(|| message.to_owned(), |id| format!("{message} #{id}")),
+                    )
+                    .color(Color::Warning),
+                );
+            } else {
+                form = form.child(route.button(
+                    Control::Launch,
+                    Button::new("launch", label("Run on test client")).style(ButtonStyle::Filled),
+                    window,
+                    cx,
+                ));
+            }
         }
         form
     }
@@ -664,7 +798,7 @@ impl Board {
                         .size(LabelSize::Small),
                     );
                 }
-                if self.client.allowed(Some(id)) {
+                if self.client.allowed(Some(id)) || self.client.can_edit(id) {
                     row = row.child(route.button(
                         Control::Card(id),
                         Button::new(("open-draft", id as usize), label("Draft and preview")),

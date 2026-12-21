@@ -16,7 +16,11 @@ struct Attempt {
     state: &'static str,
 }
 
+mod transport;
+use transport::*;
+
 struct Card {
+    options: Options,
     id: u32,
     title: String,
     prompt: String,
@@ -44,6 +48,10 @@ enum Access {
 }
 
 struct Project {
+    server: Transport,
+    subscribed: bool,
+    revisions: HashMap<u32, u64>,
+    pending: Option<Pending>,
     id: &'static str,
     path: &'static str,
     cards: Vec<Card>,
@@ -82,7 +90,11 @@ struct Preview {
     action: Action,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Plan {
+    options: Options,
+    wait_reason: Option<&'static str>,
+    occupied_by: Option<u32>,
     request: Preview,
     preview_id: String,
     rules_revision: u64,
@@ -106,9 +118,14 @@ impl TestClient {
             path,
             access: Access::Online,
             write_consent: true,
+            subscribed: true,
+            revisions: HashMap::new(),
+            pending: None,
+            server: Transport::default(),
             drafts: HashMap::new(),
             cards: vec![
                 Card {
+                    options: Options::default(),
                     id: 1,
                     preview_actions: &["tasks.start"],
                     title: title.into(),
@@ -121,6 +138,7 @@ impl TestClient {
                     allowed_actions: vec!["tasks.edit", "tasks.preview"],
                 },
                 Card {
+                    options: Options::default(),
                     id: 2,
                     preview_actions: &[],
                     title: "Build index".into(),
@@ -137,6 +155,7 @@ impl TestClient {
                     allowed_actions: vec![],
                 },
                 Card {
+                    options: Options::default(),
                     id: 3,
                     preview_actions: &[],
                     title: "Run checks".into(),
@@ -146,9 +165,10 @@ impl TestClient {
                     archived: false,
                     wait_reason: Some("Working copy busy"),
                     attempts: vec![],
-                    allowed_actions: vec![],
+                    allowed_actions: vec!["tasks.edit", "tasks.preview"],
                 },
                 Card {
+                    options: Options::default(),
                     id: 4,
                     preview_actions: &["tasks.resume"],
                     title: "Review changes".into(),
@@ -174,9 +194,10 @@ impl TestClient {
                             state: "Completed",
                         },
                     ],
-                    allowed_actions: vec!["tasks.preview"],
+                    allowed_actions: vec!["tasks.edit", "tasks.preview"],
                 },
                 Card {
+                    options: Options::default(),
                     id: 5,
                     preview_actions: &["tasks.retry"],
                     title: "Check schema".into(),
@@ -197,9 +218,10 @@ impl TestClient {
                             state: "Interrupted",
                         },
                     ],
-                    allowed_actions: vec!["tasks.preview"],
+                    allowed_actions: vec!["tasks.edit", "tasks.preview"],
                 },
                 Card {
+                    options: Options::default(),
                     id: 6,
                     preview_actions: &[],
                     title: "Legacy report".into(),
@@ -252,9 +274,13 @@ impl TestClient {
                 return;
             }
             project.access = access;
+            project.subscribed = access == Access::Online;
             if access == Access::Revoked {
                 project.write_consent = false;
                 project.cards.clear();
+                project.revisions.clear();
+                project.pending = None;
+                project.server = Transport::default();
                 project.drafts.clear();
             }
         }
@@ -308,7 +334,9 @@ impl TestClient {
 
     fn allowed(&self, task: Option<u32>) -> bool {
         self.access() == Access::Online
-            && self.project().is_some_and(|project| project.write_consent)
+            && self
+                .project()
+                .is_some_and(|project| project.write_consent && project.subscribed)
             && ["tasks.read", "tasks.write"]
                 .iter()
                 .all(|capability| self.capabilities.contains(capability))
@@ -326,6 +354,11 @@ impl TestClient {
         if let Some(project) = self.project_mut()
             && project.access != Access::Revoked
         {
+            if let Some(id) = task
+                && let Some(card) = project.cards.iter().find(|card| card.id == id)
+            {
+                project.revisions.entry(id).or_insert(card.revision);
+            }
             project.drafts.insert(task, draft);
             self.plan = None;
         }
@@ -338,91 +371,105 @@ impl TestClient {
                 .is_some_and(|card| card.allowed_actions.contains(&"tasks.edit"))
     }
 
-    fn save_on_fixture(&mut self, id: u32) -> bool {
-        if !self.can_edit(id) {
-            return false;
+    fn request(&self, id: u32) -> Result<Preview, Fault> {
+        let card = self.card(id).ok_or(DENIED)?;
+        if card.attempts.len() >= 32 {
+            return Err(LIMIT);
         }
-        self.plan = None;
-        if let Some(project) = self.project_mut()
-            && let Some(draft) = project.drafts.get(&Some(id))
-            && draft.valid()
-            && let Some(card) = project.cards.iter_mut().find(|card| card.id == id)
-        {
-            card.prompt = draft.prompt.clone();
-            card.revision += 1;
-            return true;
-        }
-        false
-    }
-
-    fn request(&self, id: u32) -> Option<Preview> {
         if !self.allowed(Some(id)) {
-            return None;
+            return Err(DENIED);
         }
-        let card = self.card(id)?;
-        let draft = self.draft(Some(id))?;
-        if draft.prompt.len() > 16384 || draft.title != card.title {
-            return None;
+        let draft = self.draft(Some(id)).ok_or(DENIED)?;
+        let expected_revision = self.revision(id)?;
+        if draft.title != card.title {
+            return Err(STALE);
+        }
+        if draft.prompt.len() > 16384 {
+            return Err(LONG);
         }
         let action = match card.section {
             Section::History => {
-                let run = draft.source_run?;
-                if !card.attempts.iter().any(|attempt| attempt.run == run) {
-                    return None;
-                }
+                let run = draft
+                    .source_run
+                    .filter(|run| card.attempts.iter().any(|attempt| attempt.run == *run))
+                    .ok_or("Choose a source attempt")?;
                 Action::Retry {
                     run,
                     instructions: (!draft.prompt.trim().is_empty()).then(|| draft.prompt.clone()),
                 }
             }
-            Section::Ready if !draft.prompt.trim().is_empty() => Action::Resume {
-                instructions: draft.prompt.clone(),
-            },
-            Section::Attention if draft.prompt == card.prompt && draft.valid() => Action::Start,
-            _ => return None,
+            Section::Ready => {
+                if draft.prompt.trim().is_empty() {
+                    return Err("Enter continuation instructions");
+                }
+                Action::Resume {
+                    instructions: draft.prompt.clone(),
+                }
+            }
+            Section::Attention | Section::Queue => {
+                draft.validate()?;
+                if draft.prompt != card.prompt {
+                    return Err("Save instructions first");
+                }
+                Action::Start
+            }
+            _ => return Err(DENIED),
         };
-        Some(Preview {
+        Ok(Preview {
             project_id: self.project_id,
             task_id: id,
-            expected_revision: card.revision,
+            expected_revision,
             action,
         })
     }
 
-    fn preview(&mut self, id: u32) {
+    fn preview(&mut self, id: u32) -> Result<(), Fault> {
         self.plan = None;
-        let Some(request) = self.request(id) else {
-            return;
-        };
+        let request = self.request(id)?;
         self.next_preview += 1;
-        let Some(card) = self.card(id) else {
-            return;
-        };
-        self.plan = Some(Plan {
-            preview_id: format!("preview-{}", self.next_preview),
-            rules_revision: self.rules_revision,
-            allowed_actions: card.preview_actions,
-            prompt: card.prompt.clone(),
+        let plan = Transport::preview(
+            self.card(id).ok_or(DENIED)?,
             request,
-        });
+            self.next_preview,
+            self.rules_revision,
+        );
+        self.project_mut().ok_or(DENIED)?.server.plan = Some(plan.clone());
+        self.plan = Some(plan);
+        self.checked_plan(id).map(|_| ())
+    }
+
+    fn checked_plan(&self, id: u32) -> Result<&Plan, Fault> {
+        let request = self.request(id)?;
+        let plan = self.plan.as_ref().ok_or(EXPIRED)?;
+        if plan.request != request || plan.preview_id.trim().is_empty() {
+            return Err(EXPIRED);
+        }
+        if self.rules_revision != plan.rules_revision {
+            return Err("Rules changed. Preview again");
+        }
+        if plan.wait_reason.is_none() && !plan.allowed_actions.contains(&request.action.method()) {
+            return Err(BLOCKED);
+        }
+        Ok(plan)
     }
 
     fn current_plan(&self, id: u32) -> Option<&Plan> {
-        let plan = self.plan.as_ref()?;
-        (plan.request == self.request(id)?
-            && !plan.preview_id.trim().is_empty()
-            && plan.rules_revision == self.rules_revision
-            && plan.allowed_actions.contains(&plan.request.action.method()))
-        .then_some(plan)
+        self.checked_plan(id).ok()
     }
 }
 
 impl Draft {
-    fn valid(&self) -> bool {
-        !self.title.trim().is_empty()
-            && self.title.len() <= 256
-            && !self.prompt.trim().is_empty()
-            && self.prompt.len() <= 16384
+    fn validate(&self) -> Result<(), Fault> {
+        if self.title.trim().is_empty() || self.title.len() > 256 {
+            return Err("Enter a title (up to 256 bytes)");
+        }
+        if self.prompt.trim().is_empty() {
+            return Err("Enter task instructions");
+        }
+        if self.prompt.len() > 16384 {
+            return Err(LONG);
+        }
+        Ok(())
     }
 }
 
@@ -445,7 +492,7 @@ mod tests {
     fn offline_draft_preserved() {
         let mut client = TestClient::new();
         client.save_local(Some(1), draft());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         assert!(client.current_plan(1).is_some());
         client.set_access(Access::Offline);
         assert!(client.visible("", false).is_empty());
@@ -468,8 +515,8 @@ mod tests {
         other.prompt = "Private B".into();
         client.save_local(Some(1), other.clone());
         client.save_local(None, other);
-        assert!(client.save_on_fixture(1));
-        client.preview(1);
+        assert_eq!(client.save_prompt(1), Ok(1));
+        assert_eq!(client.preview(1), Ok(()));
         assert!(client.current_plan(1).is_some());
         client.set_access(Access::Revoked);
         client.save_local(None, draft());
@@ -542,14 +589,18 @@ mod tests {
         input.source_run = Some(1);
         input.prompt = "я".repeat(8192);
         client.save_local(Some(5), input.clone());
-        client.preview(5);
+        assert_eq!(client.preview(5), Ok(()));
         assert!(client.current_plan(5).is_some());
         input.prompt.push('!');
         client.save_local(Some(5), input);
-        client.preview(5);
+        assert_eq!(client.preview(5), Err(LONG));
+        assert_eq!(
+            client.draft(Some(5)).map(|draft| draft.prompt.len()),
+            Some(16385)
+        );
         assert!(client.current_plan(5).is_none());
         client.save_local(Some(1), draft());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         for card in client
             .projects
             .iter_mut()
@@ -564,7 +615,7 @@ mod tests {
     fn preview_requires_consent_capability_action_and_current_revisions() {
         let mut client = TestClient::new();
         client.save_local(Some(1), draft());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         assert!(client.current_plan(1).is_some_and(
             |plan| plan.prompt == "Edit sample" && plan.request.expected_revision == 2
         ));
@@ -572,15 +623,15 @@ mod tests {
             plan.preview_id.clear();
         }
         assert!(client.current_plan(1).is_none());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         if let Some(plan) = &mut client.plan {
             plan.allowed_actions = &["tasks.retry"];
         }
         assert!(client.current_plan(1).is_none());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         client.rules_revision += 1;
         assert!(client.current_plan(1).is_none());
-        client.preview(1);
+        assert_eq!(client.preview(1), Ok(()));
         for card in client
             .projects
             .iter_mut()
@@ -608,14 +659,14 @@ mod tests {
         let mut client = TestClient::new();
         let mut changed = draft();
         changed.prompt = "Different".into();
-        assert!(changed.valid());
+        assert_eq!(changed.validate(), Ok(()));
         client.save_local(None, changed.clone());
         assert!(client.plan.is_none());
         client.save_local(Some(1), changed);
-        client.preview(1);
+        assert_eq!(client.preview(1), Err("Save instructions first"));
         assert!(client.plan.is_none());
-        assert!(client.save_on_fixture(1));
-        client.preview(1);
+        assert_eq!(client.save_prompt(1), Ok(1));
+        assert_eq!(client.preview(1), Ok(()));
         assert!(
             client.current_plan(1).is_some_and(
                 |plan| plan.request.expected_revision == 3 && plan.prompt == "Different"
@@ -635,7 +686,14 @@ mod tests {
                     prompt: String::new(),
                 },
             );
-            client.preview(5);
+            assert_eq!(
+                client.preview(5),
+                if run == 99 {
+                    Err("Choose a source attempt")
+                } else {
+                    Ok(())
+                }
+            );
             assert_eq!(
                 client
                     .current_plan(5)
@@ -655,7 +713,14 @@ mod tests {
                     prompt: text.into(),
                 },
             );
-            client.preview(4);
+            assert_eq!(
+                client.preview(4),
+                if text.trim().is_empty() {
+                    Err("Enter continuation instructions")
+                } else {
+                    Ok(())
+                }
+            );
             assert_eq!(
                 client
                     .current_plan(4)

@@ -618,19 +618,49 @@ def tasks_scenario(stack, roots):
     keys("ctrl+alt+shift+j")
     initial = shot("sections", 292, 40)
     tabs(9)
-    capture("ninth")
+    keys("Return", "Return")
+    # Compare the localized plan heading, action and launch button in the fixed Xvfb layout.
+    heading = shot("workspace-busy", 427, 18, 145)
+    assert len(set(heading)) > 60
+    def region(top, width=145):
+        pixels = screen()
+        return b"".join(pixels[(y*1400+1074)*4:(y*1400+1074+width)*4]
+                        for y in range(top, top+18))
+
+    start_action = region(454)
+    assert len(set(region(658))) > 20
+    keys("Escape")
+    tabs(10)
     keys("Down", "Return")
     capture("retry")
     keys("shift+Tab", "shift+Tab", "Return")
     capture("source-first")
-    keys("Tab", "Tab", "Tab", "Return")
-    capture("retry-plan")
-    keys("Escape")
-    tabs(9)
-    keys("Return")
-    type_text("Next step")
+    keys("Tab", "Tab", "Tab", "Tab", "Return")
+    assert shot("retry-plan", 490, 18, 145) == heading
+    retry_action = region(517)
+    assert retry_action != start_action
+    launch = region(721)
+    assert len(set(launch)) > 40
     keys("Tab", "Return")
-    capture("resume-plan")
+    continuation = shot("retried", 243, 18, 145)
+    assert len(set(continuation)) > 20 and region(490) != heading
+    keys("Escape")
+    tabs(10)
+    keys("Return", "Return")
+    assert len(set(shot("empty-resume", 421, 18, 200))) > 20
+    assert region(427) != heading
+    type_text("Next step")
+    instructions = shot("instructions", 243, 18)
+    defaults = region(327, 230)
+    keys("Tab", "Return")
+    assert shot("settings", 243, 18) == instructions
+    assert region(327, 230) != defaults
+    keys("shift+Tab", "Return")
+    assert shot("resume-plan", 427, 18, 145) == heading
+    assert region(454) not in (start_action, retry_action)
+    assert region(685) == launch
+    keys("Tab", "Return")
+    assert shot("continued", 243, 18, 145) == continuation
     keys("Escape")
     tabs(6)
     keys("Return")
@@ -644,12 +674,12 @@ def tasks_scenario(stack, roots):
     original = shot("draft")
     keys("ctrl+a")
     type_text("Project Alpha")
-    keys("Tab", "Return")
+    keys("Tab", "Tab", "Return")
     alpha = shot("saved")
     assert alpha != original and len(set(alpha)) > 12
     keys("shift+Tab", "Return")
     preview = shot("preview", 360, 80, 190)
-    keys("Tab", "Return")
+    keys("Tab", "Tab", "Return")
     capture("offline")
     keys("Tab", "Return")
     assert shot("restored") == alpha
@@ -661,7 +691,12 @@ def tasks_scenario(stack, roots):
     keys("Tab")
     type_text("Local draft")
     keys("Tab", "Return")
-    capture("local-validation")
+    capture("created")
+    keys("Return")
+    assert shot("created-plan", 427, 18, 145) == heading
+    assert region(454) == start_action and region(658) == launch
+    keys("Tab", "Tab", "Tab", "Return")
+    assert shot("started", 243, 18, 145) == continuation
     keys("Escape")
     tabs(4)
     keys("Return")
@@ -669,12 +704,12 @@ def tasks_scenario(stack, roots):
     open_card()
     keys("ctrl+a")
     type_text("Private Beta")
-    keys("Tab")
+    keys("Tab", "Tab")
     beta = shot("draft-b")
     assert beta not in (original, alpha)
     keys("Return", "shift+Tab", "Return")
-    capture("preview-b")
-    keys("Tab", "Tab", "Return")
+    assert shot("preview-b", 427, 18, 145) == heading
+    keys("Tab", "Tab", "Tab", "Return")
     revoked = shot("revoked", 153, 85, 180)
     keys("Tab", "Return")
     open_card()
@@ -702,7 +737,7 @@ def tasks_scenario(stack, roots):
     assert "0" in (roots[1] / "Second-example.py").read_text()
     focus(first)
     assert not (profile / "data/agent-hub/run/ferron.sock").exists()
-    print("PASS keyboard traversal, search, archive, create, retry, resume, preview, offline, scoped revoke, Undo, windows, Escape")
+    print("PASS keyboard traversal, search, archive, create, settings, start, retry, resume, preview, workspace busy, offline, scoped revoke, Undo, windows, Escape")
 
 
 def palette_scenario(stack, project):
