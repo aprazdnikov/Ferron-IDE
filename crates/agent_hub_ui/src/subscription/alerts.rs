@@ -6,7 +6,7 @@ use agent_hub::client::agent_hub::{
 use agent_settings::AgentSettings;
 use audio::{Audio, Sound};
 use gpui::{BorrowAppContext, EntityId, SystemNotification};
-use settings::{NotifyWhenAgentWaiting, Settings};
+use settings::{NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, Settings};
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 use uuid::Uuid;
 
@@ -151,6 +151,15 @@ pub(super) fn remove(id: EntityId, cx: &mut App) {
     });
 }
 
+fn play_sound(
+    enabled: bool,
+    new_events: usize,
+    setting: PlaySoundWhenAgentDone,
+    visible: bool,
+) -> bool {
+    enabled && new_events > 0 && setting.should_play(visible)
+}
+
 pub(super) fn update(
     source: &Entity<Subscription>,
     visible: bool,
@@ -190,12 +199,18 @@ pub(super) fn update(
     let additions = cx.update_default_global(|alerts: &mut Alerts, cx| {
         alerts.sync(owner, Some((scope, events)), cx)
     });
-    if additions.is_empty() || config(cx).notifications != Some(true) {
+    if additions.is_empty() {
         return;
     }
     let settings = AgentSettings::get_global(cx);
-    let sound = settings.play_sound_when_agent_done.should_play(visible);
-    if settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never && !visible {
+    let enabled = config(cx).notifications == Some(true);
+    let sound = play_sound(
+        enabled,
+        additions.len(),
+        settings.play_sound_when_agent_done,
+        visible,
+    );
+    if enabled && settings.notify_when_agent_waiting != NotifyWhenAgentWaiting::Never && !visible {
         deliver(additions, cx);
     }
     if sound {
@@ -336,4 +351,15 @@ fn latest_attempt_and_queue_determine_attention() -> anyhow::Result<()> {
     )?);
     assert_eq!(latest(&view, "one"), None);
     Ok(())
+}
+
+#[test]
+fn sound_requires_a_new_delivery_and_respects_visibility() {
+    use PlaySoundWhenAgentDone::{Always, Never, WhenHidden};
+    assert!(!play_sound(false, 1, Always, false));
+    assert!(!play_sound(true, 0, Always, false));
+    assert!(!play_sound(true, 1, Never, false));
+    assert!(!play_sound(true, 1, WhenHidden, true));
+    assert!(play_sound(true, 1, WhenHidden, false));
+    assert!(play_sound(true, 1, Always, true));
 }
