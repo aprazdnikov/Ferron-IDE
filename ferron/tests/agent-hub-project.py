@@ -1700,7 +1700,7 @@ def tasks_scenario(stack, roots):
         assert first_page != second_page
         tabs(10)
         keys("Return", "ctrl+a")
-        type_text("UNSAVED-Q2")
+        type_text("UNSAVED-Q7")
         if os.environ.get("F03_DRAFT"):
             top = 621 if english else 645
             draft = shot("before-dequeue", top, 16, 73)

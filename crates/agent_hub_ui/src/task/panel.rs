@@ -205,7 +205,8 @@ impl Board {
                         project
                             .cards
                             .iter()
-                            .find(|card| card.allowed_actions.contains(&"messages.list"))
+                            .filter(|card| card.allowed_actions.contains(&"messages.list"))
+                            .max_by_key(|card| card.allowed_actions.contains(&"messages.resume"))
                     })
                     .map(|card| card.id);
                 if let Some(task) = self.message_task
