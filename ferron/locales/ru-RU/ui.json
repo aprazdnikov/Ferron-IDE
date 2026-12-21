@@ -1,4 +1,5 @@
 {
+  "ui-hub-panel-toggle": "Agent Hub: переключить панель",
   "ui-hub-panel-running-tasks": "Задачи в работе",
   "ui-hub-panel-pending-decisions": "Ожидают решения",
   "ui-hub-panel-ready-results": "Готовые результаты",

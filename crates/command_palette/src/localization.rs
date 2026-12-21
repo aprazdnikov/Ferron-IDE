@@ -55,6 +55,7 @@ impl MenuIndex {
         let original =
             match action.name() {
                 "agent_hub::ConnectProject" => "Agent Hub: Connect Project",
+                "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",
                 "agent_hub::OpenMemory" => "Agent Hub: Open Memory",
                 "ferron::ToggleRun" => "Run",
                 "ferron::ToggleProblems" => "Problems",
@@ -166,6 +167,37 @@ mod tests {
                 assert_eq!(labels.display.as_ref(), language.menu_label(name));
                 assert_eq!(labels.display.as_ref(), language.translate(name));
                 assert_ne!(labels.display, labels.alternate);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hub_panel_has_one_bilingual_result() {
+        let action = agent_hub_ui::TogglePanel;
+        for (language, display) in [
+            (UiLanguage::Russian, "Agent Hub: переключить панель"),
+            (UiLanguage::English, "Agent Hub: Toggle Panel"),
+        ] {
+            let commands = [Command {
+                name: crate::humanize_action_name(action.name()).into(),
+                labels: MenuIndex::new(Vec::new(), language).labels(&action),
+                action: action.boxed_clone(),
+                usage: None,
+            }];
+            for query in ["agent hub", "переключить панель", "agent hub toggle panel"]
+            {
+                let mut matches = fuzzy_nucleo::match_strings(
+                    &candidates(&commands, true),
+                    query,
+                    Default::default(),
+                );
+                localize_matches(&commands, &mut matches);
+                assert_eq!(matches.len(), 1, "{query}");
+                assert_eq!(
+                    matches.first().map(|item| item.string.as_ref()),
+                    Some(display)
+                );
             }
         }
     }

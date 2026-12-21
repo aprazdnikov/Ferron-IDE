@@ -1,4 +1,5 @@
 {
+  "ui-hub-panel-toggle": "Agent Hub: Toggle Panel",
   "ui-hub-panel-running-tasks": "Running tasks",
   "ui-hub-panel-pending-decisions": "Pending decisions",
   "ui-hub-panel-ready-results": "Ready results",

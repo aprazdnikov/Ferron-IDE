@@ -209,7 +209,7 @@ def open_project(stack, name, project, neighbor=None):
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
     }}]))
     source = project / (name + "-example.py")
-    source.write_text("answer = 42\n")
+    source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
     if "F03_PANEL" in os.environ:
         env["GPUI_X11_SCALE_FACTOR"] = str(panel_scale)
@@ -218,7 +218,7 @@ def open_project(stack, name, project, neighbor=None):
     window = find(source.name)
     focus(window)
     time.sleep(1)
-    if keyboard:
+    if keyboard or "F03_PALETTE" in os.environ:
         return window
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
@@ -592,6 +592,32 @@ def resume(stack, env, neighbor, data):
     print("PASS one completed attempt")
 
 
+def palette_scenario(stack, project):
+    open_project(stack, "Main", project)
+    xdo("key", "ctrl+a", "ctrl+c", "End")
+    for language in ("ru", "en"):
+        xdo("key", "ctrl+shift+a")
+        time.sleep(0.6)
+        xdo("type", "agent hub")
+        capture("palette-" + language)
+        xdo("key", "ctrl+a")
+        if language == "ru":
+            xdo("key", "ctrl+v")
+        else:
+            xdo("type", "agent hub toggle panel")
+        capture("query-" + language)
+        xdo("key", "Return")
+        capture("opened-" + language)
+        xdo("key", "Escape" if language == "ru" else "ctrl+alt+shift+j")
+        time.sleep(0.4)
+        xdo("type", "1")
+        capture("return-" + language)
+    xdo("key", "ctrl+s")
+    time.sleep(0.8)
+    assert (project / "Main-example.py").read_text().strip() == "переключить панель11"
+    print("PASS bilingual palette and both focus shortcuts")
+
+
 def panel_scenario(stack, env):
     project = profile / "repo"
     project.mkdir()
@@ -727,6 +753,8 @@ def main():
         with ExitStack() as stack:
             selected = roots[0] / "src"
             selected.mkdir()
+            if "F03_PALETTE" in os.environ:
+                return palette_scenario(stack, selected)
             if "F03_PANEL" in os.environ:
                 return panel_scenario(stack, env)
             if keyboard:
