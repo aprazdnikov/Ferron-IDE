@@ -170,6 +170,9 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     let hub = cx.new(|cx| {
         cx.observe(&source, |_, _, cx| cx.notify()).detach();
         HubPanel {
+            #[cfg(feature = "test-client")]
+            board: (std::env::var("FERRON_HUB_TEST_CLIENT").as_deref() == Ok("1"))
+                .then(|| cx.new(|cx| crate::task::Board::new(window, cx))),
             source: source.clone(),
             focus: cx.focus_handle(),
             filter: Filter::Running,
@@ -189,9 +192,24 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
 }
 
 struct HubPanel {
+    #[cfg(feature = "test-client")]
+    board: Option<Entity<crate::task::Board>>,
     source: Entity<Subscription>,
     focus: FocusHandle,
     filter: Filter,
+}
+
+impl HubPanel {
+    fn testing(&self) -> bool {
+        #[cfg(feature = "test-client")]
+        {
+            self.board.is_some()
+        }
+        #[cfg(not(feature = "test-client"))]
+        {
+            false
+        }
+    }
 }
 
 impl Focusable for HubPanel {
@@ -321,12 +339,18 @@ impl Render for HubPanel {
                     .child(Icon::new(IconName::ListTodo).color(Color::Accent))
                     .child(Label::new("Agent Hub").weight(gpui::FontWeight::SEMIBOLD))
                     .child(div().flex_1())
-                    .when(enabled(cx), |header| {
+                    .when(enabled(cx) && !self.testing(), |header| {
                         header.child(Button::new("manage-hub", label("Connection")).on_click(
                             |_, window, cx| window.dispatch_action(Box::new(ConnectProject), cx),
                         ))
                     }),
             );
+        #[cfg(feature = "test-client")]
+        if let Some(board) = &self.board
+            && enabled(cx)
+        {
+            return body.child(board.clone());
+        }
         let snapshot = match source.current(cx) {
             Ok(snapshot) => snapshot,
             Err(reason) => {

@@ -218,7 +218,7 @@ def open_project(stack, name, project, neighbor=None):
     window = find(source.name)
     focus(window)
     time.sleep(1)
-    if keyboard or "F03_PALETTE" in os.environ:
+    if keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
         return window
     xdo("key", "ctrl+alt+j")
     capture(name + "-connect")
@@ -592,6 +592,61 @@ def resume(stack, env, neighbor, data):
     print("PASS one completed attempt")
 
 
+def tasks_scenario(stack, roots):
+    def shot(name):
+        xdo("mousemove", "100", "500")
+        capture(name)
+        return screen()
+
+    def strip(frame, top, height):
+        return b"".join(frame[(y*1400+1065)*4:(y*1400+1190)*4] for y in range(top, top+height))
+
+    first = open_project(stack, "Main", roots[0])
+    xdo("key", "ctrl+alt+shift+j")
+    initial = shot("sections")
+    click(1100, 183)
+    xdo("type", "schema")
+    filtered = shot("search")
+    assert strip(filtered, 280, 24) != strip(initial, 280, 24)
+    xdo("key", "ctrl+a", "BackSpace")
+    click(1320, 182)
+    archived = shot("archive")
+    assert strip(archived, 280, 24) != strip(initial, 280, 24)
+    click(1320, 182)
+    click(1100, 340)
+    shot("draft")
+    click(1100, 260)
+    xdo("key", "ctrl+a")
+    xdo("type", "Verify schema")
+    click(1100, 427)
+    preview = shot("preview")
+    text = strip(preview, 248, 20)
+    assert len(set(text)) > 12
+    click(1100, 116)
+    shot("offline")
+    click(1100, 116)
+    restored = shot("restored")
+    assert text == strip(restored, 248, 20)
+    assert strip(preview, 450, 90) != strip(restored, 450, 90)
+    click(1150, 146)
+    other = shot("other-project")
+    assert strip(other, 280, 24) != strip(initial, 280, 24)
+    click(1080, 146)
+    click(1100, 340)
+    assert text == strip(shot("project-restored"), 248, 20)
+    open_project(stack, "Second", roots[1])
+    xdo("key", "ctrl+alt+shift+j")
+    time.sleep(0.7)
+    click(1100, 340)
+    assert text != strip(shot("second-window"), 248, 20)
+    focus(first)
+    assert text == strip(shot("first-window"), 248, 20)
+    click(1300, 116)
+    assert text != strip(shot("revoked"), 248, 20)
+    assert not (profile / "data/agent-hub/run/ferron.sock").exists()
+    print("PASS task sections, search, archive, preview, offline draft, projects, windows, revoke")
+
+
 def palette_scenario(stack, project):
     open_project(stack, "Main", project)
     xdo("key", "ctrl+a", "ctrl+c", "End")
@@ -753,6 +808,8 @@ def main():
         with ExitStack() as stack:
             selected = roots[0] / "src"
             selected.mkdir()
+            if os.environ.get("FERRON_HUB_TEST_CLIENT") == "1":
+                return tasks_scenario(stack, roots)
             if "F03_PALETTE" in os.environ:
                 return palette_scenario(stack, selected)
             if "F03_PANEL" in os.environ:

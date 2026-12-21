@@ -77,7 +77,12 @@ fn label(cx: &App, text: &'static str) -> &'static str {
     UiLanguage::label(cx, text)
 }
 
-fn field(hint: &'static str, lines: usize, window: &mut Window, cx: &mut App) -> Entity<Editor> {
+pub(crate) fn field(
+    hint: &'static str,
+    lines: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Editor> {
     cx.new(|cx| {
         let mut editor = if lines == 1 {
             Editor::single_line(window, cx)
@@ -613,7 +618,7 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-fn input(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
+pub(crate) fn input(editor: &Entity<Editor>, cx: &App) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()

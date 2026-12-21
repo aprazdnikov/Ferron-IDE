@@ -29,6 +29,7 @@ util.workspace = true
 workspace.workspace = true
 
 [features]
+test-client = []
 ferron-tests = ["agent_hub/ferron-tests", "editor/test-support", "workspace/test-support"]
 
 [dev-dependencies]

@@ -1,6 +1,8 @@
 mod memory;
 #[cfg(target_os = "linux")]
 mod subscription;
+#[cfg(all(target_os = "linux", any(test, feature = "test-client")))]
+mod task;
 #[cfg(target_os = "linux")]
 pub use subscription::hub_panel::register;
 #[cfg(target_os = "linux")]
