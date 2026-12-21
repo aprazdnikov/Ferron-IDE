@@ -46,6 +46,7 @@ pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
     pub messages: bool,
+    pub interactions: bool,
     pub generation: u64,
     pub project: Resolved,
     pub view: View,
@@ -109,6 +110,14 @@ pub struct Session {
     shared: Arc<Mutex<Shared>>,
     cancelled: Arc<AtomicBool>,
     forget: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AccessScope {
+    Read,
+    Write,
+    WriteWithMessages,
+    WriteWithDecisions,
 }
 
 impl Session {
@@ -235,7 +244,7 @@ impl Session {
         access: Access,
         installation: Option<Installation>,
     ) -> Result<()> {
-        self.open(access, installation, false, false)
+        self.open(access, installation, AccessScope::Read)
     }
 
     pub fn request_write(&mut self, access: Access) -> Result<()> {
@@ -243,7 +252,7 @@ impl Session {
             !self.has_binding(),
             "Forget the old grant before requesting write access"
         );
-        self.open(access, None, true, false)
+        self.open(access, None, AccessScope::Write)
     }
 
     pub fn request_messages(&mut self, access: Access) -> Result<()> {
@@ -251,15 +260,22 @@ impl Session {
             !self.has_binding(),
             "Forget the old grant before requesting message access"
         );
-        self.open(access, None, true, true)
+        self.open(access, None, AccessScope::WriteWithMessages)
+    }
+
+    pub fn request_interactions(&mut self, access: Access) -> Result<()> {
+        ensure!(
+            !self.has_binding(),
+            "Forget the old grant before requesting decisions"
+        );
+        self.open(access, None, AccessScope::WriteWithDecisions)
     }
 
     fn open(
         &mut self,
         access: Access,
         installation: Option<Installation>,
-        write: bool,
-        messages: bool,
+        scope: AccessScope,
     ) -> Result<()> {
         self.disconnect();
         if !access.permits(&self.selection, Channel::Hub) || !self.can_reconnect(&self.selection) {
@@ -275,9 +291,14 @@ impl Session {
             .shared
             .lock()
             .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
+        let write = scope != AccessScope::Read;
         if write || shared.binding.is_none() {
             shared.tasks.write = write;
-            shared.tasks.messages = messages;
+            shared.tasks.messages = matches!(
+                scope,
+                AccessScope::WriteWithMessages | AccessScope::WriteWithDecisions
+            );
+            shared.tasks.interactions = scope == AccessScope::WriteWithDecisions;
             shared.session_id = uuid::Uuid::new_v4();
         }
         shared.state = State::new(Phase::Connecting);
@@ -557,7 +578,9 @@ impl Worker {
         self.current()?.state.welcome = Some(Arc::new(connection.welcome().clone()));
         self.notify();
         let messages = self.current()?.tasks.messages;
+        let interactions = self.current()?.tasks.interactions;
         if !connection.supports("events.subscribe")
+            || (interactions && !connection.supports("approvals.list"))
             || (messages && !connection.supports("messages.list"))
         {
             return Err(Phase::Incompatible);
@@ -580,7 +603,14 @@ impl Worker {
             connection.client.call(AccessRequest {
                 root: root.clone(),
                 operation_id: operation(),
-                actions: if messages {
+                actions: if interactions {
+                    vec![
+                        "tasks.read".into(),
+                        "tasks.write".into(),
+                        "messages".into(),
+                        "interactions".into(),
+                    ]
+                } else if messages {
                     vec!["tasks.read".into(), "tasks.write".into(), "messages".into()]
                 } else if write {
                     vec!["tasks.read".into(), "tasks.write".into()]
@@ -608,6 +638,7 @@ impl Worker {
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
         if previous.is_some_and(|(_, old)| old != project_id)
+            || (interactions && !grant.actions.iter().any(|action| action == "interactions"))
             || (messages && !grant.actions.iter().any(|action| action == "messages"))
             || (write && !grant.actions.iter().any(|action| action == "tasks.write"))
             || !grant.actions.iter().any(|action| action == "tasks.read")
@@ -654,7 +685,8 @@ impl Worker {
                 if reply.state != AccessState::Granted {
                     return Err(phase(reply.state));
                 }
-                if (messages && !reply.actions.iter().any(|action| action == "messages"))
+                if (interactions && !reply.actions.iter().any(|action| action == "interactions"))
+                    || (messages && !reply.actions.iter().any(|action| action == "messages"))
                     || (write && !reply.actions.iter().any(|action| action == "tasks.write"))
                     || !reply.actions.iter().any(|action| action == "tasks.read")
                 {
@@ -686,6 +718,7 @@ impl Worker {
         shared.state.snapshot = Some(Arc::new(Snapshot {
             writable: shared.tasks.write,
             messages: shared.tasks.messages,
+            interactions: shared.tasks.interactions,
             session_id: shared.session_id,
             generation: self.generation,
             project: project.clone(),
@@ -1135,16 +1168,28 @@ mod tests {
     #[test]
     fn write_requires_version_and_capability_before_sending_root() -> Result<()> {
         use std::io::BufRead;
-        for version in ["1.0", "1.1"] {
+        for (version, capabilities, request) in [
+            (
+                "1.0",
+                json!(["tasks.read", "tasks.write"]),
+                Session::request_write as fn(&mut Session, Access) -> Result<()>,
+            ),
+            ("1.1", json!(["tasks.read"]), Session::request_write),
+            (
+                "1.1",
+                json!(["tasks.read", "tasks.write"]),
+                Session::request_messages,
+            ),
+            (
+                "1.1",
+                json!(["tasks.read", "tasks.write", "messages"]),
+                Session::request_interactions,
+            ),
+        ] {
             let (_home, endpoint, listener, selection) = stand()?;
             let mut session = Session::new(endpoint, selection.clone())?;
-            session.request_write(access(&selection))?;
+            request(&mut session, access(&selection))?;
             let mut server = Server::accept(&listener)?;
-            let capabilities = if version == "1.0" {
-                json!(["tasks.read", "tasks.write"])
-            } else {
-                json!(["tasks.read"])
-            };
             server.reply("system.hello",json!({"version":version,"app_version":"1.6","capabilities":capabilities,"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
             wait(&session, Phase::Incompatible)?;
             assert!(server.0.fill_buf()?.is_empty());

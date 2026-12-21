@@ -12,6 +12,8 @@ pub enum Command {
     MessagesRemove(MessagesRemove),
     MessagesMove(MessagesMove),
     MessagesResume(MessagesResume),
+    Approve(Approve),
+    Answer(Answer),
     Stop(Stop),
     Archive(Archive),
     Get(GetTask),
@@ -33,6 +35,12 @@ pub enum Response {
     Receipt(Receipt),
 }
 
+pub fn unexpired(pending: &Pending) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&pending.deadline).is_ok_and(|deadline| {
+        deadline > chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+    })
+}
+
 impl Command {
     pub fn operation(&self) -> Option<OperationId> {
         match self {
@@ -44,6 +52,8 @@ impl Command {
             Self::MessagesRemove(value) => Some(value.operation_id.clone()),
             Self::MessagesMove(value) => Some(value.operation_id.clone()),
             Self::MessagesResume(value) => Some(value.operation_id.clone()),
+            Self::Approve(value) => Some(value.operation_id.clone()),
+            Self::Answer(value) => Some(value.operation_id.clone()),
             Self::Stop(value) => Some(value.operation_id.clone()),
             Self::Archive(value) => Some(value.operation_id.clone()),
             Self::Messages(..)
@@ -60,6 +70,42 @@ impl Command {
     }
 
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
+        let decision = match self {
+            Self::Approve(value) => Some((
+                &value.project_id,
+                &value.task_id,
+                &value.request_id,
+                &value.run_token,
+                value.expected_revision,
+                Decision::Approval,
+            )),
+            Self::Answer(value) => Some((
+                &value.project_id,
+                &value.task_id,
+                &value.request_id,
+                &value.run_token,
+                value.expected_revision,
+                Decision::Question,
+            )),
+            _ => None,
+        };
+        if let Some((project, task, request, token, revision, kind)) = decision {
+            return snapshot.interactions
+                && project == &snapshot.view.project_id
+                && snapshot
+                    .view
+                    .active
+                    .iter()
+                    .any(|active| active.task_id == *task && active.run_token.0 == token.0)
+                && snapshot.view.pending.iter().any(|item| {
+                    item.task_id == *task
+                        && item.request_id == *request
+                        && item.kind == kind
+                        && item.run_token.0 == token.0
+                        && item.revision.is_some_and(|current| current.0 == revision.0)
+                        && unexpired(item)
+                });
+        }
         let (id, revision, method, project) = match self {
             Self::Messages(project, id) => {
                 return snapshot.messages
@@ -183,6 +229,8 @@ impl Command {
             Self::MessagesRemove(value) => client.call(value),
             Self::MessagesMove(value) => client.call(value),
             Self::MessagesResume(value) => client.call(value),
+            Self::Approve(value) => client.call(value),
+            Self::Answer(value) => client.call(value),
             Self::Stop(value) => client.call(value),
             Self::Archive(value) => client.call(value),
             Self::Get(value) => return client.call(value).map(Response::Details),
@@ -210,6 +258,7 @@ struct Request {
 pub(super) struct Queue {
     pub(super) write: bool,
     pub(super) messages: bool,
+    pub(super) interactions: bool,
     pending: Option<Request>,
 }
 impl Queue {
@@ -294,6 +343,7 @@ impl Worker {
             return Ok(true);
         }
         self.check()?;
+        let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
@@ -317,11 +367,13 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
-        let denied = matches!(
-            result,
-            Err(Kind::WrongProject | Kind::AccessDenied | Kind::Expired)
-        );
+        let denied = !(decision && matches!(result, Err(Kind::Expired)))
+            && matches!(
+                result,
+                Err(Kind::WrongProject | Kind::AccessDenied | Kind::Expired)
+            );
         let refresh = connection.client.view().is_none()
+            || (decision && matches!(result, Err(Kind::Expired | Kind::AlreadyResolved)))
             || matches!(
                 result,
                 Err(Kind::Busy
@@ -356,6 +408,7 @@ mod tests {
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             messages: false,
+            interactions: false,
             generation: 1,
             project: serde_json::from_value(
                 json!({"project_id":"A","canonical_root":"/a","actual_root":"/a","repository_id":"repo","confirmed":true}),
@@ -379,6 +432,29 @@ mod tests {
         assert!(stop("first", 7).valid_for(&snapshot));
         assert!(!stop("first", 6).valid_for(&snapshot));
         assert!(!stop("other", 7).valid_for(&snapshot));
+        let decision = Command::Approve(Approve {
+            project_id: project_id.clone(),
+            task_id: "1".into(),
+            operation_id: OperationId(uuid::Uuid::new_v4()),
+            expected_revision: Counter(7),
+            run_token: RunToken("first".into()),
+            request_id: "one".into(),
+            allow: true,
+        });
+        let mut pending: Pending = serde_json::from_value(
+            json!({"task_id":"1","run_token":"first","request_id":"one","kind":"approval","text":"Approve","revision":"7","deadline":"2099-01-01T00:00:00Z"}),
+        )?;
+        snapshot.view.pending = vec![pending.clone()];
+        assert!(!decision.valid_for(&snapshot));
+        snapshot.interactions = true;
+        assert!(decision.valid_for(&snapshot));
+        pending.request_id = "two".into();
+        snapshot.view.pending = vec![pending.clone()];
+        assert!(!decision.valid_for(&snapshot));
+        pending.request_id = "one".into();
+        pending.deadline = "2000-01-01T00:00:00Z".into();
+        snapshot.view.pending = vec![pending];
+        assert!(!decision.valid_for(&snapshot));
         snapshot.view.active.clear();
         assert!(!stop("first", 7).valid_for(&snapshot));
         let list = Command::Messages(project_id, "1".into());
