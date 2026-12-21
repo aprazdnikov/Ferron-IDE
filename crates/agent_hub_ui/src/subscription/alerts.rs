@@ -86,6 +86,7 @@ struct Scope {
 
 #[derive(Default)]
 struct Alerts {
+    foreground: HashSet<EntityId>,
     windows: HashMap<EntityId, (Scope, HashSet<Event>)>,
     history: HashMap<Scope, VecDeque<Event>>,
     visible: HashMap<(Scope, Event), SharedString>,
@@ -93,6 +94,22 @@ struct Alerts {
 impl gpui::Global for Alerts {}
 
 impl Alerts {
+    fn set_visible(&mut self, owner: EntityId, visible: bool) {
+        if visible {
+            self.foreground.insert(owner);
+        } else {
+            self.foreground.remove(&owner);
+        }
+    }
+
+    fn any_visible(&self, scope: &Scope) -> bool {
+        self.foreground.iter().any(|owner| {
+            self.windows
+                .get(owner)
+                .is_some_and(|(active, _)| active == scope)
+        })
+    }
+
     fn sync(
         &mut self,
         owner: EntityId,
@@ -102,7 +119,8 @@ impl Alerts {
         let previous = self.windows.remove(&owner);
         let mut additions = Vec::new();
         if let Some((scope, events)) = current {
-            let initial = previous.as_ref().is_none_or(|(old, _)| old != &scope);
+            let initial = previous.as_ref().is_none_or(|(old, _)| old != &scope)
+                && !self.windows.values().any(|(other, _)| other == &scope);
             for event in &events {
                 let key = (scope.clone(), event.clone());
                 if let Entry::Vacant(slot) = self.visible.entry(key) {
@@ -145,8 +163,13 @@ impl Alerts {
     }
 }
 
+pub(super) fn visibility(owner: EntityId, visible: bool, cx: &mut App) {
+    cx.default_global::<Alerts>().set_visible(owner, visible);
+}
+
 pub(super) fn remove(id: EntityId, cx: &mut App) {
     cx.update_default_global(|alerts: &mut Alerts, cx| {
+        alerts.set_visible(id, false);
         alerts.sync(id, None, cx);
     });
 }
@@ -196,8 +219,10 @@ pub(super) fn update(
                 .filter(|event| !matches!(event, Event::Accepted | Event::Deferred)),
         )
         .collect();
-    let additions = cx.update_default_global(|alerts: &mut Alerts, cx| {
-        alerts.sync(owner, Some((scope, events)), cx)
+    let (additions, visible) = cx.update_default_global(|alerts: &mut Alerts, cx| {
+        alerts.set_visible(owner, visible);
+        let additions = alerts.sync(owner, Some((scope.clone(), events)), cx);
+        (additions, alerts.any_visible(&scope))
     });
     if additions.is_empty() {
         return;
@@ -362,4 +387,73 @@ fn sound_requires_a_new_delivery_and_respects_visibility() {
     assert!(!play_sound(true, 1, WhenHidden, true));
     assert!(play_sound(true, 1, WhenHidden, false));
     assert!(play_sound(true, 1, Always, true));
+}
+
+#[cfg(all(test, feature = "ferron-tests"))]
+#[gpui::test]
+async fn additional_window_cannot_consume_an_attempt(cx: &mut gpui::TestAppContext) {
+    let scope = Scope {
+        profile: "test".into(),
+        root: "/repo".into(),
+        repository: "repo".into(),
+    };
+    let first = cx.new(|_| ()).entity_id();
+    let second = cx.new(|_| ()).entity_id();
+    let ready = |run| HashSet::from([Event::Ready("1".into(), run)]);
+    cx.update(|cx| {
+        for order in [[first, second], [second, first]] {
+            let mut alerts = Alerts::default();
+            assert!(
+                alerts
+                    .sync(first, Some((scope.clone(), HashSet::new())), cx)
+                    .is_empty()
+            );
+            for (events, count) in [
+                (ready(1), 1),
+                (ready(1), 0),
+                (HashSet::new(), 0),
+                (ready(1), 0),
+                (ready(2), 1),
+            ] {
+                let delivered = order
+                    .into_iter()
+                    .map(|owner| {
+                        alerts
+                            .sync(owner, Some((scope.clone(), events.clone())), cx)
+                            .len()
+                    })
+                    .sum::<usize>();
+                assert_eq!(delivered, count);
+            }
+            for shown in [first, second] {
+                for owner in order {
+                    alerts.set_visible(owner, owner == shown);
+                }
+                let mut count = 0;
+                for owner in order {
+                    let events = ready(if shown == first { 3 } else { 4 });
+                    let additions = alerts.sync(owner, Some((scope.clone(), events)), cx);
+                    count += additions.len();
+                    assert!(alerts.any_visible(&scope));
+                    assert!(!play_sound(
+                        true,
+                        additions.len(),
+                        PlaySoundWhenAgentDone::WhenHidden,
+                        alerts.any_visible(&scope)
+                    ));
+                }
+                assert_eq!(count, 1);
+            }
+            for owner in order {
+                alerts.sync(owner, None, cx);
+            }
+            assert!(!alerts.any_visible(&scope));
+            assert!(alerts.history.is_empty());
+            assert!(
+                alerts
+                    .sync(second, Some((scope.clone(), ready(4))), cx)
+                    .is_empty()
+            );
+        }
+    });
 }

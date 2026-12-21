@@ -244,14 +244,26 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         }
     });
     let panel_id = hub.entity_id();
-    cx.observe_in(&source, window, move |workspace, source, window, cx| {
-        let visible = window.is_window_active()
+    let panel_visible = move |workspace: &Workspace, window: &Window, cx: &App| {
+        window.is_window_active()
             && workspace.all_docks().iter().any(|dock| {
                 dock.read(cx)
                     .visible_panel()
                     .is_some_and(|panel| panel.panel_id() == panel_id)
-            });
-        super::alerts::update(&source, visible, cx);
+            })
+    };
+    cx.observe_window_activation(window, move |workspace, window, cx| {
+        super::alerts::visibility(cx.entity_id(), panel_visible(workspace, window, cx), cx);
+    })
+    .detach();
+    for dock in workspace.all_docks() {
+        cx.observe_in(dock, window, move |workspace, _, window, cx| {
+            super::alerts::visibility(cx.entity_id(), panel_visible(workspace, window, cx), cx);
+        })
+        .detach();
+    }
+    cx.observe_in(&source, window, move |workspace, source, window, cx| {
+        super::alerts::update(&source, panel_visible(workspace, window, cx), cx);
     })
     .detach();
     workspace.add_panel(hub, window, cx);
