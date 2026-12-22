@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
+    panel-receipts) scenarios=(panel-direct-found panel-direct-unknown panel-direct-foreign panel-direct panel-direct-denied panel-direct-swap) ;;
+    step-drafts) scenarios=(step-retry step-resume step-drop-retry step-drop-resume) ;;
     panel-revisions) scenarios=(panel-renewed panel-dirty-resaved-escape panel-dirty-resaved-options-escape panel-direct panel-direct-denied panel-direct-swap) ;;
     panel-drafts) scenarios=(panel-dirty-open panel-dirty-escape panel-dirty-options panel-dirty-options-escape panel-dirty-panel panel-dirty-panel-escape panel-dirty-panel-options panel-dirty-panel-options-escape) ;;
     panel-options) scenarios=(panel-options-model panel-options-mode panel-options-effort panel-options-empty) ;;
@@ -18,7 +20,7 @@ case "${1:-all}" in
     context-checks) scenarios=(context context-rules context-policy context-isolate context-late context-stale_rules context-1.0 context-1.1 context-revoke context-ascii context-utf8 context-limit_exceeded context-source context-options context-checkout context-preview-wrong context-rules-wrong context-rules-project context-final-rules context-replace-root context-instructions context-rules-instructions context-rules-ascii context-rules-utf8 context-access-extra context-verification context-workflow) ;;
     all) scenarios=(context queues archive-receipt pause preflight allow deny decision-receipt questions windows answer-revision race cycle conflict started legacy partial dual-draft short-lease lease-aba lease-denied lease-reverse lease-restricted claim message-claim message-late reservation review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-normal|all]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-normal|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()
@@ -33,6 +35,7 @@ for scenario in "${scenarios[@]}"; do
             elif [[ -n ${FERRON_FIXTURE_OWNER:-} ]]; then
                 flags+=(-v "$(realpath "$FERRON_FIXTURE_OWNER"):/opt/fixture-owner:ro")
             fi ;;
+        step-*) flags=(-e F03_LIVE_QUEUE=step -e "F03_STEP=${scenario#step-}") ;;
         cycle) ;;
         context-*) flags=(-e F03_LIVE_QUEUE=context -e "F04_PROBE=${scenario#context-}") ;;
         context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race) flags=(-e "F03_LIVE_QUEUE=$scenario") ;;

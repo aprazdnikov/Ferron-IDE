@@ -1091,7 +1091,7 @@ mod tests {
             session.finish_start_lookup(&operation());
             assert_eq!(
                 session.begin_start_lookup(&snapshot),
-                Some((None, pending.clone()))
+                Some(("task".into(), pending.clone(), true))
             );
             assert!(session.begin_start_lookup(&snapshot).is_none());
             seed(&session)?;

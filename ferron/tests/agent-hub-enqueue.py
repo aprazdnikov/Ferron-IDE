@@ -37,6 +37,16 @@ def exercise(root, home, book, mode, restart):
     assert not rpc("queue.list", scope)["queue"]
     del request["confirm_method"]
     operation = identifier()
+    lose_reply = mode in ("lost", "restart") or mode.startswith("lost-")
+    transition = mode.removeprefix("lost-")
+    def release():
+        rpc("approvals.respond", dict(**scope, task_id=blocker["task_id"], operation_id=identifier(),
+                                      run_token=pending["run_token"], request_id=pending["request_id"],
+                                      expected_revision=pending["revision"], allow=True))
+
+    def runs():
+        return next(item for item in json.loads(book.read_bytes())["tasks"] if str(item["id"]) == task["task_id"])["runs"]
+
     writes = []
     previews = []
     handshake = []
@@ -92,9 +102,12 @@ def exercise(root, home, book, mode, restart):
                     replies.append(consent)
                     continue
                 if "receipt" in frame:
-                    assert methods[-1] == "queue.list"
-                    assert frame["row"]["state"] == ("paused" if mode == "restart" and recover else "waiting")
-                    assert frame["row"]["reason"] == ("stale_result" if mode == "restart" and recover else "workspace_busy")
+                    observation = frame["observation"]
+                    assert observation["status"] == (transition if transition in ("started", "removed", "refresh") else "queued"), observation
+                    if observation["status"] == "queued":
+                        row = observation["row"]
+                        assert row["state"] == ("paused" if mode == "restart" and recover else "waiting")
+                        assert row["reason"] == ("stale_result" if mode == "restart" and recover else "workspace_busy")
                     print(json.dumps(frame))
                     assert process.wait(timeout=5) == 0
                     return frame["receipt"]
@@ -110,6 +123,16 @@ def exercise(root, home, book, mode, restart):
                     assert consent and frame["params"]["operation_id"] == operation
                     writes.append(frame)
                 print(json.dumps(frame if method != "access.bind" else dict(method=method)))
+                if method == "queue.list":
+                    if transition == "removed":
+                        rpc("queue.dequeue", dict(**scope, task_id=task["task_id"], operation_id=identifier(),
+                                                  expected_revision=delivered[0]["task"]["revision"]))
+                    elif transition == "started":
+                        release()
+                        stand.until(runs, "target attempt")
+                    elif transition == "refresh":
+                        process.stdin.close()
+                        continue
                 channel.sendall(line)
                 while True:
                     data = stream.readline()
@@ -129,7 +152,7 @@ def exercise(root, home, book, mode, restart):
                     replies.append(response)
                     if matched and method == "queue.enqueue":
                         delivered.append(response["result"])
-                    if matched and method == "queue.enqueue" and mode != "success":
+                    if matched and method == "queue.enqueue" and lose_reply:
                         process.stdin.close()
                         assert json.loads(process.stdout.readline()) == {"lost": True}
                         assert process.wait(timeout=5) == 0
@@ -163,9 +186,10 @@ def exercise(root, home, book, mode, restart):
         event = rpc.last_event
         return rows and event and event["queue"] == rows and rows[0]
 
-    row = stand.until(waiting, "waiting row in list and subscription")
-    assert row["task_id"] == task["task_id"] and row["state"] == "waiting"
-    print(json.dumps(dict(event=rpc.last_event["queue"], listed=row)))
+    if lose_reply or mode == "success":
+        row = stand.until(waiting, "waiting row in list and subscription")
+        assert row["task_id"] == task["task_id"] and row["state"] == "waiting"
+        print(json.dumps(dict(event=rpc.last_event["queue"], listed=row)))
     if mode == "restart":
         restart()
         rpc, current = stand.write_session(root, home, confirm=True)
@@ -177,13 +201,18 @@ def exercise(root, home, book, mode, restart):
                               new_repository=resolved["repository_id"], device=identity.st_dev, inode=identity.st_ino)))
         project, repository = current, resolved["repository_id"]
         scope = dict(project_id=project)
-    if mode != "success":
+    if lose_reply:
         recovered = drive(recover=True)
         assert recovered == dict(receipt, project_id=project)
         assert lookups == [operation]
     else:
         assert not lookups
         assert receipt == delivered[0]
+    if transition in ("removed", "started", "refresh"):
+        assert rpc("operations.get", dict(**scope, operation_id=operation)) == receipt
+        assert len(writes) == 1 and len(runs()) == int(transition == "started")
+        print("PASS", mode, operation, "one enqueue, attempts", len(runs()), "client lookups", len(lookups), "observer lookups 1")
+        return
     row, = rpc("queue.list", scope)["queue"]
     card = rpc("tasks.get", dict(**scope, task_id=task["task_id"]))["task"]
     target = dict(**scope, task_id=task["task_id"], expected_revision=card["revision"])
@@ -242,5 +271,5 @@ spec = importlib.util.spec_from_file_location("stand", "/delivery/scripts/ferron
 stand = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stand)
 stand.run = run
-for scenario in ("success", "lost", "restart"):
+for scenario in ("success", "lost", "restart", "removed", "started", "refresh", "lost-removed", "lost-started", "lost-refresh"):
     stand.isolated(scenario)

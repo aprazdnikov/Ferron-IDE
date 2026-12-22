@@ -51,7 +51,9 @@ fn main() -> Result<(), Error> {
     match outcome {
         Outcome::Unknown(_) => println!("{}", json!({"lost":true})),
         Outcome::Cancelled => {}
-        Outcome::Accepted(receipt, row) => println!("{}", json!({"receipt":receipt,"row":row})),
+        Outcome::Accepted(receipt, row) => {
+            println!("{}", json!({"receipt":receipt,"observation":row}))
+        }
     }
     Ok(())
 }

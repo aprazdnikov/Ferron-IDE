@@ -58,7 +58,42 @@ pub struct Session<R, W> {
 pub enum Outcome {
     Cancelled,
     Unknown(Ticket),
-    Accepted(Receipt, Queued),
+    Accepted(Receipt, Observation),
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "status", content = "row", rename_all = "snake_case")]
+pub enum Observation {
+    Queued(Queued),
+    Started,
+    Removed,
+    Refresh,
+}
+
+pub fn current(view: &hub_protocol::View, receipt: &Receipt) -> Observation {
+    let task = &receipt.task.task_id;
+    if view.project_id != receipt.project_id {
+        return Observation::Refresh;
+    }
+    let Some(card) = view.tasks.iter().find(|card| &card.task_id == task) else {
+        return Observation::Refresh;
+    };
+    if card.revision.0 < receipt.task.revision.0 {
+        return Observation::Refresh;
+    }
+    if let Some(row) = view.queue.iter().find(|row| &row.task_id == task) {
+        return Observation::Queued(row.clone());
+    }
+    if view.active.iter().any(|entry| &entry.task_id == task)
+        || view.results.iter().any(|entry| &entry.task_id == task)
+    {
+        return Observation::Started;
+    }
+    if card.revision.0 > receipt.task.revision.0 && card.status == hub_protocol::TaskStatus::Planned
+    {
+        return Observation::Removed;
+    }
+    Observation::Refresh
 }
 
 impl<R: BufRead, W: Write> Session<R, W> {
@@ -170,15 +205,42 @@ impl<R: BufRead, W: Write> Session<R, W> {
     fn observe(mut self, receipt: Receipt) -> Result<Outcome, Error> {
         self.ticket.verify(&self.project, &receipt)?;
         self.ticket.check(&self.project.actual_root)?;
+        let state = match self.read_state(&receipt) {
+            Ok(state) => state,
+            Err(Error::Remote(error))
+                if matches!(
+                    error.data.kind,
+                    Kind::AccessDenied | Kind::Expired | Kind::WrongProject
+                ) =>
+            {
+                return Err(Error::Remote(error));
+            }
+            Err(Error::Protocol(
+                kind @ (Kind::AccessDenied | Kind::Expired | Kind::WrongProject),
+            )) => return Err(kind.into()),
+            Err(_) => Observation::Refresh,
+        };
+        self.ticket.check(&self.project.actual_root)?;
+        Ok(Outcome::Accepted(receipt, state))
+    }
+
+    fn read_state(&mut self, receipt: &Receipt) -> Result<Observation, Error> {
         let rows = self.client.call(Queue {
-            project_id: self.project.project_id,
+            project_id: self.project.project_id.clone(),
         })?;
-        let row = rows
+        if let Some(row) = rows
             .queue
             .into_iter()
             .find(|row| row.task_id == self.ticket.task)
-            .ok_or(Kind::StaleResult)?;
-        Ok(Outcome::Accepted(receipt, row))
+        {
+            return Ok(Observation::Queued(row));
+        }
+        self.ticket.check(&self.project.actual_root)?;
+        self.client.subscribe(self.project.project_id.clone())?;
+        Ok(self
+            .client
+            .view()
+            .map_or(Observation::Refresh, |view| current(view, receipt)))
     }
 }
 

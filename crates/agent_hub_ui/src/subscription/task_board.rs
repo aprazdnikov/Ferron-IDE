@@ -40,6 +40,7 @@ enum Control {
     Check,
     Finish,
     FinishStart,
+    CheckStart,
     Filter,
     Copies,
     Visit(String),
@@ -367,7 +368,7 @@ pub(super) struct Board {
     fields: [Entity<Editor>; 3],
     options_open: bool,
     recovery: Option<Recovery>,
-    manual_start: Option<OperationId>,
+    manual_start: Option<(String, OperationId)>,
     filter: usize,
     copies: Vec<(String, agent_hub::memory::Directory)>,
     confirmation: Option<Confirmation>,
@@ -558,14 +559,29 @@ impl Board {
             .collect()
     }
 
-    fn remove_replaced(&mut self, key: &Option<String>, previous: Option<&Arc<Draft>>) {
+    fn remove_replaced(&mut self, command: &Command, previous: Option<&Arc<Draft>>) {
+        let key = match command {
+            Command::Create(_) => None,
+            Command::Edit(edit) => Some(edit.task_id.clone()),
+            Command::Retry(step)
+                if previous.is_some_and(|draft| draft.action == Action::Retry(step.run)) =>
+            {
+                Some(step.task_id.clone())
+            }
+            Command::Resume(step)
+                if previous.is_some_and(|draft| draft.action == Action::Resume) =>
+            {
+                Some(step.task_id.clone())
+            }
+            _ => return,
+        };
         if let Some(previous) = previous
             && self
                 .drafts
-                .get(key)
+                .get(&key)
                 .is_some_and(|current| Arc::ptr_eq(current, previous))
         {
-            self.drafts.remove(key);
+            self.drafts.remove(&key);
         }
     }
 
@@ -875,13 +891,30 @@ impl Board {
         let Some(session) = self.source.read(cx).session.as_ref() else {
             return;
         };
-        let Some((task, operation_id)) = session.begin_start_lookup(snapshot) else {
+        let Some((task, operation_id, manual)) = session.begin_start_lookup(snapshot) else {
             return;
         };
-        let Some(task) = task else {
-            self.manual_start = Some(operation_id);
+        if manual {
+            self.manual_start = Some((task, operation_id));
+        } else {
+            self.check_start(snapshot, task, operation_id, cx);
+        }
+    }
+
+    fn check_start(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        task: String,
+        operation_id: OperationId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.source.read(cx).session.as_ref() else {
             return;
         };
+        if !session.can_check_start(snapshot, &task, &operation_id) {
+            self.message = Some("No write access");
+            return;
+        }
         let project_id = snapshot.view.project_id.clone();
         let reply = session.submit(
             snapshot.clone(),
@@ -899,9 +932,10 @@ impl Board {
                     if receipt.operation_id == operation_id && receipt.project_id == project_id
                     && receipt.task.task_id == task)
                 {
+                    this.manual_start = None;
                     this.message = Some("Run accepted");
                 } else {
-                    this.manual_start = Some(operation_id);
+                    this.manual_start = Some((task, operation_id));
                 }
                 cx.notify();
             })
@@ -1014,17 +1048,10 @@ impl Board {
                                     );
                                 }
                                 if let Some(pending) = this.recovery.take() {
-                                    let key = match &pending.command {
-                                        Command::Create(_) => None,
-                                        Command::Edit(edit) => Some(edit.task_id.clone()),
-                                        _ => None,
-                                    };
-                                    if matches!(
-                                        pending.command,
-                                        Command::Create(_) | Command::Edit(_)
-                                    ) {
-                                        this.remove_replaced(&key, pending.replaced.as_ref());
-                                    }
+                                    this.remove_replaced(
+                                        &pending.command,
+                                        pending.replaced.as_ref(),
+                                    );
                                     if let Command::Create(created) = pending.command
                                         && this.editing
                                         && this.selected.is_none()
@@ -1044,8 +1071,10 @@ impl Board {
                             }
                         }
                         Ok(Response::Receipt(receipt))
-                            if matches!(command, Command::StartSelection(_))
-                                && !command.confirms(&receipt, &snapshot.view.project_id) =>
+                            if matches!(
+                                command,
+                                Command::StartSelection(_) | Command::Retry(_) | Command::Resume(_)
+                            ) && !command.confirms(&receipt, &snapshot.view.project_id) =>
                         {
                             this.recovery = Some(Recovery {
                                 replaced,
@@ -1064,9 +1093,7 @@ impl Board {
                                 cx.notify();
                                 return;
                             }
-                            if matches!(command, Command::Create(_) | Command::Edit(_)) {
-                                this.remove_replaced(&submitted, replaced.as_ref());
-                            }
+                            this.remove_replaced(&command, replaced.as_ref());
                             if control == Control::Launch {
                                 this.contexts.open = false;
                                 this.editing = false;
@@ -1262,9 +1289,14 @@ impl Form<Control> for Board {
             }
             Control::Options => self.options_open = !self.options_open,
             Control::Filter => self.filter = (self.filter + 1) % FILTERS.len(),
+            Control::CheckStart => {
+                if let Some((task, operation)) = self.manual_start.clone() {
+                    self.check_start(&snapshot, task, operation, cx);
+                }
+            }
             Control::Finish | Control::FinishStart => {
                 let operation = if control == Control::FinishStart {
-                    self.manual_start.take()
+                    self.manual_start.take().map(|(_, operation)| operation)
                 } else {
                     self.recovery
                         .take()
@@ -1513,10 +1545,16 @@ impl Render for Board {
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
         }
-        if let Some(operation) = &self.manual_start {
+        if let Some((_, operation)) = &self.manual_start {
             body = body
                 .child(Label::new(label(reason(Kind::OutcomeUnknown))).color(Color::Warning))
                 .child(Label::new(operation.0.to_string()).size(LabelSize::Small))
+                .child(route.button(
+                    Control::CheckStart,
+                    Button::new("check-start", label("Check receipt")),
+                    window,
+                    cx,
+                ))
                 .child(route.button(
                     Control::FinishStart,
                     Button::new("finish-start", label("Finish manual review")),

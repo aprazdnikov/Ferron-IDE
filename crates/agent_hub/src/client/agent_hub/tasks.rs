@@ -96,6 +96,8 @@ impl Command {
             && receipt.project_id == *project
             && match self {
                 Self::StartSelection(request) => request.start.task_id == receipt.task.task_id,
+                Self::Retry(step) => step.task_id == receipt.task.task_id,
+                Self::Resume(step) => step.task_id == receipt.task.task_id,
                 Self::Archive(request) => {
                     request.task_id == receipt.task.task_id
                         && request.archived == receipt.task.archived
@@ -415,7 +417,7 @@ impl Queue {
 }
 
 impl Session {
-    pub fn begin_start_lookup(&self, snapshot: &Snapshot) -> Option<(Option<String>, OperationId)> {
+    pub fn begin_start_lookup(&self, snapshot: &Snapshot) -> Option<(String, OperationId, bool)> {
         if !snapshot.writable
             || !snapshot.project.confirmed
             || !self.is_current(snapshot)
@@ -436,10 +438,30 @@ impl Session {
         }
         let lost = shared.tasks.lost_start.as_mut()?;
         lost.session = snapshot.session_id;
-        Some((
-            (!lost.manual).then(|| lost.task.clone()),
-            lost.operation.clone(),
-        ))
+        Some((lost.task.clone(), lost.operation.clone(), lost.manual))
+    }
+
+    pub fn can_check_start(
+        &self,
+        snapshot: &Snapshot,
+        task: &str,
+        operation: &OperationId,
+    ) -> bool {
+        snapshot.writable
+            && snapshot.project.confirmed
+            && self.is_current(snapshot)
+            && self
+                .root
+                .matches(std::path::Path::new(&snapshot.project.actual_root))
+            && self.shared.lock().is_ok_and(|shared| {
+                shared.session_id == snapshot.session_id
+                    && shared.tasks.lost_start.as_ref().is_some_and(|lost| {
+                        lost.root == snapshot.project.actual_root
+                            && lost.session == snapshot.session_id
+                            && lost.task == task
+                            && lost.operation == *operation
+                    })
+            })
     }
 
     pub fn finish_start_lookup(&self, operation: &OperationId) {

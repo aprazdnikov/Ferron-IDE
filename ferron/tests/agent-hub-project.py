@@ -22,6 +22,7 @@ hub = "/opt/agent-hub"
 scenario = os.environ.get("G02_RESUME")
 crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
+step_case = os.getenv("F03_STEP", "")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 restart_case = panel_case.startswith("restart")
 options_case = panel_case.startswith("options-")
@@ -1052,6 +1053,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     archive = os.getenv("F03_LIVE_QUEUE") == "archive-receipt"
     drop_method = {"archive-receipt": "tasks.archive", "decision-receipt": "approvals.respond"}.get(
         os.getenv("F03_LIVE_QUEUE"), "messages.enqueue")
+    if step_case.startswith("drop-"):
+        drop_method = "tasks." + step_case.removeprefix("drop-")
     if probe == "selection-confirm":
         drop_method = "tasks.start"
     previews = []
@@ -1101,6 +1104,19 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                     elif message["method"] == "operations.get":
                                         lookup = message["id"]
                                         checks.append(message["params"]["operation_id"])
+                                        if panel_case in ("direct-found", "direct-unknown", "direct-foreign"):
+                                            reply = dict(jsonrpc="2.0", id=lookup)
+                                            if panel_case == "direct-unknown":
+                                                reply["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="outcome_unknown"))
+                                            else:
+                                                start = next(frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.start")
+                                                card = next(card for out, frame in trace if not out for card in frame.get("result", {}).get("tasks", []) if card["task_id"] == start["task_id"])
+                                                if panel_case == "direct-foreign":
+                                                    card = dict(card, task_id="other")
+                                                reply["result"] = dict(message["params"], task=card, active=None)
+                                            trace.append((False, reply))
+                                            ide.sendall(json.dumps(reply).encode() + b"\n")
+                                            continue
                                     if connection.pop("drop", False):
                                         raise EOFError
                                     if message["method"] == "system.hello" and "ceiling" in connection:
@@ -1336,8 +1352,9 @@ def write_scenario(stack, env, data):
             connection["ready"] = True
         connection["restart"] = restart
     trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" else None
+    step_trace = [] if step_case else trace
     if os.getenv("F03_LIVE_QUEUE"):
-        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, trace, connection)
+        writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, step_trace, connection)
     window = open_project(stack, "Main", project)
 
     def keys(*names):
@@ -1380,7 +1397,7 @@ def write_scenario(stack, env, data):
         capture("editor")
     keys("ctrl+alt+shift+j")
     capture("write-request")
-    queues = None if trace is not None else os.environ.get("F03_LIVE_QUEUE")
+    queues = None if trace is not None or step_case else os.environ.get("F03_LIVE_QUEUE")
     decision = telegram or queues in ("allow", "deny", "decision-receipt", "questions", "race", "answer-revision", "windows")
     if decision:
         keys("Tab", "Tab", "Tab", "Return")
@@ -1653,12 +1670,21 @@ def write_scenario(stack, env, data):
                                 capture("third-access" if index == 0 else "after-finish")
                                 save_frames()
                                 assert not checks and len(requests("tasks.start")) == 1
-                                assert (panel_rows(134, 157) == uuid_row) == (panel_case == "direct" and not index)
+                                assert (panel_rows(134, 157) == uuid_row) == (panel_case not in ("direct-denied", "direct-swap") and not index)
                                 assert not requests("queue.enqueue")
                                 if panel_case == "direct":
                                     assert len(requests("events.subscribe")) >= index + 2
-                                if panel_case == "direct" and not index:
+                                if panel_case in ("direct-found", "direct-unknown", "direct-foreign"):
                                     click(1120, 174)
+                                    time.sleep(1)
+                                    capture("checked")
+                                    save_frames()
+                                    assert (panel_rows(134, 157) == uuid_row) == (panel_case != "direct-found")
+                                    start, = requests("tasks.start")
+                                    assert requests("operations.get") == [dict(project_id=requests("events.subscribe")[-1]["project_id"],
+                                                                                operation_id=start["operation_id"])]
+                                if panel_case == "direct" and not index:
+                                    click(1120, 207)
                                     capture("manual-finished")
                         if refusal == "busy":
                             click(1120, 278)
@@ -1728,7 +1754,7 @@ def write_scenario(stack, env, data):
                             assert checks == writes
                             subscribed = len(requests("events.subscribe"))
                             assert subscribed >= 3
-                            click(1120, 174)
+                            click(1120, 207)
                             capture("manual-finished")
                             connection["deny_status"] = True
                             wait_for(lambda: not connection.get("deny_status"), "grant invalidated")
@@ -2571,20 +2597,47 @@ def write_scenario(stack, env, data):
         print("RUN", number, last.get("step_number", last["id"]), last.get("retry_of"), last["state"])
         assert last["state"] == "completed"
 
+    def reopen_step(action):
+        if step_case.endswith(action):
+            keys("Escape")
+            capture("step-stored")
+            keys("shift+Tab", "Return")
+            capture("step-restored")
+
+    def after_step(action):
+        if step_case.endswith(action):
+            capture("after-step")
+            if Path("/screens").is_dir():
+                Path("/screens/trace.jsonl").write_text("".join(
+                    json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in step_trace))
+            methods = [frame["method"] for out, frame in step_trace if out]
+            assert methods.count("tasks." + action) == 1
+            assert "tasks.get" in methods[methods.index("tasks." + action)+1:]
+            assert checks == writes and len(checks) == int(step_case.startswith("drop-"))
+            assert task()["runs"][-1]["step"] == ("Replacement" if action == "retry" else "Continuation")
+            print("PASS", step_case, len(task()["runs"]), "attempts", checks)
+            return True
+
     execute(1)
     keys("shift+Tab", "Return")
     capture("write-choices")
     keys("shift+Tab", "Return")
     type_text("Replacement")
+    reopen_step("retry")
     keys("Tab", "Return")
     capture("write-retry")
     execute(2)
     keys("shift+Tab", "Return")
+    if after_step("retry"):
+        return
     type_text("Continuation")
+    reopen_step("resume")
     keys("Tab", "Return")
     capture("write-resume")
     execute(3)
     keys("shift+Tab", "Return")
+    if after_step("resume"):
+        return
     keys("shift+Tab", "shift+Tab", "Return")
     keys("Tab", "Return")
     capture("write-reuse")

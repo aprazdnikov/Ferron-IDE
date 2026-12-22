@@ -24,7 +24,7 @@ deps=()
 if [[ -n ${G03_X11_PREFIX:-} ]]; then
     deps+=(--ro-bind "$(realpath "$G03_X11_PREFIX")" /x11)
 fi
-timeout 90s bwrap --die-with-parent --unshare-net --unshare-pid --clearenv \
+timeout 220s bwrap --die-with-parent --unshare-net --unshare-pid --clearenv \
     --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /bin /bin \
     --ro-bind /lib /lib --ro-bind-try /lib64 /lib64 \
     --dev /dev --proc /proc --tmpfs /tmp --dir /tmp/.X11-unix \
