@@ -415,6 +415,16 @@ impl Board {
     pub(super) fn context_available(&self, snapshot: &Snapshot, card: &Card, cx: &App) -> bool {
         self.unsaved_task(card, cx).is_none() && self.context_permitted(snapshot, card)
     }
+    pub(super) fn editing_instructions(&self, snapshot: &Snapshot, card: &Card) -> bool {
+        self.contexts.explaining
+            && self.contexts.open
+            && self.editing
+            && self.contexts.scope.as_ref() == Some(&key(snapshot, &card.task_id))
+            && self.context_permitted(snapshot, card)
+            && self.show_prompt(snapshot)
+            && self.recovery.is_none()
+            && self.manual_start.is_none()
+    }
     fn context_permitted(&self, snapshot: &Snapshot, card: &Card) -> bool {
         snapshot.context
             && self.action == Action::Start
@@ -470,14 +480,9 @@ impl Board {
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
         if action == SaveExplanation {
-            if !self.contexts.explaining
-                || !self.contexts.open
-                || self.contexts.scope.as_ref() != Some(&key(&snapshot, &card.task_id))
+            if !self.editing_instructions(&snapshot, card)
                 || !self.sources_current(&snapshot, &card.task_id, cx)
-                || !self.context_permitted(&snapshot, card)
-                || !self.show_prompt(&snapshot)
-                || self.recovery.is_some()
-                || self.manual_start.is_some()
+                || self.unsaved_task(card, cx).is_none()
             {
                 return Err(CHANGED);
             }
@@ -487,7 +492,10 @@ impl Board {
             self.contexts.invalidate();
             return self.submit(Control::Save, snapshot, cx);
         }
-        if let Some(message) = self.unsaved_task(card, cx) {
+        if let Some(message) = self.unsaved_task(card, cx)
+            && !(matches!(action, Add | Remove(_) | AddSelection)
+                && self.editing_instructions(&snapshot, card))
+        {
             self.contexts.changed();
             return Err(message);
         }
@@ -1070,8 +1078,7 @@ impl Board {
             "{} · fixture · scripted · offline",
             label("Recipient")
         )));
-        let editing_explanation =
-            draft.explaining && self.show_prompt(snapshot) && self.unsaved_task(card, cx).is_some();
+        let editing_explanation = draft.explaining && self.show_prompt(snapshot);
         if editing_explanation {
             body = body
                 .child(Label::new(label("Task instructions")))
@@ -1086,7 +1093,8 @@ impl Board {
                 )))
                 .when(
                     self.sources_current(snapshot, &card.task_id, cx)
-                        && self.context_permitted(snapshot, card),
+                        && self.editing_instructions(snapshot, card)
+                        && !available,
                     |body| {
                         body.child(route.button(
                             Control::Context(SaveExplanation),
@@ -1099,8 +1107,11 @@ impl Board {
                         ))
                     },
                 );
-        } else if !available {
-            body = body.child(div().child(label(UNSUPPORTED)));
+        }
+        if !available {
+            if !editing_explanation {
+                body = body.child(div().child(label(UNSUPPORTED)));
+            }
         } else if let Some(rules) = &draft.rules {
             body = body.child(Label::new(format!(
                 "{} {}",

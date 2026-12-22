@@ -1342,9 +1342,10 @@ impl Board {
         if self.busy
             || self.inbox.is_some()
             || self.queues.open
-            || !self
-                .card(&snapshot)
-                .is_some_and(|card| self.context_available(&snapshot, card, cx))
+            || !self.card(&snapshot).is_some_and(|card| {
+                self.context_available(&snapshot, card, cx)
+                    || (!explain && self.editing_instructions(&snapshot, card))
+            })
         {
             self.message = self
                 .card(&snapshot)
