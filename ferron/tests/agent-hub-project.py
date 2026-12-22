@@ -1042,6 +1042,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     archive = os.getenv("F03_LIVE_QUEUE") == "archive-receipt"
     drop_method = {"archive-receipt": "tasks.archive", "decision-receipt": "approvals.respond"}.get(
         os.getenv("F03_LIVE_QUEUE"), "messages.enqueue")
+    if probe == "selection-confirm":
+        drop_method = "tasks.start"
     previews = []
     def proxy():
         while listener.fileno() >= 0:
@@ -1069,6 +1071,14 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                             changed = json.loads(line)
                                             changed["params"]["sources"][0]["command"] = "cargo docs"
                                             line = json.dumps(changed).encode()
+                                    if (probe == "selection-confirm" and message["method"] == "tasks.start"
+                                            and os.getenv("F04_REFUSAL") in ("busy", "outcome_unknown")):
+                                        error = dict(code=-32000, message="Request rejected",
+                                                     data=dict(kind=os.environ["F04_REFUSAL"]))
+                                        refusal = dict(jsonrpc="2.0", id=message["id"], error=error)
+                                        trace.append((False, refusal))
+                                        ide.sendall(json.dumps(refusal).encode() + b"\n")
+                                        continue
                                     if message["method"] == drop_method:
                                         if not writes:
                                             lost = message["id"]
@@ -1261,7 +1271,12 @@ def write_scenario(stack, env, data):
     telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race", "slots")
     if telegram:
         stand = TelegramStand(stack, env)
-    launch(stack, [hub], env)
+    observer = None
+    if probe == "selection-confirm" and Path("/opt/fixture-owner").exists():
+        observer = launch(stack, ["/opt/fixture-owner", "--service"], env)
+        wait_for(lambda: (data / "run/ferron.sock").exists(), "isolated fixture owner")
+    desktop_program = "/opt/fixture-owner" if observer else hub
+    desktop_process = launch(stack, [desktop_program], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
     connection = {}
@@ -1374,6 +1389,125 @@ def write_scenario(stack, env, data):
                             xdo("key", "ctrl+z", "ctrl+a")
                         time.sleep(2)
                 capture("selection-result")
+                if probe == "selection-confirm":
+                    import uuid
+
+                    def requests(method):
+                        return [frame["params"] for out, frame in trace if out and frame.get("method") == method]
+
+                    def save_frames():
+                        if Path("/screens").is_dir():
+                            Path("/screens/trace.jsonl").write_text("".join(
+                                json.dumps(dict(outgoing=out, frame=frame), ensure_ascii=False) + "\n"
+                                for out, frame in trace))
+
+                    save_frames()
+                    assert len(previews) == 1 and not writes
+                    keys("Escape")
+                    capture("cancelled")
+                    assert not writes and task() == before
+                    keys("shift+Tab", "Return")
+                    capture("review-again")
+                    save_frames()
+                    assert len(previews) == 2 and previews[0] == previews[1]
+                    request = previews[-1]
+                    assert request["confirm_method"] == "tasks.start"
+                    assert request["sources"][0]["text"] == expected_text
+                    assert request["sources"][0]["unsaved"]
+                    assert requests("system.hello")[0]["max_version"] == "1.3"
+                    assert not requests("tasks.start") and task() == before
+                    discarded, plan = [frame["result"] for out, frame in trace
+                                       if not out and "context" in frame.get("result", {})]
+                    assert discarded["preview_id"] != plan["preview_id"]
+                    assert discarded["prompt"] == plan["prompt"]
+                    expected = "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
+                        request["sources"][0], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+                    assert plan["prompt"] == expected
+                    proof = plan["context"]["confirmation"]
+                    assert proof["method"] == "tasks.start"
+                    refusal = os.getenv("F04_REFUSAL")
+                    if refusal == "undo":
+                        click(502, 172)
+                        keys("ctrl+a")
+                        type_text("draft = 72")
+                        keys("ctrl+z", "ctrl+a")
+                        capture("invalidated")
+                        save_frames()
+                        assert len(previews) == 2 and not requests("tasks.start") and task() == before
+                        print("PASS panel invalidated on buffer edit and Undo")
+                        return
+                    keys("shift+Tab", "Return")
+                    capture("admitted")
+                    save_frames()
+                    if refusal in ("busy", "outcome_unknown"):
+                        time.sleep(2)
+                        capture("refused")
+                        save_frames()
+                        assert len(requests("tasks.start")) == 1 and not checks and task() == before
+                        assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == refusal
+                                   for out, frame in trace)
+                        assert len(previews) == 2 and not requests("queue.enqueue")
+                        print("PASS panel refusal without retry", refusal)
+                        return
+                    wait_for(lambda: checks, "receipt after dropped reply")
+                    capture("recovered")
+                    save_frames()
+                    start, = requests("tasks.start")
+                    assert start["preview_id"] == plan["preview_id"]
+                    assert start["prompt_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
+                    assert start["snapshot_sha256"] == proof["snapshot_sha256"]
+                    assert checks == writes == [start["operation_id"]]
+                    ordered = [frame["method"] for out, frame in trace if out
+                               and frame["method"] in ("system.hello", "access.bind", "events.subscribe",
+                                                       "tasks.preview", "tasks.start", "operations.get")]
+                    assert ordered == ["system.hello", "events.subscribe", "tasks.preview", "tasks.preview",
+                                       "tasks.start", "system.hello", "access.bind", "events.subscribe",
+                                       "operations.get"], ordered
+                    lost, receipt = [frame["result"] for out, frame in trace if not out
+                                     and frame.get("result", {}).get("operation_id") == checks[0]]
+                    assert lost == receipt
+                    assert receipt["task"]["task_id"] == request["task_id"]
+                    assert len(task()["runs"]) == 1
+                    call = ipc_caller(stack, data)
+                    call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+                    grant = call("access.request", root=str(project), actions=["tasks.read", "interactions"])
+                    time.sleep(0.8)
+                    rows = permissions(desktop, "executor-consent", ["granted", "pending"])
+                    click(180, rows[1])
+                    time.sleep(0.8)
+                    scope = call("access.status", request_id=grant["request_id"])["project_id"]
+                    call("events.subscribe", project_id=scope)
+                    pending, = call("approvals.list", project_id=scope)["pending"]
+                    assert pending["run_token"] == receipt["active"]["run_token"]
+                    if observer:
+                        # The pinned workspace descriptor closes when the attempt finishes.
+                        handles = Path(f"/proc/{observer.pid}/fd")
+                        roots = {handle for handle in handles.iterdir() if handle.resolve() == project}
+                        assert roots, list(handles.iterdir())
+                    call("approvals.respond", project_id=scope, task_id=pending["task_id"],
+                         expected_revision=pending["revision"], run_token=pending["run_token"],
+                         request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=True)
+                    wait_for(lambda: task()["runs"][0]["state"] == "completed", "fixture completion")
+                    focus(window)
+                    capture("completed")
+                    save_frames()
+                    assert len(task()["runs"]) == len(requests("tasks.start")) == 1
+                    assert task()["prompt"] == "Original" and expected_text not in json.dumps(task())
+                    if observer:
+                        focus(desktop)
+                        click(679, 23)
+                        assert desktop_process.wait(timeout=10) == 0
+                        subprocess.run([desktop_program, "--stop-idle-service"], check=True, env=env, timeout=10)
+                        assert observer.wait(timeout=10) == 0
+                        records = json.loads(Path("/tmp/fixture-input.json").read_bytes())
+                        record, = records
+                        assert Path(record["root"]) in roots, (record, roots)
+                        assert records == [dict(root=record["root"], bytes=len(expected.encode()),
+                                               sha256=start["prompt_sha256"])], records
+                        print("Verified executor input", records)
+                    print("PASS panel confirmation, lost reply, one completed attempt",
+                          start["operation_id"], start["prompt_sha256"], start["snapshot_sha256"])
+                    return
                 count = sum(out and frame.get("method") == "projects.rules" for out, frame in trace)
                 if saved or probe in ("selection-dirty", "selection-neighbor"):
                     assert not any(out and "other = 93" in str(frame) for out, frame in trace)
