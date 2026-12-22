@@ -368,6 +368,8 @@ pub(super) struct Board {
     fields: [Entity<Editor>; 3],
     options_open: bool,
     recovery: Option<Recovery>,
+    #[cfg(feature = "context-queue-test")]
+    queued_selection: Option<Receipt>,
     manual_start: Option<(String, OperationId)>,
     filter: usize,
     copies: Vec<(String, agent_hub::memory::Directory)>,
@@ -502,6 +504,8 @@ impl Board {
             fields: FIELDS.map(|name| field(name, 1, window, cx)),
             options_open: false,
             recovery: None,
+            #[cfg(feature = "context-queue-test")]
+            queued_selection: None,
             manual_start: None,
             filter: 0,
             copies: vec![],
@@ -1073,7 +1077,10 @@ impl Board {
                         Ok(Response::Receipt(receipt))
                             if matches!(
                                 command,
-                                Command::StartSelection(_) | Command::Retry(_) | Command::Resume(_)
+                                Command::StartSelection(_)
+                                    | Command::QueueSelection(_)
+                                    | Command::Retry(_)
+                                    | Command::Resume(_)
                             ) && !command.confirms(&receipt, &snapshot.view.project_id) =>
                         {
                             this.recovery = Some(Recovery {
@@ -1085,6 +1092,10 @@ impl Board {
                             Some(reason(Kind::OperationConflict))
                         }
                         Ok(Response::Receipt(receipt)) => {
+                            #[cfg(feature = "context-queue-test")]
+                            if matches!(command, Command::QueueSelection(_)) {
+                                this.queued_selection = Some(receipt.clone());
+                            }
                             let card = receipt.task;
                             if submitted.as_ref().is_some_and(|id| id != &card.task_id)
                                 || submitted.as_ref() != this.selected.as_ref().map(|(id, _)| id)
@@ -1099,7 +1110,11 @@ impl Board {
                                 this.editing = false;
                                 this.selected = None;
                                 this.known.remove(&card.task_id);
-                                Some("Run accepted")
+                                if matches!(command, Command::QueueSelection(_)) {
+                                    None
+                                } else {
+                                    Some("Run accepted")
+                                }
                             } else {
                                 this.selected = Some((card.task_id.clone(), card.revision));
                                 let mut base = this
@@ -1544,6 +1559,27 @@ impl Render for Board {
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
+        }
+        #[cfg(feature = "context-queue-test")]
+        if let Some(receipt) = &self.queued_selection
+            && snapshot.enqueue_context
+            && snapshot.writable
+            && !self.editing
+            && receipt.project_id == view.project_id
+        {
+            use agent_hub::client::selection_queue::{Observation, current};
+            let state = match current(view, receipt) {
+                Observation::Queued(row) => queued_label(&row, view, cx),
+                Observation::Started => label("Run accepted").to_string(),
+                Observation::Removed => label("Removed from queue").to_string(),
+                Observation::Refresh => label("Refresh queue status").to_string(),
+            };
+            body = body.child(Label::new(format!(
+                "#{} · {} · {}",
+                receipt.task.task_id,
+                label("Queue request accepted"),
+                state
+            )));
         }
         if let Some((_, operation)) = &self.manual_start {
             body = body
@@ -2209,6 +2245,7 @@ mod tests {
             let snapshot = Arc::new(Snapshot {
                 context: false,
                 confirm_context: false,
+                enqueue_context: false,
                 session_id: Uuid::new_v4(),
                 generation: 1,
                 writable: true,

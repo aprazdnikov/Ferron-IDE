@@ -1453,6 +1453,30 @@ def write_scenario(stack, env, data):
             import hashlib
 
             before = task()
+            if panel_case == "enqueue":
+                import uuid
+
+                call = ipc_caller(stack, data)
+                call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+                grant = call("access.request", root=str(project), actions=["tasks.read", "tasks.write", "interactions"])
+                time.sleep(0.8)
+                rows = permissions(desktop, "blocker-consent", ["granted", "pending"])
+                click(180, rows[-1])
+                time.sleep(0.8)
+                scope = call("access.status", request_id=grant["request_id"])["project_id"]
+                call("events.subscribe", project_id=scope)
+                blocker = call("tasks.create", project_id=scope, title="Blocker", prompt="Original")["task"]
+                target = dict(project_id=scope, task_id=blocker["task_id"], expected_revision=blocker["revision"])
+                base = call("tasks.preview", **target)
+                call("tasks.start", **target, preview_id=base["preview_id"],
+                     rules_revision=base["rules_revision"], operation_id=str(uuid.uuid4()))
+
+                def approvals():
+                    return call("approvals.list", project_id=scope)["pending"]
+                wait_for(approvals, "blocker permission")
+                focus(window)
+                time.sleep(1)
+
             def attach_editor():
                 xdo("mousemove", "185", "141", "click", "3")
                 time.sleep(0.5)
@@ -1533,7 +1557,7 @@ def write_scenario(stack, env, data):
                     keys("shift+Tab", "Return")
                 else:
                     attach_editor()
-            elif panel_case == "editor":
+            elif panel_case in ("editor", "enqueue"):
                 attach_editor()
             elif prefix:
                 keys("Tab", "Return")
@@ -1542,7 +1566,7 @@ def write_scenario(stack, env, data):
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
-                if panel_case != "editor" and not edit_case:
+                if panel_case not in ("editor", "enqueue") and not edit_case:
                     keys("shift+Tab", "Return")
                 if probe == "selection-form":
                     keys("Tab", "Tab", "Tab", "ctrl+a")
@@ -1558,7 +1582,10 @@ def write_scenario(stack, env, data):
                 elif probe == "selection-remove":
                     keys("Tab", "Tab", "Return")
                 elif probe not in ("selection-private", "selection-ignored"):
-                    keys("shift+Tab", "Return")
+                    if panel_case == "enqueue":
+                        click(1120, 716 if english else 739)
+                    else:
+                        keys("shift+Tab", "Return")
                     if probe in ("selection-change", "selection-edit"):
                         click(502, 172)
                         xdo("key", "ctrl+Home")
@@ -1582,6 +1609,66 @@ def write_scenario(stack, env, data):
 
                     save_frames()
                     assert len(previews) == 1 and not writes
+                    if panel_case == "enqueue":
+                        welcome = next(frame["result"] for out, frame in trace
+                                       if not out and "capabilities" in frame.get("result", {}))
+                        assert welcome["version"] == "1.3" and "context.enqueue" in welcome["capabilities"]
+                        assert previews[0]["confirm_method"] == "queue.enqueue"
+                        assert previews[0]["task_id"] == str(before["id"])
+                        source, = previews[0]["sources"]
+                        assert source["kind"] == "selection" and source["unsaved"] and source["text"] == expected_text
+                        assert not requests("queue.enqueue")
+                        keys("Escape")
+                        capture("cancelled")
+                        click(1120, 716 if english else 739)
+                        capture("queue-review")
+                        save_frames()
+                        assert len(previews) == 2 and previews[0] == previews[1] and not requests("queue.enqueue")
+                        plans = [frame["result"] for out, frame in trace if not out and "context" in frame.get("result", {})]
+                        first, plan = plans
+                        assert first["preview_id"] != plan["preview_id"]
+                        assert plan["context"]["confirmation"]["method"] == "queue.enqueue"
+                        assert plan["wait_reason"] == "workspace_busy"
+                        assert plan["allowed_actions"] == ["queue.enqueue"]
+                        keys("shift+Tab", "Return")
+                        time.sleep(1)
+                        capture("queue-waiting")
+                        save_frames()
+                        command, = requests("queue.enqueue")
+                        assert command["preview_id"] == plan["preview_id"]
+                        assert command["prompt_sha256"] == plan["context"]["prompt_sha256"]
+                        assert command["snapshot_sha256"] == plan["context"]["confirmation"]["snapshot_sha256"]
+                        receipt, = [frame["result"] for out, frame in trace if not out
+                                    and frame.get("result", {}).get("operation_id") == command["operation_id"]]
+                        assert receipt.get("active") is None and receipt["task"]["task_id"] == command["task_id"]
+                        row, = call("queue.list", project_id=scope)["queue"]
+                        assert row["task_id"] == command["task_id"] and row["state"] == "waiting"
+
+                        def release(task_id):
+                            pending, = approvals()
+                            assert pending["task_id"] == task_id
+                            call("approvals.respond", project_id=scope, task_id=task_id,
+                                 expected_revision=pending["revision"], run_token=pending["run_token"],
+                                 request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=True)
+
+                        release(blocker["task_id"])
+                        wait_for(approvals, "selection permission")
+                        time.sleep(1)
+                        capture("queue-started")
+                        release(command["task_id"])
+
+                        def attempts():
+                            items = json.loads((data / "topics.tasks.json").read_bytes())["tasks"]
+                            return next(item["runs"] for item in items if str(item["id"]) == command["task_id"])
+
+                        wait_for(lambda: attempts()[0]["state"] == "completed", "selection completion")
+                        time.sleep(1)
+                        capture("queue-completed")
+                        save_frames()
+                        assert len(attempts()) == 1 and not call("queue.list", project_id=scope)["queue"]
+                        assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start") and not checks
+                        print("PASS one enqueue, one completed selection attempt")
+                        return
                     if edit_case:
                         assert int(previews[0]["expected_revision"]) > int(edit["expected_revision"])
                     if (seed_options and panel_case != "options-empty") or panel_case in ("rules", "legacy", "without-confirm", "without-snapshot", "normal"):

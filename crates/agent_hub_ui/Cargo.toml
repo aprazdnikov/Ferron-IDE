@@ -33,6 +33,7 @@ uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 
 [features]
+context-queue-test = ["context-confirm-test", "agent_hub/context-queue-test"]
 context-confirm-test = ["agent_hub/context-confirm-test"]
 test-client = []
 ferron-tests = ["agent_hub/ferron-tests", "editor/test-support", "workspace/test-support"]

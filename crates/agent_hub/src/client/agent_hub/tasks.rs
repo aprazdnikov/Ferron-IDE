@@ -6,6 +6,8 @@ pub enum Command {
     Rules(context::RulesQuery),
     Context(Box<context::ContextPreview>),
     ReviewSelection(Box<context::ConfirmPreview>),
+    ReviewQueue(Box<context::EnqueuePreview>),
+    QueueSelection(Box<context::ConfirmEnqueue>),
     StartSelection(Box<context::ConfirmStart>),
     Messages(ProjectId, String),
     QueueEnqueue(QueueEnqueue),
@@ -66,12 +68,14 @@ impl Command {
             | Self::Rules(_)
             | Self::Context(_)
             | Self::ReviewSelection(_)
+            | Self::ReviewQueue(_)
             | Self::Get(_)
             | Self::Copies(_)
             | Self::Preview(_)
             | Self::Lookup(_) => None,
             Self::Create(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
+            Self::QueueSelection(value) => Some(value.enqueue.operation_id.clone()),
             Self::StartSelection(value) => Some(value.start.operation_id.clone()),
             Self::Start(value) => Some(value.operation_id.clone()),
             Self::Retry(value) => Some(value.operation_id.clone()),
@@ -95,6 +99,12 @@ impl Command {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
             && match self {
+                Self::QueueSelection(request) => {
+                    request.enqueue.task_id == receipt.task.task_id
+                        && receipt.active.is_none()
+                        && request.enqueue.expected_revision.0.checked_add(1)
+                            == Some(receipt.task.revision.0)
+                }
                 Self::StartSelection(request) => request.start.task_id == receipt.task.task_id,
                 Self::Retry(step) => step.task_id == receipt.task.task_id,
                 Self::Resume(step) => step.task_id == receipt.task.task_id,
@@ -152,13 +162,29 @@ impl Command {
                     && snapshot.project.confirmed
                     && request.project_id == snapshot.view.project_id;
             }
+            Self::ReviewQueue(query) => {
+                return cfg!(feature = "context-queue-test")
+                    && snapshot.enqueue_context
+                    && snapshot.confirm_context
+                    && query.confirm_method == context::ConfirmMethod::Enqueue
+                    && matches!(query.preview.sources.as_slice(), [source] if source.kind() == "selection")
+                    && Self::Context(Box::new(query.preview.clone())).valid_for(snapshot);
+            }
             Self::ReviewSelection(query) => {
                 return cfg!(feature = "context-confirm-test")
                     && snapshot.confirm_context
                     && Self::Context(Box::new(query.preview.clone())).valid_for(snapshot);
             }
-            Self::StartSelection(request) => {
-                let start = &request.start;
+            Self::StartSelection(_) | Self::QueueSelection(_) => {
+                let start = match self {
+                    Self::StartSelection(request) => &request.start,
+                    Self::QueueSelection(request)
+                        if cfg!(feature = "context-queue-test") && snapshot.enqueue_context =>
+                    {
+                        &request.enqueue
+                    }
+                    _ => return false,
+                };
                 if !cfg!(feature = "context-confirm-test")
                     || !snapshot.confirm_context
                     || !snapshot.context
@@ -349,6 +375,10 @@ impl Command {
             Self::Stop(value) => client.call(value),
             Self::Archive(value) => client.call(value),
             Self::Rules(value) => return client.call(value).map(Response::Rules),
+            Self::ReviewQueue(value) => {
+                return client.call(*value).map(Box::new).map(Response::Context);
+            }
+            Self::QueueSelection(value) => client.call(*value),
             Self::StartSelection(value) => client.call(*value),
             Self::ReviewSelection(value) => {
                 return client.call(*value).map(Box::new).map(Response::Context);
@@ -486,6 +516,7 @@ impl Session {
             Command::Rules(_)
                 | Command::Context(_)
                 | Command::ReviewSelection(_)
+                | Command::ReviewQueue(_)
                 | Command::Messages(..)
                 | Command::Preview(_)
                 | Command::Get(_)
@@ -570,8 +601,10 @@ impl Worker {
 
         let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
-        let previewing_context =
-            matches!(command, Command::Context(_) | Command::ReviewSelection(_));
+        let previewing_context = matches!(
+            command,
+            Command::Context(_) | Command::ReviewSelection(_) | Command::ReviewQueue(_)
+        );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
@@ -700,6 +733,7 @@ mod tests {
             writable: true,
             context: true,
             confirm_context: false,
+            enqueue_context: false,
             messages: false,
             interactions: false,
             generation: 1,
@@ -756,6 +790,7 @@ mod tests {
             writable: true,
             context: false,
             confirm_context: false,
+            enqueue_context: false,
             messages: false,
             interactions: false,
             generation: 1,

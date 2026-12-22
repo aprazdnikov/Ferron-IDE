@@ -48,6 +48,7 @@ pub struct Snapshot {
     pub writable: bool,
     pub context: bool,
     pub confirm_context: bool,
+    pub enqueue_context: bool,
     pub messages: bool,
     pub interactions: bool,
     pub generation: u64,
@@ -721,6 +722,12 @@ impl Worker {
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
             writable: shared.tasks.write,
+            enqueue_context: cfg!(feature = "context-queue-test")
+                && connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "context.enqueue"),
             confirm_context: cfg!(feature = "context-confirm-test")
                 && connection.welcome().version == "1.3"
                 && ["context.confirm", "context.snapshot"]

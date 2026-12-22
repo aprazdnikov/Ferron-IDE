@@ -19,6 +19,7 @@ pub(super) enum ButtonAction {
     Remove(usize),
     Field(usize, bool),
     Confirm(u64),
+    QueuePreview(u64),
     LaunchSelection(u64),
     Refresh,
 }
@@ -549,12 +550,22 @@ impl Board {
         } else {
             None
         };
+        let enqueue = matches!(action, QueuePreview(_))
+            || launch.as_ref().is_some_and(|(plan, _)| {
+                plan.context
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|proof| proof.method == context::ConfirmMethod::Enqueue)
+            });
+        if enqueue && !snapshot.enqueue_context {
+            return Err(UNSUPPORTED);
+        }
         let sent = match action {
             Open | OpenSelection | Refresh => {
                 self.contexts.invalidate();
                 None
             }
-            Confirm(version) | LaunchSelection(version) => {
+            Confirm(version) | QueuePreview(version) | LaunchSelection(version) => {
                 if !self.context_current(&snapshot, &id, version, cx)
                     || !self.contexts.bound(&snapshot)
                     || self.contexts.over_limit
@@ -665,6 +676,10 @@ impl Board {
                         && base.exact
                         && this.recovery.is_none()
                         && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
+                    if enqueue && !selection {
+                        this.message = Some(CHANGED);
+                        return None;
+                    }
                     let command = if selection {
                         let query = context::ConfirmPreview {
                             preview: request,
@@ -681,26 +696,38 @@ impl Board {
                                 this.message = Some(CHANGED);
                                 return None;
                             }
-                            let start = match query.confirm(&plan, OperationId(Uuid::new_v4())) {
-                                Ok(start) => start,
+                            let operation = OperationId(Uuid::new_v4());
+                            let confirmation = if enqueue {
+                                context::EnqueuePreview::new(query.preview)
+                                    .confirm(&plan, operation)
+                                    .map(|command| Command::QueueSelection(Box::new(command)))
+                            } else {
+                                query
+                                    .confirm(&plan, operation)
+                                    .map(|command| Command::StartSelection(Box::new(command)))
+                            };
+                            let command = match confirmation {
+                                Ok(command) => command,
                                 Err(error) => {
                                     this.message = Some(reason(error));
                                     return None;
                                 }
                             };
                             this.contexts.changed();
-                            if let Err(message) = this.send_task(
-                                Control::Launch,
-                                snapshot.clone(),
-                                Command::StartSelection(Box::new(start)),
-                                None,
-                                cx,
-                            ) {
+                            if let Err(message) =
+                                this.send_task(Control::Launch, snapshot.clone(), command, None, cx)
+                            {
                                 this.message = Some(message);
                             }
                             return None;
                         }
-                        Command::ReviewSelection(Box::new(query))
+                        if enqueue {
+                            Command::ReviewQueue(Box::new(context::EnqueuePreview::new(
+                                query.preview,
+                            )))
+                        } else {
+                            Command::ReviewSelection(Box::new(query))
+                        }
                     } else if launch.is_some() {
                         this.message = Some(CHANGED);
                         return None;
@@ -825,10 +852,14 @@ impl Board {
                     start.elapsed() >= std::time::Duration::from_millis(proof.ttl_ms)
                 })
             });
+            let enqueue =
+                proof.is_some_and(|proof| proof.method == context::ConfirmMethod::Enqueue);
             let heading = if expired {
                 "Preview expired. Preview again"
             } else if self.custom_options(card) {
                 "Task options allow preview only"
+            } else if enqueue {
+                "Review before adding to queue"
             } else if proof.is_some() {
                 "Review before sending to the executor"
             } else {
@@ -836,6 +867,15 @@ impl Board {
             };
             return body
                 .child(Label::new(label(heading)).color(Color::Warning))
+                .when_some(plan.wait_reason.as_deref(), |body, reason| {
+                    body.child(Label::new(waiting_label(
+                        QueueState::Waiting,
+                        reason,
+                        plan.occupied_by.as_deref(),
+                        &snapshot.view,
+                        cx,
+                    )))
+                })
                 .child(div().child(format!(
                     "{} · {} · {} · {}",
                     plan.agent,
@@ -917,8 +957,15 @@ impl Board {
                         body.child(
                             route.button(
                                 Control::Context(LaunchSelection(draft.version)),
-                                Button::new("context-launch", label("Send to executor and start"))
-                                    .style(ButtonStyle::Filled),
+                                Button::new(
+                                    "context-launch",
+                                    label(if enqueue {
+                                        "Confirm adding to queue"
+                                    } else {
+                                        "Send to executor and start"
+                                    }),
+                                )
+                                .style(ButtonStyle::Filled),
                                 window,
                                 cx,
                             ),
@@ -1076,6 +1123,25 @@ impl Board {
                 .as_ref()
                 .is_some_and(|rules| !rules.isolate_new_tasks)
         {
+            if snapshot.enqueue_context
+                && snapshot.confirm_context
+                && draft.rules.as_ref().is_some_and(standard_rules)
+                && !self.custom_options(card)
+                && self.manual_start.is_none()
+                && self.recovery.is_none()
+                && self.context_prompt(card).is_some()
+                && matches!(draft.input(&card.task_id, cx).fragments.as_slice(), [item] if item.selection.is_some())
+            {
+                body = body.child(route.button(
+                    Control::Context(QueuePreview(draft.version)),
+                    Button::new(
+                        "context-queue-preview",
+                        label("Send to Hub for queue preview"),
+                    ),
+                    window,
+                    cx,
+                ));
+            }
             body = body.child(
                 route.button(
                     Control::Context(Confirm(draft.version)),
