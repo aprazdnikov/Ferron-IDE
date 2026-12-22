@@ -14,6 +14,7 @@ pub(super) enum ButtonAction {
     Open,
     Back,
     Add,
+    AddSelection,
     Remove(usize),
     Field(usize, bool),
     Confirm(u64),
@@ -23,6 +24,7 @@ pub(super) enum ButtonAction {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub open: bool,
+    editor_watch: Option<gpui::Subscription>,
     scope: Option<DraftKey>,
     entries: HashMap<String, Vec<FieldsPair>>,
     binding: Option<Arc<Snapshot>>,
@@ -171,6 +173,7 @@ impl FieldsPair {
         Fragment {
             index,
             disk: None,
+            selection: None,
             source: Source {
                 sha256: text_hash(&text),
                 text,
@@ -218,7 +221,131 @@ impl Drafts {
     }
 }
 
+const INVALID_SELECTION: &str = "Select text in a non-private file in this working copy";
+const STALE_SELECTION: &str = "Selection changed. Exclude it and add it again";
+
 impl Board {
+    fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
+        self.source
+            .read(cx)
+            .owner
+            .upgrade()?
+            .read(cx)
+            .active_item_as::<Editor>(cx)
+    }
+
+    fn selection_stamp(
+        &self,
+        snapshot: &Snapshot,
+        cx: &App,
+    ) -> Option<crate::context::SelectionStamp> {
+        use editor::ToOffset;
+        let editor = self.active_editor(cx)?;
+        let view = editor.read(cx);
+        if view.selections.count() != 1 {
+            return None;
+        }
+        let multi = view.buffer().read(cx);
+        let buffer = multi.as_singleton()?;
+        let document = buffer.read(cx);
+        let file = document.file()?;
+        let local = file.as_local()?;
+        let subscription = self.source.read(cx);
+        let (selection, _) = subscription.permission(cx)?;
+        let path = project::ProjectPath {
+            worktree_id: file.worktree_id(cx),
+            path: file.path().clone(),
+        };
+        let project = subscription.project.read(cx);
+        let tree = project.worktree_for_id(path.worktree_id, cx)?;
+        let tree = tree.read(cx);
+        let entry = tree.entry_for_path(&path.path)?;
+        let relative = path.path.as_unix_str();
+        if subscription.path.as_ref()?.worktree_id != path.worktree_id
+            || tree.abs_path().as_ref() != std::path::Path::new(&snapshot.project.actual_root)
+            || local.abs_path(cx) != selection.canonical_root.join(relative)
+            || !snapshot.project.confirmed
+            || file.is_private()
+            || file.disk_state().is_deleted()
+            || entry.is_private
+            || entry.is_external
+            || entry.is_ignored
+            || entry.canonical_path.is_some()
+            || tree.as_local()?.settings().is_path_private(&path.path)
+            || tree.is_path_ignored(&path.path)
+            || !crate::context::safe_path(relative)
+            || !super::super::Access::for_project(
+                project,
+                &path,
+                Some(super::super::Consent {
+                    selection: selection.clone(),
+                    channel: super::super::Channel::Hub,
+                }),
+                cx,
+            )
+            .permits(&selection, super::super::Channel::Hub)
+        {
+            return None;
+        }
+        let text = multi.snapshot(cx);
+        let anchors = view.selections.newest_anchor().range();
+        let range = anchors.start.to_offset(&text).0..anchors.end.to_offset(&text).0;
+        if range.is_empty() || range.len() > LIMIT {
+            return None;
+        }
+        Some(crate::context::SelectionStamp {
+            editor: editor.entity_id(),
+            buffer: buffer.entity_id(),
+            version: document.version().to_owned(),
+            range,
+            path: relative.to_owned(),
+            unsaved: document.is_dirty(),
+        })
+    }
+
+    fn selection_fragment(&self, snapshot: &Snapshot, cx: &App) -> Option<Fragment> {
+        let stamp = self.selection_stamp(snapshot, cx)?;
+        let editor = self.active_editor(cx)?;
+        let text = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let start = editor::MultiBufferOffset(stamp.range.start);
+        let end = editor::MultiBufferOffset(stamp.range.end);
+        let first = text.offset_to_point(start);
+        let last = text.offset_to_point(end);
+        let selected: String = text.text_for_range(start..end).collect();
+        if !crate::context::safe_text(&selected) {
+            return None;
+        }
+        let source = Source {
+            sha256: text_hash(&selected),
+            text: selected,
+            unsaved: stamp.unsaved,
+            origin: Origin::Selection {
+                path: stamp.path.clone(),
+                start_line: first.row + 1,
+                end_line: last.row + u32::from(last.column != 0),
+            },
+        };
+        source.validate().ok()?;
+        Some(Fragment {
+            index: 0,
+            disk: (!stamp.unsaved).then(|| source.text.clone()),
+            selection: Some(stamp),
+            source,
+        })
+    }
+
+    fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
+        self.contexts.entries.get(id).is_some_and(|items| {
+            items.iter().all(|fields| {
+                fields
+                    .original
+                    .as_ref()
+                    .and_then(|fragment| fragment.selection.as_ref())
+                    .is_none_or(|stamp| self.selection_stamp(snapshot, cx).as_ref() == Some(stamp))
+            })
+        })
+    }
+
     pub(super) fn has_context(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
         self.source
             .read(cx)
@@ -274,6 +401,7 @@ impl Board {
 
     fn context_current(&self, snapshot: &Arc<Snapshot>, id: &str, version: u64, cx: &App) -> bool {
         self.contexts.open
+            && self.sources_current(snapshot, id, cx)
             && self.contexts.version == version
             && self
                 .snapshot(cx)
@@ -296,6 +424,7 @@ impl Board {
         if action == Back {
             if self.contexts.plan.take().is_none() {
                 self.contexts.open = false;
+                self.contexts.editor_watch = None;
                 self.contexts.invalidate();
             }
             return Ok(());
@@ -305,8 +434,28 @@ impl Board {
             .ok_or("Task changed. Reopen the task")?;
         let id = card.task_id.clone();
         let available = self.context_available(&snapshot, card);
-        if action == Open {
+        if matches!(action, Open | AddSelection) {
             self.confirmation = None;
+            self.contexts.editor_watch = self.active_editor(cx).map(|editor| {
+                cx.subscribe(&editor, |this, _, event, cx| {
+                    if matches!(
+                        event,
+                        EditorEvent::BufferEdited | EditorEvent::SelectionsChanged { .. }
+                    ) {
+                        if this.contexts.entries.values().flatten().any(|fields| {
+                            fields
+                                .original
+                                .as_ref()
+                                .is_some_and(|item| item.selection.is_some())
+                        }) {
+                            this.contexts.changed();
+                        }
+                        cx.notify();
+                    }
+                })
+            });
+        }
+        if action == Open {
             self.contexts.scope = Some(key(&snapshot, &id));
             self.contexts.open = true;
             self.contexts.invalidate();
@@ -329,6 +478,23 @@ impl Board {
         }
         if !self.contexts.open || self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
             return Err(CHANGED);
+        }
+        if action == AddSelection {
+            let fragment = self
+                .selection_fragment(&snapshot, cx)
+                .ok_or(INVALID_SELECTION)?;
+            let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
+            if let [only] = fields.as_slice()
+                && only.original.is_none()
+                && only.command.read(cx).text(cx).is_empty()
+                && only.output.read(cx).text(cx).is_empty()
+            {
+                fields.clear();
+            }
+            fields.push(FieldsPair::new(Some(&fragment), window, cx));
+            self.contexts.changed();
+            self.keep_context(cx);
+            return Ok(());
         }
         if matches!(action, Add | Remove(_)) {
             let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
@@ -522,7 +688,12 @@ impl Board {
         use ButtonAction::*;
         let label = |text| UiLanguage::label(cx, text);
         let draft = &self.contexts;
-        let plan = draft.plan.as_ref().filter(|_| draft.bound(snapshot));
+        let plan = draft.plan.as_ref().filter(|_| {
+            draft.bound(snapshot)
+                && self
+                    .card(snapshot)
+                    .is_some_and(|card| self.sources_current(snapshot, &card.task_id, cx))
+        });
         let mut body = v_flex()
             .flex_none()
             .gap_2()
@@ -645,7 +816,11 @@ impl Board {
                 .child(label("Paste only redacted data. Commands will not run.")),
         );
         let input = draft.input(&card.task_id, cx);
-        let size = PromptBase::new(draft.rules.as_ref(), self.context_prompt(card))
+        let size = self
+            .sources_current(snapshot, &card.task_id, cx)
+            .then_some(())
+            .ok_or(STALE_SELECTION)
+            .and_then(|()| PromptBase::new(draft.rules.as_ref(), self.context_prompt(card)))
             .and_then(|base| Ok((input.prompt_bytes(&base.text)?, base.exact)));
         let message = match size {
             Ok((bytes, exact)) => {
@@ -725,6 +900,20 @@ impl Board {
             window,
             cx,
         ));
+        if self.active_editor(cx).is_some_and(|editor| {
+            use editor::ToOffset;
+            let view = editor.read(cx);
+            let text = view.buffer().read(cx).snapshot(cx);
+            let selection = view.selections.newest_anchor();
+            selection.start.to_offset(&text) != selection.end.to_offset(&text)
+        }) {
+            body = body.child(route.button(
+                Control::Context(AddSelection),
+                Button::new("context-selection", label("Add editor selection")),
+                window,
+                cx,
+            ));
+        }
         if message.is_none()
             && available
             && draft.bound(snapshot)

@@ -34,19 +34,7 @@ impl Candidate<'_> {
             && !self.private
             && !self.ignored
             && std::str::from_utf8(self.bytes).is_ok_and(safe_text)
-            && safe_text(self.path)
-            && !self.path.contains(['\\', ':'])
-            && self.path.split('/').all(|part| {
-                !part.is_empty()
-                    && !part.starts_with('.')
-                    && !matches!(
-                        part.to_ascii_lowercase().as_str(),
-                        "id_rsa" | "id_ed25519" | "credentials" | "node_modules" | "target"
-                    )
-            })
-            && ![".pem", ".key", ".p12", ".pfx", ".env", ".der"]
-                .iter()
-                .any(|suffix| self.path.to_ascii_lowercase().ends_with(suffix))
+            && crate::context::safe_path(self.path)
             && std::path::Path::new(scope.root).join(self.path)
                 == std::path::Path::new(self.resolved)
     }
@@ -74,6 +62,7 @@ impl Fixture {
                 _ => None,
             };
             let fragment = Fragment {
+                selection: None,
                 index,
                 source,
                 disk,

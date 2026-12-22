@@ -402,6 +402,7 @@ dependencies = [
  "agent_settings",
  "anyhow",
  "audio",
+ "clock",
  "db",
  "editor",
  "gpui",

@@ -33,8 +33,35 @@ pub(crate) const TOO_LONG: &str = "Shorten or exclude fragments (16,384 UTF-8 by
 pub(crate) const INVALID: &str = "Check context sources";
 pub(crate) const LIMIT: usize = 16_384;
 
+pub(crate) fn safe_path(path: &str) -> bool {
+    safe_text(path)
+        && !path.contains(['\\', ':'])
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "id_rsa" | "id_ed25519" | "credentials" | "node_modules" | "target"
+                )
+        })
+        && ![".pem", ".key", ".p12", ".pfx", ".env", ".der"]
+            .iter()
+            .any(|suffix| path.to_ascii_lowercase().ends_with(suffix))
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct SelectionStamp {
+    pub editor: gpui::EntityId,
+    pub buffer: gpui::EntityId,
+    pub version: clock::Global,
+    pub range: std::ops::Range<usize>,
+    pub path: String,
+    pub unsaved: bool,
+}
+
 #[derive(Clone)]
 pub(crate) struct Fragment {
+    pub selection: Option<SelectionStamp>,
     pub index: usize,
     pub source: Source,
     pub disk: Option<String>,

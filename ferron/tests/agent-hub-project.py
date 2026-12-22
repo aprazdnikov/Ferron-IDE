@@ -214,14 +214,24 @@ def open_project(stack, name, project, neighbor=None):
         "ctrl-alt-j": "agent_hub::ConnectProject",
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
     }}]))
-    source = project / (name + "-example.py")
+    if os.getenv("F04_PROBE") == "selection-private":
+        settings_file = config / "settings.json"
+        settings_file.write_text(json.dumps(dict(json.loads(settings_file.read_text()), private_files=["**/Main-example.py"])))
+    if os.getenv("F04_PROBE") == "selection-ignored":
+        (project / ".gitignore").write_text("Main-example.py\n")
+    source = project / ("Main-example.py" if os.getenv("F04_PROBE") == "selection-neighbor" else name + "-example.py")
     source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
     if "F03_PANEL" in os.environ:
         env["GPUI_X11_SCALE_FACTOR"] = str(panel_scale)
     roots = [project] if neighbor is None else [project, neighbor]
+    if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
+        previous_windows = xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines()
     launch(stack, ["target/debug/ferron", *roots, source], env)
-    window = find(source.name)
+    if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
+        window = wait_for(lambda: next((item for item in xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines() if item not in previous_windows), None), "second editor").decode()
+    else:
+        window = find(source.name)
     focus(window)
     time.sleep(1)
     if "F03_WRITE" in os.environ or keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
@@ -1086,6 +1096,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                                     result["isolate_new_tasks"] = True
                                                 if probe == "policy":
                                                     result.update(enabled=True, text="Different rules")
+                                                if probe in ("selection-change", "selection-edit"):
+                                                    time.sleep(1.7)
                                                 if probe == "late":
                                                     time.sleep(1)
                                         if "context" in result:
@@ -1246,6 +1258,23 @@ def write_scenario(stack, env, data):
     def task():
         return json.loads((data / "topics.tasks.json").read_bytes())["tasks"][-1]
 
+    selection_case = (probe or "").startswith("selection-")
+    if selection_case:
+        if probe == "selection-neighbor":
+            neighbor = profile / "other" / "repo"
+            neighbor.mkdir(parents=True)
+            other = open_project(stack, "Other", neighbor)
+            focus(other)
+            keys("ctrl+a")
+            type_text("other = 93")
+            keys("ctrl+a")
+            capture("neighbor")
+            focus(window)
+        keys("ctrl+a")
+        if probe != "selection-saved":
+            type_text("draft = 71")
+            keys("ctrl+a")
+        capture("editor")
     keys("ctrl+alt+shift+j")
     capture("write-request")
     queues = None if trace is not None else os.environ.get("F03_LIVE_QUEUE")
@@ -1286,6 +1315,40 @@ def write_scenario(stack, env, data):
                 keys("shift+Tab", "shift+Tab", "Return")
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
+            if selection_case:
+                keys("shift+Tab", "Return")
+                capture("selection")
+                assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
+                if probe == "selection-cancel":
+                    keys("Escape")
+                elif probe == "selection-remove":
+                    keys("Tab", "Tab", "Return")
+                elif probe not in ("selection-private", "selection-ignored"):
+                    keys("shift+Tab", "Return")
+                    if probe in ("selection-change", "selection-edit"):
+                        click(502, 172)
+                        xdo("key", "ctrl+Home")
+                        if probe == "selection-edit":
+                            xdo("key", "ctrl+a")
+                            type_text("draft = 72")
+                            xdo("key", "ctrl+z", "ctrl+a")
+                        time.sleep(2)
+                capture("selection-result")
+                count = sum(out and frame.get("method") == "projects.rules" for out, frame in trace)
+                if probe in ("selection-saved", "selection-dirty", "selection-neighbor"):
+                    assert not any(out and "other = 93" in str(frame) for out, frame in trace)
+                    assert len(previews) == 1 and count == 2, (count, len(previews))
+                    source, = previews[0]["sources"]
+                    assert source["kind"] == "selection" and source["path"] == "Main-example.py"
+                    assert source["start_line"] == source["end_line"] == 1
+                    assert source["unsaved"] == (probe != "selection-saved")
+                    assert source["text"] == ("draft = 71" if source["unsaved"] else "answer = 42\n")
+                    assert any(not out and "context" in frame.get("result", {}) for out, frame in trace)
+                else:
+                    assert not previews and count == (2 if probe in ("selection-change", "selection-edit") else 1)
+                assert task() == before and (project / "Main-example.py").read_text() == "answer = 42\n"
+                print("PASS", probe, count, len(previews))
+                return
             keys("Tab", "Tab", "Tab")
             type_text("cargo test")
             keys("Tab")
