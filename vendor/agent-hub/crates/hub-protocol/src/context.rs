@@ -220,6 +220,38 @@ pub struct ContextPlan {
     pub context: Context,
 }
 impl Response for ContextPlan {}
+
+impl Context {
+    fn matches_fixture_policy(&self) -> bool {
+        use serde_json::Value;
+        let access = &self.access;
+        let verification = &self.verification;
+        if access.get("profile").and_then(Value::as_str) != Some("offline")
+            || access.get("network").and_then(Value::as_bool) != Some(false)
+            || access.get("approval").and_then(Value::as_str) != Some("ask")
+            || verification.get("reviewer") != Some(&Value::Null)
+        {
+            return false;
+        }
+        let mode = verification.get("mode").and_then(Value::as_str);
+        let Some(checks) = verification.get("checks").and_then(Value::as_array) else {
+            return false;
+        };
+        let Some(workflow) = &self.rules.workflow else {
+            return mode == Some("disabled") && checks.is_empty();
+        };
+        // Both inherited and custom workflows expose their exact host command.
+        let Some(command) = workflow.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        !command.trim().is_empty()
+            && command.len() <= 2048
+            && !command.contains('\0')
+            && mode == Some("configured")
+            && matches!(checks.as_slice(),[only] if only.as_str()==Some(command))
+    }
+}
+
 impl ContextPreview {
     pub fn source_suffix(&self) -> Result<String, Kind> {
         if self.sources.is_empty() {
@@ -265,7 +297,7 @@ impl ContextPreview {
             && c.options.model == p.model
             && c.options.mode.as_deref() == Some(&p.policy)
             && c.options.effort.is_none()
-            && c.access == serde_json::json!({"profile":"offline","network":false,"approval":"ask"})
+            && c.matches_fixture_policy()
             && !t.actual_root.is_empty()
             && t.branch.is_none()
             && t.sha.is_none()

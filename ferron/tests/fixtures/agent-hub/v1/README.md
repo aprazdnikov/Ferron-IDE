@@ -441,6 +441,11 @@ Source::line() в порядке запроса. Заголовок может �
 Ответ содержит эти значения явно, без провайдера, с network=false
 и approval=ask. При расхождении клиент возвращает stale_result,
 при несовпадении подтверждённого actual_root — wrong_project.
+Дополнительные информационные поля access и verification допустимы.
+Без workflow обязательны mode=disabled, checks=[] и reviewer=null.
+Для наследуемого и собственного workflow требуются mode=configured,
+единственная точная команда из workflow.command в checks и reviewer=null.
+Команда в плане предназначена только для отображения.
 Для показа используйте исходный prompt проверенного ответа.
 
 ### Формат sources
