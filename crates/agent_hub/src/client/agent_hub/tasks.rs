@@ -402,7 +402,7 @@ impl Queue {
 }
 
 impl Session {
-    pub fn take_lost_start(&self, snapshot: &Snapshot) -> Option<(String, OperationId)> {
+    pub fn begin_start_lookup(&self, snapshot: &Snapshot) -> Option<(String, OperationId)> {
         if !snapshot.writable
             || !snapshot.project.confirmed
             || !self.is_current(snapshot)
@@ -421,8 +421,21 @@ impl Session {
         {
             return None;
         }
-        let lost = shared.tasks.lost_start.take()?;
-        Some((lost.task, lost.operation))
+        let lost = shared.tasks.lost_start.as_mut()?;
+        lost.session = snapshot.session_id;
+        Some((lost.task.clone(), lost.operation.clone()))
+    }
+
+    pub fn finish_start_lookup(&self, operation: &OperationId) {
+        if let Ok(mut shared) = self.shared.lock()
+            && shared
+                .tasks
+                .lost_start
+                .as_ref()
+                .is_some_and(|lost| lost.operation == *operation)
+        {
+            shared.tasks.forget_start();
+        }
     }
 
     pub fn submit(
@@ -451,6 +464,7 @@ impl Session {
             && self.is_current(&snapshot)
             && let Ok(mut shared) = self.shared.lock()
             && shared.tasks.pending.is_none()
+            && !(matches!(command, Command::StartSelection(_)) && shared.tasks.lost_start.is_some())
             && shared
                 .state
                 .snapshot
@@ -558,13 +572,16 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
-        if automatic
-            && !matches!(
-                result,
-                Err(Kind::AccessDenied | Kind::Expired | Kind::WrongProject)
-            )
-        {
-            self.current()?.tasks.forget_start();
+        if let Ok(Response::Receipt(receipt)) = &result {
+            let mut shared = self.current()?;
+            if shared.tasks.lost_start.as_ref().is_some_and(|lost| {
+                lost.operation == receipt.operation_id
+                    && lost.task == receipt.task.task_id
+                    && project.project_id == receipt.project_id
+                    && lost.root == project.actual_root
+            }) {
+                shared.tasks.forget_start();
+            }
         }
         let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));
         let denied = !(decision && matches!(result, Err(Kind::Expired)))

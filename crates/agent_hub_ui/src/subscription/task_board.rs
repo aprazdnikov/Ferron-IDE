@@ -556,6 +556,32 @@ impl Board {
             .collect()
     }
 
+    fn unsaved_task(&self, card: &Card, cx: &App) -> Option<&'static str> {
+        if !self.editing {
+            return self
+                .drafts
+                .contains_key(&Some(card.task_id.clone()))
+                .then_some("Open the task and save the draft first");
+        }
+        let (_, base) = self.known.get(&card.task_id)?;
+        if self.action == Action::Start
+            && base
+                .prompt
+                .as_ref()
+                .is_some_and(|saved| *saved != self.prompt.read(cx).text(cx))
+        {
+            return Some("Save instructions first");
+        }
+        if base
+            .options
+            .as_ref()
+            .is_some_and(|saved| *saved != self.values(cx))
+        {
+            return Some("Save task options first");
+        }
+        None
+    }
+
     fn values(&self, cx: &App) -> [String; 3] {
         self.fields
             .each_ref()
@@ -812,22 +838,8 @@ impl Board {
             }
             Control::Preview => {
                 let card = card.ok_or("Task changed. Reopen the task")?;
-                if action == Action::Start
-                    && self.show_prompt(&snapshot)
-                    && self
-                        .known
-                        .get(&card.task_id)
-                        .is_some_and(|(_, known)| known.prompt.as_ref() != Some(&text))
-                {
-                    return Err("Save instructions first");
-                }
-                if self
-                    .known
-                    .get(&card.task_id)
-                    .and_then(|(_, base)| base.options.as_ref())
-                    .is_some_and(|options| *options != self.values(cx))
-                {
-                    return Err("Save task options first");
+                if let Some(message) = self.unsaved_task(card, cx) {
+                    return Err(message);
                 }
                 let request = action.preview(&snapshot, card, text.clone())?;
                 preview = Some(request.clone());
@@ -850,7 +862,7 @@ impl Board {
         let Some(session) = self.source.read(cx).session.as_ref() else {
             return;
         };
-        let Some((task, operation_id)) = session.take_lost_start(snapshot) else {
+        let Some((task, operation_id)) = session.begin_start_lookup(snapshot) else {
             return;
         };
         let project_id = snapshot.view.project_id.clone();
@@ -890,6 +902,8 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let action = self.action;
+        let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
+        let options = self.values(cx);
         let text = self.prompt.read(cx).text(cx);
         let future = self
             .source
@@ -1021,8 +1035,21 @@ impl Board {
                         }
                         Ok(Response::Receipt(receipt)) => {
                             let card = receipt.task;
-                            this.drafts
-                                .remove(&this.selected.as_ref().map(|(id, _)| id.clone()));
+                            if submitted.as_ref().is_some_and(|id| id != &card.task_id)
+                                || submitted.as_ref() != this.selected.as_ref().map(|(id, _)| id)
+                            {
+                                this.message = Some("Receipt belongs to another operation");
+                                cx.notify();
+                                return;
+                            }
+                            if this.drafts.get(&submitted).is_some_and(|draft| {
+                                draft.text == text
+                                    && draft.options == options
+                                    && draft.action == action
+                                    && draft.title == this.title.read(cx).text(cx)
+                            }) {
+                                this.drafts.remove(&submitted);
+                            }
                             if control == Control::Launch {
                                 this.contexts.open = false;
                                 this.editing = false;
@@ -1043,7 +1070,7 @@ impl Board {
                                         ..
                                     })
                                 ) {
-                                    base.options = Some(this.values(cx));
+                                    base.options = Some(options);
                                 } else {
                                     base.prompt = Some(text);
                                 }
@@ -1098,9 +1125,12 @@ impl Board {
             || self.queues.open
             || !self
                 .card(&snapshot)
-                .is_some_and(|card| self.context_available(&snapshot, card))
+                .is_some_and(|card| self.context_available(&snapshot, card, cx))
         {
-            self.message = Some("Select a planned task in Agent Hub first");
+            self.message = self
+                .card(&snapshot)
+                .and_then(|card| self.unsaved_task(card, cx))
+                .or(Some("Select a planned task in Agent Hub first"));
         } else {
             let action = if self.contexts.open {
                 context_preview::ButtonAction::AddSelection
@@ -1215,8 +1245,16 @@ impl Form<Control> for Board {
             Control::Options => self.options_open = !self.options_open,
             Control::Filter => self.filter = (self.filter + 1) % FILTERS.len(),
             Control::Finish => {
-                self.recovery = None;
-                self.manual_start = None;
+                let operation = self.manual_start.take().or_else(|| {
+                    self.recovery
+                        .take()
+                        .and_then(|pending| pending.command.operation())
+                });
+                if let Some(operation) = operation
+                    && let Some(session) = &self.source.read(cx).session
+                {
+                    session.finish_start_lookup(&operation);
+                }
             }
             Control::Visit(path) => {
                 if self.copies.iter().any(|(candidate, directory)| {
@@ -1864,7 +1902,7 @@ impl Render for Board {
                             ),
                         );
                     } else if allowed(card, "tasks.preview") {
-                        if self.context_available(&snapshot, card)
+                        if self.context_available(&snapshot, card, cx)
                             || self.has_context(&snapshot, &card.task_id, cx)
                         {
                             body = body.child(route.button(

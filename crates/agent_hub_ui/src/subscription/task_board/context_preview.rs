@@ -385,14 +385,22 @@ impl Board {
                 .insert(key(&snapshot, &card.task_id), draft);
         });
     }
+    fn custom_options(&self, card: &Card) -> bool {
+        self.known
+            .get(&card.task_id)
+            .and_then(|(_, base)| base.options.as_ref())
+            .is_some_and(|options| options.iter().any(|value| !value.is_empty()))
+    }
+
     fn context_prompt(&self, card: &Card) -> Option<&str> {
         self.known
             .get(&card.task_id)
             .filter(|(revision, _)| revision.0 == card.revision.0)
             .and_then(|(_, fields)| fields.prompt.as_deref())
     }
-    pub(super) fn context_available(&self, snapshot: &Snapshot, card: &Card) -> bool {
+    pub(super) fn context_available(&self, snapshot: &Snapshot, card: &Card, cx: &App) -> bool {
         snapshot.context
+            && self.unsaved_task(card, cx).is_none()
             && self.action == Action::Start
             && !card.archived
             && allowed(card, "tasks.preview")
@@ -419,9 +427,9 @@ impl Board {
             && self
                 .snapshot(cx)
                 .is_some_and(|now| Arc::ptr_eq(&now, snapshot))
-            && self
-                .card(snapshot)
-                .is_some_and(|card| card.task_id == id && self.context_available(snapshot, card))
+            && self.card(snapshot).is_some_and(|card| {
+                card.task_id == id && self.context_available(snapshot, card, cx)
+            })
     }
 
     pub(super) fn context_action(
@@ -445,8 +453,12 @@ impl Board {
         let card = self
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
+        if let Some(message) = self.unsaved_task(card, cx) {
+            self.contexts.changed();
+            return Err(message);
+        }
         let id = card.task_id.clone();
-        let available = self.context_available(&snapshot, card);
+        let available = self.context_available(&snapshot, card, cx);
         if matches!(action, Open | OpenSelection | AddSelection) {
             self.confirmation = None;
             self.contexts.editor_watch = self.active_editor(cx).map(|editor| {
@@ -648,6 +660,8 @@ impl Board {
                     };
                     let selection = snapshot.confirm_context
                         && this.contexts.rules.as_ref().is_some_and(standard_rules)
+                        && !this.custom_options(card)
+                        && this.manual_start.is_none()
                         && base.exact
                         && this.recovery.is_none()
                         && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
@@ -813,6 +827,8 @@ impl Board {
             });
             let heading = if expired {
                 "Preview expired. Preview again"
+            } else if self.custom_options(card) {
+                "Task options allow preview only"
             } else if proof.is_some() {
                 "Review before sending to the executor"
             } else {
@@ -910,7 +926,7 @@ impl Board {
                     },
                 );
         }
-        let available = self.context_available(snapshot, card);
+        let available = self.context_available(snapshot, card, cx);
         body = body.child(div().child(format!(
             "{} · fixture · scripted · offline",
             label("Recipient")

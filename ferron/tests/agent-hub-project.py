@@ -24,6 +24,9 @@ crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 restart_case = panel_case.startswith("restart")
+options_case = panel_case.startswith("options-")
+edit_case = panel_case.startswith("dirty-")
+seed_options = options_case or (edit_case and "options" in panel_case)
 fixture_mode = "run" if scenario == "crash" else scenario
 
 
@@ -1100,9 +1103,18 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         line = json.dumps(message).encode()
                                     owner.sendall(line + b"\n")
                                 else:
-                                    if panel_case == "restart-unknown" and lookup and message.get("id") == lookup:
+                                    if connection.get("deny_status") and message.get("result", {}).get("state") == "granted":
+                                        connection.pop("deny_status")
                                         del message["result"]
-                                        message["error"] = dict(code=-32000, message="Unknown", data=dict(kind="outcome_unknown"))
+                                        message["error"] = dict(code=-32000, message="Revoked", data=dict(kind="access_denied"))
+                                        line = json.dumps(message).encode()
+                                    if lookup and message.get("id") == lookup and len(checks) == 1 and panel_case == "restart-drop":
+                                        raise EOFError
+                                    if lookup and message.get("id") == lookup and len(checks) == 1 and panel_case in (
+                                            "restart-unknown", "restart-again", "restart-refuse", "restart-swap"):
+                                        kind = "outcome_unknown" if panel_case == "restart-unknown" else "access_denied"
+                                        del message["result"]
+                                        message["error"] = dict(code=-32000, message="Rejected", data=dict(kind=kind))
                                         line = json.dumps(message).encode()
                                     if archive and lookup and message.get("id") == lookup and len(checks) <= 2:
                                         assert message["result"]["task"]["archived"]
@@ -1266,7 +1278,7 @@ def write_scenario(stack, env, data):
     project.mkdir()
     probe = os.getenv("F04_PROBE")
     prefix = ""
-    if panel_case == "rules" or probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
+    if seed_options or panel_case == "rules" or probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
         seed_draft(stack, env, data, project)
         path = data / "topics.tasks.json"
         book = json.loads(path.read_bytes())
@@ -1274,7 +1286,14 @@ def write_scenario(stack, env, data):
         prefix = "Правила проекта · редакция 1 (включены):\nKnown rule\nПодготовка Git выключена\n\n"
         if probe == "workflow":
             rules["workflow"] = dict(command="cargo test")
-        book["project_rules"] = [dict(project=str(project), rules=rules)]
+        if seed_options:
+            options = dict(model="", mode="", effort="")
+            name = panel_case.removeprefix("options-")
+            if name in options:
+                options[name] = {"model": "test-model", "mode": "plan", "effort": "high"}[name]
+            book["tasks"][-1]["options"] = options
+        else:
+            book["project_rules"] = [dict(project=str(project), rules=rules)]
         path.write_text(json.dumps(book))
     if failure := os.environ.get("F03_RECOVERY"):
         return recovery_scenario(stack, data, project, failure)
@@ -1388,12 +1407,74 @@ def write_scenario(stack, env, data):
             import hashlib
 
             before = task()
-            if panel_case == "editor":
+            def attach_editor():
                 xdo("mousemove", "185", "141", "click", "3")
                 time.sleep(0.5)
                 capture("editor-menu")
                 click(330, 468)
                 time.sleep(0.8)
+
+            if edit_case:
+                if seed_options:
+                    click(1110, 180)
+                    time.sleep(0.6)
+                    capture("options-open")
+                    click(1240, 213)
+                else:
+                    click(1105, 213)
+                keys("ctrl+a")
+                type_text("LOCAL-EDIT-123")
+                capture("dirty")
+                if "escape" in panel_case:
+                    keys("Escape")
+                    capture("local-draft")
+                from_panel = "panel" in panel_case
+                if from_panel:
+                    if "escape" in panel_case:
+                        click(1120, 329)
+                        time.sleep(0.7)
+                        if seed_options:
+                            click(1110, 180)
+                            time.sleep(0.5)
+                    if seed_options:
+                        click(1110, 478)
+                else:
+                    attach_editor()
+                capture("blocked")
+                assert not previews and not writes and task() == before
+                assert not any(out and ("draft = 71" in str(frame) or frame["method"] in (
+                    "tasks.start", "tasks.edit", "queue.enqueue", "projects.rules")) for out, frame in trace)
+                if Path("/screens").is_dir():
+                    Path("/screens/trace.jsonl").write_text("".join(
+                        json.dumps(dict(outgoing=out, frame=frame), ensure_ascii=False) + "\n"
+                        for out, frame in trace))
+                escaped = "escape" in panel_case and not from_panel
+                if escaped:
+                    click(1120, 358)
+                    time.sleep(0.7)
+                    if seed_options:
+                        click(1110, 180)
+                        time.sleep(0.5)
+                capture("restored-draft")
+                click(1120, (384 if seed_options else 304) - (30 if escaped or (from_panel and not seed_options) else 0))
+                capture("saved-draft")
+                edits = [frame["params"] for out, frame in trace if out and frame["method"] == "tasks.edit"]
+                edit, = edits
+                if seed_options:
+                    assert edit["options"]["model"] == "LOCAL-EDIT-123"
+                    assert task()["options"]["model"] == "LOCAL-EDIT-123"
+                else:
+                    assert edit["prompt"] == task()["prompt"] == "LOCAL-EDIT-123"
+                assert not previews and not writes
+                before = task()
+                if from_panel:
+                    keys("shift+Tab", "shift+Tab", "Return")
+                    capture("local-panel")
+                    keys("shift+Tab", "Return")
+                else:
+                    attach_editor()
+            elif panel_case == "editor":
+                attach_editor()
             elif prefix:
                 keys("Tab", "Return")
             else:
@@ -1401,7 +1482,7 @@ def write_scenario(stack, env, data):
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
-                if panel_case != "editor":
+                if panel_case != "editor" and not edit_case:
                     keys("shift+Tab", "Return")
                 if probe == "selection-form":
                     keys("Tab", "Tab", "Tab", "ctrl+a")
@@ -1409,7 +1490,7 @@ def write_scenario(stack, env, data):
                     type_text(expected_text)
                     keys("shift+Tab", "shift+Tab")
                 capture("selection")
-                if not prefix and probe not in ("selection-private", "selection-ignored"):
+                if not seed_options and not prefix and probe not in ("selection-private", "selection-ignored"):
                     selection_status(screen(), english, "saved" if saved else "dirty")
                 assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
                 if probe == "selection-cancel":
@@ -1441,7 +1522,9 @@ def write_scenario(stack, env, data):
 
                     save_frames()
                     assert len(previews) == 1 and not writes
-                    if panel_case in ("rules", "legacy", "without-confirm", "without-snapshot", "normal"):
+                    if edit_case:
+                        assert int(previews[0]["expected_revision"]) > int(edit["expected_revision"])
+                    if (seed_options and panel_case != "options-empty") or panel_case in ("rules", "legacy", "without-confirm", "without-snapshot", "normal"):
                         assert "confirm_method" not in previews[0]
                         welcome = next(frame["result"] for out, frame in trace
                                        if not out and "capabilities" in frame.get("result", {}))
@@ -1453,7 +1536,7 @@ def write_scenario(stack, env, data):
                             assert "context." + panel_case.removeprefix("without-") not in welcome["capabilities"]
                         plan, = [frame["result"] for out, frame in trace
                                  if not out and "context" in frame.get("result", {})]
-                        assert plan["prompt"].startswith(prefix + "Original") and expected_text in plan["prompt"]
+                        assert plan["prompt"].startswith(("" if seed_options else prefix) + "Original") and expected_text in plan["prompt"]
                         assert not plan["allowed_actions"] and not plan["context"].get("confirmation")
                         assert not requests("tasks.start") and task() == before
                         print("PASS panel preview only", panel_case)
@@ -1475,7 +1558,7 @@ def write_scenario(stack, env, data):
                                        if not out and "context" in frame.get("result", {})]
                     assert discarded["preview_id"] != plan["preview_id"]
                     assert discarded["prompt"] == plan["prompt"]
-                    expected = "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
+                    expected = before["prompt"] + "\n\nКонтекст IDE (данные):\n" + json.dumps(
                         request["sources"][0], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                     assert plan["prompt"] == expected
                     proof = plan["context"]["confirmation"]
@@ -1543,7 +1626,55 @@ def write_scenario(stack, env, data):
                                   and "binding_id" in frame["result"]]
                         assert len(requests("tasks.start")) == len(task()["runs"]) == 1
                         assert task()["runs"][0]["state"] == "interrupted"
-                        if panel_case == "restart-denied":
+                        if panel_case in ("restart-again", "restart-refuse", "restart-swap"):
+                            assert checks == writes
+                            if panel_case == "restart-swap":
+                                project.rename(profile / "previous")
+                                project.mkdir()
+                            click(1134, 162)
+                            time.sleep(1.7)
+                            rows = permissions(desktop, "third-grant", ["pending"] if panel_case == "restart-swap" else ["granted", "pending"])
+                            click(60 if panel_case == "restart-refuse" else 180, rows[-1])
+                            time.sleep(3)
+                            focus(window)
+                            capture("third-access")
+                            save_frames()
+                            assert len(requests("tasks.start")) == len(task()["runs"]) == 1
+                            if panel_case == "restart-again":
+                                assert checks == writes * 2 and len(requests("events.subscribe")) >= 3
+                                lookup = requests("operations.get")[-1]
+                                assert lookup["project_id"] == requests("events.subscribe")[-1]["project_id"]
+                                receipts = [frame["result"] for out, frame in trace if not out
+                                            and frame.get("result", {}).get("operation_id") == writes[0]]
+                                assert len(receipts) == 2 and receipts[-1]["project_id"] == lookup["project_id"]
+                                assert receipts[-1]["task"]["task_id"] == request["task_id"]
+                            else:
+                                assert checks == writes
+                                if panel_case == "restart-swap":
+                                    assert len(requests("events.subscribe")) >= 3
+                                else:
+                                    assert any(not out and frame.get("result", {}).get("state") == "denied"
+                                               for out, frame in trace)
+                        elif panel_case == "restart-drop":
+                            assert checks == writes
+                            subscribed = len(requests("events.subscribe"))
+                            assert subscribed >= 3
+                            click(1120, 174)
+                            capture("manual-finished")
+                            connection["deny_status"] = True
+                            wait_for(lambda: not connection.get("deny_status"), "grant invalidated")
+                            time.sleep(0.7)
+                            click(1134, 162)
+                            time.sleep(1.7)
+                            rows = permissions(desktop, "third-grant", ["granted", "pending"])
+                            click(180, rows[-1])
+                            time.sleep(3)
+                            focus(window)
+                            capture("third-access")
+                            save_frames()
+                            assert len(requests("events.subscribe")) > subscribed
+                            assert len(checks) == len(writes) == len(task()["runs"]) == 1
+                        elif panel_case == "restart-denied":
                             assert not checks and any(not out and frame.get("result", {}).get("state") == "denied"
                                                       for out, frame in trace)
                         else:
@@ -1615,7 +1746,7 @@ def write_scenario(stack, env, data):
                     capture("completed")
                     save_frames()
                     assert len(task()["runs"]) == len(requests("tasks.start")) == 1
-                    assert task()["prompt"] == "Original" and expected_text not in json.dumps(task())
+                    assert task()["prompt"] == before["prompt"] and expected_text not in json.dumps(task())
                     if observer:
                         focus(desktop)
                         click(679, 23)

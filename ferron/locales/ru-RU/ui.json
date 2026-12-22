@@ -236,6 +236,8 @@
   "ui-hub-task-effort": "Усилие",
   "ui-hub-task-rules-profile": "Профиль правил",
   "ui-hub-task-task-agent": "Агент задачи",
+  "ui-hub-selection-save": "Откройте задачу и сохраните черновик",
+  "ui-hub-selection-options": "С настройками задачи доступен только просмотр",
   "ui-hub-selection-action": "Agent Hub: добавить выделение в выбранную задачу",
   "ui-hub-selection-task": "Сначала выберите запланированную задачу в Agent Hub",
   "ui-hub-panel-toggle": "Agent Hub: переключить панель",
