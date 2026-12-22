@@ -2997,6 +2997,7 @@ def write_scenario(stack, env, data):
         time.sleep(1)
         focus(window)
         capture(f"write-done-{number}")
+        wait_for(lambda: task()["runs"][-1]["state"] != "running", f"step {number} completion")
         last = task()["runs"][-1]
         print("RUN", number, last.get("step_number", last["id"]), last.get("retry_of"), last["state"])
         assert last["state"] == "completed"
