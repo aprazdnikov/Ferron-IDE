@@ -430,6 +430,7 @@ impl Board {
                     }
                     Ok(Response::Receipt(_)) if matches!(command, Command::Archive(_)) => {
                         this.recovery = Some(Recovery {
+                            replaced: None,
                             command,
                             text,
                             error: Kind::OutcomeUnknown,
@@ -442,6 +443,7 @@ impl Board {
                             && matches!(error, Kind::OutcomeUnknown | Kind::OperationConflict)
                         {
                             this.recovery = Some(Recovery {
+                                replaced: None,
                                 command,
                                 text,
                                 error,

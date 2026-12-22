@@ -389,9 +389,22 @@ struct LostStart {
     session: uuid::Uuid,
     root: String,
     task: String,
+    // A direct unknown outcome needs manual review, even after another grant.
+    manual: bool,
     operation: OperationId,
 }
 impl Queue {
+    #[cfg(test)]
+    pub(super) fn seed_manual_review(&mut self, root: String, operation: OperationId) {
+        self.lost_start = Some(LostStart {
+            session: uuid::Uuid::new_v4(),
+            root,
+            task: "task".into(),
+            manual: true,
+            operation,
+        });
+    }
+
     pub(super) fn forget_start(&mut self) {
         self.lost_start = None;
     }
@@ -402,7 +415,7 @@ impl Queue {
 }
 
 impl Session {
-    pub fn begin_start_lookup(&self, snapshot: &Snapshot) -> Option<(String, OperationId)> {
+    pub fn begin_start_lookup(&self, snapshot: &Snapshot) -> Option<(Option<String>, OperationId)> {
         if !snapshot.writable
             || !snapshot.project.confirmed
             || !self.is_current(snapshot)
@@ -423,7 +436,10 @@ impl Session {
         }
         let lost = shared.tasks.lost_start.as_mut()?;
         lost.session = snapshot.session_id;
-        Some((lost.task.clone(), lost.operation.clone()))
+        Some((
+            (!lost.manual).then(|| lost.task.clone()),
+            lost.operation.clone(),
+        ))
     }
 
     pub fn finish_start_lookup(&self, operation: &OperationId) {
@@ -557,6 +573,7 @@ impl Worker {
                             session: shared.session_id,
                             root: project.actual_root.clone(),
                             task,
+                            manual: false,
                             operation: operation_id.clone(),
                         });
                     }
@@ -572,6 +589,19 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
+        if matches!(result, Err(Kind::OutcomeUnknown))
+            && let Some(task) = selection_task
+            && let Some(operation) = operation
+        {
+            let mut shared = self.current()?;
+            shared.tasks.lost_start = Some(LostStart {
+                session: shared.session_id,
+                root: project.actual_root.clone(),
+                task,
+                manual: true,
+                operation,
+            });
+        }
         if let Ok(Response::Receipt(receipt)) = &result {
             let mut shared = self.current()?;
             if shared.tasks.lost_start.as_ref().is_some_and(|lost| {

@@ -39,6 +39,7 @@ enum Control {
     SaveOptions,
     Check,
     Finish,
+    FinishStart,
     Filter,
     Copies,
     Visit(String),
@@ -303,6 +304,7 @@ struct Draft {
 const UNVERIFIED_ARCHIVE: &str = "Archive receipt does not match. Check again with an updated Hub";
 
 struct Recovery {
+    replaced: Option<Arc<Draft>>,
     command: Command,
     text: String,
     error: Kind,
@@ -360,7 +362,7 @@ pub(super) struct Board {
     selected: Option<(String, Counter)>,
     action: Action,
     known: HashMap<String, (Counter, Fields)>,
-    drafts: HashMap<Option<String>, Draft>,
+    drafts: HashMap<Option<String>, Arc<Draft>>,
     comparison: Option<(Counter, Fields)>,
     fields: [Entity<Editor>; 3],
     options_open: bool,
@@ -554,6 +556,17 @@ impl Board {
                 }
             })
             .collect()
+    }
+
+    fn remove_replaced(&mut self, key: &Option<String>, previous: Option<&Arc<Draft>>) {
+        if let Some(previous) = previous
+            && self
+                .drafts
+                .get(key)
+                .is_some_and(|current| Arc::ptr_eq(current, previous))
+        {
+            self.drafts.remove(key);
+        }
     }
 
     fn unsaved_task(&self, card: &Card, cx: &App) -> Option<&'static str> {
@@ -865,6 +878,10 @@ impl Board {
         let Some((task, operation_id)) = session.begin_start_lookup(snapshot) else {
             return;
         };
+        let Some(task) = task else {
+            self.manual_start = Some(operation_id);
+            return;
+        };
         let project_id = snapshot.view.project_id.clone();
         let reply = session.submit(
             snapshot.clone(),
@@ -903,6 +920,7 @@ impl Board {
     ) -> Result<(), &'static str> {
         let action = self.action;
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
+        let replaced = self.drafts.get(&submitted).cloned();
         let options = self.values(cx);
         let text = self.prompt.read(cx).text(cx);
         let future = self
@@ -995,17 +1013,20 @@ impl Board {
                                         cx,
                                     );
                                 }
-                                if let Some(Recovery {
-                                    command: Command::Create(created),
-                                    ..
-                                }) = this.recovery.take()
-                                {
-                                    if this.drafts.get(&None).is_some_and(|draft| {
-                                        draft.title == created.title && draft.text == created.prompt
-                                    }) {
-                                        this.drafts.remove(&None);
+                                if let Some(pending) = this.recovery.take() {
+                                    let key = match &pending.command {
+                                        Command::Create(_) => None,
+                                        Command::Edit(edit) => Some(edit.task_id.clone()),
+                                        _ => None,
+                                    };
+                                    if matches!(
+                                        pending.command,
+                                        Command::Create(_) | Command::Edit(_)
+                                    ) {
+                                        this.remove_replaced(&key, pending.replaced.as_ref());
                                     }
-                                    if this.editing
+                                    if let Command::Create(created) = pending.command
+                                        && this.editing
                                         && this.selected.is_none()
                                         && this.title.read(cx).text(cx) == created.title
                                         && this.prompt.read(cx).text(cx) == created.prompt
@@ -1027,6 +1048,7 @@ impl Board {
                                 && !command.confirms(&receipt, &snapshot.view.project_id) =>
                         {
                             this.recovery = Some(Recovery {
+                                replaced,
                                 command,
                                 text,
                                 error: Kind::OperationConflict,
@@ -1042,13 +1064,8 @@ impl Board {
                                 cx.notify();
                                 return;
                             }
-                            if this.drafts.get(&submitted).is_some_and(|draft| {
-                                draft.text == text
-                                    && draft.options == options
-                                    && draft.action == action
-                                    && draft.title == this.title.read(cx).text(cx)
-                            }) {
-                                this.drafts.remove(&submitted);
+                            if matches!(command, Command::Create(_) | Command::Edit(_)) {
+                                this.remove_replaced(&submitted, replaced.as_ref());
                             }
                             if control == Control::Launch {
                                 this.contexts.open = false;
@@ -1095,6 +1112,7 @@ impl Board {
                                 && command.operation().is_some()
                             {
                                 this.recovery = Some(Recovery {
+                                    replaced,
                                     command,
                                     text,
                                     error: kind,
@@ -1244,12 +1262,14 @@ impl Form<Control> for Board {
             }
             Control::Options => self.options_open = !self.options_open,
             Control::Filter => self.filter = (self.filter + 1) % FILTERS.len(),
-            Control::Finish => {
-                let operation = self.manual_start.take().or_else(|| {
+            Control::Finish | Control::FinishStart => {
+                let operation = if control == Control::FinishStart {
+                    self.manual_start.take()
+                } else {
                     self.recovery
                         .take()
                         .and_then(|pending| pending.command.operation())
-                });
+                };
                 if let Some(operation) = operation
                     && let Some(session) = &self.source.read(cx).session
                 {
@@ -1396,13 +1416,13 @@ impl Form<Control> for Board {
                 if dirty {
                     self.drafts.insert(
                         key,
-                        Draft {
+                        Arc::new(Draft {
                             title: self.title.read(cx).text(cx),
                             text,
                             action: self.action,
                             revision: self.selected.as_ref().map(|(_, revision)| *revision),
                             options,
-                        },
+                        }),
                     );
                 } else {
                     self.drafts.remove(&key);
@@ -1498,7 +1518,7 @@ impl Render for Board {
                 .child(Label::new(label(reason(Kind::OutcomeUnknown))).color(Color::Warning))
                 .child(Label::new(operation.0.to_string()).size(LabelSize::Small))
                 .child(route.button(
-                    Control::Finish,
+                    Control::FinishStart,
                     Button::new("finish-start", label("Finish manual review")),
                     window,
                     cx,

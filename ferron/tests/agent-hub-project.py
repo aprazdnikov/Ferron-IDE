@@ -99,6 +99,11 @@ def screen():
     return Path("/tmp/Xvfb_screen0").read_bytes()[-1400 * 960 * 4:]
 
 
+def panel_rows(top, bottom, left=1055, right=1330):
+    pixels = screen()
+    return b"".join(pixels[(1400*y+left)*4:(1400*y+right)*4] for y in range(top, bottom))
+
+
 def selection_status(pixels, english, status):
     # Fixed Studio Dark masks cover the comparison and buffer labels, excluding the editor.
     if status in ("saved", "dirty"):
@@ -1397,12 +1402,36 @@ def write_scenario(stack, env, data):
         else:
             keys("Tab", "Tab", "Tab", "Return")
             capture("write-new")
-            type_text("Example")
-            keys("Tab")
+            if panel_case == "renewed":
+                empty = panel_rows(148, 220, 1075, 1110)
+                type_text("Example")
+                keys("Tab")
+                type_text("DRAFT-FIRST")
+                keys("Escape")
+                capture("first-back")
+                click(1120, 164)
+                capture("first-restored")
+                assert panel_rows(148, 220, 1075, 1110) != empty
+                click(1120, 215)
+                keys("ctrl+a")
+            else:
+                type_text("Example")
+                keys("Tab")
             type_text("Original")
             keys("Tab", "Return")
         capture("write-created")
         assert task()["prompt"] == "Original"
+        if panel_case == "renewed":
+            keys("Escape")
+            capture("after-create")
+            click(1120, 164)
+            capture("second-new")
+            assert panel_rows(148, 220, 1075, 1110) == empty
+            Path("/screens/trace.jsonl").write_text("".join(
+                json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+            assert task()["title"] == "Example"
+            print("PASS renewed")
+            return
         if trace is not None:
             import hashlib
 
@@ -1423,7 +1452,7 @@ def write_scenario(stack, env, data):
                 else:
                     click(1105, 213)
                 keys("ctrl+a")
-                type_text("LOCAL-EDIT-123")
+                type_text("EARLIER" if "resaved" in panel_case else "LOCAL-EDIT-123")
                 capture("dirty")
                 if "escape" in panel_case:
                     keys("Escape")
@@ -1456,6 +1485,11 @@ def write_scenario(stack, env, data):
                         click(1110, 180)
                         time.sleep(0.5)
                 capture("restored-draft")
+                if "resaved" in panel_case:
+                    click(1190, 213)
+                    keys("ctrl+a")
+                    type_text("LOCAL-EDIT-123")
+                    capture("replacement")
                 click(1120, (384 if seed_options else 304) - (30 if escaped or (from_panel and not seed_options) else 0))
                 capture("saved-draft")
                 edits = [frame["params"] for out, frame in trace if out and frame["method"] == "tasks.edit"]
@@ -1467,6 +1501,15 @@ def write_scenario(stack, env, data):
                     assert edit["prompt"] == task()["prompt"] == "LOCAL-EDIT-123"
                 assert not previews and not writes
                 before = task()
+                if "resaved" in panel_case and seed_options:
+                    count = sum(out and frame.get("method") == "tasks.get" for out, frame in trace)
+                    keys("Escape")
+                    capture("after-options")
+                    click(1120, 330)
+                    time.sleep(1)
+                    click(1110, 180)
+                    capture("reopened")
+                    assert sum(out and frame.get("method") == "tasks.get" for out, frame in trace) > count
                 if from_panel:
                     keys("shift+Tab", "shift+Tab", "Return")
                     capture("local-panel")
@@ -1591,6 +1634,32 @@ def write_scenario(stack, env, data):
                         assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == refusal
                                    for out, frame in trace)
                         assert len(previews) == 2 and not requests("queue.enqueue")
+                        if panel_case.startswith("direct"):
+                            uuid_row = panel_rows(134, 157)
+                            for index in range(2 if panel_case == "direct" else 1):
+                                connection["deny_status"] = True
+                                wait_for(lambda: not connection.get("deny_status"), "access denied")
+                                time.sleep(1)
+                                capture("denied")
+                                if panel_case == "direct-swap":
+                                    project.rename(profile / "previous")
+                                    project.mkdir()
+                                click(1134, 162)
+                                time.sleep(1.7)
+                                rows = permissions(desktop, "grant", ["pending"] if panel_case == "direct-swap" else ["granted"] * (index + 1) + ["pending"])
+                                click(60 if panel_case == "direct-denied" else 180, rows[-1])
+                                time.sleep(2)
+                                focus(window)
+                                capture("third-access" if index == 0 else "after-finish")
+                                save_frames()
+                                assert not checks and len(requests("tasks.start")) == 1
+                                assert (panel_rows(134, 157) == uuid_row) == (panel_case == "direct" and not index)
+                                assert not requests("queue.enqueue")
+                                if panel_case == "direct":
+                                    assert len(requests("events.subscribe")) >= index + 2
+                                if panel_case == "direct" and not index:
+                                    click(1120, 174)
+                                    capture("manual-finished")
                         if refusal == "busy":
                             click(1120, 278)
                             time.sleep(1)
@@ -1744,6 +1813,12 @@ def write_scenario(stack, env, data):
                     wait_for(lambda: task()["runs"][0]["state"] == "completed", "fixture completion")
                     focus(window)
                     capture("completed")
+                    if "resaved" in panel_case:
+                        count = len(requests("tasks.get"))
+                        click(1120, 436)
+                        time.sleep(1)
+                        capture("reopened")
+                        assert len(requests("tasks.get")) == count + 1
                     save_frames()
                     assert len(task()["runs"]) == len(requests("tasks.start")) == 1
                     assert task()["prompt"] == before["prompt"] and expected_text not in json.dumps(task())

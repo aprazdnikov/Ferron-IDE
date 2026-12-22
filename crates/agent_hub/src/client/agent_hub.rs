@@ -1069,6 +1069,46 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn unresolved_selection_requires_current_access_and_matching_finish() -> Result<()> {
+        for disabled in [true, false] {
+            let (_home, endpoint, listener, selection) = stand()?;
+            let mut session = Session::new(endpoint, selection.clone())?;
+            session.request_write(access(&selection))?;
+            let _server = write_grant(&listener, &selection.canonical_root, false)?;
+            wait(&session, Phase::Ready)?;
+            let snapshot = session.state().snapshot.context("snapshot")?;
+            let pending = operation();
+            let seed = |session: &Session| -> Result<()> {
+                session
+                    .shared
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("session poisoned"))?
+                    .tasks
+                    .seed_manual_review(snapshot.project.actual_root.clone(), pending.clone());
+                Ok(())
+            };
+            seed(&session)?;
+            session.finish_start_lookup(&operation());
+            assert_eq!(
+                session.begin_start_lookup(&snapshot),
+                Some((None, pending.clone()))
+            );
+            assert!(session.begin_start_lookup(&snapshot).is_none());
+            seed(&session)?;
+            session.finish_start_lookup(&pending);
+            assert!(session.begin_start_lookup(&snapshot).is_none());
+            seed(&session)?;
+            let mut denied = access(&selection);
+            denied.user_enabled = !disabled;
+            denied.trusted = disabled;
+            assert!(session.connect(denied).is_err());
+            assert_eq!(session.state().phase, Phase::Denied);
+            assert!(session.begin_start_lookup(&snapshot).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lost_start_and_lost_lookup_only_retry_the_receipt() -> Result<()> {
         use std::task::{Context as PollContext, Poll, Waker};
         for failure in [
