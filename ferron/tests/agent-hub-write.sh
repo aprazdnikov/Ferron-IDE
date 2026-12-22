@@ -40,6 +40,15 @@ case "${1:-all}" in
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
     *) echo "Usage: $0 [legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
 esac
+jobs_limit=${FERRON_TEST_JOBS:-1}
+workers=()
+failed=0
+wait_batch() {
+    for worker in "${workers[@]}"; do
+        wait "$worker" || failed=1
+    done
+    workers=()
+}
 for scenario in "${scenarios[@]}"; do
     flags=()
     case "$scenario" in
@@ -66,6 +75,10 @@ for scenario in "${scenarios[@]}"; do
         echo "F03.2 $scenario $language"
         ./ferron/tests/f5-desktop.sh ferron/tests/agent-hub-project.py \
             -e "G02_LANGUAGE=$language" -e F03_WRITE=1 "${flags[@]}" \
-            -v "$(realpath "$FERRON_TEST_HUB"):/opt/agent-hub:ro"
+            -v "$(realpath "$FERRON_TEST_HUB"):/opt/agent-hub:ro" &
+        workers+=("$!")
+        if (( ${#workers[@]} >= jobs_limit )); then wait_batch; fi
     done
 done
+wait_batch
+exit "$failed"

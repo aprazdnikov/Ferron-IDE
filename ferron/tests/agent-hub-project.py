@@ -3039,8 +3039,9 @@ def write_scenario(stack, env, data):
                     click(1120, 568)
                     capture("options-preview")
                     assert previews[-1].get("instructions") == "NewInstructions"
-                Path("/screens/trace.jsonl").write_text("".join(
-                    json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in step_trace))
+                if Path("/screens").is_dir():
+                    Path("/screens/trace.jsonl").write_text("".join(
+                        json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in step_trace))
                 _, saved = edits()
                 assert saved["options"]["model"] == "NewModel"
                 sent, = [frame["params"] for out, frame in step_trace if out and frame["method"] == "tasks." + action]
