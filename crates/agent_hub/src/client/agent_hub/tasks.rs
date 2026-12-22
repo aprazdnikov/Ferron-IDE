@@ -143,6 +143,7 @@ impl Command {
                 });
         }
         let (id, revision, method, project) = match self {
+            Self::Lookup(query) => return query.project_id == snapshot.view.project_id,
             Self::Rules(request) => {
                 return snapshot.writable
                     && snapshot.context
@@ -380,14 +381,50 @@ pub(super) struct Queue {
     pub(super) messages: bool,
     pub(super) interactions: bool,
     pending: Option<Request>,
+    // The session pins both the profile and physical directory across a new grant.
+    lost_start: Option<LostStart>,
+}
+
+struct LostStart {
+    session: uuid::Uuid,
+    root: String,
+    task: String,
+    operation: OperationId,
 }
 impl Queue {
+    pub(super) fn forget_start(&mut self) {
+        self.lost_start = None;
+    }
+
     pub(super) fn cancel(&mut self) {
         self.pending = None;
     }
 }
 
 impl Session {
+    pub fn take_lost_start(&self, snapshot: &Snapshot) -> Option<(String, OperationId)> {
+        if !snapshot.writable
+            || !snapshot.project.confirmed
+            || !self.is_current(snapshot)
+            || !self
+                .root
+                .matches(std::path::Path::new(&snapshot.project.actual_root))
+        {
+            return None;
+        }
+        let mut shared = self.shared.lock().ok()?;
+        // Hub assigns new project and repository IDs on restart.
+        let lost = shared.tasks.lost_start.as_ref()?;
+        if lost.session == snapshot.session_id
+            || lost.root != snapshot.project.actual_root
+            || shared.session_id != snapshot.session_id
+        {
+            return None;
+        }
+        let lost = shared.tasks.lost_start.take()?;
+        Some((lost.task, lost.operation))
+    }
+
     pub fn submit(
         &self,
         snapshot: Arc<Snapshot>,
@@ -455,6 +492,7 @@ impl Worker {
         if reply.is_closed() {
             return Ok(false);
         }
+        let automatic = snapshot.is_none();
         if let Some(snapshot) = snapshot
             && !self
                 .current()?
@@ -469,6 +507,15 @@ impl Worker {
             return Ok(true);
         }
         self.check()?;
+        let mut command = command;
+        if automatic && let Command::Lookup(query) = &mut command {
+            query.project_id = project.project_id.clone();
+        }
+        let selection_task = match &command {
+            Command::StartSelection(request) => Some(request.start.task_id.clone()),
+            _ => None,
+        };
+
         let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
         let previewing_context =
@@ -490,7 +537,16 @@ impl Worker {
             Err(_) => {
                 // The write may have committed. Only query its receipt after a new bind and subscription.
                 if let Some(operation_id) = operation {
-                    self.current()?.tasks.pending = Some(Request {
+                    let mut shared = self.current()?;
+                    if let Some(task) = selection_task {
+                        shared.tasks.lost_start = Some(LostStart {
+                            session: shared.session_id,
+                            root: project.actual_root.clone(),
+                            task,
+                            operation: operation_id.clone(),
+                        });
+                    }
+                    shared.tasks.pending = Some(Request {
                         snapshot: None,
                         command: Command::Lookup(OperationGet {
                             project_id: project.project_id.clone(),
@@ -502,6 +558,14 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
+        if automatic
+            && !matches!(
+                result,
+                Err(Kind::AccessDenied | Kind::Expired | Kind::WrongProject)
+            )
+        {
+            self.current()?.tasks.forget_start();
+        }
         let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));
         let denied = !(decision && matches!(result, Err(Kind::Expired)))
             && matches!(
@@ -579,6 +643,11 @@ mod tests {
                 "active":[],"queue":[],"pending":[],"results":[]
             }))?,
         };
+        let lookup = Command::Lookup(OperationGet {
+            project_id: ProjectId("old".into()),
+            operation_id: OperationId(uuid::Uuid::new_v4()),
+        });
+        assert!(!lookup.valid_for(&snapshot));
         let request: serde_json::Value = serde_json::from_str(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

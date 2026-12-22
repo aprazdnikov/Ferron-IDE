@@ -201,6 +201,7 @@ impl Session {
         let Ok(mut shared) = self.shared.lock() else {
             return;
         };
+        shared.tasks.forget_start();
         let Some((binding_id, project_id)) = shared.binding.take() else {
             return;
         };

@@ -365,6 +365,7 @@ pub(super) struct Board {
     fields: [Entity<Editor>; 3],
     options_open: bool,
     recovery: Option<Recovery>,
+    manual_start: Option<OperationId>,
     filter: usize,
     copies: Vec<(String, agent_hub::memory::Directory)>,
     confirmation: Option<Confirmation>,
@@ -498,6 +499,7 @@ impl Board {
             fields: FIELDS.map(|name| field(name, 1, window, cx)),
             options_open: false,
             recovery: None,
+            manual_start: None,
             filter: 0,
             copies: vec![],
             _keys: cx.intercept_keystrokes(listener),
@@ -844,6 +846,41 @@ impl Board {
         self.send_task(control, snapshot, command, preview, cx)
     }
 
+    fn recover_start(&mut self, snapshot: &Arc<Snapshot>, cx: &mut Context<Self>) {
+        let Some(session) = self.source.read(cx).session.as_ref() else {
+            return;
+        };
+        let Some((task, operation_id)) = session.take_lost_start(snapshot) else {
+            return;
+        };
+        let project_id = snapshot.view.project_id.clone();
+        let reply = session.submit(
+            snapshot.clone(),
+            Command::Lookup(OperationGet {
+                project_id: project_id.clone(),
+                operation_id: operation_id.clone(),
+            }),
+        );
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let result = reply.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if matches!(result, Ok(Response::Receipt(receipt))
+                    if receipt.operation_id == operation_id && receipt.project_id == project_id
+                    && receipt.task.task_id == task)
+                {
+                    this.message = Some("Run accepted");
+                } else {
+                    this.manual_start = Some(operation_id);
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
     fn send_task(
         &mut self,
         control: Control,
@@ -1152,7 +1189,10 @@ impl Form<Control> for Board {
             }
             Control::Options => self.options_open = !self.options_open,
             Control::Filter => self.filter = (self.filter + 1) % FILTERS.len(),
-            Control::Finish => self.recovery = None,
+            Control::Finish => {
+                self.recovery = None;
+                self.manual_start = None;
+            }
             Control::Visit(path) => {
                 if self.copies.iter().any(|(candidate, directory)| {
                     candidate == &path && directory.matches(std::path::Path::new(&path))
@@ -1368,6 +1408,9 @@ impl Render for Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return body;
         };
+        if !self.busy {
+            self.recover_start(&snapshot, cx);
+        }
         let label = |text| UiLanguage::label(cx, text);
         let view = &snapshot.view;
         body = body.child(
@@ -1386,6 +1429,17 @@ impl Render for Board {
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
+        }
+        if let Some(operation) = &self.manual_start {
+            body = body
+                .child(Label::new(label(reason(Kind::OutcomeUnknown))).color(Color::Warning))
+                .child(Label::new(operation.0.to_string()).size(LabelSize::Small))
+                .child(route.button(
+                    Control::Finish,
+                    Button::new("finish-start", label("Finish manual review")),
+                    window,
+                    cx,
+                ));
         }
         if let Some(pending) = &self.recovery
             && let Some(id) = pending.command.operation()
