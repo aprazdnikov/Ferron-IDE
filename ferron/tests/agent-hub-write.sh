@@ -24,7 +24,8 @@ case "${1:-all}" in
             panel-enqueue-edit-same panel-enqueue-edit-live-same panel-enqueue-edit-other
             panel-enqueue-edit-live-other panel-enqueue-edit-removed panel-enqueue-edit-live-removed
             panel-enqueue-receipt-task panel-enqueue-receipt-revision panel-enqueue-receipt-twice
-            panel-enqueue-stale)
+            panel-enqueue-receipt-project panel-enqueue-receipt-project-denied
+            panel-enqueue-receipt-project-replaced panel-enqueue-stale)
         ;;
     panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;

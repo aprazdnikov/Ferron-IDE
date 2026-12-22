@@ -640,7 +640,13 @@ impl Worker {
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
-        let result = match command.execute(connection) {
+        let response = command.execute(connection);
+        let untrusted_enqueue = enqueue
+            && matches!(
+                &response,
+                Err(hub_client::Error::Protocol(Kind::WrongProject))
+            );
+        let result = match response {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
@@ -683,7 +689,7 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
-        if matches!(result, Err(Kind::OutcomeUnknown))
+        if (untrusted_enqueue || matches!(result, Err(Kind::OutcomeUnknown)))
             && let Some((task, enqueue_revision)) = selection_task
             && let Some(operation) = operation
         {

@@ -1149,7 +1149,10 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                     if (damaged_receipt and connection.get("operation")
                                             and message.get("result", {}).get("operation_id") == connection["operation"]
                                             and (message["id"] != lookup or enqueue_case == "receipt-twice")):
-                                        message["result"]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] = "900"
+                                        if enqueue_case.startswith("receipt-project"):
+                                            message["result"]["project_id"] = "other"
+                                        else:
+                                            message["result"]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] = "900"
                                         line = json.dumps(message).encode()
                                     if lookup and lookup == message.get("id") and enqueue_case in ("foreign", "bad-revision"):
                                         card = message["result"]["task"]
@@ -1791,6 +1794,31 @@ def write_scenario(stack, env, data):
                             assert not checks and len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
                             print("PASS owner refused stale revision")
                             return
+                        if enqueue_case.startswith("receipt-project"):
+                            assert not checks and len(requests("events.subscribe")) == 1
+                            if enqueue_case.endswith(("denied", "replaced")):
+                                call("queue.dequeue", project_id=scope, task_id=command["task_id"],
+                                     expected_revision=str(int(command["expected_revision"]) + 1),
+                                     operation_id=str(uuid.uuid4()))
+                                release(blocker["task_id"])
+                                time.sleep(1)
+                            if enqueue_case.endswith("replaced"):
+                                project.rename(profile / "previous")
+                                project.mkdir()
+                            click(1134, 162)
+                            time.sleep(1.7)
+                            rows = permissions(desktop, "regrant", ["pending"] if enqueue_case.endswith("replaced")
+                                               else ["granted", "granted", "pending"])
+                            click(60 if enqueue_case.endswith("denied") else 180, rows[-1])
+                            time.sleep(2)
+                            focus(window)
+                            capture("reauthorized")
+                            save_frames()
+                            assert not checks and len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+                            if enqueue_case.endswith(("denied", "replaced")):
+                                print("PASS isolated foreign project receipt", enqueue_case)
+                                return
+                            assert len(requests("events.subscribe")) == 2
                         if damaged_receipt or enqueue_case in ("manual", "foreign", "bad-revision"):
                             assert not checks
                             uuid_row = panel_rows(134, 157)
@@ -1799,7 +1827,7 @@ def write_scenario(stack, env, data):
                             capture("checked")
                             save_frames()
                             assert checks == [operation]
-                            assert requests("operations.get") == [dict(project_id=command["project_id"], operation_id=operation)]
+                            assert requests("operations.get") == [dict(project_id=requests("events.subscribe")[-1]["project_id"], operation_id=operation)]
                             invalid = enqueue_case in ("foreign", "bad-revision", "receipt-twice")
                             assert (panel_rows(134, 157) == uuid_row) == invalid
                             if invalid:
@@ -1817,7 +1845,10 @@ def write_scenario(stack, env, data):
                                    and frame.get("result", {}).get("operation_id") == operation]
                         if damaged_receipt:
                             assert len(receipts) == 2
-                            assert receipts[0]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] == "900"
+                            if enqueue_case == "receipt-project":
+                                assert receipts[0]["project_id"] == "other" and receipts[-1]["project_id"] != "other"
+                            else:
+                                assert receipts[0]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] == "900"
                             if enqueue_case != "receipt-twice":
                                 assert receipts[-1]["task"]["task_id"] == command["task_id"]
                                 assert int(receipts[-1]["task"]["revision"]) == int(command["expected_revision"]) + 1

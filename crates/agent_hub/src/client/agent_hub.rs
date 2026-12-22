@@ -1129,6 +1129,43 @@ mod tests {
     }
 
     #[test]
+    fn pending_enqueue_cannot_follow_a_profile_switch() -> Result<()> {
+        let (home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.request_write(access(&selection))?;
+        let _server = write_grant(&listener, &selection.canonical_root, false)?;
+        wait(&session, Phase::Ready)?;
+        let snapshot = session.state().snapshot.context("snapshot")?;
+        let pending = operation();
+        session
+            .shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("session poisoned"))?
+            .tasks
+            .seed_manual_review(
+                snapshot.project.actual_root.clone(),
+                pending.clone(),
+                Some(1),
+            );
+
+        let (_other_home, endpoint, listener, _) = stand()?;
+        let mut other = Session::new(endpoint, selection.clone())?;
+        other.request_write(access(&selection))?;
+        let _other_server = write_grant(&listener, &selection.canonical_root, false)?;
+        wait(&other, Phase::Ready)?;
+        let current = other.state().snapshot.context("second profile")?;
+        assert!(other.begin_start_lookup(&current).is_none());
+        assert!(session.begin_start_lookup(&current).is_none());
+        assert!(!other.can_check_start(&current, "task", &pending));
+        let moved = home.path().with_extension("moved");
+        fs::rename(home.path(), &moved)?;
+        fs::rename(&moved, home.path())?;
+        assert!(session.begin_start_lookup(&snapshot).is_none());
+        assert!(!session.can_check_start(&snapshot, "task", &pending));
+        Ok(())
+    }
+
+    #[test]
     fn lost_start_and_lost_lookup_only_retry_the_receipt() -> Result<()> {
         use std::task::{Context as PollContext, Poll, Waker};
         for failure in [
