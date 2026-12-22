@@ -1045,6 +1045,35 @@ impl Board {
         self.send_task(control, snapshot, command, preview, cx)
     }
 
+    fn recover_creation(&mut self, snapshot: &Arc<Snapshot>, cx: &mut Context<Self>) {
+        let Some(pending) = &self.source.read(cx).pending_creation else {
+            return;
+        };
+        if pending.session == snapshot.session_id
+            || !snapshot.project.confirmed
+            || pending.root != snapshot.project.canonical_root
+            || pending.checkout != snapshot.project.actual_root
+        {
+            return;
+        }
+        let mut command = pending.command.clone();
+        command.project_id = snapshot.view.project_id.clone();
+        self.source.update(cx, |source, _| {
+            if let Some(pending) = &mut source.pending_creation {
+                pending.session = snapshot.session_id;
+            }
+        });
+        self.recovery = Some(Recovery {
+            text: command.prompt.clone(),
+            command: Command::Create(command),
+            replaced: None,
+            error: Kind::OutcomeUnknown,
+        });
+        if let Err(message) = self.submit(Control::Check, snapshot.clone(), cx) {
+            self.message = Some(message);
+        }
+    }
+
     fn recover_start(&mut self, snapshot: &Arc<Snapshot>, cx: &mut Context<Self>) {
         let Some(session) = self.source.read(cx).session.as_ref() else {
             return;
@@ -1912,7 +1941,10 @@ impl Render for Board {
             return body;
         };
         if !self.busy {
-            self.recover_start(&snapshot, cx);
+            self.recover_creation(&snapshot, cx);
+            if !self.busy {
+                self.recover_start(&snapshot, cx);
+            }
         }
         let label = |text| UiLanguage::label(cx, text);
         let view = &snapshot.view;
