@@ -1,0 +1,18 @@
+{"jsonrpc":"2.0","id":"0","method":"system.hello","params":{"client":"ferron","min_version":"1.0","max_version":"1.3"}}
+{"jsonrpc":"2.0","id":"0","result":{"version":"1.3","app_version":"1.6.0","capabilities":["tasks.read","tasks.write","context","context.confirm"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}}
+{"jsonrpc":"2.0","id":"8","method":"access.request","params":{"root":"/a/demo","operation_id":"00000000-0000-4000-8000-000000000008","actions":["tasks.read","tasks.write"]}}
+{"jsonrpc":"2.0","id":"8","result":{"request_id":"granted","state":"pending","deadline":"2026-12-18T12:00:00Z","actions":[]}}
+{"jsonrpc":"2.0","id":"9","method":"access.status","params":{"request_id":"granted"}}
+{"jsonrpc":"2.0","id":"9","result":{"request_id":"granted","state":"granted","deadline":"2026-12-18T12:00:00Z","actions":["tasks.read","tasks.write"],"project_id":"p2","binding_id":"handle"}}
+{"jsonrpc":"2.0","id":"13","method":"projects.resolve","params":{"root":"/a/demo"}}
+{"jsonrpc":"2.0","id":"13","result":{"project_id":"p2","canonical_root":"/a/demo","actual_root":"/a/demo","repository_id":"r1","confirmed":true}}
+{"jsonrpc":"2.0","id":"26","method":"operations.get","params":{"project_id":"p2","operation_id":"00000000-0000-4000-8000-000000000011"}}
+{"jsonrpc":"2.0","id":"26","result":{"project_id":"p2","operation_id":"00000000-0000-4000-8000-000000000011","task":{"task_id":"6","title":"Edit","revision":"3","status":"planned","archived":false,"allowed_actions":[]},"active":{"task_id":"6","run_token":"runA","run":null,"role":"agent"}}}
+{"jsonrpc":"2.0","id":"28","method":"tasks.start","params":{"project_id":"p2","task_id":"6","operation_id":"00000000-0000-4000-8000-000000000011","expected_revision":"2","rules_revision":"0","preview_id":"context:confirm:00000000-0000-4000-8000-000000000001","prompt_sha256":"d14b939b66124344c2e20fe9dea8074e87b882b698a6f651a2b7f6f16a2da252"}}
+{"jsonrpc":"2.0","id":"28","result":{"project_id":"p2","operation_id":"00000000-0000-4000-8000-000000000011","task":{"task_id":"6","title":"Edit","revision":"3","status":"planned","archived":false,"allowed_actions":[]},"active":{"task_id":"6","run_token":"runA","run":null,"role":"agent"}}}
+{"jsonrpc":"2.0","id":"31","method":"tasks.start","params":{"project_id":"p2","task_id":"6","operation_id":"00000000-0000-4000-8000-000000000011","expected_revision":"2","rules_revision":"0","preview_id":"context:confirm:00000000-0000-4000-8000-000000000001","prompt_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}
+{"jsonrpc":"2.0","id":"31","error":{"code":-32000,"message":"Request rejected","data":{"kind":"operation_conflict"}}}
+{"jsonrpc":"2.0","id":"32","method":"operations.get","params":{"project_id":"p2","operation_id":"00000000-0000-4000-8000-000000000099"}}
+{"jsonrpc":"2.0","id":"32","error":{"code":-32000,"message":"Request rejected","data":{"kind":"outcome_unknown"}}}
+{"jsonrpc":"2.0","id":"33","method":"tasks.start","params":{"project_id":"p2","task_id":"6","operation_id":"00000000-0000-4000-8000-000000000099","expected_revision":"2","rules_revision":"0","preview_id":"context:confirm:00000000-0000-4000-8000-000000000001b","prompt_sha256":"2f13f0d04920c9b87f73c303ba9da5cc9101e997b68954567f8d12f4014c674a"}}
+{"jsonrpc":"2.0","id":"33","error":{"code":-32000,"message":"Request rejected","data":{"kind":"stale_result"}}}
