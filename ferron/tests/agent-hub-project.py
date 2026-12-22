@@ -283,12 +283,16 @@ def open_project(stack, name, project, neighbor=None):
         source.write_text("ответ = 42\n")
     else:
         source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
+    if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
+        (project / "Sibling.py").write_text("draft = 71")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
     if "F03_PANEL" in os.environ:
         env["GPUI_X11_SCALE_FACTOR"] = str(panel_scale)
     roots = [project] if neighbor is None else [project, neighbor]
     if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
         previous_windows = xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines()
+    if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
+        roots.append(project / "Sibling.py")
     launch(stack, ["target/debug/ferron", *roots, source], env)
     if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
         window = wait_for(lambda: next((item for item in xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines() if item not in previous_windows), None), "second editor").decode()
@@ -1553,9 +1557,10 @@ def write_scenario(stack, env, data):
         assert not requests("tasks.create") and not previews
         keys("Tab", "Tab", "Tab", "Tab", "Return")
         capture("target-form")
-        if explain in ("create-untouched", "create-changed"):
+        if explain in ("create-untouched", "create-changed", "create-scope"):
             initial = panel_rows(205, 295)
-            if explain == "create-changed":
+            template = panel_rows(282, 297, 1066, 1132)
+            if explain != "create-untouched":
                 type_text("Local refactoring")
                 keys("Tab", "ctrl+a")
                 type_text("Local edits")
@@ -1575,6 +1580,27 @@ def write_scenario(stack, env, data):
                     assert initial != panel_rows(205, 295)
                 else:
                     assert first == panel_rows(282, 297, 1066, 1132)
+            if explain == "create-scope":
+                assert first != template
+                keys("Escape", "Tab", "Tab", "Tab", "Return")
+                capture("scope-blank")
+                assert panel_rows(282, 297, 1066, 1132) not in (first, template)
+                for scope in ("range", "file"):
+                    keys("Escape")
+                    click(555, 145)
+                    if scope == "range":
+                        keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
+                    else:
+                        click(132, 60)
+                        find("Sibling.py")
+                        keys("ctrl+a")
+                    capture("scope-" + scope)
+                    keys("ctrl+shift+a")
+                    time.sleep(0.6)
+                    type_text("agent hub refactoring")
+                    keys("Return", "Tab", "Tab", "Tab", "Tab", "Return")
+                    capture("scope-" + scope + "-form")
+                    assert panel_rows(282, 297, 1066, 1132) == template
             assert not requests("tasks.create") and not previews
             print("PASS separate task templates and edits")
             return
@@ -1626,7 +1652,12 @@ def write_scenario(stack, env, data):
                 time.sleep(1.5)
                 capture("target-checked")
                 evidence()
-            assert checks == [create["operation_id"]] * (2 if panel_case != "restart" else 1)
+            assert checks == [create["operation_id"]] * (2 if panel_case in ("restart-unknown", "restart-drop") else 1)
+            if panel_case == "restart-stale":
+                click(555, 145)
+                keys("ctrl+End")
+                type_text(" changed")
+                capture("target-buffer-changed")
             assert not previews
             click(1110, 358)
             time.sleep(1)
@@ -1655,6 +1686,11 @@ def write_scenario(stack, env, data):
         time.sleep(1)
         capture("target-preview")
         evidence()
+        if panel_case == "restart-stale":
+            assert not previews and len(requests("tasks.create")) == 1
+            assert not any(out and expected_text in str(frame) for out, frame in trace)
+            print("PASS changed buffer blocked after recovery")
+            return
         preview, = previews
         assert preview["task_id"] == str(task()["id"]) and preview["expected_revision"] == "1"
         assert preview["sources"][0]["text"] == expected_text

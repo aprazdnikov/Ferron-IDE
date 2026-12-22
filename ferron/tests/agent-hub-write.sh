@@ -6,8 +6,8 @@ test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
     editor-creation) scenarios=(explain-create-existing explain-create-equal explain-create-lookup
-        explain-refactor-create-changed explain-refactor-create-untouched explain-edit-primary
-        explain-restart explain-restart-{denied,replaced,unknown,drop}) ;;
+        explain-refactor-create-changed explain-refactor-create-untouched explain-refactor-create-scope explain-edit-primary
+        explain-restart explain-restart-{denied,replaced,unknown,drop,stale}) ;;
     editor-targets) scenarios=(explain-choose explain-create explain-create-lost explain-create-busy
         explain-create-cancel explain-edit-busy-list explain-edit-busy-newer explain-edit-busy-options
         explain-edit-busy-mixed explain-edit-busy-external) ;;
