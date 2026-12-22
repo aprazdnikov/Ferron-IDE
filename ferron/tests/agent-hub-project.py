@@ -28,8 +28,23 @@ step_case = (step_scenario.removeprefix("options-").removeprefix("text-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 explain = os.getenv("F04_EXPLAIN", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
-find_errors = explain.startswith("find-")
-explain = explain.removeprefix("find-")
+editor_commands = {
+    "explain": ("explain selection", 495),
+    "find": ("find errors", 522),
+    "refactor": ("refactoring", 543),
+    "tests": ("tests", 568),
+    "documentation": ("documentation", 593),
+    "review": ("review", 618),
+}
+intent, separator, mode = explain.partition("-")
+if intent in editor_commands and separator:
+    explain = mode
+else:
+    intent = "explain"
+palette_command, menu_position = editor_commands[intent]
+find_errors = intent == "find"
+creation = explain.startswith("create")
+return_case = explain in ("edit-busy-list", "edit-busy-newer")
 edit_loss = explain.removeprefix("edit-") if explain.startswith("edit-") else ""
 resend = enqueue_case.removeprefix("live-error-busy-resend-") if "resend-" in enqueue_case else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
@@ -1072,6 +1087,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
         lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
+    if creation and explain in ("create-lost", "create-busy"):
+        drop_method = "tasks.create"
     if edit_loss and edit_loss != "refused":
         drop_method = "tasks.edit"
     previews = []
@@ -1154,9 +1171,9 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Revoked", data=dict(kind="access_denied"))
                                         line = json.dumps(message).encode()
-                                    if edit_loss and lookup and message.get("id") == lookup and len(checks) <= (2 if edit_loss.endswith("-twice") else 1):
+                                    if (edit_loss or explain == "create-busy") and lookup and message.get("id") == lookup and len(checks) <= (2 if edit_loss.endswith("-twice") else 1):
                                         assert message["result"]["operation_id"] == writes[0]
-                                        kind = edit_loss.split("-")[0]
+                                        kind = edit_loss.split("-")[0] or "busy"
                                         if kind in ("revision", "task_id"):
                                             message["result"]["task"][kind] = "900"
                                         elif kind != "ok":
@@ -1493,6 +1510,64 @@ def write_scenario(stack, env, data):
     time.sleep(1)
     focus(window)
     capture("write-list")
+    if creation:
+        def requests(method):
+            return [frame["params"] for out, frame in trace if out and frame.get("method") == method]
+
+        def evidence():
+            if Path("/screens").is_dir():
+                Path("/screens/trace.jsonl").write_text("".join(
+                    json.dumps(dict(outgoing=out, frame=frame), ensure_ascii=False) + "\n"
+                    for out, frame in trace))
+
+        keys("ctrl+shift+a")
+        time.sleep(0.6)
+        type_text("agent hub " + palette_command)
+        keys("Return")
+        capture("target-choice")
+        assert not requests("tasks.create") and not previews
+        keys("Tab", "Tab", "Tab", "Tab", "Return")
+        capture("target-form")
+        type_text("New example")
+        keys("Tab", "ctrl+a")
+        type_text("Review this function")
+        capture("target-edited")
+        assert not requests("tasks.create") and not previews
+        if explain == "create-cancel":
+            keys("Escape")
+            evidence()
+            assert not requests("tasks.create") and not previews
+            print("PASS cancelled new task")
+            return
+        keys("Tab", "Return")
+        time.sleep(1.5)
+        capture("target-created")
+        evidence()
+        create, = requests("tasks.create")
+        if explain == "create-busy":
+            wait_for(lambda: checks, "automatic create lookup")
+            click(1103, 206)
+            time.sleep(1)
+            capture("target-checked")
+        assert checks == [create["operation_id"]] * {"create-lost": 1, "create-busy": 2}.get(explain, 0)
+        assert task()["title"] == create["title"] == "New example"
+        assert task()["prompt"] == create["prompt"] == "Review this function"
+        assert not previews and not any(out and expected_text in str(frame) for out, frame in trace)
+        keys("shift+Tab", "shift+Tab", "Return")
+        time.sleep(1)
+        capture("target-local")
+        assert not previews and requests("projects.rules")
+        keys("shift+Tab", "Return")
+        time.sleep(1)
+        capture("target-preview")
+        evidence()
+        preview, = previews
+        assert preview["task_id"] == str(task()["id"]) and preview["expected_revision"] == "1"
+        assert preview["sources"][0]["text"] == expected_text
+        assert len(requests("tasks.create")) == 1 and not requests("tasks.edit")
+        assert not requests("tasks.start") and not requests("queue.enqueue")
+        print("PASS one explicit create and preview", checks)
+        return
     if not queues:
         if prefix:
             keys(*["Tab"] * 8, "Return")
@@ -1583,6 +1658,45 @@ def write_scenario(stack, env, data):
                     assert not any(out and (frame.get("method") == "tasks.edit" or "draft = 71" in str(frame))
                                    for out, frame in trace)
 
+                if explain == "choose":
+                    keys("Escape")
+                if edit_loss in ("busy-options", "busy-mixed"):
+                    keys("Escape", "shift+Tab", "Return")
+                    time.sleep(1)
+                    capture("options-original")
+                    if edit_loss == "busy-mixed":
+                        keys("ctrl+a")
+                        type_text("Other local text")
+                    click(1110, 180)
+                    capture("options-before")
+                    click(1230, 213)
+                    keys("ctrl+a")
+                    type_text("FreshModel")
+                    keys("Return")
+                    wait_for(lambda: checks, "options lookup")
+                    time.sleep(1)
+                    capture("options-check")
+                    keys("Escape")
+                    capture("options-list")
+                    click(1103, 206)
+                    time.sleep(1)
+                    assert len(writes) == 1 and checks == writes * 2
+                    capture("options-found")
+                    keys("shift+Tab", "Return")
+                    time.sleep(1)
+                    capture("options-return")
+                    click(1110, 180)
+                    capture("options-details")
+                    edits = [frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.edit"]
+                    edit, = edits
+                    assert not edit.get("prompt") and edit["options"]["model"] == "FreshModel"
+                    assert task()["options"]["model"] == "FreshModel" and task()["prompt"] == "Original"
+                    if Path("/screens").is_dir():
+                        Path("/screens/trace.jsonl").write_text("".join(
+                            json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+                    assert not previews and int(task()["revision"]) == 2
+                    print("PASS one options edit recovered", writes)
+                    return
                 if explain == "dirty":
                     click(1120, 216)
                     keys("ctrl+a")
@@ -1590,13 +1704,17 @@ def write_scenario(stack, env, data):
                 if explain == "palette":
                     keys("ctrl+shift+a")
                     time.sleep(0.6)
-                    type_text("agent hub find errors" if find_errors else "agent hub explain selection")
+                    type_text("agent hub " + palette_command)
                     capture("explain-palette")
                     keys("Return")
                 else:
                     xdo("mousemove", "185", "141", "click", "3")
                     capture("explain-menu")
-                    click(330, 522 if find_errors else 495)
+                    click(330, menu_position)
+                if explain == "choose":
+                    capture("choose-existing")
+                    keys("shift+Tab", "Return")
+                    time.sleep(1)
                 capture("explain-local")
                 local_only()
                 if explain == "dirty":
@@ -1612,11 +1730,14 @@ def write_scenario(stack, env, data):
                     capture("suggestion-saved")
                     suggestion = ("Explain the selected code. Describe its purpose, inputs and result."
                                   if english else "Объясни выделенный код. Опиши его назначение, входные данные и результат.")
+                    if find_errors:
+                        suggestion = ("Find errors in the selected code. Explain their consequences and suggest fixes."
+                                      if english else "Найди ошибки в выделенном коде. Объясни их последствия и предложи исправления.")
                     assert selected_task()["prompt"] == "Original\n\n" + suggestion
                     keys("Escape")
                     xdo("mousemove", "185", "141", "click", "3")
                     time.sleep(0.5)
-                    click(330, 495)
+                    click(330, menu_position)
                     capture("same-text")
                     type_text("x")
                     keys("ctrl+z")
@@ -1630,57 +1751,56 @@ def write_scenario(stack, env, data):
                     assert selected_task()["prompt"] == "Second edit"
                     assert len([1 for out, frame in trace if out and frame.get("method") == "tasks.edit"]) == 2
                     assert not previews and not writes and not any(out and "draft = 71" in str(frame) for out, frame in trace)
-                    if Path("/screens").is_dir():
-                        Path("/screens/trace.jsonl").write_text("".join(
-                            json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
-                    print("PASS matching suggestion and Undo")
-                    return
-                if explain == "restore":
-                    keys("ctrl+a")
-                    type_text("Original")
-                    capture("original")
-                    local_only()
-                keys("ctrl+a")
-                instruction = "Check this function" if find_errors else "Explain this function"
-                type_text(instruction)
-                capture("explain-edited")
-                local_only()
-                if explain in ("cancel", "stale", "revoke", "root", "switch"):
-                    if explain == "cancel":
-                        keys("Escape")
-                    elif explain == "switch":
-                        keys("Escape", "Escape")
-                        click(1120, 163)
-                        capture("new-task")
-                    elif explain == "stale":
-                        click(502, 172)
-                        keys("ctrl+a")
-                        type_text("x")
-                        keys("ctrl+z", "ctrl+a")
-                    elif explain == "revoke":
-                        click(70, permissions(desktop, "revoke", ["granted"])[0])
-                        focus(window)
-                    else:
-                        project.rename(project.with_name("previous"))
-                        project.mkdir()
-                    time.sleep(2)
-                    capture("explain-blocked")
-                    local_only()
-                    if explain != "stale":
-                        print("PASS local only", explain)
-                        return
-                    click(1316, 516 if english else 539)
-                    capture("after-exclude")
-                    local_only()
-                    attach_editor()
-                    capture("after-add")
-                    local_only()
-                    click(1120, 423)
+                    instruction = "Second edit"
                 else:
-                    keys("Tab", "Return")
-                time.sleep(0.8)
-                capture("explain-saved")
-                edit, = [frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.edit"]
+                    if explain == "restore":
+                        keys("ctrl+a")
+                        type_text("Original")
+                        capture("original")
+                        local_only()
+                    keys("ctrl+a")
+                    instruction = "Check this function" if find_errors else "Explain this function"
+                    type_text(instruction)
+                    capture("explain-edited")
+                    local_only()
+                    if explain in ("cancel", "stale", "revoke", "root", "switch"):
+                        if explain == "cancel":
+                            keys("Escape")
+                        elif explain == "switch":
+                            keys("Escape", "Escape")
+                            click(1120, 163)
+                            capture("new-task")
+                        elif explain == "stale":
+                            click(502, 172)
+                            keys("ctrl+a")
+                            type_text("x")
+                            keys("ctrl+z", "ctrl+a")
+                        elif explain == "revoke":
+                            click(70, permissions(desktop, "revoke", ["granted"])[0])
+                            focus(window)
+                        else:
+                            project.rename(project.with_name("previous"))
+                            project.mkdir()
+                        time.sleep(2)
+                        capture("explain-blocked")
+                        local_only()
+                        if explain != "stale":
+                            print("PASS local only", explain)
+                            return
+                        click(1316, 516 if english else 539)
+                        capture("after-exclude")
+                        local_only()
+                        attach_editor()
+                        capture("after-add")
+                        local_only()
+                        click(1120, 423)
+                    else:
+                        keys("Tab", "Return")
+                    time.sleep(0.8)
+                    capture("explain-saved")
+                edits = [frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.edit"]
+                assert len(edits) == (2 if explain == "same" else 1)
+                edit = edits[-1]
                 assert edit["task_id"] == str(before["id"])
                 def edit_evidence():
                     assert not previews and not any(out and expected_text.strip() in str(frame) for out, frame in trace)
@@ -1702,6 +1822,31 @@ def write_scenario(stack, env, data):
                     time.sleep(1)
                     assert len(writes) == 1 and checks == writes
                     capture("before-check")
+                    if edit_loss == "busy-external":
+                        call = ipc_caller(stack, data)
+                        call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+                        grant = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"])
+                        time.sleep(0.8)
+                        rows = permissions(desktop, "other-client", ["granted", "pending"])
+                        click(180, rows[-1])
+                        time.sleep(0.8)
+                        scope = call("access.status", request_id=grant["request_id"])["project_id"]
+                        call("events.subscribe", project_id=scope)
+                        call("tasks.edit", project_id=scope, task_id=edit["task_id"],
+                             expected_revision="2", prompt="Other client")
+                        time.sleep(1)
+                        focus(window)
+                        click(1103, 206)
+                        time.sleep(1)
+                        keys("Escape")
+                        capture("external-conflict")
+                        assert int(selected_task()["revision"]) == 3 and selected_task()["prompt"] == "Other client"
+                        assert checks == [edit["operation_id"]] * 2 and not previews
+                        if Path("/screens").is_dir():
+                            Path("/screens/trace.jsonl").write_text("".join(
+                                json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+                        print("PASS newer Hub revision preserved", checks)
+                        return
                     if edit_loss in ("busy-root", "busy-revoke", "busy-finish"):
                         if edit_loss == "busy-root":
                             project.rename(project.with_name("previous"))
@@ -1720,9 +1865,10 @@ def write_scenario(stack, env, data):
                         edit_evidence()
                         print("PASS review ended", edit_loss)
                         return
-                    if edit_loss == "busy-newer":
+                    if return_case:
                         keys("Escape", "Escape")
                         capture("edit-list")
+                    if edit_loss == "busy-newer":
                         click(1120, 318)
                         type_text("New draft")
                         keys("Tab")
@@ -1741,11 +1887,23 @@ def write_scenario(stack, env, data):
                         assert len(set(newer_text)) > 50 and panel_rows(228, 243, 1075, 1215) == newer_text
                         edit_evidence()
                         assert selected_task()["prompt"] == instruction
-                        print("PASS one write while newer text stays local")
-                        return
+                        keys("Escape")
+                        click(1120, 164)
+                        capture("return-new")
+                        assert panel_rows(197, 212, 1075, 1215) == newer_text
+                        keys("Escape")
+                    if return_case:
+                        capture("return-list")
+                        click(1120, 348 if edit_loss == "busy-list" else 329)
+                        time.sleep(1)
+                        capture("return-card")
+                        edit_evidence()
                 assert not previews and not any(out and expected_text.strip() in str(frame) for out, frame in trace)
                 before = selected_task()
-                click(1120, 276)
+                if return_case:
+                    click(1120, 306)
+                else:
+                    click(1120, 276)
                 time.sleep(1)
             elif edit_case:
                 if seed_options:

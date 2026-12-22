@@ -5,6 +5,12 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
+    editor-targets) scenarios=(explain-choose explain-create explain-create-lost explain-create-busy
+        explain-create-cancel explain-edit-busy-list explain-edit-busy-newer explain-edit-busy-options
+        explain-edit-busy-mixed explain-edit-busy-external) ;;
+    editor-actions) scenarios=(explain-{refactor,tests,documentation,review}-{menu,palette}
+        explain-find-same explain-same) ;;
+    editor-repeat-confirm) scenarios=(explain-{same,find-same}-{start,queue}) ;;
     explain-selection) scenarios=(explain-saved explain-palette explain-stale explain-dirty
         explain-switch explain-cancel explain-revoke explain-root) ;;
     editor-recovery) scenarios=(explain-restore explain-same explain-edit-ok explain-edit-busy
@@ -51,7 +57,7 @@ case "${1:-all}" in
     context-checks) scenarios=(context context-rules context-policy context-isolate context-late context-stale_rules context-1.0 context-1.1 context-revoke context-ascii context-utf8 context-limit_exceeded context-source context-options context-checkout context-preview-wrong context-rules-wrong context-rules-project context-final-rules context-replace-root context-instructions context-rules-instructions context-rules-ascii context-rules-utf8 context-access-extra context-verification context-workflow) ;;
     all) scenarios=(context queues archive-receipt pause preflight allow deny decision-receipt questions windows answer-revision race cycle conflict started legacy partial dual-draft short-lease lease-aba lease-denied lease-reverse lease-restricted claim message-claim message-late reservation review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [editor-targets|editor-actions|editor-repeat-confirm|explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
 esac
 jobs_limit=${FERRON_TEST_JOBS:-1}
 workers=()
@@ -68,6 +74,11 @@ for scenario in "${scenarios[@]}"; do
         explain-*)
             flags=(-e F03_LIVE_QUEUE=context -e F04_PROBE=selection-confirm -e FERRON_TEST_CONTEXT_CONFIRM=1)
             case $scenario in
+                explain-*-same-start|explain-same-start|explain-*-same-queue|explain-same-queue)
+                    action=${scenario#explain-}
+                    panel=editor
+                    if [[ $action == *-queue ]]; then panel=enqueue-live; fi
+                    flags+=(-e "F04_EXPLAIN=${action%-*}" -e "F04_PANEL_CASE=$panel") ;;
                 explain-find-start) flags+=(-e F04_EXPLAIN=find-palette -e F04_PANEL_CASE=editor) ;;
                 explain-find-queue) flags+=(-e F04_EXPLAIN=find-menu -e F04_PANEL_CASE=enqueue-live) ;;
                 explain-start) flags+=(-e F04_EXPLAIN=palette -e F04_PANEL_CASE=editor) ;;
