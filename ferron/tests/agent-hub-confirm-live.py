@@ -51,35 +51,56 @@ def exercise(root, home, book):
         assert "tasks.preview" in task["task"]["allowed_actions"]
         return version == buffer[0] and hashlib.sha256(text.encode()).hexdigest() == selection["sha256"]
 
-    def preview(consent):
-        if consent and current(*buffer):
-            return rpc("tasks.preview", request)
+    pending = None
+    seen = set()
 
-    assert preview(False) is None
-    sent = time.monotonic()
-    plan = preview(True)
-    assert reviewed(request, plan) is True
-    shown = plan["prompt"]
-    line = json.dumps(selection, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    assert shown == "Original\n\nКонтекст IDE (данные):\n" + line
-    assert plan["context"]["target"]["actual_root"] == str(repo)
-    digest = hashlib.sha256(shown.encode()).hexdigest()
+    def preview(consent):
+        nonlocal pending
+        pending = None
+        if not consent or not current(*buffer):
+            return
+        sent = time.monotonic()
+        plan = rpc("tasks.preview", request)
+        assert plan["preview_id"] not in seen
+        seen.add(plan["preview_id"])
+        assert reviewed(request, plan) is True
+        shown = plan["prompt"]
+        line = json.dumps(selection, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert shown == "Original\n\nКонтекст IDE (данные):\n" + line
+        assert plan["context"]["target"]["actual_root"] == str(repo)
+        pending = sent, plan, shown, json.dumps(request, sort_keys=True)
 
     def confirm(consent, version):
-        if not consent or not current(version, buffer[1]):
+        nonlocal pending
+        attempt, pending = pending, None
+        if not attempt or not consent or not current(version, buffer[1]):
             return
-        assert (time.monotonic() - sent) * 1000 < plan["context"]["confirmation"]["ttl_ms"]
+        sent, plan, shown, source = attempt
+        if source != json.dumps(request, sort_keys=True):
+            return
+        if (time.monotonic() - sent) * 1000 >= plan["context"]["confirmation"]["ttl_ms"]:
+            return
         assert plan["prompt"] == shown and reviewed(request, plan) is True
         command = reviewed(request, plan, identifier())
-        assert digest == command["prompt_sha256"] and plan["preview_id"] == command["preview_id"]
+        assert hashlib.sha256(shown.encode()).hexdigest() == command["prompt_sha256"]
+        assert plan["preview_id"] == command["preview_id"]
         assert command["snapshot_sha256"] == plan["context"]["confirmation"]["snapshot_sha256"]
         rpc("tasks.start", command, drop=True)
         return command["operation_id"]
 
+    preview(False)
+    assert not seen
+    preview(True)
     assert confirm(False, buffer[0]) is None
+    assert confirm(True, buffer[0]) is None
+    preview(True)
     assert confirm(True, buffer[0] + 1) is None
+    assert confirm(True, buffer[0]) is None
     assert not json.loads(book.read_bytes())["tasks"][0]["runs"]
+    preview(True)
+    assert len(seen) == 3
     operation = confirm(True, buffer[0])
+    assert operation
     stand.until(lambda: json.loads(book.read_bytes())["tasks"][0]["runs"], "one admission")
     restored, active = stand.write_session(root, home, decisions=True, confirm=True)
     check_root(restored, active)

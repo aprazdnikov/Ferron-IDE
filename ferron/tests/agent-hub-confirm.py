@@ -27,13 +27,20 @@ def rust_check(request, plan, operation=None, busy=None, hello=None):
     return json.loads(process.stdout)
 
 
+def identical(left, right):
+    try:
+        return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+
+
 def recorded_pair(request, plan):
     # Without the Rust adapter this is strictly a transcript replay, never a protocol validator.
     for name in ("start", "swapped", "disk", "stale_rules", "stale_result"):
         frames = transcript(name)
         for query, reply in zip(frames, frames[1:]):
-            if (query.get("method") == "tasks.preview" and query["params"] == request
-                    and reply.get("result") == plan):
+            if (query.get("method") == "tasks.preview" and identical(query["params"], request)
+                    and identical(reply.get("result"), plan)):
                 return True
     return False
 
@@ -72,7 +79,7 @@ class Review:
         if not pending or len(pending) != 4:
             return
         request, original, sent, plan = pending
-        if (not consent or binding != original or current != request or displayed != plan
+        if (not consent or binding != original or not identical(current, request) or not identical(displayed, plan)
                 or not 0 <= now - sent < plan["context"]["confirmation"]["ttl_ms"]):
             return
         command = dict(project_id=plan["project_id"], task_id=plan["task_id"],
@@ -81,7 +88,7 @@ class Review:
                     prompt_sha256=digest(plan["prompt"]),
                     snapshot_sha256=plan["context"]["confirmation"]["snapshot_sha256"])
 
-        if "FERRON_CONFIRM_CLIENT" in os.environ and rust_check(request, plan, operation) != command:
+        if "FERRON_CONFIRM_CLIENT" in os.environ and not identical(rust_check(current, displayed, operation), command):
             return
         self.sent.append("tasks.start")
         return command
@@ -138,6 +145,27 @@ class Confirmation(unittest.TestCase):
             client.preview(self.hello, self.request, self.binding, True, 10)
             self.assertIsNone(client.display(plan))
             self.assertIsNone(client.confirm(self.request, self.binding, plan, True, 11, self.operation))
+            self.assertEqual(client.sent, ["tasks.preview"])
+
+    def test_boolean_and_numeric_substitutions(self):
+        for field in ("network", "index", "unsaved"):
+            request = deepcopy(self.request)
+            plan = deepcopy(self.start[3]["result"])
+            if field == "network":
+                plan["context"]["access"]["network"] = 0
+            elif field == "index":
+                plan["context"]["sources"][0]["index"] = False
+            else:
+                request["sources"][1]["unsaved"] = 1
+            if "FERRON_CONFIRM_CLIENT" in os.environ:
+                self.assertEqual(rust_check(request, plan, self.operation), "stale_result")
+            client = Review()
+            client.preview(self.hello, request, self.binding, True, 10)
+            self.assertIsNone(client.display(plan))
+            self.assertEqual(client.sent, ["tasks.preview"])
+            client, original = self.review(self.start)
+            self.assertIsNone(client.confirm(request, self.binding, plan, True, 11, self.operation))
+            self.assertIsNone(client.confirm(self.request, self.binding, original, True, 12, self.operation))
             self.assertEqual(client.sent, ["tasks.preview"])
 
     def test_legacy_and_missing_capability(self):

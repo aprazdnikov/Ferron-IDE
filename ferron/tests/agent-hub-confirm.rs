@@ -15,7 +15,6 @@ fn frame(file: &str, number: usize) -> Result<Value, Error> {
     Ok(serde_json::from_str(line)?)
 }
 
-// Use the real codec, negotiation, grant, subscription and method validation without a socket.
 fn validate(input: Value, output: &mut Vec<u8>) -> Result<Value, Error> {
     let query: ConfirmPreview = serde_json::from_value(input["request"].clone())?;
     if input["live"] == true {
@@ -100,6 +99,9 @@ fn main() -> Result<(), Error> {
     let mut output = Vec::new();
     let result = match validate(input, &mut output) {
         Ok(value) => value,
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::InvalidData => {
+            json!("stale_result")
+        }
         Err(Error::Protocol(Kind::StaleResult)) => json!("stale_result"),
         Err(Error::Remote(error)) if error.data.kind == Kind::Busy => json!("busy"),
         Err(error) => return Err(error),
