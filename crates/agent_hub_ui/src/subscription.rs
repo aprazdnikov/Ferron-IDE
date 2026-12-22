@@ -89,6 +89,7 @@ pub(super) struct Subscription {
     settings: AgentHubSettingsContent,
     session: Option<Session>,
     // Session replacement also replaces the pinned profile and directory handles.
+    pending_creation: Option<task_board::PendingCreation>,
     context_drafts:
         std::collections::HashMap<crate::context::DraftKey, crate::context::ContextDraft>,
     failed: bool,
@@ -227,6 +228,7 @@ impl Subscription {
             profile,
             settings,
             session: None,
+            pending_creation: None,
             context_drafts: Default::default(),
             failed: false,
             profile_error: false,
@@ -292,6 +294,7 @@ impl Subscription {
     }
 
     fn change_selection(&mut self) {
+        self.pending_creation = None;
         self.context_drafts.clear();
         if let Some(session) = self.session.take() {
             self.revoke_unconfirmed |= session.state().phase == Phase::RevokeFailed;
@@ -300,6 +303,7 @@ impl Subscription {
     }
 
     fn clear_access(&mut self) {
+        self.pending_creation = None;
         self.context_drafts.clear();
         if let Some(session) = self.session.take() {
             self.revoke_unconfirmed |= session.has_binding()
@@ -384,6 +388,7 @@ impl Subscription {
             .is_none_or(|session| !session.can_reconnect(&selection))
         {
             let endpoint = Endpoint::isolated(&selection.profile, Path::new(&selection.profile))?;
+            self.pending_creation = None;
             self.context_drafts.clear();
             self.session = Some(Session::new(endpoint, selection)?);
         }
@@ -583,6 +588,7 @@ impl Render for Subscription {
                         .unwrap_or_default();
                     if let Some(session) = &mut this.session {
                         this.context_drafts.clear();
+                        this.pending_creation = None;
                         session.forget(access)
                     }
                     cx.notify();

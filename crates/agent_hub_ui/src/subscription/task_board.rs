@@ -306,6 +306,16 @@ struct Draft {
 
 const UNVERIFIED_ARCHIVE: &str = "Archive receipt does not match. Check again with an updated Hub";
 
+#[derive(Clone)]
+pub(super) struct PendingCreation {
+    command: Create,
+    session: Uuid,
+    root: String,
+    checkout: String,
+    previous: std::collections::HashSet<String>,
+    choice: Option<context_preview::TargetChoice>,
+}
+
 struct Recovery {
     replaced: Option<Arc<Draft>>,
     command: Command,
@@ -1110,6 +1120,39 @@ impl Board {
         }
     }
 
+    fn accepts_receipt(
+        &self,
+        command: &Command,
+        receipt: &Receipt,
+        snapshot: &Snapshot,
+        cx: &App,
+    ) -> bool {
+        if !command.confirms(receipt, &snapshot.view.project_id) {
+            return false;
+        }
+        let Command::Create(created) = command else {
+            return true;
+        };
+        let Some(pending) = &self.source.read(cx).pending_creation else {
+            return false;
+        };
+        // A subscription event for this creation may arrive before the receipt.
+        pending.session == snapshot.session_id
+            && pending.command.operation_id == created.operation_id
+            && !pending.previous.contains(&receipt.task.task_id)
+            && self.snapshot(cx).is_some_and(|now| {
+                now.view.project_id == snapshot.view.project_id
+                    && now.project.actual_root == pending.checkout
+                    && now.project.canonical_root == pending.root
+                    && now
+                        .view
+                        .tasks
+                        .iter()
+                        .find(|card| card.task_id == receipt.task.task_id)
+                        .is_none_or(|card| card.title == created.title && card.revision.0 == 1)
+            })
+    }
+
     fn send_task(
         &mut self,
         control: Control,
@@ -1120,11 +1163,21 @@ impl Board {
     ) -> Result<(), &'static str> {
         let form = self.prompt.entity_id();
         if let Command::Create(created) = &command {
-            self.contexts.creating = self
-                .contexts
-                .choice
-                .clone()
-                .map(|choice| (created.operation_id.clone(), choice));
+            self.source.update(cx, |source, _| {
+                source.pending_creation = Some(PendingCreation {
+                    command: created.clone(),
+                    session: snapshot.session_id,
+                    root: snapshot.project.canonical_root.clone(),
+                    checkout: snapshot.project.actual_root.clone(),
+                    previous: snapshot
+                        .view
+                        .tasks
+                        .iter()
+                        .map(|card| card.task_id.clone())
+                        .collect(),
+                    choice: self.contexts.choice.clone(),
+                });
+            });
         }
         let action = self.action;
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
@@ -1214,7 +1267,7 @@ impl Board {
                         }
                         Ok(Response::Receipt(receipt))
                             if matches!(command, Command::Edit(_) | Command::Create(_))
-                                && !command.confirms(&receipt, &snapshot.view.project_id) =>
+                                && !this.accepts_receipt(&command, &receipt, &snapshot, cx) =>
                         {
                             this.recovery = Some(Recovery {
                                 replaced,
@@ -1232,9 +1285,7 @@ impl Board {
                             {
                                 Some("Receipt belongs to another operation")
                             } else if this.recovery.as_ref().is_some_and(|pending| {
-                                pending
-                                    .command
-                                    .confirms(&receipt, &snapshot.view.project_id)
+                                this.accepts_receipt(&pending.command, &receipt, &snapshot, cx)
                             }) {
                                 if let Some(pending) = this.recovery.as_ref()
                                     && matches!(
@@ -1375,6 +1426,17 @@ impl Board {
                         }
                         Ok(_) => Some("Hub request failed"),
                         Err(kind) => {
+                            if let Command::Create(created) = &command
+                                && !matches!(kind, Kind::OutcomeUnknown | Kind::OperationConflict)
+                            {
+                                this.source.update(cx, |source, _| {
+                                    if source.pending_creation.as_ref().is_some_and(|request| {
+                                        request.command.operation_id == created.operation_id
+                                    }) {
+                                        source.pending_creation = None;
+                                    }
+                                });
+                            }
                             if control == Control::Check
                                 && let Some(pending) = this.recovery.as_mut()
                             {
@@ -1618,7 +1680,14 @@ impl Form<Control> for Board {
                 }
             }
             Control::Finish | Control::FinishStart => {
-                if control == Control::Finish && self.contexts.creating.take().is_some() {
+                if control == Control::Finish
+                    && self
+                        .recovery
+                        .as_ref()
+                        .is_some_and(|pending| matches!(pending.command, Command::Create(_)))
+                {
+                    self.source
+                        .update(cx, |source, _| source.pending_creation = None);
                     self.contexts.choice = None;
                 }
                 let operation = if control == Control::FinishStart {

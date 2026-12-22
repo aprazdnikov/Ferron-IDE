@@ -37,7 +37,6 @@ pub(super) struct TargetChoice {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
-    pub creating: Option<(OperationId, TargetChoice)>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
@@ -322,16 +321,16 @@ impl Board {
         snapshot: &Snapshot,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((operation, choice)) = self.contexts.creating.as_ref() else {
+        let Some(choice) = self
+            .source
+            .update(cx, |source, _| source.pending_creation.take())
+            .and_then(|pending| pending.choice)
+        else {
             return false;
         };
-        if *operation != created.operation_id || choice.scope != key(snapshot, "") {
-            return false;
-        }
         let draft = ContextDraft {
             fragments: vec![choice.fragment.clone()],
         };
-        self.contexts.creating = None;
         self.contexts.choice = None;
         self.source.update(cx, |source, _| {
             source
