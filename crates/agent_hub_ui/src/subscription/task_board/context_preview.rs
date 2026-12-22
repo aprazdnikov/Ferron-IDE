@@ -296,7 +296,7 @@ impl Board {
         Some(crate::context::SelectionStamp {
             editor: editor.entity_id(),
             buffer: buffer.entity_id(),
-            version: document.version().to_owned(),
+            version: document.version(),
             range,
             path: relative.to_owned(),
             unsaved: document.is_dirty(),
