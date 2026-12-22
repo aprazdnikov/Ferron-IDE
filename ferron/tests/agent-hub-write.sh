@@ -20,7 +20,9 @@ case "${1:-all}" in
             panel-enqueue-restart panel-enqueue-restart-again panel-enqueue-restart-denied
             panel-enqueue-restart-replaced panel-enqueue-fast panel-enqueue-removed
             panel-enqueue-edit-same panel-enqueue-edit-live-same panel-enqueue-edit-other
-            panel-enqueue-edit-live-other panel-enqueue-edit-removed panel-enqueue-edit-live-removed)
+            panel-enqueue-edit-live-other panel-enqueue-edit-removed panel-enqueue-edit-live-removed
+            panel-enqueue-receipt-task panel-enqueue-receipt-revision panel-enqueue-receipt-twice
+            panel-enqueue-stale)
         ;;
     panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;

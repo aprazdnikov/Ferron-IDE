@@ -639,12 +639,17 @@ impl Worker {
             Command::Context(_) | Command::ReviewSelection(_) | Command::ReviewQueue(_)
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
+        let enqueue = matches!(command, Command::QueueSelection(_));
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
                 Err(Kind::WrongProject)
             }
+            // The owner may have committed the write before the local receipt check failed.
+            Err(hub_client::Error::Protocol(
+                Kind::StaleRevision | Kind::StaleRun | Kind::OperationConflict,
+            )) if enqueue => Err(Kind::OutcomeUnknown),
             Err(hub_client::Error::Protocol(Kind::StaleRevision)) => Err(Kind::StaleRevision),
             Err(hub_client::Error::Protocol(
                 kind @ (Kind::StaleResult | Kind::StaleRules | Kind::LimitExceeded),

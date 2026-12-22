@@ -27,6 +27,7 @@ step_case = step_scenario.removeprefix("edited-").removeprefix("escape-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
+damaged_receipt = enqueue_case.startswith("receipt-")
 restart_case = panel_case.startswith("restart") or enqueue_case.startswith("restart")
 options_case = panel_case.startswith("options-")
 edit_case = panel_case.startswith("dirty-")
@@ -1097,6 +1098,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         continue
                                     if message["method"] == "queue.enqueue":
                                         connection["operation"] = message["params"]["operation_id"]
+                                        if enqueue_case == "stale":
+                                            connection.pop("edit_before_write")()
                                     if message["method"] == drop_method:
                                         if not writes:
                                             lost = message["id"]
@@ -1141,6 +1144,11 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         kind = "outcome_unknown" if panel_case == "restart-unknown" else "access_denied"
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Rejected", data=dict(kind=kind))
+                                        line = json.dumps(message).encode()
+                                    if (damaged_receipt and connection.get("operation")
+                                            and message.get("result", {}).get("operation_id") == connection["operation"]
+                                            and (message["id"] != lookup or enqueue_case == "receipt-twice")):
+                                        message["result"]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] = "900"
                                         line = json.dumps(message).encode()
                                     if lookup and lookup == message.get("id") and enqueue_case in ("foreign", "bad-revision"):
                                         card = message["result"]["task"]
@@ -1682,6 +1690,11 @@ def write_scenario(stack, env, data):
                                     call("queue.dequeue", project_id=scope, task_id=receipt["task"]["task_id"],
                                          expected_revision=receipt["task"]["revision"], operation_id=str(uuid.uuid4()))
                             connection["transition"] = transition
+                        if enqueue_case == "stale":
+                            def edit_before_write():
+                                call("tasks.edit", project_id=scope, task_id=plan["task_id"],
+                                     expected_revision=plan["revision"], prompt="Changed")
+                            connection["edit_before_write"] = edit_before_write
                         if enqueue_case in ("changed", "revoked-action"):
                             if enqueue_case == "changed":
                                 call("tasks.edit", project_id=scope, task_id=plan["task_id"],
@@ -1767,7 +1780,17 @@ def write_scenario(stack, env, data):
                             assert checks == writes * (len(subscriptions) - 1) and len(requests("queue.enqueue")) == 1
                             print("PASS queue restart", operation, checks)
                             return
-                        if enqueue_case in ("manual", "foreign", "bad-revision"):
+                        if enqueue_case == "stale":
+                            assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == "stale_revision"
+                                       for out, frame in trace)
+                            assert not checks and not call("queue.list", project_id=scope)["queue"]
+                            release(blocker["task_id"])
+                            time.sleep(1)
+                            save_frames()
+                            assert not checks and len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+                            print("PASS owner refused stale revision")
+                            return
+                        if damaged_receipt or enqueue_case in ("manual", "foreign", "bad-revision"):
                             assert not checks
                             uuid_row = panel_rows(134, 157)
                             click(1120, 174)
@@ -1775,8 +1798,10 @@ def write_scenario(stack, env, data):
                             capture("checked")
                             save_frames()
                             assert checks == [operation]
-                            assert (panel_rows(134, 157) == uuid_row) == (enqueue_case != "manual")
-                            if enqueue_case != "manual":
+                            assert requests("operations.get") == [dict(project_id=command["project_id"], operation_id=operation)]
+                            invalid = enqueue_case in ("foreign", "bad-revision", "receipt-twice")
+                            assert (panel_rows(134, 157) == uuid_row) == invalid
+                            if invalid:
                                 click(1120, 207)
                                 capture("finished")
                                 assert panel_rows(134, 157) != uuid_row
@@ -1785,11 +1810,18 @@ def write_scenario(stack, env, data):
                             time.sleep(1)
                             capture("recovered")
                             save_frames()
-                        if not edit_after_enqueue:
+                        if not edit_after_enqueue and not damaged_receipt:
                             assert checks == writes
                         receipts = [frame["result"] for out, frame in trace if not out
                                    and frame.get("result", {}).get("operation_id") == operation]
-                        assert receipts[0].get("active") is None and receipts[0]["task"]["task_id"] == command["task_id"]
+                        if damaged_receipt:
+                            assert len(receipts) == 2
+                            assert receipts[0]["task"]["task_id" if enqueue_case == "receipt-task" else "revision"] == "900"
+                            if enqueue_case != "receipt-twice":
+                                assert receipts[-1]["task"]["task_id"] == command["task_id"]
+                                assert int(receipts[-1]["task"]["revision"]) == int(command["expected_revision"]) + 1
+                        else:
+                            assert receipts[0].get("active") is None and receipts[0]["task"]["task_id"] == command["task_id"]
                         rows = call("queue.list", project_id=scope)["queue"]
                         if enqueue_case in ("removed", "fast"):
                             assert not rows and "transition" not in connection
@@ -1882,7 +1914,7 @@ def write_scenario(stack, env, data):
                             verify_new_form()
                         assert len(attempts()) == 1 and not call("queue.list", project_id=scope)["queue"]
                         assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
-                        assert checks == writes
+                        assert checks == ([operation] if damaged_receipt else writes)
                         print("PASS one enqueue, one completed selection attempt")
                         return
                     if edit_case:
