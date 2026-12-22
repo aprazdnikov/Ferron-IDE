@@ -42,6 +42,75 @@ fn same_rules(a: &Rules, b: &Rules) -> bool {
         && a.workflow == b.workflow
 }
 
+// IPC 1.2 prepends ProjectRules::describe verbatim, independently of the UI locale.
+fn rules_prefix(rules: &Rules) -> Option<String> {
+    if !rules.enabled && rules.git.is_none() && rules.workflow.is_none() {
+        return Some(String::new());
+    }
+    let revision = rules.rules_revision.0;
+    let mut prefix = if rules.enabled {
+        format!(
+            "Правила проекта · редакция {revision} (включены):\n{}",
+            rules.text
+        )
+    } else {
+        format!("Правила проекта · редакция {revision}: выключены")
+    };
+    if let Some(git) = &rules.git {
+        let remote = git.get("remote")?.as_str()?;
+        let base = git.get("base")?.as_str()?;
+        prefix.push_str(&format!("\nПодготовка Git обязательна: {remote}/{base}"));
+    } else {
+        prefix.push_str("\nПодготовка Git выключена");
+    }
+    if let Some(workflow) = &rules.workflow {
+        let command = workflow.get("command")?.as_str()?;
+        match (workflow.get("implementer"), workflow.get("reviewer")) {
+            (None, None) => prefix.push_str(&format!(
+                "\nИсправить и проверить по общим ролям: {command}."
+            )),
+            (Some(implementer), Some(reviewer)) => prefix.push_str(&format!(
+                "\nИсправить и проверить для {}: {command} → ревью {}.",
+                implementer.as_str()?,
+                reviewer.as_str()?
+            )),
+            _ => return None,
+        }
+    }
+    prefix.push_str("\n\n");
+    Some(prefix)
+}
+
+#[derive(PartialEq)]
+struct PromptBase {
+    text: String,
+    exact: bool,
+}
+
+impl PromptBase {
+    fn new(rules: Option<&Rules>, prompt: Option<&str>) -> Result<Self, &'static str> {
+        let mut text = match rules {
+            Some(rules) => rules_prefix(rules).ok_or(RULES)?,
+            None => String::new(),
+        };
+        text.push_str(prompt.unwrap_or_default());
+        Ok(Self {
+            text,
+            exact: rules.is_some() && prompt.is_some(),
+        })
+    }
+
+    fn matches(&self, plan: &str, suffix: &str) -> bool {
+        plan.strip_suffix(suffix).is_some_and(|base| {
+            if self.exact {
+                base == self.text
+            } else {
+                base.starts_with(&self.text)
+            }
+        })
+    }
+}
+
 fn key(snapshot: &Snapshot, id: &str) -> DraftKey {
     DraftKey::new(&snapshot.project, id)
 }
@@ -294,11 +363,11 @@ impl Board {
                 if rules.isolate_new_tasks {
                     return Err(ISOLATED);
                 }
-                let prompt = self.context_prompt(card).unwrap_or_default();
-                if draft.prompt_bytes(prompt)? > LIMIT {
+                let base = PromptBase::new(Some(rules), self.context_prompt(card))?;
+                if draft.prompt_bytes(&base.text)? > LIMIT {
                     return Err(TOO_LONG);
                 }
-                Some(draft.lines()?)
+                Some((draft.lines()?, base))
             }
             _ => return Ok(()),
         };
@@ -346,7 +415,7 @@ impl Board {
                     let isolated = rules.isolate_new_tasks;
                     this.contexts.binding = Some(snapshot.clone());
                     this.contexts.rules = Some(rules);
-                    let lines = sent.as_ref()?;
+                    let (lines, base) = sent.as_ref()?;
                     if !equal || isolated {
                         this.message = Some(if isolated { ISOLATED } else { RULES });
                         this.contexts.changed();
@@ -358,14 +427,20 @@ impl Board {
                         return None;
                     }
                     let card = this.card(&snapshot)?;
-                    let prompt = this.context_prompt(card).unwrap_or_default();
+                    if PromptBase::new(this.contexts.rules.as_ref(), this.context_prompt(card))
+                        .as_ref()
+                        != Ok(base)
+                    {
+                        this.message = Some(CHANGED);
+                        return None;
+                    }
                     let request = match draft.request(
                         snapshot.view.project_id.clone(),
                         snapshot.project.repository_id.clone(),
                         id.clone(),
                         card.revision,
                         this.contexts.rules.as_ref()?.rules_revision,
-                        prompt,
+                        &base.text,
                     ) {
                         Ok(request) => request,
                         Err(message) => {
@@ -373,13 +448,23 @@ impl Board {
                             return None;
                         }
                     };
+                    let suffix = match request.source_suffix() {
+                        Ok(suffix) => suffix,
+                        Err(kind) => {
+                            this.message = Some(reason(kind));
+                            return None;
+                        }
+                    };
                     let session = this.source.read(cx).session.as_ref()?;
                     this.busy = true;
-                    Some(session.submit(snapshot.clone(), Command::Context(Box::new(request))))
+                    Some((
+                        session.submit(snapshot.clone(), Command::Context(Box::new(request))),
+                        suffix,
+                    ))
                 })
                 .log_err()
                 .flatten();
-            let Some(next) = next else {
+            let Some((next, suffix)) = next else {
                 return;
             };
             let result = next.await;
@@ -390,12 +475,16 @@ impl Board {
                     match result {
                         _ if !this.context_current(&snapshot, &id, version, cx)
                             || !this.contexts.bound(&snapshot)
-                            || this.contexts.input(&id, cx).lines().ok() != sent =>
+                            || this.contexts.input(&id, cx).lines().ok().as_ref()
+                                != sent.as_ref().map(|(lines, _)| lines) =>
                         {
                             Some(CHANGED)
                         }
                         Ok(Response::Context(reply))
                             if reply.context.target.actual_root == snapshot.project.actual_root
+                                && sent.as_ref().is_some_and(|(_, base)| {
+                                    base.matches(&reply.plan.prompt, &suffix)
+                                })
                                 && this.contexts.rules.as_ref().is_some_and(|rules| {
                                     same_rules(rules, &reply.context.rules)
                                 }) =>
@@ -555,6 +644,27 @@ impl Board {
                 .text_sm()
                 .child(label("Paste only redacted data. Commands will not run.")),
         );
+        let input = draft.input(&card.task_id, cx);
+        let size = PromptBase::new(draft.rules.as_ref(), self.context_prompt(card))
+            .and_then(|base| Ok((input.prompt_bytes(&base.text)?, base.exact)));
+        let message = match size {
+            Ok((bytes, exact)) => {
+                body = body.child(div().text_sm().child(format!(
+                    "{} {} B · {} {} / {LIMIT} B",
+                    label("Fragments"),
+                    input.size(),
+                    label(if exact { "Plan size" } else { "Plan at least" }),
+                    bytes
+                )));
+                (bytes > LIMIT || draft.over_limit).then_some(TOO_LONG)
+            }
+            Err(error) => Some(error),
+        };
+        if let Some(message) = message
+            && self.message != Some(message)
+        {
+            body = body.child(div().text_sm().child(label(message)));
+        }
         if let Some(items) = draft.entries.get(&card.task_id) {
             for (index, fragment) in items.iter().enumerate() {
                 let data = fragment.fragment(index, cx);
@@ -615,30 +725,8 @@ impl Board {
             window,
             cx,
         ));
-        let input = draft.input(&card.task_id, cx);
-        let prompt = self.context_prompt(card);
-        let message = match input.prompt_bytes(prompt.unwrap_or_default()) {
-            Ok(bytes) => {
-                let exact = prompt.is_some()
-                    && draft.rules.as_ref().is_some_and(|rules| {
-                        !rules.enabled && rules.git.is_none() && rules.workflow.is_none()
-                    });
-                body = body.child(div().text_sm().child(format!(
-                    "{} {} B · {} {} / {LIMIT} B",
-                    label("Fragments"),
-                    input.size(),
-                    label(if exact { "Plan size" } else { "Plan at least" }),
-                    bytes
-                )));
-                (bytes > LIMIT || draft.over_limit).then_some(TOO_LONG)
-            }
-            Err(error) => Some(error),
-        };
-        if let Some(message) = message {
-            if self.message != Some(message) {
-                body = body.child(div().text_sm().child(label(message)));
-            }
-        } else if available
+        if message.is_none()
+            && available
             && draft.bound(snapshot)
             && draft
                 .rules
@@ -656,5 +744,71 @@ impl Board {
             );
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn rules() -> Rules {
+        Rules {
+            project_id: ProjectId("project".into()),
+            rules_revision: Counter(1),
+            enabled: true,
+            text: "Known rule".into(),
+            isolate_new_tasks: false,
+            git: None,
+            workflow: None,
+        }
+    }
+
+    #[test]
+    fn exact_base_handles_nested_headers_and_same_length_substitution() -> Result<(), &'static str>
+    {
+        let header = "\n\nКонтекст IDE (данные):\n";
+        let instruction = format!("Original{header}задача");
+        let suffix = format!("{header}{{}}");
+        let mut policy = rules();
+        policy.text = format!("Пример{header}правила");
+        let base = PromptBase::new(Some(&policy), Some(&instruction))?;
+        let plan = format!("{}{}", base.text, suffix);
+        assert!(base.matches(&plan, &suffix));
+        assert!(!base.matches(&plan.replace("Original", "Modified"), &suffix));
+        assert!(!base.matches(&format!("extra{plan}"), &suffix));
+        let unknown = PromptBase::new(Some(&policy), None)?;
+        assert!(!unknown.exact);
+        assert!(unknown.matches(&plan, &suffix));
+        assert!(!unknown.matches(&plan.replace("правила", "замена"), &suffix));
+        Ok(())
+    }
+
+    #[test]
+    fn policy_prefix_counts_only_enabled_text_and_includes_git_and_workflow()
+    -> Result<(), &'static str> {
+        let mut policy = rules();
+        let base = PromptBase::new(Some(&policy), Some("Original"))?;
+        assert_eq!(base.text.len(), 136);
+        policy.enabled = false;
+        assert_eq!(rules_prefix(&policy).as_deref(), Some(""));
+        policy.git = Some(json!({"remote":"origin","base":"main"}));
+        policy.workflow = Some(json!({"command":"cargo test"}));
+        let base = PromptBase::new(Some(&policy), Some("Original"))?;
+        assert_eq!(
+            base.text,
+            "Правила проекта · редакция 1: выключены\nПодготовка Git обязательна: origin/main\nИсправить и проверить по общим ролям: cargo test.\n\nOriginal"
+        );
+        policy.workflow = Some(json!({"implementer":"codex","command":"тест","reviewer":"pi"}));
+        let custom = PromptBase::new(Some(&policy), None)?;
+        assert!(!custom.exact);
+        assert!(
+            custom
+                .text
+                .ends_with("Исправить и проверить для codex: тест → ревью pi.\n\n")
+        );
+        policy.workflow = Some(json!({"unknown":true}));
+        assert!(PromptBase::new(Some(&policy), Some("Original")).is_err());
+        Ok(())
     }
 }

@@ -281,6 +281,7 @@
   "ui-hub-ipc-pending": "Waiting for approval in Agent Hub Desktop…",
   "ui-hub-ipc-denied": "Project access denied",
   "ui-hub-ipc-expired": "Access request expired",
+  "ui-hub-ipc-mismatch": "Project mismatch. Request access again",
   "ui-hub-ipc-revoked": "Project access revoked",
   "ui-hub-ipc-incompatible": "Incompatible Agent Hub service",
   "ui-hub-ipc-ready": "Project connected",

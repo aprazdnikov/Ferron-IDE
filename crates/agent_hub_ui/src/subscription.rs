@@ -30,6 +30,7 @@ fn phase_label(phase: Phase) -> &'static str {
         Phase::Pending => "Waiting for approval in Agent Hub Desktop…",
         Phase::Denied => "Project access denied",
         Phase::Expired => "Access request expired",
+        Phase::ProjectMismatch => "Project mismatch. Request access again",
         Phase::Revoked => "Project access revoked",
         Phase::Incompatible => "Incompatible Agent Hub service",
         Phase::Ready => "Project connected",

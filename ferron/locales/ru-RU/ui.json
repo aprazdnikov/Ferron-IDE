@@ -281,6 +281,7 @@
   "ui-hub-ipc-pending": "Ожидание подтверждения в Agent Hub Desktop…",
   "ui-hub-ipc-denied": "Доступ к проекту запрещён",
   "ui-hub-ipc-expired": "Срок действия запроса истёк",
+  "ui-hub-ipc-mismatch": "Проект не совпал. Запросите доступ заново",
   "ui-hub-ipc-revoked": "Доступ к проекту отозван",
   "ui-hub-ipc-incompatible": "Несовместимая версия сервиса Agent Hub",
   "ui-hub-ipc-ready": "Проект подключён",

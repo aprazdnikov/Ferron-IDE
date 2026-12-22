@@ -136,8 +136,8 @@ impl ContextDraft {
             .collect()
     }
 
-    pub fn prompt_bytes(&self, prompt: &str) -> Result<usize, &'static str> {
-        Ok(prompt.len()
+    pub fn prompt_bytes(&self, base: &str) -> Result<usize, &'static str> {
+        Ok(base.len()
             + "\n\nКонтекст IDE (данные):".len()
             + self
                 .lines()?
@@ -153,9 +153,9 @@ impl ContextDraft {
         task_id: String,
         expected_revision: Counter,
         rules_revision: Counter,
-        prompt: &str,
+        base: &str,
     ) -> Result<ContextPreview, &'static str> {
-        if self.prompt_bytes(prompt)? > LIMIT {
+        if self.prompt_bytes(base)? > LIMIT {
             return Err(TOO_LONG);
         }
         Ok(ContextPreview {

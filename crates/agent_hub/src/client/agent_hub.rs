@@ -31,6 +31,7 @@ pub enum Phase {
     Denied,
     Expired,
     Revoked,
+    ProjectMismatch,
     Incompatible,
     Ready,
     Stale,
