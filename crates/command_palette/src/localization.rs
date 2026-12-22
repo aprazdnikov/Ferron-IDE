@@ -56,6 +56,10 @@ impl MenuIndex {
             match action.name() {
                 "agent_hub::ConnectProject" => "Agent Hub: Connect Project",
                 "agent_hub::FindErrorsInSelection" => "Agent Hub: Find Errors",
+                "agent_hub::RefactorSelection" => "Agent Hub: Refactoring",
+                "agent_hub::TestSelection" => "Agent Hub: Tests",
+                "agent_hub::DocumentSelection" => "Agent Hub: Documentation",
+                "agent_hub::ReviewSelection" => "Agent Hub: Review",
                 "agent_hub::ExplainSelection" => "Agent Hub: Explain Selection",
                 "agent_hub::AddSelectionToTask" => "Agent Hub: Add Selection to Selected Task",
                 "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",
@@ -175,8 +179,28 @@ mod tests {
     }
 
     #[test]
-    fn explain_selection_has_one_bilingual_result() {
+    fn selection_actions_have_one_bilingual_result_each() {
         for (action, english, russian) in [
+            (
+                editor::RefactorSelection.boxed_clone(),
+                "Agent Hub: Refactoring",
+                "Agent Hub: Рефакторинг",
+            ),
+            (
+                editor::TestSelection.boxed_clone(),
+                "Agent Hub: Tests",
+                "Agent Hub: Тесты",
+            ),
+            (
+                editor::DocumentSelection.boxed_clone(),
+                "Agent Hub: Documentation",
+                "Agent Hub: Документация",
+            ),
+            (
+                editor::ReviewSelection.boxed_clone(),
+                "Agent Hub: Review",
+                "Agent Hub: Ревью",
+            ),
             (
                 editor::ExplainSelection.boxed_clone(),
                 "Agent Hub: Explain Selection",

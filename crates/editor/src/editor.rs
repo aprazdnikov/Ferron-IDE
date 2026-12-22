@@ -47,7 +47,15 @@ mod lsp_ext;
 mod mouse_context_menu;
 gpui::actions!(
     agent_hub,
-    [AddSelectionToTask, ExplainSelection, FindErrorsInSelection]
+    [
+        AddSelectionToTask,
+        ExplainSelection,
+        FindErrorsInSelection,
+        RefactorSelection,
+        TestSelection,
+        DocumentSelection,
+        ReviewSelection
+    ]
 );
 pub mod movement;
 mod persistence;

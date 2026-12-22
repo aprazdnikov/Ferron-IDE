@@ -248,6 +248,30 @@ impl Drafts {
 const INVALID_SELECTION: &str = "Select text in a non-private file in this working copy";
 const STALE_SELECTION: &str = "Selection changed. Exclude it and add it again";
 
+impl SelectionAction {
+    pub(super) fn instruction(self) -> Option<&'static str> {
+        match self {
+            Self::Refactor => Some(
+                "Refactor the selected code without changing its behavior. Explain the changes.",
+            ),
+            Self::Test => {
+                Some("Write tests for the selected code, including edge cases and errors.")
+            }
+            Self::Document => Some("Document the selected code, its inputs, results and usage."),
+            Self::Review => {
+                Some("Review the selected code. Prioritize correctness, risks and missing tests.")
+            }
+            Self::Explain => {
+                Some("Explain the selected code. Describe its purpose, inputs and result.")
+            }
+            Self::FindErrors => Some(
+                "Find errors in the selected code. Explain their consequences and suggest fixes.",
+            ),
+            Self::Add => None,
+        }
+    }
+}
+
 impl Board {
     fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         self.source
@@ -503,12 +527,7 @@ impl Board {
         let can_enqueue = snapshot.enqueue_context && allowed(card, "queue.enqueue");
         let available = self.context_available(&snapshot, card, cx);
         let suggestion = match action {
-            Suggest(SelectionAction::Explain) => {
-                Some("Explain the selected code. Describe its purpose, inputs and result.")
-            }
-            Suggest(SelectionAction::FindErrors) => Some(
-                "Find errors in the selected code. Explain their consequences and suggest fixes.",
-            ),
+            Suggest(intent) => intent.instruction(),
             _ => None,
         };
         let selection = if matches!(action, Suggest(_) | OpenSelection | AddSelection) {

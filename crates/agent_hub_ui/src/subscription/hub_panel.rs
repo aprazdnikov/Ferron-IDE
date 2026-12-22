@@ -304,6 +304,18 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &editor::FindErrorsInSelection, window, cx| {
         attach_selection(workspace, SelectionAction::FindErrors, window, cx);
     });
+    workspace.register_action(|workspace, _: &editor::RefactorSelection, window, cx| {
+        attach_selection(workspace, SelectionAction::Refactor, window, cx);
+    });
+    workspace.register_action(|workspace, _: &editor::TestSelection, window, cx| {
+        attach_selection(workspace, SelectionAction::Test, window, cx);
+    });
+    workspace.register_action(|workspace, _: &editor::DocumentSelection, window, cx| {
+        attach_selection(workspace, SelectionAction::Document, window, cx);
+    });
+    workspace.register_action(|workspace, _: &editor::ReviewSelection, window, cx| {
+        attach_selection(workspace, SelectionAction::Review, window, cx);
+    });
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);
     });

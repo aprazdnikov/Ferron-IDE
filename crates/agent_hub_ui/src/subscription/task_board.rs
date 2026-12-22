@@ -1365,6 +1365,10 @@ pub(super) enum SelectionAction {
     Add,
     Explain,
     FindErrors,
+    Refactor,
+    Test,
+    Document,
+    Review,
 }
 
 impl Board {

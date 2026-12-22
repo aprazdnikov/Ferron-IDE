@@ -375,6 +375,16 @@ pub fn deploy_context_menu(
                         label("Agent Hub: Find Errors"),
                         Box::new(crate::FindErrorsInSelection),
                     )
+                    .action(
+                        label("Agent Hub: Refactoring"),
+                        Box::new(crate::RefactorSelection),
+                    )
+                    .action(label("Agent Hub: Tests"), Box::new(crate::TestSelection))
+                    .action(
+                        label("Agent Hub: Documentation"),
+                        Box::new(crate::DocumentSelection),
+                    )
+                    .action(label("Agent Hub: Review"), Box::new(crate::ReviewSelection))
                 })
                 .when(!disable_ai && has_selections, |this| {
                     this.action(label("Add to Agent Thread"), Box::new(AddSelectionToThread))
