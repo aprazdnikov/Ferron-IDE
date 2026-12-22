@@ -103,6 +103,7 @@ def selection_status(pixels, english, status):
     expected = {
         "saved": ("8593e40cd6b579ea", "b2ed2b686bd126b9"),
         "dirty": ("cdb3b0fc53cc3964", "d88a6aa4965548cf"),
+        "unknown": ("2fea8c24888bc4e7", "dde8d0daa6fbe42d"),
         "matches": ("b9b74bc3babe5d49", "c8fd72ecd1cd2794"),
         "differs": ("94653a0321637f9e", "81f4e567b4c5b423"),
     }
@@ -1389,7 +1390,8 @@ def write_scenario(stack, env, data):
                                 if not out and "context" in frame.get("result", {})]
                     status, = context["sources"]
                     assert status["index"] == 0 and status["sha256"] == source["sha256"]
-                    expected_disk = "matches" if probe == "selection-line" else "differs"
+                    expected_disk = ("unknown" if probe == "selection-part" else
+                                     "matches" if saved and probe != "selection-form" else "differs")
                     assert status["disk"] == expected_disk, status
                     selection_status(screen(), english, status["disk"])
                     print("Hub disk", status["disk"])
