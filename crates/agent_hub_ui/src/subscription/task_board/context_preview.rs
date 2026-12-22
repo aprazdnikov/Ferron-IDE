@@ -215,6 +215,12 @@ impl Drafts {
         self.version = self.version.wrapping_add(1);
         self.over_limit = false;
     }
+    pub(super) fn saved_instructions(&mut self, unchanged: bool) {
+        if self.open && self.explaining {
+            self.invalidate();
+            self.explaining = !unchanged;
+        }
+    }
     fn invalidate(&mut self) {
         self.changed();
         self.rules = None;

@@ -99,6 +99,10 @@ impl Command {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
             && match self {
+                Self::Edit(edit) => {
+                    edit.task_id == receipt.task.task_id
+                        && edit.expected_revision.0.checked_add(1) == Some(receipt.task.revision.0)
+                }
                 Self::QueueSelection(request) => {
                     request.enqueue.task_id == receipt.task.task_id
                         && receipt.active.is_none()
@@ -715,6 +719,9 @@ impl Worker {
                 Err(Kind::Busy | Kind::Unavailable | Kind::OutcomeUnknown)
             )
         {
+            if automatic {
+                result = Err(Kind::OutcomeUnknown);
+            }
             let mut shared = self.current()?;
             if let Some(lost) = &mut shared.tasks.lost_start
                 && lost.operation == *operation

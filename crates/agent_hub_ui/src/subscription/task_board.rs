@@ -1123,6 +1123,18 @@ impl Board {
                                 .collect();
                             this.copies.is_empty().then_some("No working copies")
                         }
+                        Ok(Response::Receipt(receipt))
+                            if matches!(command, Command::Edit(_))
+                                && !command.confirms(&receipt, &snapshot.view.project_id) =>
+                        {
+                            this.recovery = Some(Recovery {
+                                replaced,
+                                command,
+                                text,
+                                error: Kind::OutcomeUnknown,
+                            });
+                            Some(reason(Kind::OutcomeUnknown))
+                        }
                         Ok(Response::Receipt(receipt)) if control == Control::Check => {
                             if this
                                 .recovery
@@ -1163,6 +1175,23 @@ impl Board {
                                         &pending.text,
                                         cx,
                                     );
+                                    if let Command::Edit(edit) = &pending.command
+                                        && let Some(prompt) = &edit.prompt
+                                        && this.selected.as_ref().is_some_and(|(task, revision)| {
+                                            *task == edit.task_id
+                                                && revision.0 == edit.expected_revision.0
+                                        })
+                                        && let Some((revision, base)) =
+                                            this.known.get_mut(&edit.task_id)
+                                        && revision.0 == edit.expected_revision.0
+                                    {
+                                        *revision = receipt.task.revision;
+                                        base.prompt = Some(prompt.clone());
+                                        this.selected = Some((edit.task_id.clone(), *revision));
+                                        this.contexts.saved_instructions(
+                                            this.prompt.read(cx).text(cx) == *prompt,
+                                        );
+                                    }
                                     if let Command::Create(created) = pending.command
                                         && this.editing
                                         && this.selected.is_none()
@@ -1240,6 +1269,11 @@ impl Board {
                                 ) {
                                     base.options = Some(options);
                                 } else {
+                                    if matches!(command, Command::Edit(_)) {
+                                        this.contexts.saved_instructions(
+                                            this.prompt.read(cx).text(cx) == text,
+                                        );
+                                    }
                                     base.prompt = Some(text);
                                 }
                                 this.known.insert(card.task_id, (card.revision, base));
