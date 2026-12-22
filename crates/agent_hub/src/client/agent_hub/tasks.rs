@@ -5,6 +5,8 @@ use std::sync::Arc;
 pub enum Command {
     Rules(context::RulesQuery),
     Context(Box<context::ContextPreview>),
+    ReviewSelection(Box<context::ConfirmPreview>),
+    StartSelection(Box<context::ConfirmStart>),
     Messages(ProjectId, String),
     QueueEnqueue(QueueEnqueue),
     QueueDequeue(QueueDequeue),
@@ -63,12 +65,14 @@ impl Command {
             Self::Messages(..)
             | Self::Rules(_)
             | Self::Context(_)
+            | Self::ReviewSelection(_)
             | Self::Get(_)
             | Self::Copies(_)
             | Self::Preview(_)
             | Self::Lookup(_) => None,
             Self::Create(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
+            Self::StartSelection(value) => Some(value.start.operation_id.clone()),
             Self::Start(value) => Some(value.operation_id.clone()),
             Self::Retry(value) => Some(value.operation_id.clone()),
             Self::Resume(value) => Some(value.operation_id.clone()),
@@ -91,6 +95,7 @@ impl Command {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
             && match self {
+                Self::StartSelection(request) => request.start.task_id == receipt.task.task_id,
                 Self::Archive(request) => {
                     request.task_id == receipt.task.task_id
                         && request.archived == receipt.task.archived
@@ -143,6 +148,39 @@ impl Command {
                     && snapshot.context
                     && snapshot.project.confirmed
                     && request.project_id == snapshot.view.project_id;
+            }
+            Self::ReviewSelection(query) => {
+                return cfg!(feature = "context-confirm-test")
+                    && snapshot.confirm_context
+                    && Self::Context(Box::new(query.preview.clone())).valid_for(snapshot);
+            }
+            Self::StartSelection(request) => {
+                let start = &request.start;
+                if !cfg!(feature = "context-confirm-test")
+                    || !snapshot.confirm_context
+                    || !snapshot.context
+                    || !snapshot.writable
+                    || !snapshot.project.confirmed
+                    || !start.preview_id.starts_with("context:confirm:")
+                    || snapshot
+                        .view
+                        .active
+                        .iter()
+                        .any(|run| run.task_id == start.task_id)
+                    || snapshot
+                        .view
+                        .results
+                        .iter()
+                        .any(|run| run.task_id == start.task_id)
+                {
+                    return false;
+                }
+                (
+                    &start.task_id,
+                    start.expected_revision,
+                    "tasks.preview",
+                    &start.project_id,
+                )
             }
             Self::Context(request) => {
                 if !snapshot.writable
@@ -308,6 +346,10 @@ impl Command {
             Self::Stop(value) => client.call(value),
             Self::Archive(value) => client.call(value),
             Self::Rules(value) => return client.call(value).map(Response::Rules),
+            Self::StartSelection(value) => client.call(*value),
+            Self::ReviewSelection(value) => {
+                return client.call(*value).map(Box::new).map(Response::Context);
+            }
             Self::Context(value) => {
                 return client.call(*value).map(Box::new).map(Response::Context);
             }
@@ -355,6 +397,7 @@ impl Session {
             command,
             Command::Rules(_)
                 | Command::Context(_)
+                | Command::ReviewSelection(_)
                 | Command::Messages(..)
                 | Command::Preview(_)
                 | Command::Get(_)
@@ -428,7 +471,8 @@ impl Worker {
         self.check()?;
         let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
-        let previewing_context = matches!(command, Command::Context(_));
+        let previewing_context =
+            matches!(command, Command::Context(_) | Command::ReviewSelection(_));
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
@@ -522,6 +566,7 @@ mod tests {
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: true,
+            confirm_context: false,
             messages: false,
             interactions: false,
             generation: 1,
@@ -572,6 +617,7 @@ mod tests {
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: false,
+            confirm_context: false,
             messages: false,
             interactions: false,
             generation: 1,

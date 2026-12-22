@@ -29,6 +29,7 @@ settings = { workspace = true, optional = true }
 util = { workspace = true, optional = true }
 
 [features]
+context-confirm-test = []
 ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]
 ferron-tests = ["ferron", "project/test-support", "gpui/test-support", "settings/test-support"]
 

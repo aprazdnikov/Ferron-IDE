@@ -841,6 +841,19 @@ impl Board {
             }
             _ => return Err("Task action unavailable"),
         };
+        self.send_task(control, snapshot, command, preview, cx)
+    }
+
+    fn send_task(
+        &mut self,
+        control: Control,
+        snapshot: Arc<Snapshot>,
+        command: Command,
+        preview: Option<Preview>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let action = self.action;
+        let text = self.prompt.read(cx).text(cx);
         let future = self
             .source
             .read(cx)
@@ -958,11 +971,23 @@ impl Board {
                                 Some(reason(Kind::OperationConflict))
                             }
                         }
+                        Ok(Response::Receipt(receipt))
+                            if matches!(command, Command::StartSelection(_))
+                                && !command.confirms(&receipt, &snapshot.view.project_id) =>
+                        {
+                            this.recovery = Some(Recovery {
+                                command,
+                                text,
+                                error: Kind::OperationConflict,
+                            });
+                            Some(reason(Kind::OperationConflict))
+                        }
                         Ok(Response::Receipt(receipt)) => {
                             let card = receipt.task;
                             this.drafts
                                 .remove(&this.selected.as_ref().map(|(id, _)| id.clone()));
                             if control == Control::Launch {
+                                this.contexts.open = false;
                                 this.editing = false;
                                 this.selected = None;
                                 this.known.remove(&card.task_id);
@@ -2008,6 +2033,7 @@ mod tests {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
                 context: false,
+                confirm_context: false,
                 session_id: Uuid::new_v4(),
                 generation: 1,
                 writable: true,

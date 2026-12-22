@@ -47,6 +47,7 @@ pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
     pub context: bool,
+    pub confirm_context: bool,
     pub messages: bool,
     pub interactions: bool,
     pub generation: u64,
@@ -719,9 +720,20 @@ impl Worker {
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
             writable: shared.tasks.write,
+            confirm_context: cfg!(feature = "context-confirm-test")
+                && connection.welcome().version == "1.3"
+                && ["context.confirm", "context.snapshot"]
+                    .iter()
+                    .all(|required| {
+                        connection
+                            .welcome()
+                            .capabilities
+                            .iter()
+                            .any(|name| name == required)
+                    }),
             context: shared.tasks.write
                 && project.confirmed
-                && connection.welcome().version == "1.2"
+                && matches!(connection.welcome().version.as_str(), "1.2" | "1.3")
                 && connection
                     .welcome()
                     .capabilities

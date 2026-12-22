@@ -18,6 +18,7 @@ pub(super) enum ButtonAction {
     Remove(usize),
     Field(usize, bool),
     Confirm(u64),
+    LaunchSelection(u64),
     Refresh,
 }
 
@@ -30,6 +31,7 @@ pub(super) struct Drafts {
     binding: Option<Arc<Snapshot>>,
     rules: Option<Rules>,
     plan: Option<Box<ContextPlan>>,
+    requested_at: Option<std::time::Instant>,
     version: u64,
     over_limit: bool,
 }
@@ -194,6 +196,7 @@ impl FieldsPair {
 impl Drafts {
     fn changed(&mut self) {
         self.plan = None;
+        self.requested_at = None;
         self.version = self.version.wrapping_add(1);
         self.over_limit = false;
     }
@@ -512,12 +515,22 @@ impl Board {
         if !available {
             return Ok(());
         }
+        let launch = if matches!(action, LaunchSelection(_)) {
+            let plan = self.contexts.plan.take().ok_or(CHANGED)?;
+            let requested_at = self.contexts.requested_at.take().ok_or(CHANGED)?;
+            if self.recovery.is_some() || !snapshot.confirm_context {
+                return Err(CHANGED);
+            }
+            Some((plan, requested_at))
+        } else {
+            None
+        };
         let sent = match action {
             Open | Refresh => {
                 self.contexts.invalidate();
                 None
             }
-            Confirm(version) => {
+            Confirm(version) | LaunchSelection(version) => {
                 if !self.context_current(&snapshot, &id, version, cx)
                     || !self.contexts.bound(&snapshot)
                     || self.contexts.over_limit
@@ -621,16 +634,63 @@ impl Board {
                             return None;
                         }
                     };
+                    let selection = snapshot.confirm_context
+                        && base.exact
+                        && this.recovery.is_none()
+                        && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
+                    let command = if selection {
+                        let query = context::ConfirmPreview {
+                            preview: request,
+                            confirm_method: context::ConfirmMethod::Start,
+                        };
+                        if let Some((plan, requested_at)) = launch {
+                            if plan.context.target.actual_root != snapshot.project.actual_root
+                                || !base.matches(&plan.plan.prompt, &suffix)
+                                || plan.context.confirmation.as_ref().is_none_or(|proof| {
+                                    requested_at.elapsed()
+                                        >= std::time::Duration::from_millis(proof.ttl_ms)
+                                })
+                            {
+                                this.message = Some(CHANGED);
+                                return None;
+                            }
+                            let start = match query.confirm(&plan, OperationId(Uuid::new_v4())) {
+                                Ok(start) => start,
+                                Err(error) => {
+                                    this.message = Some(reason(error));
+                                    return None;
+                                }
+                            };
+                            this.contexts.changed();
+                            if let Err(message) = this.send_task(
+                                Control::Launch,
+                                snapshot.clone(),
+                                Command::StartSelection(Box::new(start)),
+                                None,
+                                cx,
+                            ) {
+                                this.message = Some(message);
+                            }
+                            return None;
+                        }
+                        Command::ReviewSelection(Box::new(query))
+                    } else if launch.is_some() {
+                        this.message = Some(CHANGED);
+                        return None;
+                    } else {
+                        Command::Context(Box::new(request))
+                    };
                     let session = this.source.read(cx).session.as_ref()?;
                     this.busy = true;
                     Some((
-                        session.submit(snapshot.clone(), Command::Context(Box::new(request))),
+                        session.submit(snapshot.clone(), command),
                         suffix,
+                        std::time::Instant::now(),
                     ))
                 })
                 .log_err()
                 .flatten();
-            let Some((next, suffix)) = next else {
+            let Some((next, suffix, requested_at)) = next else {
                 return;
             };
             let result = next.await;
@@ -655,6 +715,7 @@ impl Board {
                                     same_rules(rules, &reply.context.rules)
                                 }) =>
                         {
+                            this.contexts.requested_at = Some(requested_at);
                             this.contexts.plan = Some(reply);
                             None
                         }
@@ -728,8 +789,24 @@ impl Board {
         if let Some(reply) = plan {
             let plan = &reply.plan;
             let info = &reply.context;
+            let proof = info
+                .confirmation
+                .as_ref()
+                .filter(|_| snapshot.confirm_context);
+            let expired = proof.is_some_and(|proof| {
+                draft.requested_at.is_none_or(|start| {
+                    start.elapsed() >= std::time::Duration::from_millis(proof.ttl_ms)
+                })
+            });
+            let heading = if expired {
+                "Preview expired. Preview again"
+            } else if proof.is_some() {
+                "Review before sending to the executor"
+            } else {
+                "Preview only · No launch"
+            };
             return body
-                .child(Label::new(label("Preview only · No launch")).color(Color::Warning))
+                .child(Label::new(label(heading)).color(Color::Warning))
                 .child(div().child(format!(
                     "{} · {} · {} · {}",
                     plan.agent,
@@ -804,7 +881,21 @@ impl Board {
                         .child(format!("#{} · {kind} {location}", source.index))
                         .child(comparison)
                 }))
-                .child(div().text_sm().child(plan.prompt.clone()));
+                .child(div().text_sm().child(plan.prompt.clone()))
+                .when(
+                    proof.is_some() && !expired && self.recovery.is_none(),
+                    |body| {
+                        body.child(
+                            route.button(
+                                Control::Context(LaunchSelection(draft.version)),
+                                Button::new("context-launch", label("Send to executor and start"))
+                                    .style(ButtonStyle::Filled),
+                                window,
+                                cx,
+                            ),
+                        )
+                    },
+                );
         }
         let available = self.context_available(snapshot, card);
         body = body.child(div().child(format!(

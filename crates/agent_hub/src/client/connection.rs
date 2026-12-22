@@ -119,7 +119,13 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let welcome = if write {
+        let confirm = write
+            && cfg!(feature = "context-confirm-test")
+            && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
+                == Some(std::ffi::OsStr::new("1"));
+        let welcome = if confirm {
+            client.hello_confirm()
+        } else if write {
             client.hello_context()
         } else {
             client.hello()
@@ -145,7 +151,8 @@ impl Connection {
             "Invalid Hub limits"
         );
         if write
-            && (!matches!(welcome.version.as_str(), "1.1" | "1.2")
+            && (!(matches!(welcome.version.as_str(), "1.1" | "1.2")
+                || confirm && welcome.version == "1.3")
                 || !welcome
                     .capabilities
                     .iter()
