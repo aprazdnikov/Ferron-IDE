@@ -563,6 +563,32 @@ impl Board {
             .collect()
     }
 
+    fn save_form(&mut self, text: String, options: [String; 3], cx: &App) {
+        let key = self.selected.as_ref().map(|(id, _)| id.clone());
+        let revision = self.selected.as_ref().map(|(_, revision)| *revision);
+        let title = self.title.read(cx).text(cx);
+        // Escape during receipt recovery must preserve the identity of an unchanged submission.
+        if self.drafts.get(&key).is_some_and(|draft| {
+            draft.revision.map(|value| value.0) == revision.map(|value| value.0)
+                && draft.action == self.action
+                && draft.text == text
+                && draft.options == options
+                && draft.title == title
+        }) {
+            return;
+        }
+        self.drafts.insert(
+            key,
+            Arc::new(Draft {
+                title,
+                text,
+                action: self.action,
+                revision,
+                options,
+            }),
+        );
+    }
+
     fn complete_submission(
         &mut self,
         command: &Command,
@@ -593,12 +619,12 @@ impl Board {
                 self.confirmation = None;
             }
             self.known.remove(id);
-            // Switching Retry/Resume reuses the same editor without saving the new action.
+
             if !previous.is_some_and(|draft| {
                 draft
                     .revision
                     .is_some_and(|version| version.0 == revision.0)
-                    && draft.action != Action::Start
+                    && draft.action == action
                     && draft.text == text
             }) {
                 return;
@@ -1019,9 +1045,12 @@ impl Board {
     ) -> Result<(), &'static str> {
         let action = self.action;
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
-        let replaced = self.drafts.get(&submitted).cloned();
         let options = self.values(cx);
         let text = self.prompt.read(cx).text(cx);
+        if matches!(command, Command::Retry(_) | Command::Resume(_)) {
+            self.save_form(text.clone(), options.clone(), cx);
+        }
+        let replaced = self.drafts.get(&submitted).cloned();
         let future = self
             .source
             .read(cx)
@@ -1540,16 +1569,7 @@ impl Form<Control> for Board {
                                 .is_some_and(|original| original != &options)
                     });
                 if dirty {
-                    self.drafts.insert(
-                        key,
-                        Arc::new(Draft {
-                            title: self.title.read(cx).text(cx),
-                            text,
-                            action: self.action,
-                            revision: self.selected.as_ref().map(|(_, revision)| *revision),
-                            options,
-                        }),
-                    );
+                    self.save_form(text, options, cx);
                 } else {
                     self.drafts.remove(&key);
                 }

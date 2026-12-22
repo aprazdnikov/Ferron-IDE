@@ -22,7 +22,8 @@ hub = "/opt/agent-hub"
 scenario = os.environ.get("G02_RESUME")
 crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
-step_case = os.getenv("F03_STEP", "")
+step_scenario = os.getenv("F03_STEP", "")
+step_case = step_scenario.removeprefix("edited-").removeprefix("escape-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 restart_case = panel_case.startswith("restart") or enqueue_case.startswith("restart")
@@ -2840,12 +2841,18 @@ def write_scenario(stack, env, data):
         if step_case == "unknown-" + action:
             assert not checks
             capture("unknown")
+            if step_scenario.startswith("escape-"):
+                keys("Escape")
+                capture("escaped")
             click(1120, 198)
             time.sleep(1)
             capture("checked")
             assert checks == writes and len(checks) == 1
-            keys("Escape")
-            click(1120, 459 if action == "retry" else 510)
+            if step_scenario.startswith("escape-"):
+                keys("shift+Tab", "Return")
+            else:
+                keys("Escape")
+                click(1120, 459 if action == "retry" else 510)
             time.sleep(0.7)
         else:
             keys("shift+Tab", "Return")
@@ -2856,6 +2863,17 @@ def write_scenario(stack, env, data):
             capture("step-stored")
             keys("shift+Tab", "Return")
             capture("step-restored")
+
+    def fill_step(action, text):
+        if step_scenario.startswith("edited-") and step_case.endswith(action):
+            type_text("Old")
+            reopen_step(action)
+            keys("ctrl+a")
+            type_text(text)
+            capture("edited-step")
+        else:
+            type_text(text)
+            reopen_step(action)
 
     def after_step(action):
         if step_case.endswith(action):
@@ -2872,7 +2890,7 @@ def write_scenario(stack, env, data):
             assert "tasks.get" in methods[methods.index("tasks." + action)+1:]
             assert checks == writes and len(checks) == int(step_case.startswith(("drop-", "unknown-")))
             assert task()["runs"][-1]["step"] == ("Replacement" if action == "retry" else "Continuation")
-            print("PASS", step_case, len(task()["runs"]), "attempts", checks)
+            print("PASS", step_scenario, len(task()["runs"]), "attempts", checks)
             return True
 
     execute(1)
@@ -2880,8 +2898,7 @@ def write_scenario(stack, env, data):
     capture("write-choices")
     if step_case != "switch-retry":
         keys("shift+Tab", "Return")
-    type_text("Replacement")
-    reopen_step("retry")
+    fill_step("retry", "Replacement")
     if step_case == "switch-retry":
         keys("shift+Tab", "Return")
     keys("Tab", "Return")
@@ -2892,8 +2909,7 @@ def write_scenario(stack, env, data):
         return
     if step_case == "switch-resume":
         keys("shift+Tab", "Return")
-    type_text("Continuation")
-    reopen_step("resume")
+    fill_step("resume", "Continuation")
     if step_case == "switch-resume":
         click(1110, 212)
     keys("Tab", "Return")
