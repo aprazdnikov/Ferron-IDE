@@ -1363,7 +1363,11 @@ def write_scenario(stack, env, data):
                     if retained:
                         source, = previews[-1]["sources"]
                         assert (source["command"], source["text"]) == ("cargo test", "safe output")
-                        assert sum(out and frame.get("method") == "projects.rules" for out, frame in trace) == 2 * len(previews)
+                        methods = [frame["method"] for out, frame in trace
+                                   if out and frame.get("method") in ("projects.rules", "tasks.preview")]
+                        # The downgrade occurs before consent, the checkout mismatch after it.
+                        initial = ["projects.rules"] * 2 + ["tasks.preview"] if previous else ["projects.rules"]
+                        assert methods == initial + ["projects.rules", "projects.rules", "tasks.preview"], methods
                 print("PASS reconnect", probe)
                 return
             keys("Tab", "Tab", "Return")
