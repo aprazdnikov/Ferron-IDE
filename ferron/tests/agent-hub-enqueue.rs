@@ -1,6 +1,6 @@
 use hub_client::{Client, Error};
 use hub_protocol::{
-    AccessState, Bind, Kind, OperationGet, Resolve,
+    AccessState, Bind, Kind, OperationGet, Queue, Resolve,
     context::{ConfirmMethod, ConfirmPreview, EnqueuePreview},
 };
 use serde_json::{Value, json};
@@ -31,7 +31,8 @@ fn main() -> Result<(), Error> {
         }
         Ok(())
     };
-    let mut client = Client::new(io::BufReader::new(io::stdin()), io::stdout());
+    // Offline replay interleaves IPC frames with the independent consent line.
+    let mut client = Client::new(io::BufReader::with_capacity(1, io::stdin()), io::stdout());
     let hello = client.hello_confirm()?;
     if hello.version != "1.3"
         || ![
@@ -65,42 +66,65 @@ fn main() -> Result<(), Error> {
     }
     client.subscribe(resolved.project_id.clone())?;
     check()?;
-    let operation_id = serde_json::from_value(params["operation"].clone())?;
-    if params["recover"] == true {
-        let receipt = client.call(OperationGet {
-            project_id: resolved.project_id,
-            operation_id,
-        })?;
-        println!("{}", json!({"receipt":receipt}));
-        return Ok(());
-    }
-    let query = EnqueuePreview::new(serde_json::from_value(params["preview"].clone())?);
-    if query.preview.project_id != resolved.project_id
-        || query.preview.target.repository_id != resolved.repository_id
-        || query.preview.sources.len() != 1
-    {
-        return Err(Kind::WrongProject.into());
-    }
-    let plan = client.call(query.clone())?;
-    let direct = ConfirmPreview {
-        preview: query.preview.clone(),
-        confirm_method: ConfirmMethod::Start,
+    let operation_id: hub_protocol::OperationId =
+        serde_json::from_value(params["operation"].clone())?;
+    let task: String = serde_json::from_value(params["task"].clone())?;
+    let revision: hub_protocol::Counter = serde_json::from_value(params["revision"].clone())?;
+    let receipt = if params["recover"] == true {
+        client.call(OperationGet {
+            project_id: resolved.project_id.clone(),
+            operation_id: operation_id.clone(),
+        })?
+    } else {
+        let query = EnqueuePreview::new(serde_json::from_value(params["preview"].clone())?);
+        if query.preview.task_id != task
+            || query.preview.expected_revision.0 != revision.0
+            || query.preview.project_id != resolved.project_id
+            || query.preview.target.repository_id != resolved.repository_id
+            || query.preview.sources.len() != 1
+        {
+            return Err(Kind::WrongProject.into());
+        }
+        let plan = client.call(query.clone())?;
+        let direct = ConfirmPreview {
+            preview: query.preview.clone(),
+            confirm_method: ConfirmMethod::Start,
+        };
+        if direct.confirm(&plan, operation_id.clone()).is_ok() {
+            return Err(Kind::StaleResult.into());
+        }
+        println!("{}", json!({"review":plan}));
+        if input()? != true {
+            return Ok(());
+        }
+        check()?;
+        let command = query.confirm(&plan, operation_id.clone())?;
+        match client.call(command) {
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                println!("{}", json!({"lost":true}));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+            Ok(receipt) => receipt,
+        }
     };
-    if direct.confirm(&plan, operation_id.clone()).is_ok() {
+    if receipt.project_id != resolved.project_id
+        || receipt.task.task_id != task
+        || receipt.operation_id != operation_id
+        || receipt.active.is_some()
+        || revision.0.checked_add(1) != Some(receipt.task.revision.0)
+    {
         return Err(Kind::StaleResult.into());
     }
-    println!("{}", json!({"review":plan}));
-    if input()? != true {
-        return Ok(());
-    }
     check()?;
-    let command = query.confirm(&plan, operation_id)?;
-    match client.call(command) {
-        Err(Error::Io(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
-            println!("{}", json!({"lost":true}));
-            Ok(())
-        }
-        Err(error) => Err(error),
-        Ok(_) => Err(Kind::StaleResult.into()),
-    }
+    let rows = client.call(Queue {
+        project_id: resolved.project_id,
+    })?;
+    let row = rows
+        .queue
+        .iter()
+        .find(|row| row.task_id == task)
+        .ok_or(Kind::StaleResult)?;
+    println!("{}", json!({"receipt":receipt,"row":row}));
+    Ok(())
 }
