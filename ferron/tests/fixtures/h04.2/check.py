@@ -66,5 +66,34 @@ assert swap[8]["method"] == "queue.enqueue"
 restart = read("restart")
 assert restart[9]["result"] == restart[11]["result"] == dict(read("start")[5]["result"], project_id="p2")
 assert [x["error"]["data"]["kind"] for x in restart[13::2]] == ["operation_conflict","outcome_unknown","stale_result"]
-print("8 exchanges OK")
 assert swap[5]["result"]["prompt"].endswith(json.dumps(swap[4]["params"]["sources"][-1],ensure_ascii=False,sort_keys=True,separators=(",",":")))
+
+
+def snapshot(q, plan):
+    ctx = plan["context"]
+    binding = ["hub.snapshot.v1", plan["preview_id"], ctx["confirmation"]["method"],
+               q["project_id"], q["task_id"], q["expected_revision"], q["rules_revision"],
+               q["action"], q["agent"], *[q["options"].get(k) for k in ("model", "mode", "effort")],
+               *[q["target"][k] for k in ("repository_id", "mode", "base")],
+               ctx["target"]["actual_root"], ctx["prompt_sha256"],
+               [[s[k] for k in ("index", "kind", "sha256", "disk")] for s in ctx["sources"]]]
+    return hashlib.sha256(json.dumps(binding, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+for name in ("start", "enqueue", "stale_result", "stale_rules", "swapped", "disk"):
+    frames = read(name)
+    for req, res in zip(frames[::2], frames[1::2]):
+        reply = res.get("result", {})
+        if "confirmation" in reply.get("context", {}):
+            assert snapshot(req["params"], reply) == reply["context"]["confirmation"]["snapshot_sha256"]
+disk = read("disk")
+assert disk[1]["result"]["prompt"] == disk[3]["result"]["prompt"]
+for i, status in enumerate(("matches", "differs")):
+    shown, other = disk[1 + i * 2]["result"], disk[3 - i * 2]["result"]
+    body = disk[4 + i * 2]["params"]
+    assert shown["context"]["sources"][0]["disk"] == status
+    assert body["preview_id"] == other["preview_id"]
+    assert body["snapshot_sha256"] == shown["context"]["confirmation"]["snapshot_sha256"]
+    assert body["snapshot_sha256"] != other["context"]["confirmation"]["snapshot_sha256"]
+    assert disk[5 + i * 2]["error"]["data"]["kind"] == "stale_result"
+print("9 exchanges OK")

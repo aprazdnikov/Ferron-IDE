@@ -36,15 +36,13 @@ fn validate(input: Value, output: &mut Vec<u8>) -> Result<Value, Error> {
     if input["busy"] == "preview" {
         reply = busy.clone();
     }
-    for (index, mut message) in [
-        frame(CONFIRM, 2)?,
-        frame(ACCESS, 12)?,
-        grant,
-        frame(EVENTS, 2)?,
-        reply,
-    ]
-    .into_iter()
-    .enumerate()
+    let mut welcome = frame(CONFIRM, 2)?;
+    if !input["hello"].is_null() {
+        welcome["result"] = input["hello"].clone();
+    }
+    for (index, mut message) in [welcome, frame(ACCESS, 12)?, grant, frame(EVENTS, 2)?, reply]
+        .into_iter()
+        .enumerate()
     {
         message["id"] = json!((index + 1).to_string());
         write(&mut replies, &message)?;
@@ -57,8 +55,15 @@ fn validate(input: Value, output: &mut Vec<u8>) -> Result<Value, Error> {
         .map_err(|_| Kind::StaleResult)?;
     let mut client = Client::with_clock(replies.as_slice(), output, move || clock);
     let hello = client.hello_confirm()?;
-    if hello.version != "1.3" {
-        return Err(Kind::StaleResult.into());
+    if hello.version != "1.3"
+        || !["context", "context.confirm", "context.snapshot"]
+            .iter()
+            .all(|required| hello.capabilities.iter().any(|name| name == required))
+    {
+        return match client.call(query) {
+            Err(Error::Protocol(Kind::Unsupported)) => Ok(json!("unsupported")),
+            _ => Err(Kind::StaleResult.into()),
+        };
     }
     client.call(access)?;
     client.call(AccessStatus {
@@ -99,6 +104,15 @@ fn main() -> Result<(), Error> {
         Err(Error::Remote(error)) if error.data.kind == Kind::Busy => json!("busy"),
         Err(error) => return Err(error),
     };
+    if result == "unsupported" {
+        let mut lines = output
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty());
+        let hello: Value = serde_json::from_slice(lines.next().ok_or(Kind::StaleResult)?)?;
+        if hello["method"] != "system.hello" || lines.next().is_some() {
+            return Err(Kind::StaleResult.into());
+        }
+    }
     println!("{result}");
     Ok(())
 }

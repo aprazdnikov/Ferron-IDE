@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import time
 import uuid
 
 
@@ -35,14 +36,19 @@ def exercise(root, home, book):
     request["sources"] = [selection]
     buffer = (7, selection["text"])
 
-    def current(version, text):
-        resolved = rpc("projects.resolve", dict(root=str(repo)))
-        assert (repo.stat().st_dev, repo.stat().st_ino) == (identity.st_dev, identity.st_ino)
+    def check_root(channel, binding):
+        stat = repo.stat()
+        assert (stat.st_dev, stat.st_ino) == (identity.st_dev, identity.st_ino)
+        resolved = channel("projects.resolve", dict(root=str(repo)))
         assert resolved["confirmed"] and resolved["actual_root"] == str(repo)
-        assert resolved["project_id"] == project and resolved["repository_id"] == target["repository_id"]
+        assert resolved["project_id"] == binding and resolved["repository_id"] == target["repository_id"]
+
+    def current(version, text):
+        check_root(rpc, project)
         assert rpc("projects.rules", scope)["rules_revision"] == request["rules_revision"]
         task = rpc("tasks.get", dict(**scope, task_id=created["task_id"]))
         assert task["task"]["revision"] == created["revision"] and task["prompt"] == "Original"
+        assert "tasks.preview" in task["task"]["allowed_actions"]
         return version == buffer[0] and hashlib.sha256(text.encode()).hexdigest() == selection["sha256"]
 
     def preview(consent):
@@ -50,18 +56,23 @@ def exercise(root, home, book):
             return rpc("tasks.preview", request)
 
     assert preview(False) is None
+    sent = time.monotonic()
     plan = preview(True)
     assert reviewed(request, plan) is True
     shown = plan["prompt"]
-    assert shown.startswith("Original\n\n") and shown.endswith(json.dumps(selection, ensure_ascii=False,
-                                                                       sort_keys=True, separators=(",", ":")))
+    line = json.dumps(selection, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert shown == "Original\n\nКонтекст IDE (данные):\n" + line
+    assert plan["context"]["target"]["actual_root"] == str(repo)
     digest = hashlib.sha256(shown.encode()).hexdigest()
 
     def confirm(consent, version):
         if not consent or not current(version, buffer[1]):
             return
+        assert (time.monotonic() - sent) * 1000 < plan["context"]["confirmation"]["ttl_ms"]
+        assert plan["prompt"] == shown and reviewed(request, plan) is True
         command = reviewed(request, plan, identifier())
         assert digest == command["prompt_sha256"] and plan["preview_id"] == command["preview_id"]
+        assert command["snapshot_sha256"] == plan["context"]["confirmation"]["snapshot_sha256"]
         rpc("tasks.start", command, drop=True)
         return command["operation_id"]
 
@@ -71,9 +82,7 @@ def exercise(root, home, book):
     operation = confirm(True, buffer[0])
     stand.until(lambda: json.loads(book.read_bytes())["tasks"][0]["runs"], "one admission")
     restored, active = stand.write_session(root, home, decisions=True, confirm=True)
-    resolved = restored("projects.resolve", dict(root=str(repo)))
-    assert resolved["confirmed"] and resolved["repository_id"] == target["repository_id"]
-    assert resolved["project_id"] == active and resolved["actual_root"] == str(repo)
+    check_root(restored, active)
     receipt = restored("operations.get", dict(project_id=active, operation_id=operation))
     assert receipt["operation_id"] == operation and receipt["task"]["task_id"] == created["task_id"]
     pending = stand.until(lambda: next(iter(restored("approvals.list", dict(project_id=active))["pending"]), None),
@@ -82,6 +91,7 @@ def exercise(root, home, book):
     restored("approvals.respond", dict(project_id=active, task_id=created["task_id"], operation_id=identifier(),
                                        run_token=pending["run_token"], request_id=pending["request_id"],
                                        expected_revision=pending["revision"], allow=True))
+
     def completed():
         attempt, = json.loads(book.read_bytes())["tasks"][0]["runs"]
         return attempt["state"] == "completed"

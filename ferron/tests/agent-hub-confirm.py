@@ -18,10 +18,10 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def rust_check(request, plan, operation=None, busy=None):
+def rust_check(request, plan, operation=None, busy=None, hello=None):
     process = subprocess.run(
         [os.environ["FERRON_CONFIRM_CLIENT"]],
-        input=json.dumps(dict(request=request, plan=plan, operation=operation, busy=busy)),
+        input=json.dumps(dict(request=request, plan=plan, operation=operation, busy=busy, hello=hello)),
         capture_output=True, check=True, text=True,
     )
     return json.loads(process.stdout)
@@ -29,7 +29,7 @@ def rust_check(request, plan, operation=None, busy=None):
 
 def recorded_pair(request, plan):
     # Without the Rust adapter this is strictly a transcript replay, never a protocol validator.
-    for name in ("start", "swapped", "stale_rules", "stale_result"):
+    for name in ("start", "swapped", "disk", "stale_rules", "stale_result"):
         frames = transcript(name)
         for query, reply in zip(frames, frames[1:]):
             if (query.get("method") == "tasks.preview" and query["params"] == request
@@ -45,7 +45,7 @@ class Review:
 
     def preview(self, hello, request, binding, consent, now):
         self.pending = None
-        required = {"tasks.read", "tasks.write", "context", "context.confirm"}
+        required = {"tasks.read", "tasks.write", "context", "context.confirm", "context.snapshot"}
         if (not consent or hello["version"] != "1.3"
                 or not required.issubset(hello["capabilities"])
                 or request.get("confirm_method") != "tasks.start"
@@ -78,7 +78,8 @@ class Review:
         command = dict(project_id=plan["project_id"], task_id=plan["task_id"],
                     expected_revision=plan["revision"], rules_revision=plan["rules_revision"],
                     preview_id=plan["preview_id"], operation_id=operation,
-                    prompt_sha256=digest(plan["prompt"]))
+                    prompt_sha256=digest(plan["prompt"]),
+                    snapshot_sha256=plan["context"]["confirmation"]["snapshot_sha256"])
 
         if "FERRON_CONFIRM_CLIENT" in os.environ and rust_check(request, plan, operation) != command:
             return
@@ -144,9 +145,14 @@ class Confirmation(unittest.TestCase):
         for version in ("1.0", "1.1", "1.2"):
             hello = dict(self.hello, version=version)
             self.assertIsNone(client.preview(hello, self.request, self.binding, True, 10))
-        hello = deepcopy(self.hello)
-        hello["capabilities"].remove("context.confirm")
-        self.assertIsNone(client.preview(hello, self.request, self.binding, True, 10))
+            if "FERRON_CONFIRM_CLIENT" in os.environ:
+                self.assertEqual(rust_check(self.request, None, hello=hello), "unsupported")
+        for capability in ("context.confirm", "context.snapshot"):
+            hello = deepcopy(self.hello)
+            hello["capabilities"].remove(capability)
+            self.assertIsNone(client.preview(hello, self.request, self.binding, True, 10))
+            if "FERRON_CONFIRM_CLIENT" in os.environ:
+                self.assertEqual(rust_check(self.request, None, hello=hello), "unsupported")
         self.assertEqual(client.sent, [])
 
     def test_busy_before_and_after_display(self):
@@ -188,6 +194,26 @@ class Confirmation(unittest.TestCase):
                                         self.operation)["prompt_sha256"], digest(right["prompt"]))
         for index in (7, 9):
             self.assertEqual(frames[index]["error"]["data"]["kind"], "stale_result")
+
+    def test_equal_prompts_with_distinct_disk_states(self):
+        frames = transcript("disk")
+        for index, other in [(0, 2), (2, 0)]:
+            request = frames[index]["params"]
+            client, plan = self.review(frames, index)
+            alternate = frames[other + 1]["result"]
+            self.assertEqual(plan["prompt"], alternate["prompt"])
+            self.assertNotEqual(plan["context"]["sources"], alternate["context"]["sources"])
+            self.assertNotEqual(plan["context"]["confirmation"]["snapshot_sha256"],
+                                alternate["context"]["confirmation"]["snapshot_sha256"])
+            for tampered in (dict(plan, preview_id=alternate["preview_id"]),
+                             dict(plan, context=dict(plan["context"], sources=alternate["context"]["sources"]))):
+                if "FERRON_CONFIRM_CLIENT" in os.environ:
+                    self.assertEqual(rust_check(request, tampered), "stale_result")
+                client, _ = self.review(frames, index)
+                self.assertIsNone(client.confirm(request, self.binding, tampered, True, 11, self.operation))
+                self.assertEqual(client.sent, ["tasks.preview"])
+            self.assertEqual(client.sent, ["tasks.preview"])
+            self.assertEqual(frames[5 + index]["error"]["data"]["kind"], "stale_result")
 
     def test_stale_is_terminal(self):
         for kind in ("stale_rules", "stale_result"):

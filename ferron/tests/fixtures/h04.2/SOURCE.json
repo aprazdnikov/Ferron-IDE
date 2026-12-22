@@ -1,1 +1,6 @@
-{"commit":"16b6ab66359748199cd4ecb065faf132cce6519d","source":"protocol/ferron/drafts/h04.2","manifest_sha256":"6dc0c1174b60bf9e9a97b61cabb7fa5c01dd687a479109798553e0b59b56882d","status":"draft"}
+{
+  "commit": "9fd9475c92f758cc3f6a2e2f8023516f2f3406ce",
+  "source": "protocol/ferron/drafts/h04.2",
+  "manifest_sha256": "36f0e07582723ecb259e6dbcb71e93e518ddc9db02f1c2d26d14911d0258c9e0",
+  "status": "draft"
+}
