@@ -618,7 +618,13 @@ impl Board {
                 self.selected = None;
                 self.confirmation = None;
             }
-            self.known.remove(id);
+            if self
+                .known
+                .get(id)
+                .is_some_and(|(version, _)| version.0 == revision.0)
+            {
+                self.known.remove(id);
+            }
 
             if !previous.is_some_and(|draft| {
                 draft

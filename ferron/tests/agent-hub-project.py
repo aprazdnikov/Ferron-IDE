@@ -23,7 +23,8 @@ scenario = os.environ.get("G02_RESUME")
 crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
 step_scenario = os.getenv("F03_STEP", "")
-step_case = step_scenario.removeprefix("edited-").removeprefix("escape-")
+step_case = (step_scenario.removeprefix("options-").removeprefix("text-")
+             .removeprefix("edited-").removeprefix("escape-"))
 panel_case = os.getenv("F04_PANEL_CASE", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
@@ -2936,6 +2937,49 @@ def write_scenario(stack, env, data):
         if step_case == "unknown-" + action:
             assert not checks
             capture("unknown")
+            if step_scenario.startswith("options-"):
+                click(1120, 596)
+                time.sleep(0.7)
+                capture("options-compare")
+                click(1120, 790)
+                time.sleep(0.6)
+                if step_scenario.startswith("options-text-"):
+                    type_text("NewInstructions")
+                click(1120, 332)
+                capture("options-open")
+                click(1170, 372)
+                type_text("NewModel")
+                capture("options-before")
+                click(1120, 205)
+                time.sleep(0.8)
+                capture("options-checked")
+                keys("Escape")
+                keys("shift+Tab", "Return")
+                time.sleep(0.7)
+                click(1120, 180)
+                capture("options-restored")
+                assert checks == writes and len(checks) == 1
+                def edits():
+                    return [frame["params"] for out, frame in step_trace if out and frame["method"] == "tasks.edit"]
+                assert len(edits()) == 1
+                click(1170, 220)
+                keys("Return")
+                time.sleep(1)
+                capture("options-saved")
+                if step_scenario.startswith("options-text-"):
+                    click(1120, 568)
+                    capture("options-preview")
+                    assert previews[-1].get("instructions") == "NewInstructions"
+                Path("/screens/trace.jsonl").write_text("".join(
+                    json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in step_trace))
+                _, saved = edits()
+                assert saved["options"]["model"] == "NewModel"
+                sent, = [frame["params"] for out, frame in step_trace if out and frame["method"] == "tasks." + action]
+                assert int(saved["expected_revision"]) == int(sent["expected_revision"]) + 2
+                assert len(task()["runs"]) == (2 if action == "retry" else 3)
+                assert checks == [sent["operation_id"]]
+                print("PASS", step_scenario, len(task()["runs"]), "attempts", checks)
+                return
             if step_scenario.startswith("escape-"):
                 keys("Escape")
                 capture("escaped")
@@ -2972,6 +3016,8 @@ def write_scenario(stack, env, data):
 
     def after_step(action):
         if step_case.endswith(action):
+            if step_scenario.startswith("options-"):
+                return True
             capture("after-step")
             type_text("Fresh")
             keys("Tab", "Return")
