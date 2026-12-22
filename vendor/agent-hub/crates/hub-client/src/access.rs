@@ -81,7 +81,7 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
-        if matches!(Self::CAPABILITY, "context" | "context.confirm") {
+        if matches!(Self::CAPABILITY, "context" | "context.confirm" | "context.enqueue") {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")
         } else {
@@ -272,6 +272,30 @@ impl Call for hub_protocol::Approvals {}
 
 impl Call for hub_protocol::context::ConfirmStart {}
 impl Call for hub_protocol::context::ConfirmPreview {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        if self.confirm_method != hub_protocol::context::ConfirmMethod::Start {
+            return Err(Kind::Unsupported);
+        }
+        self.preview.authorize(session)
+    }
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        now: Timestamp,
+    ) -> Result<(), Kind> {
+        self.preview.accept(reply, session, now)
+    }
+}
+
+impl Call for hub_protocol::context::ConfirmEnqueue {}
+impl Call for hub_protocol::context::EnqueuePreview {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        if self.confirm_method != hub_protocol::context::ConfirmMethod::Enqueue {
+            return Err(Kind::Unsupported);
+        }
+        self.preview.authorize(session)
+    }
     fn accept(
         self,
         reply: &mut Self::Output,

@@ -6,6 +6,15 @@ from pathlib import Path
 root = Path(__file__).resolve().parent
 
 
+entries = (root / "SHA256SUMS").read_text().splitlines()
+listed = [line.split("  ", 1)[1] for line in entries]
+expected = {p.name for p in root.iterdir() if p.suffix in {".jsonl", ".md", ".py", ".json"}}
+assert len(listed) == len(expected) and set(listed) == expected, "incomplete draft manifest"
+for line in entries:
+    digest, filename = line.split("  ", 1)
+    assert hashlib.sha256((root / filename).read_bytes()).hexdigest() == digest, filename
+
+
 def read(name):
     lines = (root / (name + ".jsonl")).read_bytes().splitlines()
     assert all(len(line) <= 1048576 for line in lines)
@@ -96,4 +105,16 @@ for i, status in enumerate(("matches", "differs")):
     assert body["snapshot_sha256"] == shown["context"]["confirmation"]["snapshot_sha256"]
     assert body["snapshot_sha256"] != other["context"]["confirmation"]["snapshot_sha256"]
     assert disk[5 + i * 2]["error"]["data"]["kind"] == "stale_result"
-print("9 exchanges OK")
+flow = read("queue-lifecycle")
+assert {"context.enqueue", "context.snapshot", "context.confirm"} <= set(flow[1]["result"]["capabilities"])
+assert flow[2:6] == read("enqueue")[2:6]
+assert flow[4]["params"] == flow[8]["params"]
+assert flow[5]["result"] == flow[9]["result"]
+assert flow[7]["result"]["queue"][0]["state"] == "waiting"
+assert flow[11]["result"] == read("enqueue")[7]["result"]
+plan = flow[3]["result"]
+proof = plan["context"]["confirmation"]
+assert proof["snapshot_sha256"] == flow[4]["params"]["snapshot_sha256"]
+proof["method"] = "tasks.start"
+assert snapshot(flow[2]["params"], plan) != proof["snapshot_sha256"]
+print("10 exchanges OK")

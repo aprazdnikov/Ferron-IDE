@@ -144,9 +144,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
         if (M::CAPABILITY == "context" && !matches!(hello.version.as_str(), "1.2" | "1.3"))
-            || (M::CAPABILITY == "context.confirm"
+            || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
                 && (hello.version != "1.3"
-                    || !["context", "context.snapshot"]
+                    || !["context", "context.snapshot", "context.confirm"]
                         .iter()
                         .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
         {

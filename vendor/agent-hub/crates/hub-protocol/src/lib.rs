@@ -673,18 +673,43 @@ fn schema<M: Method>() -> serde_json::Value {
             },
         );
     }
-    if M::CAPABILITY == "context.confirm"
+    if M::CAPABILITY == "tasks.write" && matches!(M::NAME, "tasks.preview" | "queue.enqueue") {
+        method["enqueue"] = if M::NAME == "tasks.preview" {
+            schema::<context::EnqueuePreview>()
+        } else {
+            schema::<context::ConfirmEnqueue>()
+        };
+    }
+    if matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
         && let Some(map) = method.as_object_mut()
     {
         map.insert("min_version".into(), serde_json::json!("1.3"));
         map.insert("grants".into(), serde_json::json!(["tasks.read", "tasks.write"]));
+        if M::CAPABILITY == "context.enqueue" {
+            map.insert(
+                "requires".into(),
+                serde_json::json!([
+                    "context",
+                    "context.confirm",
+                    "context.snapshot",
+                    "context.enqueue"
+                ]),
+            );
+        }
         if M::NAME == "tasks.preview" {
             context::constrain_schema(&mut method);
-        } else if let Some(id) =
-            method.pointer_mut("/request/$defs/ConfirmStart/properties/preview_id")
-        {
+        } else if let Some(id) = method.pointer_mut(if M::NAME == "queue.enqueue" {
+            "/request/$defs/ConfirmEnqueue/properties/preview_id"
+        } else {
+            "/request/$defs/ConfirmStart/properties/preview_id"
+        }) {
             *id = serde_json::json!({"type":"string","pattern":r"^context:confirm:\S+$"});
         }
+    }
+    if M::CAPABILITY == "context.enqueue" && M::NAME == "queue.enqueue" {
+        // An omitted Option and explicit null both mean no attempt was admitted.
+        method["response"]["$defs"]["Receipt"]["properties"]["active"] =
+            serde_json::json!({"type":"null","default":null});
     }
     if M::NAME == "operations.get"
         && let Some(map) = method.as_object_mut()

@@ -50,10 +50,14 @@ def verify_package(package):
                 schema = schemas[method]
             elif method:
                 definition = schemas["methods"][method]
-                if ((method == "tasks.preview" and "confirm_method" in message["params"])
-                        or (method == "tasks.start" and "prompt_sha256" in message["params"])):
+                params = message["params"]
+                if ((method == "tasks.preview" and params.get("confirm_method") == "queue.enqueue")
+                        or (method == "queue.enqueue" and "prompt_sha256" in params)):
+                    definition = definition["enqueue"]
+                elif ((method == "tasks.preview" and "confirm_method" in params)
+                        or (method == "tasks.start" and "prompt_sha256" in params)):
                     definition = definition["confirm"]
-                elif method == "tasks.preview" and "sources" in message["params"]:
+                elif method == "tasks.preview" and "sources" in params:
                     definition = definition["context"]
                 pending[message["id"]] = definition
                 schema = definition["request"]
