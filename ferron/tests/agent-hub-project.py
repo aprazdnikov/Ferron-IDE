@@ -220,7 +220,12 @@ def open_project(stack, name, project, neighbor=None):
     if os.getenv("F04_PROBE") == "selection-ignored":
         (project / ".gitignore").write_text("Main-example.py\n")
     source = project / ("Main-example.py" if os.getenv("F04_PROBE") == "selection-neighbor" else name + "-example.py")
-    source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
+    if os.getenv("F04_PROBE") == "selection-multi":
+        source.write_text("answer = 42\nsecond = 2\n")
+    elif os.getenv("F04_PROBE") == "selection-ru":
+        source.write_text("ответ = 42\n")
+    else:
+        source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
     if "F03_PANEL" in os.environ:
         env["GPUI_X11_SCALE_FACTOR"] = str(panel_scale)
@@ -1271,7 +1276,17 @@ def write_scenario(stack, env, data):
             capture("neighbor")
             focus(window)
         keys("ctrl+a")
-        if probe != "selection-saved":
+        original_file = (project / "Main-example.py").read_text()
+        saved = probe in ("selection-saved", "selection-part", "selection-line",
+                          "selection-multi", "selection-ru", "selection-form")
+        expected_text = original_file if saved else "draft = 71"
+        if probe == "selection-part":
+            keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
+            expected_text = "ans"
+        elif probe == "selection-line":
+            keys("ctrl+Home", "shift+End")
+            expected_text = original_file.rstrip("\n")
+        elif not saved:
             type_text("draft = 71")
             keys("ctrl+a")
         capture("editor")
@@ -1317,6 +1332,11 @@ def write_scenario(stack, env, data):
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
                 keys("shift+Tab", "Return")
+                if probe == "selection-form":
+                    keys("Tab", "Tab", "Tab", "ctrl+a")
+                    expected_text = "answer = 67"
+                    type_text(expected_text)
+                    keys("shift+Tab", "shift+Tab")
                 capture("selection")
                 assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
                 if probe == "selection-cancel":
@@ -1335,18 +1355,27 @@ def write_scenario(stack, env, data):
                         time.sleep(2)
                 capture("selection-result")
                 count = sum(out and frame.get("method") == "projects.rules" for out, frame in trace)
-                if probe in ("selection-saved", "selection-dirty", "selection-neighbor"):
+                if saved or probe in ("selection-dirty", "selection-neighbor"):
                     assert not any(out and "other = 93" in str(frame) for out, frame in trace)
                     assert len(previews) == 1 and count == 2, (count, len(previews))
                     source, = previews[0]["sources"]
                     assert source["kind"] == "selection" and source["path"] == "Main-example.py"
-                    assert source["start_line"] == source["end_line"] == 1
-                    assert source["unsaved"] == (probe != "selection-saved")
-                    assert source["text"] == ("draft = 71" if source["unsaved"] else "answer = 42\n")
-                    assert any(not out and "context" in frame.get("result", {}) for out, frame in trace)
+                    assert source["start_line"] == 1
+                    assert source["end_line"] == (2 if probe == "selection-multi" else 1)
+                    assert source["unsaved"] == (not saved)
+                    assert source["text"] == expected_text, source
+                    import hashlib
+                    assert source["sha256"] == hashlib.sha256(expected_text.encode()).hexdigest()
+                    context, = [frame["result"]["context"] for out, frame in trace
+                                if not out and "context" in frame.get("result", {})]
+                    status, = context["sources"]
+                    assert status["index"] == 0 and status["sha256"] == source["sha256"]
+                    expected_disk = "matches" if probe == "selection-line" else "differs"
+                    assert status["disk"] == expected_disk, status
+                    print("Hub disk", status["disk"])
                 else:
                     assert not previews and count == (2 if probe in ("selection-change", "selection-edit") else 1)
-                assert task() == before and (project / "Main-example.py").read_text() == "answer = 42\n"
+                assert task() == before and (project / "Main-example.py").read_text() == original_file
                 print("PASS", probe, count, len(previews))
                 return
             keys("Tab", "Tab", "Tab")

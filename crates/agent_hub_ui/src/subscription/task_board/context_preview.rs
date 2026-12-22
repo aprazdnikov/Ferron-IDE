@@ -328,7 +328,7 @@ impl Board {
         source.validate().ok()?;
         Some(Fragment {
             index: 0,
-            disk: (!stamp.unsaved).then(|| source.text.clone()),
+            disk: None,
             selection: Some(stamp),
             source,
         })
@@ -773,6 +773,37 @@ impl Board {
                         .text_sm()
                         .child(format!("SHA-256 {}", info.prompt_sha256)),
                 )
+                .children(info.sources.iter().map(|source| {
+                    let fragment = draft
+                        .entries
+                        .get(&card.task_id)
+                        .and_then(|items| items.get(source.index))
+                        .map(|fields| fields.fragment(source.index, cx));
+                    let location = fragment
+                        .as_ref()
+                        .map(|item| item.location())
+                        .unwrap_or_default();
+                    let kind = fragment
+                        .as_ref()
+                        .map(|item| label(item.kind()).to_string())
+                        .unwrap_or_else(|| source.kind.clone());
+                    let status = label(match source.disk.as_str() {
+                        "matches" => "Matches disk",
+                        "differs" => "Differs from disk",
+                        "missing" => "File missing on disk",
+                        "not_applicable" => "Disk comparison not applicable",
+                        _ => "Disk comparison unknown",
+                    });
+                    let comparison = if location.is_empty() {
+                        status.to_owned()
+                    } else {
+                        format!("{} · {status}", label("Hub compares full lines"))
+                    };
+                    v_flex()
+                        .text_sm()
+                        .child(format!("#{} · {kind} {location}", source.index))
+                        .child(comparison)
+                }))
                 .child(div().text_sm().child(plan.prompt.clone()));
         }
         let available = self.context_available(snapshot, card);
@@ -865,6 +896,9 @@ impl Board {
                         .when(!location.is_empty(), |card| {
                             card.child(div().text_sm().child(location))
                                 .child(Label::new(label(data.disk_status())).color(Color::Muted))
+                        })
+                        .when(data.selection.is_some() && !data.source.unsaved, |card| {
+                            card.child(Label::new(label("Saved buffer")).color(Color::Muted))
                         })
                         .when(data.source.unsaved, |card| {
                             card.child(Label::new(label("Unsaved buffer")).color(Color::Warning))
