@@ -55,6 +55,7 @@ impl MenuIndex {
         let original =
             match action.name() {
                 "agent_hub::ConnectProject" => "Agent Hub: Connect Project",
+                "agent_hub::ExplainSelection" => "Agent Hub: Explain Selection",
                 "agent_hub::AddSelectionToTask" => "Agent Hub: Add Selection to Selected Task",
                 "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",
                 "agent_hub::OpenMemory" => "Agent Hub: Open Memory",
@@ -168,6 +169,39 @@ mod tests {
                 assert_eq!(labels.display.as_ref(), language.menu_label(name));
                 assert_eq!(labels.display.as_ref(), language.translate(name));
                 assert_ne!(labels.display, labels.alternate);
+            }
+        }
+    }
+
+    #[test]
+    fn explain_selection_has_one_bilingual_result() {
+        let action = editor::ExplainSelection;
+        for (language, display) in [
+            (UiLanguage::Russian, "Agent Hub: объяснить выделение"),
+            (UiLanguage::English, "Agent Hub: Explain Selection"),
+        ] {
+            let commands = [Command {
+                name: crate::humanize_action_name(action.name()).into(),
+                labels: MenuIndex::new(Vec::new(), language).labels(&action),
+                action: action.boxed_clone(),
+                usage: None,
+            }];
+            for query in [
+                "agent hub",
+                "объяснить выделение",
+                "agent hub explain selection",
+            ] {
+                let mut matches = fuzzy_nucleo::match_strings(
+                    &candidates(&commands, true),
+                    query,
+                    Default::default(),
+                );
+                localize_matches(&commands, &mut matches);
+                assert_eq!(matches.len(), 1, "{query}");
+                assert_eq!(
+                    matches.first().map(|item| item.string.as_ref()),
+                    Some(display)
+                );
             }
         }
     }

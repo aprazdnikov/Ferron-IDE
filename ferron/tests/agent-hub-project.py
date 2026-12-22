@@ -26,6 +26,7 @@ step_scenario = os.getenv("F03_STEP", "")
 step_case = (step_scenario.removeprefix("options-").removeprefix("text-")
              .removeprefix("edited-").removeprefix("escape-"))
 panel_case = os.getenv("F04_PANEL_CASE", "")
+explain = os.getenv("F04_EXPLAIN", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
 temporary_lookup = enqueue_case.startswith("live-error-")
@@ -1438,6 +1439,7 @@ def write_scenario(stack, env, data):
         original_file = (project / "Main-example.py").read_text()
         saved = probe in ("selection-saved", "selection-part", "selection-line",
                           "selection-multi", "selection-ru", "selection-form")
+        saved = saved or explain == "saved"
         expected_text = original_file if saved else "draft = 71"
         if probe == "selection-part":
             keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
@@ -1544,7 +1546,80 @@ def write_scenario(stack, env, data):
                 click(330, 468)
                 time.sleep(0.8)
 
-            if edit_case:
+            if explain:
+                def selected_task():
+                    tasks = json.loads((data / "topics.tasks.json").read_bytes())["tasks"]
+                    return next(item for item in tasks if item["id"] == before["id"])
+
+                def local_only():
+                    if Path("/screens").is_dir():
+                        Path("/screens/trace.jsonl").write_text("".join(
+                            json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+                    assert selected_task() == before and not previews and not writes
+                    assert not any(out and (frame.get("method") == "tasks.edit" or "draft = 71" in str(frame))
+                                   for out, frame in trace)
+
+                if explain == "dirty":
+                    click(1120, 216)
+                    keys("ctrl+a")
+                    type_text("My local draft")
+                if explain == "palette":
+                    keys("ctrl+shift+a")
+                    time.sleep(0.6)
+                    type_text("agent hub explain selection")
+                    capture("explain-palette")
+                    keys("Return")
+                else:
+                    xdo("mousemove", "185", "141", "click", "3")
+                    capture("explain-menu")
+                    click(330, 495)
+                capture("explain-local")
+                local_only()
+                if explain == "dirty":
+                    click(1120, 216)
+                    keys("Return")
+                    capture("local-preserved")
+                    assert task()["prompt"] == "My local draft" and not previews
+                    print("PASS existing draft preserved")
+                    return
+                keys("ctrl+a")
+                type_text("Explain this function")
+                capture("explain-edited")
+                local_only()
+                if explain in ("cancel", "stale", "revoke", "root", "switch"):
+                    if explain == "cancel":
+                        keys("Escape")
+                    elif explain == "switch":
+                        keys("Escape", "Escape")
+                        click(1120, 163)
+                        capture("new-task")
+                    elif explain == "stale":
+                        click(502, 172)
+                        keys("ctrl+a")
+                        type_text("draft = 72")
+                        keys("ctrl+z", "ctrl+a")
+                    elif explain == "revoke":
+                        click(70, permissions(desktop, "revoke", ["granted"])[0])
+                        focus(window)
+                    else:
+                        project.rename(project.with_name("previous"))
+                        project.mkdir()
+                    time.sleep(2)
+                    capture("explain-blocked")
+                    local_only()
+                    print("PASS local only", explain)
+                    return
+                keys("Tab", "Return")
+                time.sleep(0.8)
+                capture("explain-saved")
+                edit, = [frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.edit"]
+                assert edit["task_id"] == str(before["id"])
+                assert edit["prompt"] == selected_task()["prompt"] == "Explain this function"
+                assert not previews and not any(out and expected_text.strip() in str(frame) for out, frame in trace)
+                before = selected_task()
+                click(1120, 276)
+                time.sleep(1)
+            elif edit_case:
                 if seed_options:
                     click(1110, 180)
                     time.sleep(0.6)
@@ -1626,7 +1701,7 @@ def write_scenario(stack, env, data):
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
-                if panel_case != "editor" and not enqueue_case and not edit_case:
+                if not explain and panel_case != "editor" and not enqueue_case and not edit_case:
                     keys("shift+Tab", "Return")
                 if probe == "selection-form":
                     keys("Tab", "Tab", "Tab", "ctrl+a")
@@ -1634,7 +1709,7 @@ def write_scenario(stack, env, data):
                     type_text(expected_text)
                     keys("shift+Tab", "shift+Tab")
                 capture("selection")
-                if not seed_options and not prefix and probe not in ("selection-private", "selection-ignored"):
+                if not explain and not seed_options and not prefix and probe not in ("selection-private", "selection-ignored"):
                     selection_status(screen(), english, "saved" if saved else "dirty")
                 assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
                 if probe == "selection-cancel":
@@ -2012,7 +2087,14 @@ def write_scenario(stack, env, data):
                             assert "context." + panel_case.removeprefix("without-") not in welcome["capabilities"]
                         plan, = [frame["result"] for out, frame in trace
                                  if not out and "context" in frame.get("result", {})]
-                        assert plan["prompt"].startswith(("" if seed_options else prefix) + "Original") and expected_text in plan["prompt"]
+                        assert plan["prompt"].startswith(("" if seed_options else prefix) + before["prompt"])
+                        if explain:
+                            source, = previews[0]["sources"]
+                            assert source["text"] == expected_text and source["unsaved"] == (not saved)
+                            assert source["kind"] == "selection" and source["path"] == "Main-example.py"
+                            assert plan["prompt"].endswith(json.dumps(source, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+                        else:
+                            assert expected_text in plan["prompt"]
                         assert not plan["allowed_actions"] and not plan["context"].get("confirmation")
                         assert not requests("tasks.start") and task() == before
                         print("PASS panel preview only", panel_case)
@@ -3002,6 +3084,7 @@ def write_scenario(stack, env, data):
             assert instructions[number] == instructions[2]
         keys("Return")
         capture(f"write-active-{number}")
+        wait_for(lambda: len(task()["runs"]) >= number, f"step {number} creation")
         assert len(task()["runs"]) == number
         focus(desktop)
         capture(f"write-decision-{number}")

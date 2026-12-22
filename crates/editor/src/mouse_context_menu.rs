@@ -367,6 +367,10 @@ pub fn deploy_context_menu(
                         label("Agent Hub: Add Selection to Selected Task"),
                         Box::new(crate::AddSelectionToTask),
                     )
+                    .action(
+                        label("Agent Hub: Explain Selection"),
+                        Box::new(crate::ExplainSelection),
+                    )
                 })
                 .when(!disable_ai && has_selections, |this| {
                     this.action(label("Add to Agent Thread"), Box::new(AddSelectionToThread))

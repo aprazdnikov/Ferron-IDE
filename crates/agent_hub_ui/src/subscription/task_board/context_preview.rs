@@ -13,6 +13,9 @@ const UNSUPPORTED: &str = "Context unsupported · Draft kept locally";
 pub(super) enum ButtonAction {
     Open,
     OpenSelection,
+    Explain,
+    SaveExplanation,
+    Instructions,
     Back,
     Add,
     AddSelection,
@@ -27,6 +30,7 @@ pub(super) enum ButtonAction {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub open: bool,
+    explaining: bool,
     editor_watch: Option<gpui::Subscription>,
     scope: Option<DraftKey>,
     entries: HashMap<String, Vec<FieldsPair>>,
@@ -261,6 +265,9 @@ impl Board {
         }
         let multi = view.buffer().read(cx);
         let buffer = multi.as_singleton()?;
+        if project::DisableAiSettings::is_ai_disabled_for_buffer(Some(&buffer), cx) {
+            return None;
+        }
         let document = buffer.read(cx);
         let file = document.file()?;
         let local = file.as_local()?;
@@ -400,8 +407,10 @@ impl Board {
             .and_then(|(_, fields)| fields.prompt.as_deref())
     }
     pub(super) fn context_available(&self, snapshot: &Snapshot, card: &Card, cx: &App) -> bool {
+        self.unsaved_task(card, cx).is_none() && self.context_permitted(snapshot, card)
+    }
+    fn context_permitted(&self, snapshot: &Snapshot, card: &Card) -> bool {
         snapshot.context
-            && self.unsaved_task(card, cx).is_none()
             && self.action == Action::Start
             && !card.archived
             && allowed(card, "tasks.preview")
@@ -454,6 +463,24 @@ impl Board {
         let card = self
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
+        if action == SaveExplanation {
+            if !self.contexts.explaining
+                || !self.contexts.open
+                || self.contexts.scope.as_ref() != Some(&key(&snapshot, &card.task_id))
+                || !self.sources_current(&snapshot, &card.task_id, cx)
+                || !self.context_permitted(&snapshot, card)
+                || !self.show_prompt(&snapshot)
+                || self.recovery.is_some()
+                || self.manual_start.is_some()
+            {
+                return Err(CHANGED);
+            }
+            if !crate::context::safe_text(&self.prompt.read(cx).text(cx)) {
+                return Err("Check task instructions for empty text or private data");
+            }
+            self.contexts.invalidate();
+            return self.submit(Control::Save, snapshot, cx);
+        }
         if let Some(message) = self.unsaved_task(card, cx) {
             self.contexts.changed();
             return Err(message);
@@ -461,6 +488,32 @@ impl Board {
         let id = card.task_id.clone();
         let can_enqueue = snapshot.enqueue_context && allowed(card, "queue.enqueue");
         let available = self.context_available(&snapshot, card, cx);
+        let explain = action == Explain;
+        let selection = if matches!(action, Explain | OpenSelection | AddSelection) {
+            Some(
+                self.selection_fragment(&snapshot, cx)
+                    .ok_or(INVALID_SELECTION)?,
+            )
+        } else {
+            None
+        };
+        let action = if explain {
+            if !available
+                || !self.show_prompt(&snapshot)
+                || !self.editing
+                || self.recovery.is_some()
+                || self.manual_start.is_some()
+            {
+                return Err("Select a planned task in Agent Hub first");
+            }
+            if self.contexts.open {
+                AddSelection
+            } else {
+                OpenSelection
+            }
+        } else {
+            action
+        };
         if matches!(action, Open | OpenSelection | AddSelection) {
             self.confirmation = None;
             self.contexts.editor_watch = self.active_editor(cx).map(|editor| {
@@ -485,6 +538,7 @@ impl Board {
         if matches!(action, Open | OpenSelection) {
             self.contexts.scope = Some(key(&snapshot, &id));
             self.contexts.open = true;
+            self.contexts.explaining = false;
             self.contexts.invalidate();
             let saved = self
                 .source
@@ -506,10 +560,7 @@ impl Board {
         if !self.contexts.open || self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
             return Err(CHANGED);
         }
-        if matches!(action, AddSelection | OpenSelection) {
-            let fragment = self
-                .selection_fragment(&snapshot, cx)
-                .ok_or(INVALID_SELECTION)?;
+        if let Some(fragment) = selection {
             let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
             if let [only] = fields.as_slice()
                 && only.original.is_none()
@@ -521,6 +572,24 @@ impl Board {
             fields.push(FieldsPair::new(Some(&fragment), window, cx));
             self.contexts.changed();
             self.keep_context(cx);
+            if explain {
+                self.contexts.explaining = true;
+                self.contexts.invalidate();
+                let instruction = UiLanguage::label(
+                    cx,
+                    "Explain the selected code. Describe its purpose, inputs and result.",
+                );
+                let original = self.prompt.read(cx).text(cx);
+                let text = if original.ends_with(instruction) {
+                    original
+                } else {
+                    format!("{original}\n\n{instruction}")
+                };
+                self.prompt
+                    .update(cx, |editor, cx| editor.set_text(text, window, cx));
+                self.prompt.focus_handle(cx).focus(window, cx);
+                return Ok(());
+            }
             if action == AddSelection {
                 return Ok(());
             }
@@ -995,7 +1064,36 @@ impl Board {
             "{} · fixture · scripted · offline",
             label("Recipient")
         )));
-        if !available {
+        let editing_explanation =
+            draft.explaining && self.show_prompt(snapshot) && self.unsaved_task(card, cx).is_some();
+        if editing_explanation {
+            body = body
+                .child(Label::new(label("Task instructions")))
+                .child(h_flex().child(route.editor(
+                    Control::Context(Instructions),
+                    &self.prompt,
+                    window,
+                    cx,
+                )))
+                .child(div().text_sm().child(label(
+                    "The selection stays local until you request a preview.",
+                )))
+                .when(
+                    self.sources_current(snapshot, &card.task_id, cx)
+                        && self.context_permitted(snapshot, card),
+                    |body| {
+                        body.child(route.button(
+                            Control::Context(SaveExplanation),
+                            Button::new(
+                                "save-explanation",
+                                label("Save instructions to this task"),
+                            ),
+                            window,
+                            cx,
+                        ))
+                    },
+                );
+        } else if !available {
             body = body.child(div().child(label(UNSUPPORTED)));
         } else if let Some(rules) = &draft.rules {
             body = body.child(Label::new(format!(
@@ -1031,11 +1129,17 @@ impl Board {
                 .child(label("Paste only redacted data. Commands will not run.")),
         );
         let input = draft.input(&card.task_id, cx);
+        let proposed = editing_explanation.then(|| self.prompt.read(cx).text(cx));
         let size = self
             .sources_current(snapshot, &card.task_id, cx)
             .then_some(())
             .ok_or(STALE_SELECTION)
-            .and_then(|()| PromptBase::new(draft.rules.as_ref(), self.context_prompt(card)))
+            .and_then(|()| {
+                PromptBase::new(
+                    draft.rules.as_ref(),
+                    proposed.as_deref().or_else(|| self.context_prompt(card)),
+                )
+            })
             .and_then(|base| Ok((input.prompt_bytes(&base.text)?, base.exact)));
         let message = match size {
             Ok((bytes, exact)) => {

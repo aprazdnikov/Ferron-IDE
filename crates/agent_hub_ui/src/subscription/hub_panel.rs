@@ -186,6 +186,28 @@ impl Subscription {
     }
 }
 
+fn attach_selection(
+    workspace: &mut Workspace,
+    explain: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if enabled(cx)
+        && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
+    {
+        // Reading the active editor requires the workspace update to have finished.
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.overview = false;
+                if let Some((_, board)) = &panel.live {
+                    board.update(cx, |board, cx| board.attach_selection(explain, window, cx));
+                }
+                cx.notify();
+            });
+        });
+    }
+}
+
 pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let source = panel(cx.entity(), workspace, cx);
     let hub = cx.new(|cx| {
@@ -272,20 +294,10 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     .detach();
     workspace.add_panel(hub, window, cx);
     workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
-        if enabled(cx)
-            && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
-        {
-            // Reading the active editor requires the workspace update to have finished.
-            window.defer(cx, move |window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.overview = false;
-                    if let Some((_, board)) = &panel.live {
-                        board.update(cx, |board, cx| board.attach_selection(window, cx));
-                    }
-                    cx.notify();
-                });
-            });
-        }
+        attach_selection(workspace, false, window, cx);
+    });
+    workspace.register_action(|workspace, _: &editor::ExplainSelection, window, cx| {
+        attach_selection(workspace, true, window, cx);
     });
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);

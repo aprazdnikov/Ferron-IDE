@@ -45,7 +45,7 @@ mod jsx_tag_auto_close;
 mod linked_editing_ranges;
 mod lsp_ext;
 mod mouse_context_menu;
-gpui::actions!(agent_hub, [AddSelectionToTask]);
+gpui::actions!(agent_hub, [AddSelectionToTask, ExplainSelection]);
 pub mod movement;
 mod persistence;
 mod runnables;

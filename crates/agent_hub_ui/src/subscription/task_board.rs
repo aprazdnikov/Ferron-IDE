@@ -435,6 +435,7 @@ impl Board {
                             matches!(
                                 stop.control,
                                 Control::Context(context_preview::ButtonAction::Field(..))
+                                    | Control::Context(context_preview::ButtonAction::Instructions)
                             )
                         }) =>
                 {
@@ -1295,7 +1296,12 @@ impl Board {
 }
 
 impl Board {
-    pub(super) fn attach_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn attach_selection(
+        &mut self,
+        explain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
@@ -1311,7 +1317,9 @@ impl Board {
                 .and_then(|card| self.unsaved_task(card, cx))
                 .or(Some("Select a planned task in Agent Hub first"));
         } else {
-            let action = if self.contexts.open {
+            let action = if explain {
+                context_preview::ButtonAction::Explain
+            } else if self.contexts.open {
                 context_preview::ButtonAction::AddSelection
             } else {
                 context_preview::ButtonAction::OpenSelection
