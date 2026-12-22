@@ -1,0 +1,508 @@
+{
+  "git.preview": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "expected_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "rules_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "project_id",
+        "task_id",
+        "expected_revision",
+        "rules_revision",
+        "branch"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "expected_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "rules_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "preview_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actual_root": {
+          "type": "string",
+          "minLength": 1
+        },
+        "execution_dir": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repository_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "shared",
+            "isolated"
+          ]
+        },
+        "current_branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "head": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+        },
+        "base": {
+          "type": "object",
+          "properties": {
+            "remote": {
+              "type": "string",
+              "minLength": 1
+            },
+            "branch": {
+              "type": "string",
+              "minLength": 1
+            },
+            "local_sha": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cached_sha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+            }
+          },
+          "required": [
+            "remote",
+            "branch",
+            "local_sha",
+            "cached_sha"
+          ],
+          "additionalProperties": false
+        },
+        "tree": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "oversized": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "partial": {
+              "type": "boolean"
+            },
+            "sample": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "total",
+            "oversized",
+            "partial",
+            "sample"
+          ],
+          "additionalProperties": false
+        },
+        "changes": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "oversized": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "partial": {
+              "type": "boolean"
+            },
+            "sample": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "total",
+            "oversized",
+            "partial",
+            "sample"
+          ],
+          "additionalProperties": false
+        },
+        "may_switch_shared_branch": {
+          "type": "boolean"
+        },
+        "allowed_actions": {
+          "enum": [
+            [],
+            [
+              "git.prepare"
+            ]
+          ]
+        }
+      },
+      "required": [
+        "project_id",
+        "task_id",
+        "expected_revision",
+        "rules_revision",
+        "branch",
+        "preview_id",
+        "actual_root",
+        "execution_dir",
+        "repository_id",
+        "mode",
+        "current_branch",
+        "head",
+        "base",
+        "tree",
+        "changes",
+        "may_switch_shared_branch",
+        "allowed_actions"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "git.prepare": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "expected_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "rules_revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "branch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "confirmed": {
+          "const": true
+        },
+        "expected_sha": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+        },
+        "preview_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "project_id",
+        "task_id",
+        "expected_revision",
+        "rules_revision",
+        "branch",
+        "operation_id",
+        "confirmed",
+        "expected_sha",
+        "preview_id"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "git_state": {
+          "const": "Preparing"
+        },
+        "active": {
+          "type": "null"
+        },
+        "task": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "minLength": 1
+            },
+            "archived": {
+              "const": false
+            },
+            "allowed_actions": {
+              "const": []
+            }
+          },
+          "required": [
+            "task_id",
+            "revision",
+            "title",
+            "status",
+            "archived",
+            "allowed_actions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project_id",
+        "operation_id",
+        "git_state",
+        "active",
+        "task"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "git.status": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        }
+      },
+      "required": [
+        "project_id",
+        "operation_id"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "state": {
+          "enum": [
+            "Preparing",
+            "Failed",
+            "Ready",
+            "Interrupted"
+          ]
+        },
+        "reason": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "fetched_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prepared_sha": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}([a-f0-9]{24})?$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "project_id",
+        "operation_id",
+        "task_id",
+        "revision",
+        "state",
+        "reason",
+        "fetched_sha",
+        "prepared_sha"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "operations.get": {
+    "params": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        }
+      },
+      "required": [
+        "project_id",
+        "operation_id"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "git_state": {
+          "const": "Preparing"
+        },
+        "active": {
+          "type": "null"
+        },
+        "task": {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "type": "string",
+              "minLength": 1
+            },
+            "archived": {
+              "const": false
+            },
+            "allowed_actions": {
+              "const": []
+            }
+          },
+          "required": [
+            "task_id",
+            "revision",
+            "title",
+            "status",
+            "archived",
+            "allowed_actions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "project_id",
+        "operation_id",
+        "git_state",
+        "active",
+        "task"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

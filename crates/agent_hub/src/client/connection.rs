@@ -136,6 +136,7 @@ impl Connection {
                 data:
                     hub_protocol::ErrorData {
                         kind: Kind::IncompatibleVersion,
+                        ..
                     },
                 ..
             }) => anyhow::Error::new(Incompatible),

@@ -1,0 +1,60 @@
+[
+  {
+    "method": "git.prepare",
+    "params": {
+      "project_id": "p1",
+      "task_id": "1",
+      "expected_revision": "1",
+      "rules_revision": "1",
+      "branch": "review/checked",
+      "operation_id": "00000000-0000-4000-8000-000000000008",
+      "preview_id": "00000000-0000-4000-8000-000000000022",
+      "expected_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "confirmed": false
+    }
+  },
+  {
+    "method": "git.prepare",
+    "params": {
+      "project_id": "p1",
+      "task_id": "1",
+      "expected_revision": "1",
+      "rules_revision": "1",
+      "branch": "review/checked",
+      "operation_id": "00000000-0000-4000-8000-000000000008",
+      "preview_id": "00000000-0000-4000-8000-000000000022",
+      "expected_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "confirmed": true,
+      "cwd": "/tmp"
+    }
+  },
+  {
+    "method": "git.prepare",
+    "params": {
+      "project_id": "p1",
+      "task_id": "1",
+      "expected_revision": "1",
+      "rules_revision": "1",
+      "branch": "review/checked",
+      "operation_id": "00000000-0000-4000-8000-000000000008",
+      "preview_id": "00000000-0000-4000-8000-000000000022",
+      "expected_sha": "1234",
+      "confirmed": true
+    }
+  },
+  {
+    "method": "git.prepare",
+    "params": {
+      "project_id": "p1",
+      "task_id": "1",
+      "expected_revision": "1",
+      "rules_revision": "1",
+      "branch": "review/checked",
+      "operation_id": "00000000-0000-4000-8000-000000000008",
+      "preview_id": "00000000-0000-4000-8000-000000000022",
+      "expected_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "confirmed": true,
+      "command": "reset"
+    }
+  }
+]

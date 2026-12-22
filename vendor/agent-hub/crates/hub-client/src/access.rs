@@ -81,6 +81,10 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
+        if Self::CAPABILITY == "git.prepare" {
+            grant.require(id, "tasks.read")?;
+            grant.require(id, "tasks.write")?;
+        }
         if matches!(Self::CAPABILITY, "context" | "context.confirm" | "context.enqueue") {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")
@@ -305,3 +309,21 @@ impl Call for hub_protocol::context::EnqueuePreview {
         self.preview.accept(reply, session, now)
     }
 }
+
+impl Call for hub_protocol::git::Preview {
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        _: Timestamp,
+    ) -> Result<(), Kind> {
+        if session.as_ref().is_some_and(|s| s.root == reply.actual_root) {
+            Ok(())
+        } else {
+            Err(Kind::WrongProject)
+        }
+    }
+}
+impl Call for hub_protocol::git::Prepare {}
+impl Call for hub_protocol::git::Lookup {}
+impl Call for hub_protocol::git::Status {}

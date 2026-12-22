@@ -30,6 +30,9 @@ def verify_package(package):
     source = json.loads((package / "SOURCE.json").read_bytes())
     version = package / "v1"
     verify_manifest(version, source["manifest_sha256"])
+    git = package / "git-1.4"
+    verify_manifest(git, source["git_manifest_sha256"])
+    subprocess.run([sys.executable, "-I", "check.py"], cwd=git, check=True)
     client = package.parents[3] / "vendor/agent-hub"
     snapshot = json.loads((client / "SOURCE.json").read_bytes())
     if snapshot["commit"] != source["commit"]:

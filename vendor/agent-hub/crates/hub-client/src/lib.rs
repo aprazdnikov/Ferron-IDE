@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_git(&mut self) -> Result<Welcome> {
+        self.negotiate("1.4")
+    }
     pub fn hello_confirm(&mut self) -> Result<Welcome> {
         self.negotiate("1.3")
     }
@@ -84,7 +87,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
         })?;
         if reply.version != "1.0"
             && reply.version != max
-            && !matches!((max, reply.version.as_str()), ("1.2" | "1.3", "1.1") | ("1.3", "1.2"))
+            && !matches!(
+                (max, reply.version.as_str()),
+                ("1.2" | "1.3", "1.1") | ("1.3", "1.2") | ("1.4", "1.1" | "1.2" | "1.3")
+            )
         {
             return Err(Kind::IncompatibleVersion.into());
         }
@@ -143,9 +149,15 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-        if (M::CAPABILITY == "context" && !matches!(hello.version.as_str(), "1.2" | "1.3"))
+        if (M::CAPABILITY == "git.prepare"
+            && (hello.version != "1.4"
+                || !["tasks.read", "tasks.write", "git.prepare"]
+                    .iter()
+                    .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
+            || (M::CAPABILITY == "context"
+                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4"))
             || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
-                && (hello.version != "1.3"
+                && (!matches!(hello.version.as_str(), "1.3" | "1.4")
                     || !["context", "context.snapshot", "context.confirm"]
                         .iter()
                         .all(|cap| hello.capabilities.iter().any(|c| c == cap))))

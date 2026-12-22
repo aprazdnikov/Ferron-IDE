@@ -1,5 +1,6 @@
 //! Ferron IPC v1. Only public projections belong here.
 pub mod context;
+pub mod git;
 use context::{Rules, RulesQuery};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -86,6 +87,9 @@ states!(Kind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub reason: Option<String>,
     pub kind: Kind,
 }
 
@@ -145,6 +149,15 @@ pub struct Welcome {
 }
 
 impl Hello {
+    #[must_use]
+    pub fn supports_git(&self) -> bool {
+        fn version(s: &str) -> Option<(u32, u32)> {
+            let (major, minor) = s.split_once('.')?;
+            Some((major.parse().ok()?, minor.parse().ok()?))
+        }
+        version(&self.min_version).is_some_and(|v| v <= (1, 4))
+            && version(&self.max_version).is_some_and(|v| v >= (1, 4))
+    }
     pub fn negotiate(&self) -> Result<&'static str, Kind> {
         fn version(s: &str) -> Result<(u32, u32), Kind> {
             let (a, b) = s.split_once('.').ok_or(Kind::IncompatibleVersion)?;
