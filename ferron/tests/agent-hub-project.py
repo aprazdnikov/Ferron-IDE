@@ -94,6 +94,23 @@ def screen():
     return Path("/tmp/Xvfb_screen0").read_bytes()[-1400 * 960 * 4:]
 
 
+def selection_status(pixels, english, status):
+    # Fixed Studio Dark masks cover the comparison and buffer labels, excluding the editor.
+    if status in ("saved", "dirty"):
+        rows = range(414, 463) if english else range(436, 484)
+    else:
+        rows = range(514, 555)
+    expected = {
+        "saved": ("8593e40cd6b579ea", "b2ed2b686bd126b9"),
+        "dirty": ("cdb3b0fc53cc3964", "d88a6aa4965548cf"),
+        "matches": ("b9b74bc3babe5d49", "c8fd72ecd1cd2794"),
+        "differs": ("94653a0321637f9e", "81f4e567b4c5b423"),
+    }
+    label = b"".join(pixels[(1400*y+1055)*4:(1400*y+1359)*4] for y in rows)
+    actual = hashlib.sha256(label).hexdigest()[:16]
+    assert actual == expected[status][0 if english else 1], (status, actual)
+
+
 def task_lines():
     # Fixed Ferron Studio Dark/Xvfb raster masks for the count and the entire title.
     pixels = screen()
@@ -1338,6 +1355,8 @@ def write_scenario(stack, env, data):
                     type_text(expected_text)
                     keys("shift+Tab", "shift+Tab")
                 capture("selection")
+                if probe not in ("selection-private", "selection-ignored"):
+                    selection_status(screen(), english, "saved" if saved else "dirty")
                 assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
                 if probe == "selection-cancel":
                     keys("Escape")
@@ -1372,6 +1391,7 @@ def write_scenario(stack, env, data):
                     assert status["index"] == 0 and status["sha256"] == source["sha256"]
                     expected_disk = "matches" if probe == "selection-line" else "differs"
                     assert status["disk"] == expected_disk, status
+                    selection_status(screen(), english, status["disk"])
                     print("Hub disk", status["disk"])
                 else:
                     assert not previews and count == (2 if probe in ("selection-change", "selection-edit") else 1)
