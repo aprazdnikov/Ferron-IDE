@@ -294,6 +294,7 @@ fn merge_options(
     local
 }
 
+#[derive(Clone)]
 struct Draft {
     title: String,
     text: String,
@@ -590,6 +591,59 @@ impl Board {
         );
     }
 
+    fn accept_edit(&mut self, edit: &Edit, revision: Counter, cx: &App) {
+        let id = &edit.task_id;
+        let Some((version, base)) = self.known.get_mut(id) else {
+            return;
+        };
+        // A receipt describes the submitted revision, even if another client has since edited it.
+        if version.0 != edit.expected_revision.0 {
+            return;
+        }
+        *version = revision;
+        if let Some(prompt) = &edit.prompt {
+            base.prompt = Some(prompt.clone());
+        }
+        if let Some(options) = &edit.options {
+            base.options = Some([
+                options.model.clone().unwrap_or_default(),
+                options.mode.clone().unwrap_or_default(),
+                options.effort.clone().unwrap_or_default(),
+            ]);
+        }
+        let key = Some(id.clone());
+        if let Some(draft) = self.drafts.get_mut(&key)
+            && draft
+                .revision
+                .is_some_and(|old| old.0 == edit.expected_revision.0)
+        {
+            if draft.action == Action::Start
+                && base
+                    .prompt
+                    .as_ref()
+                    .is_none_or(|value| *value == draft.text)
+                && base
+                    .options
+                    .as_ref()
+                    .is_none_or(|value| *value == draft.options)
+            {
+                self.drafts.remove(&key);
+            } else {
+                Arc::make_mut(draft).revision = Some(revision);
+            }
+        }
+        if let Some((task, version)) = self.selected.as_mut()
+            && task == id
+            && version.0 == edit.expected_revision.0
+        {
+            *version = revision;
+            if let Some(prompt) = &edit.prompt {
+                self.contexts
+                    .saved_instructions(self.prompt.read(cx).text(cx) == *prompt);
+            }
+        }
+    }
+
     fn complete_submission(
         &mut self,
         command: &Command,
@@ -640,7 +694,7 @@ impl Board {
         } else {
             match command {
                 Command::Create(_) => None,
-                Command::Edit(edit) => Some(edit.task_id.clone()),
+
                 _ => return,
             }
         };
@@ -1044,7 +1098,10 @@ impl Board {
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
         let options = self.values(cx);
         let text = self.prompt.read(cx).text(cx);
-        if matches!(command, Command::Retry(_) | Command::Resume(_)) {
+        if matches!(
+            command,
+            Command::Edit(_) | Command::Retry(_) | Command::Resume(_)
+        ) {
             self.save_form(text.clone(), options.clone(), cx);
         }
         let replaced = self.drafts.get(&submitted).cloned();
@@ -1175,22 +1232,8 @@ impl Board {
                                         &pending.text,
                                         cx,
                                     );
-                                    if let Command::Edit(edit) = &pending.command
-                                        && let Some(prompt) = &edit.prompt
-                                        && this.selected.as_ref().is_some_and(|(task, revision)| {
-                                            *task == edit.task_id
-                                                && revision.0 == edit.expected_revision.0
-                                        })
-                                        && let Some((revision, base)) =
-                                            this.known.get_mut(&edit.task_id)
-                                        && revision.0 == edit.expected_revision.0
-                                    {
-                                        *revision = receipt.task.revision;
-                                        base.prompt = Some(prompt.clone());
-                                        this.selected = Some((edit.task_id.clone(), *revision));
-                                        this.contexts.saved_instructions(
-                                            this.prompt.read(cx).text(cx) == *prompt,
-                                        );
+                                    if let Command::Edit(edit) = &pending.command {
+                                        this.accept_edit(edit, receipt.task.revision, cx);
                                     }
                                     if let Command::Create(created) = pending.command
                                         && this.editing
@@ -1247,7 +1290,10 @@ impl Board {
                                 cx.notify();
                                 return;
                             }
-                            if control == Control::Launch {
+                            if let Command::Edit(edit) = &command {
+                                this.accept_edit(edit, card.revision, cx);
+                                Some("Task updated")
+                            } else if control == Control::Launch {
                                 this.contexts.open = false;
                                 this.editing = false;
                                 this.selected = None;
@@ -1260,22 +1306,7 @@ impl Board {
                                     .remove(&card.task_id)
                                     .map(|(_, base)| base)
                                     .unwrap_or_default();
-                                if matches!(
-                                    command,
-                                    Command::Edit(Edit {
-                                        options: Some(_),
-                                        ..
-                                    })
-                                ) {
-                                    base.options = Some(options);
-                                } else {
-                                    if matches!(command, Command::Edit(_)) {
-                                        this.contexts.saved_instructions(
-                                            this.prompt.read(cx).text(cx) == text,
-                                        );
-                                    }
-                                    base.prompt = Some(text);
-                                }
+                                base.prompt = Some(text);
                                 this.known.insert(card.task_id, (card.revision, base));
                                 Some(if control == Control::Create {
                                     "Task created"
