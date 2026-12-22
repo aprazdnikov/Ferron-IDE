@@ -28,6 +28,10 @@ step_case = (step_scenario.removeprefix("options-").removeprefix("text-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 explain = os.getenv("F04_EXPLAIN", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
+find_errors = explain.startswith("find-")
+explain = explain.removeprefix("find-")
+edit_loss = explain.removeprefix("edit-") if explain.startswith("edit-") else ""
+resend = enqueue_case.removeprefix("live-error-busy-resend-") if "resend-" in enqueue_case else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
 temporary_lookup = enqueue_case.startswith("live-error-")
 damaged_lookup = enqueue_case.startswith(("manual-bad-", "live-bad-"))
@@ -1068,6 +1072,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
         lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
+    if edit_loss and edit_loss != "refused":
+        drop_method = "tasks.edit"
     previews = []
     def proxy():
         while listener.fileno() >= 0:
@@ -1103,6 +1109,10 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         trace.append((False, refusal))
                                         ide.sendall(json.dumps(refusal).encode() + b"\n")
                                         continue
+                                    if edit_loss == "refused" and message["method"] == "tasks.edit":
+                                        changed = json.loads(line)
+                                        changed["params"]["expected_revision"] = "900"
+                                        line = json.dumps(changed).encode()
                                     if message["method"] == "queue.enqueue":
                                         connection["operation"] = message["params"]["operation_id"]
                                         if enqueue_case == "stale":
@@ -1143,6 +1153,15 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         connection.pop("deny_status")
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Revoked", data=dict(kind="access_denied"))
+                                        line = json.dumps(message).encode()
+                                    if edit_loss and lookup and message.get("id") == lookup and len(checks) <= (2 if edit_loss.endswith("-twice") else 1):
+                                        assert message["result"]["operation_id"] == writes[0]
+                                        kind = edit_loss.split("-")[0]
+                                        if kind in ("revision", "task_id"):
+                                            message["result"]["task"][kind] = "900"
+                                        elif kind != "ok":
+                                            message = dict(jsonrpc="2.0", id=lookup, error=dict(
+                                                code=-32000, message="Temporary", data=dict(kind=kind)))
                                         line = json.dumps(message).encode()
                                     if temporary_lookup and lookup and message.get("id") == lookup and len(checks) <= bad_lookups:
                                         kind = enqueue_case.split("-")[2]
@@ -1274,6 +1293,7 @@ class TelegramStand:
         ))
         stack.callback(self.owner.terminate)
         self.events = []
+        self.history = []
         self.wait("ready")
         stack.callback(self.stop, env)
 
@@ -1292,13 +1312,17 @@ class TelegramStand:
                 if event["event"] == name and matches(event):
                     return self.events.pop(index)
             remaining = end - time.monotonic()
-            assert remaining > 0 and select.select([stream], [], [], remaining)[0], name
+            if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+                print("G03 timeout", name, self.history, "pending", self.events, flush=True)
+                capture("telegram-timeout")
+                raise AssertionError(name)
             line = stream.readline()
             assert line, "G03 console unavailable"
             if line.startswith(b"G03 "):
                 event = json.loads(line[4:])
                 assert event["event"] != "error", event
                 self.events.append(event)
+                self.history.append((event["event"], event.get("id")))
 
 
 def ipc_caller(stack, data):
@@ -1439,7 +1463,7 @@ def write_scenario(stack, env, data):
         original_file = (project / "Main-example.py").read_text()
         saved = probe in ("selection-saved", "selection-part", "selection-line",
                           "selection-multi", "selection-ru", "selection-form")
-        saved = saved or explain == "saved"
+        saved = saved or explain == "saved" or bool(edit_loss)
         expected_text = original_file if saved else "draft = 71"
         if probe == "selection-part":
             keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
@@ -1566,13 +1590,13 @@ def write_scenario(stack, env, data):
                 if explain == "palette":
                     keys("ctrl+shift+a")
                     time.sleep(0.6)
-                    type_text("agent hub explain selection")
+                    type_text("agent hub find errors" if find_errors else "agent hub explain selection")
                     capture("explain-palette")
                     keys("Return")
                 else:
                     xdo("mousemove", "185", "141", "click", "3")
                     capture("explain-menu")
-                    click(330, 495)
+                    click(330, 522 if find_errors else 495)
                 capture("explain-local")
                 local_only()
                 if explain == "dirty":
@@ -1582,8 +1606,43 @@ def write_scenario(stack, env, data):
                     assert task()["prompt"] == "My local draft" and not previews
                     print("PASS existing draft preserved")
                     return
+                if explain == "same":
+                    keys("Tab", "Return")
+                    time.sleep(1)
+                    capture("suggestion-saved")
+                    suggestion = ("Explain the selected code. Describe its purpose, inputs and result."
+                                  if english else "Объясни выделенный код. Опиши его назначение, входные данные и результат.")
+                    assert selected_task()["prompt"] == "Original\n\n" + suggestion
+                    keys("Escape")
+                    xdo("mousemove", "185", "141", "click", "3")
+                    time.sleep(0.5)
+                    click(330, 495)
+                    capture("same-text")
+                    type_text("x")
+                    keys("ctrl+z")
+                    capture("same-undo")
+                    keys("ctrl+a")
+                    type_text("Second edit")
+                    capture("same-edited")
+                    keys("Tab", "Return")
+                    time.sleep(1)
+                    capture("same-saved")
+                    assert selected_task()["prompt"] == "Second edit"
+                    assert len([1 for out, frame in trace if out and frame.get("method") == "tasks.edit"]) == 2
+                    assert not previews and not writes and not any(out and "draft = 71" in str(frame) for out, frame in trace)
+                    if Path("/screens").is_dir():
+                        Path("/screens/trace.jsonl").write_text("".join(
+                            json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+                    print("PASS matching suggestion and Undo")
+                    return
+                if explain == "restore":
+                    keys("ctrl+a")
+                    type_text("Original")
+                    capture("original")
+                    local_only()
                 keys("ctrl+a")
-                type_text("Explain this function")
+                instruction = "Check this function" if find_errors else "Explain this function"
+                type_text(instruction)
                 capture("explain-edited")
                 local_only()
                 if explain in ("cancel", "stale", "revoke", "root", "switch"):
@@ -1596,7 +1655,7 @@ def write_scenario(stack, env, data):
                     elif explain == "stale":
                         click(502, 172)
                         keys("ctrl+a")
-                        type_text("draft = 72")
+                        type_text("x")
                         keys("ctrl+z", "ctrl+a")
                     elif explain == "revoke":
                         click(70, permissions(desktop, "revoke", ["granted"])[0])
@@ -1607,14 +1666,83 @@ def write_scenario(stack, env, data):
                     time.sleep(2)
                     capture("explain-blocked")
                     local_only()
-                    print("PASS local only", explain)
-                    return
-                keys("Tab", "Return")
+                    if explain != "stale":
+                        print("PASS local only", explain)
+                        return
+                    click(1316, 516 if english else 539)
+                    capture("after-exclude")
+                    local_only()
+                    attach_editor()
+                    capture("after-add")
+                    local_only()
+                    click(1120, 423)
+                else:
+                    keys("Tab", "Return")
                 time.sleep(0.8)
                 capture("explain-saved")
                 edit, = [frame["params"] for out, frame in trace if out and frame.get("method") == "tasks.edit"]
                 assert edit["task_id"] == str(before["id"])
-                assert edit["prompt"] == selected_task()["prompt"] == "Explain this function"
+                def edit_evidence():
+                    assert not previews and not any(out and expected_text.strip() in str(frame) for out, frame in trace)
+                    assert sum(out and frame.get("method") == "tasks.edit" for out, frame in trace) == 1
+                    if Path("/screens").is_dir():
+                        Path("/screens/trace.jsonl").write_text("".join(
+                            json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in trace))
+
+                if edit_loss == "refused":
+                    assert selected_task() == before and not checks
+                    assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == "stale_revision"
+                               for out, frame in trace)
+                    edit_evidence()
+                    print("PASS write refused by owner")
+                    return
+                assert edit["prompt"] == selected_task()["prompt"] == instruction
+                if edit_loss:
+                    wait_for(lambda: checks, "automatic tasks.edit lookup")
+                    time.sleep(1)
+                    assert len(writes) == 1 and checks == writes
+                    capture("before-check")
+                    if edit_loss in ("busy-root", "busy-revoke", "busy-finish"):
+                        if edit_loss == "busy-root":
+                            project.rename(project.with_name("previous"))
+                            project.mkdir()
+                        elif edit_loss == "busy-revoke":
+                            click(70, permissions(desktop, "revoke", ["granted"])[0])
+                            focus(window)
+                        else:
+                            click(1103, 238)
+                        time.sleep(2)
+                        capture("review-ended")
+                        if edit_loss != "busy-finish":
+                            click(1103, 206)
+                            time.sleep(1)
+                        assert checks == writes
+                        edit_evidence()
+                        print("PASS review ended", edit_loss)
+                        return
+                    if edit_loss == "busy-newer":
+                        keys("Escape", "Escape")
+                        capture("edit-list")
+                        click(1120, 318)
+                        type_text("New draft")
+                        keys("Tab")
+                        type_text("Local newer instructions")
+                        capture("pending-edit")
+                        newer_text = panel_rows(350, 365, 1075, 1215)
+                    if edit_loss != "ok":
+                        for count in range(2, 4 if edit_loss.endswith("-twice") else 3):
+                            click(1103, 206)
+                            time.sleep(1)
+                            capture(f"lookup-{count}")
+                            assert checks == writes * count
+                    assert int(selected_task()["revision"]) == int(edit["expected_revision"]) + 1
+                    if edit_loss == "busy-newer":
+                        capture("newer-draft")
+                        assert len(set(newer_text)) > 50 and panel_rows(228, 243, 1075, 1215) == newer_text
+                        edit_evidence()
+                        assert selected_task()["prompt"] == instruction
+                        print("PASS one write while newer text stays local")
+                        return
                 assert not previews and not any(out and expected_text.strip() in str(frame) for out, frame in trace)
                 before = selected_task()
                 click(1120, 276)
@@ -1745,7 +1873,10 @@ def write_scenario(stack, env, data):
                                 for out, frame in trace))
 
                     save_frames()
-                    assert len(previews) == 1 and not writes
+                    if edit_loss:
+                        assert len(requests("tasks.edit")) == 1 and not requests("tasks.start")
+                        assert previews[0]["expected_revision"] == str(before["revision"])
+                    assert len(previews) == 1 and (edit_loss or not writes)
                     if enqueue_case:
                         welcome = next(frame["result"] for out, frame in trace
                                        if not out and "capabilities" in frame.get("result", {}))
@@ -1892,6 +2023,38 @@ def write_scenario(stack, env, data):
                             capture("before-check")
                             subscriptions = len(requests("events.subscribe"))
                             uuid_row = panel_rows(134, 157)
+                            if resend:
+                                click(1120, 174 if resend == "found" else 207)
+                                time.sleep(1.2)
+                                capture("decision")
+                                assert checks == [operation] * (2 if resend == "found" else 1)
+                                revision = int(command["expected_revision"])
+                                def dequeue(version):
+                                    call("queue.dequeue", project_id=scope, task_id=command["task_id"],
+                                         expected_revision=str(version), operation_id=str(uuid.uuid4()))
+                                dequeue(revision + 1)
+                                time.sleep(1)
+                                keys("shift+Tab", "Return")
+                                time.sleep(0.7)
+                                attach_editor()
+                                click(1316, 370 if english else 393)
+                                time.sleep(0.7)
+                                capture("single")
+                                click(1120, 716 if english else 739)
+                                time.sleep(1)
+                                capture("new-review")
+                                keys("shift+Tab", "Return")
+                                time.sleep(1)
+                                capture("new-enqueue")
+                                save_frames()
+                                first, second = requests("queue.enqueue")
+                                assert len(writes) == len(set(writes)) == 2 and not requests("tasks.start")
+                                assert first["task_id"] == second["task_id"] and int(second["expected_revision"]) == revision + 2
+                                assert len(previews) == 3 and len(call("queue.list", project_id=scope)["queue"]) == 1
+                                dequeue(revision + 3)
+                                release(blocker["task_id"])
+                                print("PASS next enqueue", checks, writes)
+                                return
                             for number in range(len(checks) + 1, bad_lookups + 2):
                                 click(1120, 174)
                                 time.sleep(1)
@@ -2125,7 +2288,7 @@ def write_scenario(stack, env, data):
                     if refusal == "undo":
                         click(502, 172)
                         keys("ctrl+a")
-                        type_text("draft = 72")
+                        type_text("x")
                         keys("ctrl+z", "ctrl+a")
                         capture("invalidated")
                         pixels = screen()
@@ -3066,7 +3229,7 @@ def write_scenario(stack, env, data):
     type_text("Edited")
     keys("Return")
     capture("write-edited")
-    assert task()["prompt"] == "Edited"
+    wait_for(lambda: task()["prompt"] == "Edited", "edited task")
     keys("shift+Tab", "Return")
     capture("write-plan")
     instructions = {}

@@ -7,6 +7,13 @@ sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
     explain-selection) scenarios=(explain-saved explain-palette explain-stale explain-dirty
         explain-switch explain-cancel explain-revoke explain-root) ;;
+    editor-recovery) scenarios=(explain-restore explain-same explain-edit-ok explain-edit-busy
+        explain-edit-unavailable-twice explain-edit-outcome_unknown explain-edit-revision
+        explain-edit-task_id explain-edit-busy-root explain-edit-busy-revoke explain-edit-busy-finish
+        explain-edit-refused explain-edit-busy-newer) ;;
+    find-errors) scenarios=(explain-find-saved explain-find-palette) ;;
+    find-errors-confirm) scenarios=(explain-find-start explain-find-queue) ;;
+    panel-resend) scenarios=(panel-enqueue-live-error-busy-resend-found panel-enqueue-live-error-busy-resend-finish) ;;
     explain-confirm) scenarios=(explain-start explain-queue) ;;
     panel-receipts) scenarios=(panel-direct-found panel-direct-unknown panel-direct-foreign panel-direct panel-direct-denied panel-direct-swap) ;;
     step-drafts) scenarios=(step-retry step-resume step-drop-retry step-drop-resume step-unknown-retry step-unknown-resume step-switch-retry step-switch-resume step-edited-retry step-edited-resume step-edited-drop-retry step-edited-drop-resume step-edited-unknown-retry step-edited-unknown-resume step-escape-unknown-retry step-escape-unknown-resume
@@ -61,6 +68,8 @@ for scenario in "${scenarios[@]}"; do
         explain-*)
             flags=(-e F03_LIVE_QUEUE=context -e F04_PROBE=selection-confirm -e FERRON_TEST_CONTEXT_CONFIRM=1)
             case $scenario in
+                explain-find-start) flags+=(-e F04_EXPLAIN=find-palette -e F04_PANEL_CASE=editor) ;;
+                explain-find-queue) flags+=(-e F04_EXPLAIN=find-menu -e F04_PANEL_CASE=enqueue-live) ;;
                 explain-start) flags+=(-e F04_EXPLAIN=palette -e F04_PANEL_CASE=editor) ;;
                 explain-queue) flags+=(-e F04_EXPLAIN=menu -e F04_PANEL_CASE=enqueue-live) ;;
                 *) flags+=(-e "F04_EXPLAIN=${scenario#explain-}" -e F04_PANEL_CASE=normal) ;;
