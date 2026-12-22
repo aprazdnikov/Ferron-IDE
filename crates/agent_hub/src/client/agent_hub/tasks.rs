@@ -707,6 +707,23 @@ impl Worker {
                 operation,
             });
         }
+        // The automatic lookup shares the write's reply channel. Its failure says
+        // nothing about whether the original command was committed.
+        if let Some(operation) = &lookup
+            && matches!(
+                result,
+                Err(Kind::Busy | Kind::Unavailable | Kind::OutcomeUnknown)
+            )
+        {
+            let mut shared = self.current()?;
+            if let Some(lost) = &mut shared.tasks.lost_start
+                && lost.operation == *operation
+                && lost.root == project.actual_root
+            {
+                lost.manual = true;
+                result = Err(Kind::OutcomeUnknown);
+            }
+        }
         if let Ok(Response::Receipt(receipt)) = &result {
             let mut shared = self.current()?;
             if let Some(lost) = &shared.tasks.lost_start

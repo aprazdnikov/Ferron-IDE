@@ -28,6 +28,7 @@ step_case = (step_scenario.removeprefix("options-").removeprefix("text-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 edit_after_enqueue = enqueue_case.startswith("edit-")
+temporary_lookup = enqueue_case.startswith("live-error-")
 damaged_lookup = enqueue_case.startswith(("manual-bad-", "live-bad-"))
 bad_lookups = 2 if enqueue_case.endswith("-twice") else 1
 damaged_receipt = enqueue_case.startswith("receipt-")
@@ -1063,7 +1064,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     if step_case.startswith(("drop-", "unknown-")):
         drop_method = "tasks." + step_case.split("-", 1)[1]
     if probe == "selection-confirm":
-        lose_enqueue = (edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
+        lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
     previews = []
@@ -1141,6 +1142,11 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         connection.pop("deny_status")
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Revoked", data=dict(kind="access_denied"))
+                                        line = json.dumps(message).encode()
+                                    if temporary_lookup and lookup and message.get("id") == lookup and len(checks) <= bad_lookups:
+                                        kind = enqueue_case.split("-")[2]
+                                        del message["result"]
+                                        message["error"] = dict(code=-32000, message="Lookup failed", data=dict(kind=kind))
                                         line = json.dumps(message).encode()
                                     if lookup and message.get("id") == lookup and len(checks) == 1 and panel_case == "restart-drop":
                                         raise EOFError
@@ -1802,12 +1808,14 @@ def write_scenario(stack, env, data):
                             assert not checks and len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
                             print("PASS owner refused stale revision")
                             return
-                        if damaged_lookup:
+                        if damaged_lookup or temporary_lookup:
                             automatic = enqueue_case.startswith("live-")
                             if automatic:
                                 wait_for(lambda: checks, "automatic lookup")
                                 time.sleep(1)
                             assert len(checks) == int(automatic)
+                            capture("before-check")
+                            subscriptions = len(requests("events.subscribe"))
                             uuid_row = panel_rows(134, 157)
                             for number in range(len(checks) + 1, bad_lookups + 2):
                                 click(1120, 174)
@@ -1816,6 +1824,7 @@ def write_scenario(stack, env, data):
                                 save_frames()
                                 assert checks == [operation] * number
                                 assert (panel_rows(134, 157) == uuid_row) == (number <= bad_lookups)
+                            assert len(requests("events.subscribe")) == subscriptions
                             assert requests("operations.get") == [
                                 dict(project_id=requests("events.subscribe")[-1]["project_id"], operation_id=operation)
                             ] * (bad_lookups + 1)
@@ -1864,11 +1873,14 @@ def write_scenario(stack, env, data):
                             time.sleep(1)
                             capture("recovered")
                             save_frames()
-                        if not edit_after_enqueue and not damaged_receipt and not damaged_lookup:
+                        if not (edit_after_enqueue or damaged_receipt or damaged_lookup or temporary_lookup):
                             assert checks == writes
                         receipts = [frame["result"] for out, frame in trace if not out
                                    and frame.get("result", {}).get("operation_id") == operation]
-                        if damaged_lookup:
+                        if temporary_lookup:
+                            assert len(receipts) == 2 and receipts[0] == receipts[-1]
+                            assert len(checks) == bad_lookups + 1
+                        elif damaged_lookup:
                             # The proxy records the direct response before suppressing delivery.
                             receipts = receipts[1:]
                             assert len(receipts) == bad_lookups + 1
@@ -1981,7 +1993,7 @@ def write_scenario(stack, env, data):
                         assert len(attempts()) == 1 and not call("queue.list", project_id=scope)["queue"]
                         assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
                         expected_checks = [operation] if damaged_receipt else writes
-                        if damaged_lookup:
+                        if damaged_lookup or temporary_lookup:
                             expected_checks = [operation] * (bad_lookups + 1)
                         assert checks == expected_checks
                         print("PASS one enqueue, one completed selection attempt")
