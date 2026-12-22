@@ -244,6 +244,8 @@
   "ui-hub-task-task-agent": "Task agent",
   "ui-hub-selection-save": "Open the task and save the draft first",
   "ui-hub-selection-options": "Task options allow preview only",
+  "ui-hub-find-errors-action": "Agent Hub: Find Errors",
+  "ui-hub-find-errors-prompt": "Find errors in the selected code. Explain their consequences and suggest fixes.",
   "ui-hub-explain-action": "Agent Hub: Explain Selection",
   "ui-hub-explain-prompt": "Explain the selected code. Describe its purpose, inputs and result.",
   "ui-hub-explain-save": "Save instructions to this task",

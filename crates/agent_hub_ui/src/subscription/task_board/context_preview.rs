@@ -13,8 +13,8 @@ const UNSUPPORTED: &str = "Context unsupported · Draft kept locally";
 pub(super) enum ButtonAction {
     Open,
     OpenSelection,
-    Explain,
-    SaveExplanation,
+    Suggest(SelectionAction),
+    SaveInstructions,
     Instructions,
     Back,
     Add,
@@ -30,7 +30,7 @@ pub(super) enum ButtonAction {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub open: bool,
-    explaining: bool,
+    editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
     scope: Option<DraftKey>,
     entries: HashMap<String, Vec<FieldsPair>>,
@@ -216,9 +216,9 @@ impl Drafts {
         self.over_limit = false;
     }
     pub(super) fn saved_instructions(&mut self, unchanged: bool) {
-        if self.open && self.explaining {
+        if self.open && self.editing_instructions {
             self.invalidate();
-            self.explaining = !unchanged;
+            self.editing_instructions = !unchanged;
         }
     }
     fn invalidate(&mut self) {
@@ -416,7 +416,7 @@ impl Board {
         self.unsaved_task(card, cx).is_none() && self.context_permitted(snapshot, card)
     }
     pub(super) fn editing_instructions(&self, snapshot: &Snapshot, card: &Card) -> bool {
-        self.contexts.explaining
+        self.contexts.editing_instructions
             && self.contexts.open
             && self.editing
             && self.contexts.scope.as_ref() == Some(&key(snapshot, &card.task_id))
@@ -479,7 +479,7 @@ impl Board {
         let card = self
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
-        if action == SaveExplanation {
+        if action == SaveInstructions {
             if !self.editing_instructions(&snapshot, card)
                 || !self.sources_current(&snapshot, &card.task_id, cx)
                 || self.unsaved_task(card, cx).is_none()
@@ -502,8 +502,16 @@ impl Board {
         let id = card.task_id.clone();
         let can_enqueue = snapshot.enqueue_context && allowed(card, "queue.enqueue");
         let available = self.context_available(&snapshot, card, cx);
-        let explain = action == Explain;
-        let selection = if matches!(action, Explain | OpenSelection | AddSelection) {
+        let suggestion = match action {
+            Suggest(SelectionAction::Explain) => {
+                Some("Explain the selected code. Describe its purpose, inputs and result.")
+            }
+            Suggest(SelectionAction::FindErrors) => Some(
+                "Find errors in the selected code. Explain their consequences and suggest fixes.",
+            ),
+            _ => None,
+        };
+        let selection = if matches!(action, Suggest(_) | OpenSelection | AddSelection) {
             Some(
                 self.selection_fragment(&snapshot, cx)
                     .ok_or(INVALID_SELECTION)?,
@@ -511,7 +519,7 @@ impl Board {
         } else {
             None
         };
-        let action = if explain {
+        let action = if suggestion.is_some() {
             if !available
                 || !self.show_prompt(&snapshot)
                 || !self.editing
@@ -552,7 +560,7 @@ impl Board {
         if matches!(action, Open | OpenSelection) {
             self.contexts.scope = Some(key(&snapshot, &id));
             self.contexts.open = true;
-            self.contexts.explaining = false;
+            self.contexts.editing_instructions = false;
             self.contexts.invalidate();
             let saved = self
                 .source
@@ -586,13 +594,10 @@ impl Board {
             fields.push(FieldsPair::new(Some(&fragment), window, cx));
             self.contexts.changed();
             self.keep_context(cx);
-            if explain {
-                self.contexts.explaining = true;
+            if let Some(suggestion) = suggestion {
+                self.contexts.editing_instructions = true;
                 self.contexts.invalidate();
-                let instruction = UiLanguage::label(
-                    cx,
-                    "Explain the selected code. Describe its purpose, inputs and result.",
-                );
+                let instruction = UiLanguage::label(cx, suggestion);
                 let original = self.prompt.read(cx).text(cx);
                 let text = if original.ends_with(instruction) {
                     original
@@ -1078,7 +1083,7 @@ impl Board {
             "{} · fixture · scripted · offline",
             label("Recipient")
         )));
-        let editing_explanation = draft.explaining && self.show_prompt(snapshot);
+        let editing_explanation = draft.editing_instructions && self.show_prompt(snapshot);
         if editing_explanation {
             body = body
                 .child(Label::new(label("Task instructions")))
@@ -1097,7 +1102,7 @@ impl Board {
                         && !available,
                     |body| {
                         body.child(route.button(
-                            Control::Context(SaveExplanation),
+                            Control::Context(SaveInstructions),
                             Button::new(
                                 "save-explanation",
                                 label("Save instructions to this task"),

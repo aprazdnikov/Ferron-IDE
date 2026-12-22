@@ -186,9 +186,11 @@ impl Subscription {
     }
 }
 
+use super::task_board::SelectionAction;
+
 fn attach_selection(
     workspace: &mut Workspace,
-    explain: bool,
+    action: SelectionAction,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -200,7 +202,7 @@ fn attach_selection(
             panel.update(cx, |panel, cx| {
                 panel.overview = false;
                 if let Some((_, board)) = &panel.live {
-                    board.update(cx, |board, cx| board.attach_selection(explain, window, cx));
+                    board.update(cx, |board, cx| board.attach_selection(action, window, cx));
                 }
                 cx.notify();
             });
@@ -294,10 +296,13 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     .detach();
     workspace.add_panel(hub, window, cx);
     workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
-        attach_selection(workspace, false, window, cx);
+        attach_selection(workspace, SelectionAction::Add, window, cx);
     });
     workspace.register_action(|workspace, _: &editor::ExplainSelection, window, cx| {
-        attach_selection(workspace, true, window, cx);
+        attach_selection(workspace, SelectionAction::Explain, window, cx);
+    });
+    workspace.register_action(|workspace, _: &editor::FindErrorsInSelection, window, cx| {
+        attach_selection(workspace, SelectionAction::FindErrors, window, cx);
     });
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);

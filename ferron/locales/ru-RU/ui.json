@@ -244,6 +244,8 @@
   "ui-hub-task-task-agent": "Агент задачи",
   "ui-hub-selection-save": "Откройте задачу и сохраните черновик",
   "ui-hub-selection-options": "С настройками задачи доступен только просмотр",
+  "ui-hub-find-errors-action": "Agent Hub: найти ошибки",
+  "ui-hub-find-errors-prompt": "Найди ошибки в выделенном коде. Объясни их последствия и предложи исправления.",
   "ui-hub-explain-action": "Agent Hub: объяснить выделение",
   "ui-hub-explain-prompt": "Объясни выделенный код. Опиши его назначение, входные данные и результат.",
   "ui-hub-explain-save": "Сохранить поручение в задаче",

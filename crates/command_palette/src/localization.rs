@@ -55,6 +55,7 @@ impl MenuIndex {
         let original =
             match action.name() {
                 "agent_hub::ConnectProject" => "Agent Hub: Connect Project",
+                "agent_hub::FindErrorsInSelection" => "Agent Hub: Find Errors",
                 "agent_hub::ExplainSelection" => "Agent Hub: Explain Selection",
                 "agent_hub::AddSelectionToTask" => "Agent Hub: Add Selection to Selected Task",
                 "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",
@@ -175,37 +176,48 @@ mod tests {
 
     #[test]
     fn explain_selection_has_one_bilingual_result() {
-        let action = editor::ExplainSelection;
-        for (language, display) in [
-            (UiLanguage::Russian, "Agent Hub: объяснить выделение"),
-            (UiLanguage::English, "Agent Hub: Explain Selection"),
+        for (action, english, russian) in [
+            (
+                editor::ExplainSelection.boxed_clone(),
+                "Agent Hub: Explain Selection",
+                "Agent Hub: объяснить выделение",
+            ),
+            (
+                editor::FindErrorsInSelection.boxed_clone(),
+                "Agent Hub: Find Errors",
+                "Agent Hub: найти ошибки",
+            ),
         ] {
-            let commands = [Command {
-                name: crate::humanize_action_name(action.name()).into(),
-                labels: MenuIndex::new(Vec::new(), language).labels(&action),
-                action: action.boxed_clone(),
-                usage: None,
-            }];
-            for query in [
-                "agent hub",
-                "объяснить выделение",
-                "agent hub explain selection",
+            for (language, display) in [
+                (UiLanguage::Russian, russian),
+                (UiLanguage::English, english),
             ] {
-                let mut matches = fuzzy_nucleo::match_strings(
-                    &candidates(&commands, true),
-                    query,
-                    Default::default(),
-                );
-                localize_matches(&commands, &mut matches);
-                assert_eq!(matches.len(), 1, "{query}");
-                assert_eq!(
-                    matches.first().map(|item| item.string.as_ref()),
-                    Some(display)
-                );
+                let commands = [Command {
+                    name: crate::humanize_action_name(action.name()).into(),
+                    labels: MenuIndex::new(Vec::new(), language).labels(action.as_ref()),
+                    action: action.boxed_clone(),
+                    usage: None,
+                }];
+                for query in [
+                    "agent hub".to_string(),
+                    russian.to_lowercase(),
+                    english.to_lowercase(),
+                ] {
+                    let mut matches = fuzzy_nucleo::match_strings(
+                        &candidates(&commands, true),
+                        &query,
+                        Default::default(),
+                    );
+                    localize_matches(&commands, &mut matches);
+                    assert_eq!(matches.len(), 1, "{query}");
+                    assert_eq!(
+                        matches.first().map(|item| item.string.as_ref()),
+                        Some(display)
+                    );
+                }
             }
         }
     }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn hub_panel_has_one_bilingual_result() {

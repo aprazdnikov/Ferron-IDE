@@ -1329,10 +1329,17 @@ impl Board {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionAction {
+    Add,
+    Explain,
+    FindErrors,
+}
+
 impl Board {
     pub(super) fn attach_selection(
         &mut self,
-        explain: bool,
+        intent: SelectionAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1344,7 +1351,8 @@ impl Board {
             || self.queues.open
             || !self.card(&snapshot).is_some_and(|card| {
                 self.context_available(&snapshot, card, cx)
-                    || (!explain && self.editing_instructions(&snapshot, card))
+                    || (intent == SelectionAction::Add
+                        && self.editing_instructions(&snapshot, card))
             })
         {
             self.message = self
@@ -1352,8 +1360,8 @@ impl Board {
                 .and_then(|card| self.unsaved_task(card, cx))
                 .or(Some("Select a planned task in Agent Hub first"));
         } else {
-            let action = if explain {
-                context_preview::ButtonAction::Explain
+            let action = if intent != SelectionAction::Add {
+                context_preview::ButtonAction::Suggest(intent)
             } else if self.contexts.open {
                 context_preview::ButtonAction::AddSelection
             } else {
