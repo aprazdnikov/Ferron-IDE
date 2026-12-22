@@ -591,7 +591,20 @@ impl Board {
             {
                 fields.clear();
             }
-            fields.push(FieldsPair::new(Some(&fragment), window, cx));
+            // The editor stamp identifies the source even after the user edits its local text.
+            let reuse = suggestion.is_some()
+                && fragment.selection.as_ref().is_some_and(|stamp| {
+                    fields.iter().any(|field| {
+                        field
+                            .original
+                            .as_ref()
+                            .and_then(|item| item.selection.as_ref())
+                            == Some(stamp)
+                    })
+                });
+            if !reuse {
+                fields.push(FieldsPair::new(Some(&fragment), window, cx));
+            }
             self.contexts.changed();
             self.keep_context(cx);
             if let Some(suggestion) = suggestion {
