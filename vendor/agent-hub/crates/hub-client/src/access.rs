@@ -81,7 +81,7 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
-        if Self::CAPABILITY == "context" {
+        if matches!(Self::CAPABILITY, "context" | "context.confirm") {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")
         } else {
@@ -269,3 +269,15 @@ impl Call for hub_protocol::MessagesResume {}
 impl Call for hub_protocol::Stop {}
 impl Call for hub_protocol::Archive {}
 impl Call for hub_protocol::Approvals {}
+
+impl Call for hub_protocol::context::ConfirmStart {}
+impl Call for hub_protocol::context::ConfirmPreview {
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        now: Timestamp,
+    ) -> Result<(), Kind> {
+        self.preview.accept(reply, session, now)
+    }
+}

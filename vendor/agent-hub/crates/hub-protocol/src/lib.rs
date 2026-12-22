@@ -154,7 +154,9 @@ impl Hello {
             ))
         }
         let range = version(&self.min_version)?..=version(&self.max_version)?;
-        if range.contains(&(1, 2)) {
+        if range.contains(&(1, 3)) {
+            Ok("1.3")
+        } else if range.contains(&(1, 2)) {
             Ok("1.2")
         } else if range.contains(&(1, 1)) {
             Ok("1.1")
@@ -657,6 +659,32 @@ fn schema<M: Method>() -> serde_json::Value {
         && let Some(map) = method.as_object_mut()
     {
         map.insert("context".into(), schema::<context::ContextPreview>());
+    }
+    if M::CAPABILITY == "tasks.write"
+        && matches!(M::NAME, "tasks.preview" | "tasks.start")
+        && let Some(map) = method.as_object_mut()
+    {
+        map.insert(
+            "confirm".into(),
+            if M::NAME == "tasks.preview" {
+                schema::<context::ConfirmPreview>()
+            } else {
+                schema::<context::ConfirmStart>()
+            },
+        );
+    }
+    if M::CAPABILITY == "context.confirm"
+        && let Some(map) = method.as_object_mut()
+    {
+        map.insert("min_version".into(), serde_json::json!("1.3"));
+        map.insert("grants".into(), serde_json::json!(["tasks.read", "tasks.write"]));
+        if M::NAME == "tasks.preview" {
+            context::constrain_schema(&mut method);
+        } else if let Some(id) =
+            method.pointer_mut("/request/$defs/ConfirmStart/properties/preview_id")
+        {
+            *id = serde_json::json!({"type":"string","pattern":r"^context:confirm:\S+$"});
+        }
     }
     if M::NAME == "operations.get"
         && let Some(map) = method.as_object_mut()

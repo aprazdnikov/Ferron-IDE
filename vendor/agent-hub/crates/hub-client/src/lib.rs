@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_confirm(&mut self) -> Result<Welcome> {
+        self.negotiate("1.3")
+    }
     pub fn hello_context(&mut self) -> Result<Welcome> {
         self.negotiate("1.2")
     }
@@ -81,7 +84,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         })?;
         if reply.version != "1.0"
             && reply.version != max
-            && !(max == "1.2" && reply.version == "1.1")
+            && !matches!((max, reply.version.as_str()), ("1.2" | "1.3", "1.1") | ("1.3", "1.2"))
         {
             return Err(Kind::IncompatibleVersion.into());
         }
@@ -140,7 +143,13 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-        if M::CAPABILITY == "context" && hello.version != "1.2" {
+        if (M::CAPABILITY == "context" && !matches!(hello.version.as_str(), "1.2" | "1.3"))
+            || (M::CAPABILITY == "context.confirm"
+                && (hello.version != "1.3"
+                    || !["context", "context.snapshot"]
+                        .iter()
+                        .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
+        {
             return Err(Kind::Unsupported.into());
         }
         if M::CAPABILITY.is_empty()

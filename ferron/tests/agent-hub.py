@@ -50,7 +50,10 @@ def verify_package(package):
                 schema = schemas[method]
             elif method:
                 definition = schemas["methods"][method]
-                if method == "tasks.preview" and "sources" in message["params"]:
+                if ((method == "tasks.preview" and "confirm_method" in message["params"])
+                        or (method == "tasks.start" and "prompt_sha256" in message["params"])):
+                    definition = definition["confirm"]
+                elif method == "tasks.preview" and "sources" in message["params"]:
                     definition = definition["context"]
                 pending[message["id"]] = definition
                 schema = definition["request"]

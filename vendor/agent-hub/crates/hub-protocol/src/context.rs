@@ -212,6 +212,8 @@ pub struct Context {
     pub verification: serde_json::Value,
     pub limits: serde_json::Value,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<Confirmation>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ContextPlan {
@@ -317,6 +319,40 @@ impl Method for ContextPreview {
         Some(&self.project_id)
     }
     fn check(&self, r: &ContextPlan) -> Result<(), Kind> {
+        self.check_plan(r, false)
+    }
+}
+impl ContextPreview {
+    /// Hash a versioned tuple, never an extensible reply object. The prompt
+    /// already commits to every canonical source line in request order.
+    pub fn snapshot_hash(&self, r: &ContextPlan) -> Result<String, Kind> {
+        let ctx = &r.context;
+        let sources =
+            ctx.sources.iter().map(|m| (m.index, &m.kind, &m.sha256, &m.disk)).collect::<Vec<_>>();
+        let tuple = serde_json::json!([
+            "hub.snapshot.v1",
+            r.plan.preview_id,
+            "tasks.start",
+            self.project_id,
+            self.task_id,
+            self.expected_revision,
+            self.rules_revision,
+            self.action,
+            self.agent,
+            self.options.model,
+            self.options.mode,
+            self.options.effort,
+            self.target.repository_id,
+            self.target.mode,
+            self.target.base,
+            ctx.target.actual_root,
+            ctx.prompt_sha256,
+            sources
+        ]);
+        Ok(text_hash(&serde_json::to_string(&tuple).map_err(|_| Kind::Unsupported)?))
+    }
+
+    fn check_plan(&self, r: &ContextPlan, confirm: bool) -> Result<(), Kind> {
         let p = &r.plan;
         let ctx = &r.context;
         self.project_id.check(&p.project_id)?;
@@ -329,11 +365,23 @@ impl Method for ContextPreview {
         {
             return Err(Kind::StaleRules);
         }
+        if confirm {
+            let proof = ctx.confirmation.as_ref().ok_or(Kind::StaleResult)?;
+            if proof.snapshot_sha256 != self.snapshot_hash(r)?
+                || ctx.sources.iter().any(|m| {
+                    !matches!(
+                        m.disk.as_str(),
+                        "matches" | "differs" | "missing" | "unknown" | "not_applicable"
+                    )
+                })
+            {
+                return Err(Kind::StaleResult);
+            }
+        }
         if !self.matches_profile(r)
             || p.prompt.len() > 16_384
             || !self.source_suffix().is_ok_and(|suffix| p.prompt.ends_with(&suffix))
-            || p.allowed_actions.as_ref().is_none_or(|a| !a.is_empty())
-            || !ctx.warnings.iter().any(|w| w == "preview_only")
+            || !r.valid_intent(confirm)
             || p.agent != self.agent
             || self.target.repository_id != ctx.target.target.repository_id
             || self.target.mode != ctx.target.target.mode
@@ -366,6 +414,7 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
         }
     }
     set(method, "/request/$defs/ContextPreview/properties/sources", "minItems", json!(1));
+    set(method, "/request/$defs/ConfirmPreview/properties/sources", "minItems", json!(1));
     let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$","maxLength":64});
     set(
         method,
@@ -373,6 +422,41 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
         "pattern",
         json!(r"^context:\S+$"),
     );
+    if method.pointer("/request/$defs/ConfirmPreview").is_some() {
+        set(
+            method,
+            "/response/$defs/ContextPlan/properties/preview_id",
+            "pattern",
+            json!(r"^context:confirm:\S+$"),
+        );
+        set(
+            method,
+            "/response/$defs/ContextPlan/properties",
+            "allowed_actions",
+            json!({"const":["tasks.start"]}),
+        );
+        set(
+            method,
+            "/response/$defs/Context/properties",
+            "confirmation",
+            json!({"$ref":"#/$defs/Confirmation"}),
+        );
+        set(
+            method,
+            "/response/$defs/SourceInfo/properties/disk",
+            "enum",
+            json!(["matches", "differs", "missing", "unknown", "not_applicable"]),
+        );
+        set(method, "/response/$defs/Confirmation/properties", "ttl_ms", json!({"const":300_000}));
+        for (def, key) in [("Context", "confirmation"), ("ContextPlan", "allowed_actions")] {
+            if let Some(fields) = method
+                .pointer_mut(&format!("/response/$defs/{def}/required"))
+                .and_then(Value::as_array_mut)
+            {
+                fields.push(json!(key));
+            }
+        }
+    }
     set(method, "/response/$defs/Context/properties", "prompt_sha256", hash.clone());
     set(method, "/response/$defs/SourceInfo/properties", "sha256", hash.clone());
     let Some(source) = method.pointer_mut("/request/$defs/Source") else {
@@ -414,5 +498,99 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Confirmation {
+    pub method: ConfirmMethod,
+    pub ttl_ms: u64,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub snapshot_sha256: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub enum ConfirmMethod {
+    #[serde(rename = "tasks.start")]
+    Start,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConfirmPreview {
+    #[serde(flatten)]
+    pub preview: ContextPreview,
+    pub confirm_method: ConfirmMethod,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmStart {
+    #[serde(flatten)]
+    pub start: super::Start,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub prompt_sha256: String,
+    #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
+    pub snapshot_sha256: String,
+}
+impl ContextPlan {
+    fn valid_intent(&self, confirm: bool) -> bool {
+        let Some(actions) = &self.plan.allowed_actions else {
+            return false;
+        };
+        let only = self.context.warnings.iter().any(|w| w == "preview_only");
+        if !confirm {
+            return only && actions.is_empty() && self.context.confirmation.is_none();
+        }
+        let rules = &self.context.rules;
+        !only
+            && actions == &["tasks.start"]
+            && self.plan.preview_id.strip_prefix("context:confirm:").is_some_and(|s| !s.is_empty())
+            && self.context.confirmation.as_ref().is_some_and(|c| c.ttl_ms == 300_000)
+            && !rules.enabled
+            && !rules.isolate_new_tasks
+            && rules.git.is_none()
+            && rules.workflow.is_none()
+            && rules.rules_revision.0 == 0
+    }
+}
+impl ConfirmPreview {
+    pub fn confirm(
+        &self,
+        plan: &ContextPlan,
+        operation_id: super::OperationId,
+    ) -> Result<ConfirmStart, Kind> {
+        self.check(plan)?;
+        let q = &self.preview;
+        Ok(ConfirmStart {
+            start: super::Start {
+                project_id: q.project_id.clone(),
+                operation_id,
+                task_id: q.task_id.clone(),
+                expected_revision: q.expected_revision,
+                rules_revision: q.rules_revision,
+                preview_id: plan.plan.preview_id.clone(),
+            },
+            prompt_sha256: text_hash(&plan.plan.prompt),
+            snapshot_sha256: q.snapshot_hash(plan)?,
+        })
+    }
+}
+impl Method for ConfirmPreview {
+    type Output = ContextPlan;
+    const NAME: &'static str = "tasks.preview";
+    const CAPABILITY: &'static str = "context.confirm";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.preview.project_id)
+    }
+    fn check(&self, r: &ContextPlan) -> Result<(), Kind> {
+        self.preview.check_plan(r, true)
+    }
+}
+impl Method for ConfirmStart {
+    type Output = super::Receipt;
+    const NAME: &'static str = "tasks.start";
+    const CAPABILITY: &'static str = "context.confirm";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.start.project_id)
+    }
+    fn check(&self, r: &super::Receipt) -> Result<(), Kind> {
+        self.start.check(r)
     }
 }
