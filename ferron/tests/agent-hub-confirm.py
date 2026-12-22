@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import subprocess
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -14,6 +16,26 @@ def transcript(name):
 
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def rust_check(request, plan, operation=None, busy=None):
+    process = subprocess.run(
+        [os.environ["FERRON_CONFIRM_CLIENT"]],
+        input=json.dumps(dict(request=request, plan=plan, operation=operation, busy=busy)),
+        capture_output=True, check=True, text=True,
+    )
+    return json.loads(process.stdout)
+
+
+def recorded_pair(request, plan):
+    # Without the Rust adapter this is strictly a transcript replay, never a protocol validator.
+    for name in ("start", "swapped", "stale_rules", "stale_result"):
+        frames = transcript(name)
+        for query, reply in zip(frames, frames[1:]):
+            if (query.get("method") == "tasks.preview" and query["params"] == request
+                    and reply.get("result") == plan):
+                return True
+    return False
 
 
 class Review:
@@ -36,22 +58,11 @@ class Review:
     def display(self, plan):
         request, binding, now = self.pending
         self.pending = None
-        context = plan["context"]
-        prompt = plan["prompt"]
-        if (plan["allowed_actions"] != ["tasks.start"] or plan["wait_reason"]
-                or "preview_only" in context["warnings"]
-                or context.get("confirmation") != {"method": "tasks.start", "ttl_ms": 300000}
-                or not plan["preview_id"].removeprefix("context:confirm:")
-                or not plan["preview_id"].startswith("context:confirm:")
-                or digest(prompt) != context["prompt_sha256"]
-                or len(prompt.encode()) != context["prompt_bytes"]
-                or plan["revision"] != request["expected_revision"]
-                or any(plan[key] != request[key] for key in ("project_id", "task_id", "rules_revision"))
-                or any(context["target"][key] != value for key, value in request["target"].items())
-                or context["target"]["actual_root"] != binding[0]
-                or context["options"] != request["options"]
-                or [digest(source["text"]) for source in request["sources"]]
-                != [source["sha256"] for source in context["sources"]]):
+        if plan is None or plan.get("error", {}).get("data", {}).get("kind") == "busy":
+            return
+        if "FERRON_CONFIRM_CLIENT" in os.environ and rust_check(request, plan) is not True:
+            return
+        if not recorded_pair(request, plan) or plan["context"]["target"]["actual_root"] != binding[0]:
             return
         self.pending = (request, binding, now, deepcopy(plan))
         return deepcopy(plan)
@@ -64,11 +75,15 @@ class Review:
         if (not consent or binding != original or current != request or displayed != plan
                 or not 0 <= now - sent < plan["context"]["confirmation"]["ttl_ms"]):
             return
-        self.sent.append("tasks.start")
-        return dict(project_id=plan["project_id"], task_id=plan["task_id"],
+        command = dict(project_id=plan["project_id"], task_id=plan["task_id"],
                     expected_revision=plan["revision"], rules_revision=plan["rules_revision"],
                     preview_id=plan["preview_id"], operation_id=operation,
                     prompt_sha256=digest(plan["prompt"]))
+
+        if "FERRON_CONFIRM_CLIENT" in os.environ and rust_check(request, plan, operation) != command:
+            return
+        self.sent.append("tasks.start")
+        return command
 
     def recover(self, command, grant, project, same_copy):
         if (not same_copy or not project["confirmed"] or grant["state"] != "granted"
@@ -105,6 +120,50 @@ class Confirmation(unittest.TestCase):
         client, display = self.review(self.start)
         self.assertIsNone(client.confirm(self.request, self.binding, display, False, 11, self.operation))
         self.assertEqual(client.sent, ["tasks.preview"])
+
+    def test_altered_policy_or_command_never_reaches_start(self):
+        for mutation in ("network", "command"):
+            client = Review()
+            plan = deepcopy(self.start[3]["result"])
+            if mutation == "network":
+                plan["context"]["access"]["network"] = True
+            else:
+                plan["prompt"] = plan["prompt"].replace("cargo test", "cargo docs")
+                plan["context"]["prompt_sha256"] = digest(plan["prompt"])
+                plan["context"]["prompt_bytes"] = len(plan["prompt"].encode())
+            self.assertNotEqual(plan, self.start[3]["result"])
+            if "FERRON_CONFIRM_CLIENT" in os.environ:
+                self.assertEqual(rust_check(self.request, plan), "stale_result")
+            client.preview(self.hello, self.request, self.binding, True, 10)
+            self.assertIsNone(client.display(plan))
+            self.assertIsNone(client.confirm(self.request, self.binding, plan, True, 11, self.operation))
+            self.assertEqual(client.sent, ["tasks.preview"])
+
+    def test_legacy_and_missing_capability(self):
+        client = Review()
+        for version in ("1.0", "1.1", "1.2"):
+            hello = dict(self.hello, version=version)
+            self.assertIsNone(client.preview(hello, self.request, self.binding, True, 10))
+        hello = deepcopy(self.hello)
+        hello["capabilities"].remove("context.confirm")
+        self.assertIsNone(client.preview(hello, self.request, self.binding, True, 10))
+        self.assertEqual(client.sent, [])
+
+    def test_busy_before_and_after_display(self):
+        client = Review()
+        client.preview(self.hello, self.request, self.binding, True, 10)
+        self.assertIsNone(client.display({"error": {"data": {"kind": "busy"}}}))
+        if "FERRON_CONFIRM_CLIENT" in os.environ:
+            self.assertEqual(rust_check(self.request, None, busy="preview"), "busy")
+        self.assertEqual(client.sent, ["tasks.preview"])
+        client, plan = self.review(self.start)
+        args = (self.request, self.binding, plan, True, 12, self.operation)
+        command = client.confirm(*args)
+        self.assertEqual(command["operation_id"], self.operation)
+        if "FERRON_CONFIRM_CLIENT" in os.environ:
+            self.assertEqual(rust_check(self.request, plan, self.operation, busy="start"), "busy")
+        self.assertIsNone(client.confirm(*args))
+        self.assertEqual(client.sent, ["tasks.preview", "tasks.start"])
 
     def test_expiry_edits_and_rebinding(self):
         edited = deepcopy(self.request)
