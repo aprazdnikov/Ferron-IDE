@@ -36,6 +36,15 @@ pub(super) struct Drafts {
     over_limit: bool,
 }
 
+fn standard_rules(rules: &Rules) -> bool {
+    !rules.enabled
+        && rules.text.is_empty()
+        && !rules.isolate_new_tasks
+        && rules.git.is_none()
+        && rules.workflow.is_none()
+        && rules.rules_revision.0 == 0
+}
+
 fn same_rules(a: &Rules, b: &Rules) -> bool {
     a.project_id == b.project_id
         && a.rules_revision.0 == b.rules_revision.0
@@ -635,6 +644,7 @@ impl Board {
                         }
                     };
                     let selection = snapshot.confirm_context
+                        && this.contexts.rules.as_ref().is_some_and(standard_rules)
                         && base.exact
                         && this.recovery.is_none()
                         && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
@@ -1076,6 +1086,22 @@ mod tests {
             git: None,
             workflow: None,
         }
+    }
+
+    #[test]
+    fn only_default_rules_allow_selection_confirmation() {
+        let mut policy = rules();
+        assert!(!standard_rules(&policy));
+        policy.enabled = false;
+        policy.text.clear();
+        assert!(!standard_rules(&policy));
+        policy.rules_revision = Counter(0);
+        assert!(standard_rules(&policy));
+        policy.workflow = Some(json!({"command":"cargo test"}));
+        assert!(!standard_rules(&policy));
+        policy.workflow = None;
+        policy.git = Some(json!({}));
+        assert!(!standard_rules(&policy));
     }
 
     #[test]
