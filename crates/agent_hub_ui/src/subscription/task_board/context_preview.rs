@@ -459,6 +459,7 @@ impl Board {
             return Err(message);
         }
         let id = card.task_id.clone();
+        let can_enqueue = snapshot.enqueue_context && allowed(card, "queue.enqueue");
         let available = self.context_available(&snapshot, card, cx);
         if matches!(action, Open | OpenSelection | AddSelection) {
             self.confirmation = None;
@@ -557,7 +558,7 @@ impl Board {
                     .as_ref()
                     .is_some_and(|proof| proof.method == context::ConfirmMethod::Enqueue)
             });
-        if enqueue && !snapshot.enqueue_context {
+        if enqueue && !can_enqueue {
             return Err(UNSUPPORTED);
         }
         let sent = match action {
@@ -676,7 +677,11 @@ impl Board {
                         && base.exact
                         && this.recovery.is_none()
                         && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
-                    if enqueue && !selection {
+                    if enqueue
+                        && (!selection
+                            || !snapshot.enqueue_context
+                            || !allowed(card, "queue.enqueue"))
+                    {
                         this.message = Some(CHANGED);
                         return None;
                     }
@@ -686,7 +691,11 @@ impl Board {
                             confirm_method: context::ConfirmMethod::Start,
                         };
                         if let Some((plan, requested_at)) = launch {
-                            if plan.context.target.actual_root != snapshot.project.actual_root
+                            if (enqueue
+                                && !plan.plan.allowed_actions.as_ref().is_some_and(|actions| {
+                                    actions.iter().any(|action| action == "queue.enqueue")
+                                }))
+                                || plan.context.target.actual_root != snapshot.project.actual_root
                                 || !base.matches(&plan.plan.prompt, &suffix)
                                 || plan.context.confirmation.as_ref().is_none_or(|proof| {
                                     requested_at.elapsed()
@@ -952,7 +961,15 @@ impl Board {
                 }))
                 .child(div().text_sm().child(plan.prompt.clone()))
                 .when(
-                    proof.is_some() && !expired && self.recovery.is_none(),
+                    proof.is_some()
+                        && !expired
+                        && self.recovery.is_none()
+                        && (!enqueue
+                            || (snapshot.enqueue_context
+                                && allowed(card, "queue.enqueue")
+                                && plan.allowed_actions.as_ref().is_some_and(|actions| {
+                                    actions.iter().any(|action| action == "queue.enqueue")
+                                }))),
                     |body| {
                         body.child(
                             route.button(
@@ -1124,6 +1141,7 @@ impl Board {
                 .is_some_and(|rules| !rules.isolate_new_tasks)
         {
             if snapshot.enqueue_context
+                && allowed(card, "queue.enqueue")
                 && snapshot.confirm_context
                 && draft.rules.as_ref().is_some_and(standard_rules)
                 && !self.custom_options(card)

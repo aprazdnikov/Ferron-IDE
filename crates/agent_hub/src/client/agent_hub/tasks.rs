@@ -116,6 +116,18 @@ impl Command {
             }
     }
 
+    fn permits_enqueue(snapshot: &Snapshot, task: &str) -> bool {
+        cfg!(feature = "context-queue-test")
+            && snapshot.enqueue_context
+            && snapshot.view.tasks.iter().any(|card| {
+                card.task_id == task
+                    && card
+                        .allowed_actions
+                        .iter()
+                        .any(|name| name == "queue.enqueue")
+            })
+    }
+
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
         let decision = match self {
             Self::Approve(value) => Some((
@@ -163,8 +175,7 @@ impl Command {
                     && request.project_id == snapshot.view.project_id;
             }
             Self::ReviewQueue(query) => {
-                return cfg!(feature = "context-queue-test")
-                    && snapshot.enqueue_context
+                return Self::permits_enqueue(snapshot, &query.preview.task_id)
                     && snapshot.confirm_context
                     && query.confirm_method == context::ConfirmMethod::Enqueue
                     && matches!(query.preview.sources.as_slice(), [source] if source.kind() == "selection")
@@ -179,7 +190,7 @@ impl Command {
                 let start = match self {
                     Self::StartSelection(request) => &request.start,
                     Self::QueueSelection(request)
-                        if cfg!(feature = "context-queue-test") && snapshot.enqueue_context =>
+                        if Self::permits_enqueue(snapshot, &request.enqueue.task_id) =>
                     {
                         &request.enqueue
                     }
@@ -421,17 +432,24 @@ struct LostStart {
     session: uuid::Uuid,
     root: String,
     task: String,
+    enqueue_revision: Option<u64>,
     // A direct unknown outcome needs manual review, even after another grant.
     manual: bool,
     operation: OperationId,
 }
 impl Queue {
     #[cfg(test)]
-    pub(super) fn seed_manual_review(&mut self, root: String, operation: OperationId) {
+    pub(super) fn seed_manual_review(
+        &mut self,
+        root: String,
+        operation: OperationId,
+        enqueue_revision: Option<u64>,
+    ) {
         self.lost_start = Some(LostStart {
             session: uuid::Uuid::new_v4(),
             root,
             task: "task".into(),
+            enqueue_revision,
             manual: true,
             operation,
         });
@@ -469,6 +487,14 @@ impl Session {
         let lost = shared.tasks.lost_start.as_mut()?;
         lost.session = snapshot.session_id;
         Some((lost.task.clone(), lost.operation.clone(), lost.manual))
+    }
+
+    pub fn enqueue_revision(&self, operation: &OperationId) -> Option<u64> {
+        let shared = self.shared.lock().ok()?;
+        let lost = shared.tasks.lost_start.as_ref()?;
+        (lost.operation == *operation)
+            .then_some(lost.enqueue_revision)
+            .flatten()
     }
 
     pub fn can_check_start(
@@ -533,7 +559,10 @@ impl Session {
             && self.is_current(&snapshot)
             && let Ok(mut shared) = self.shared.lock()
             && shared.tasks.pending.is_none()
-            && !(matches!(command, Command::StartSelection(_)) && shared.tasks.lost_start.is_some())
+            && !(matches!(
+                command,
+                Command::StartSelection(_) | Command::QueueSelection(_)
+            ) && shared.tasks.lost_start.is_some())
             && shared
                 .state
                 .snapshot
@@ -595,7 +624,11 @@ impl Worker {
             query.project_id = project.project_id.clone();
         }
         let selection_task = match &command {
-            Command::StartSelection(request) => Some(request.start.task_id.clone()),
+            Command::StartSelection(request) => Some((request.start.task_id.clone(), None)),
+            Command::QueueSelection(request) => Some((
+                request.enqueue.task_id.clone(),
+                Some(request.enqueue.expected_revision.0),
+            )),
             _ => None,
         };
 
@@ -623,11 +656,12 @@ impl Worker {
                 // The write may have committed. Only query its receipt after a new bind and subscription.
                 if let Some(operation_id) = operation {
                     let mut shared = self.current()?;
-                    if let Some(task) = selection_task {
+                    if let Some((task, enqueue_revision)) = selection_task {
                         shared.tasks.lost_start = Some(LostStart {
                             session: shared.session_id,
                             root: project.actual_root.clone(),
                             task,
+                            enqueue_revision,
                             manual: false,
                             operation: operation_id.clone(),
                         });
@@ -645,7 +679,7 @@ impl Worker {
             }
         };
         if matches!(result, Err(Kind::OutcomeUnknown))
-            && let Some(task) = selection_task
+            && let Some((task, enqueue_revision)) = selection_task
             && let Some(operation) = operation
         {
             let mut shared = self.current()?;
@@ -653,6 +687,7 @@ impl Worker {
                 session: shared.session_id,
                 root: project.actual_root.clone(),
                 task,
+                enqueue_revision,
                 manual: true,
                 operation,
             });
@@ -661,6 +696,10 @@ impl Worker {
             let mut shared = self.current()?;
             if shared.tasks.lost_start.as_ref().is_some_and(|lost| {
                 lost.operation == receipt.operation_id
+                    && lost.enqueue_revision.is_none_or(|revision| {
+                        receipt.active.is_none()
+                            && revision.checked_add(1) == Some(receipt.task.revision.0)
+                    })
                     && lost.task == receipt.task.task_id
                     && project.project_id == receipt.project_id
                     && lost.root == project.actual_root

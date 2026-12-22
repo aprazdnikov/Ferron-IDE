@@ -13,7 +13,14 @@ case "${1:-all}" in
     panel-regrant) scenarios=(panel-restart-again panel-restart-refuse panel-restart-drop panel-restart-swap) ;;
     panel-restart) scenarios=(panel-restart panel-restart-denied panel-restart-replaced panel-restart-unknown) ;;
     panel-preview) scenarios=(panel-rules panel-legacy panel-without-confirm panel-without-snapshot) ;;
-    panel-editor|panel-enqueue|panel-normal) scenarios=("$1") ;;
+    panel-enqueue)
+        scenarios=(panel-enqueue panel-enqueue-restricted panel-enqueue-without-enqueue
+            panel-enqueue-revoked-action panel-enqueue-changed panel-enqueue-live
+            panel-enqueue-manual panel-enqueue-foreign panel-enqueue-bad-revision
+            panel-enqueue-restart panel-enqueue-restart-again panel-enqueue-restart-denied
+            panel-enqueue-restart-replaced panel-enqueue-fast panel-enqueue-removed)
+        ;;
+    panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;
     panel-confirm) scenarios=(panel-confirm) ;;
     selection-checks) scenarios=(context-selection-saved context-selection-part context-selection-line context-selection-multi context-selection-ru context-selection-form context-selection-dirty context-selection-private context-selection-ignored context-selection-change context-selection-edit context-selection-neighbor context-selection-remove context-selection-cancel) ;;

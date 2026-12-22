@@ -1077,7 +1077,12 @@ mod tests {
     }
     #[test]
     fn unresolved_selection_requires_current_access_and_matching_finish() -> Result<()> {
-        for disabled in [true, false] {
+        for (disabled, revision) in [
+            (true, None),
+            (false, None),
+            (true, Some(4)),
+            (false, Some(4)),
+        ] {
             let (_home, endpoint, listener, selection) = stand()?;
             let mut session = Session::new(endpoint, selection.clone())?;
             session.request_write(access(&selection))?;
@@ -1091,11 +1096,16 @@ mod tests {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("session poisoned"))?
                     .tasks
-                    .seed_manual_review(snapshot.project.actual_root.clone(), pending.clone());
+                    .seed_manual_review(
+                        snapshot.project.actual_root.clone(),
+                        pending.clone(),
+                        revision,
+                    );
                 Ok(())
             };
             seed(&session)?;
             session.finish_start_lookup(&operation());
+            assert_eq!(session.enqueue_revision(&pending), revision);
             assert_eq!(
                 session.begin_start_lookup(&snapshot),
                 Some(("task".into(), pending.clone(), true))
@@ -1111,6 +1121,9 @@ mod tests {
             assert!(session.connect(denied).is_err());
             assert_eq!(session.state().phase, Phase::Denied);
             assert!(session.begin_start_lookup(&snapshot).is_none());
+            assert!(!session.can_check_start(&snapshot, "task", &pending));
+            session.forget(access(&selection));
+            assert_eq!(session.enqueue_revision(&pending), None);
         }
         Ok(())
     }

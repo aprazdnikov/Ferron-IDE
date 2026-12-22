@@ -951,6 +951,7 @@ impl Board {
             self.message = Some("No write access");
             return;
         }
+        let enqueue_revision = session.enqueue_revision(&operation_id);
         let project_id = snapshot.view.project_id.clone();
         let reply = session.submit(
             snapshot.clone(),
@@ -964,12 +965,21 @@ impl Board {
             let result = reply.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if matches!(result, Ok(Response::Receipt(receipt))
-                    if receipt.operation_id == operation_id && receipt.project_id == project_id
-                    && receipt.task.task_id == task)
+                if let Ok(Response::Receipt(receipt)) = result
+                    && receipt.operation_id == operation_id
+                    && receipt.project_id == project_id
+                    && receipt.task.task_id == task
+                    && enqueue_revision.is_none_or(|revision| {
+                        receipt.active.is_none()
+                            && revision.checked_add(1) == Some(receipt.task.revision.0)
+                    })
                 {
                     this.manual_start = None;
-                    this.message = Some("Run accepted");
+                    if enqueue_revision.is_some() {
+                        this.accept_enqueue(receipt);
+                    } else {
+                        this.message = Some("Run accepted");
+                    }
                 } else {
                     this.manual_start = Some((task, operation_id));
                 }
@@ -978,6 +988,25 @@ impl Board {
             .log_err();
         })
         .detach();
+    }
+
+    fn accept_enqueue(&mut self, receipt: Receipt) {
+        self.message = None;
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|(task, _)| task == &receipt.task.task_id)
+        {
+            self.contexts.open = false;
+            self.confirmation = None;
+            self.editing = false;
+            self.selected = None;
+            self.known.remove(&receipt.task.task_id);
+        }
+        #[cfg(feature = "context-queue-test")]
+        {
+            self.queued_selection = Some(receipt);
+        }
     }
 
     fn send_task(
@@ -1126,9 +1155,10 @@ impl Board {
                             Some(reason(Kind::OperationConflict))
                         }
                         Ok(Response::Receipt(receipt)) => {
-                            #[cfg(feature = "context-queue-test")]
                             if matches!(command, Command::QueueSelection(_)) {
-                                this.queued_selection = Some(receipt.clone());
+                                this.accept_enqueue(receipt);
+                                cx.notify();
+                                return;
                             }
                             let card = receipt.task;
                             if submitted.as_ref().is_some_and(|id| id != &card.task_id)
@@ -1149,11 +1179,7 @@ impl Board {
                                 this.editing = false;
                                 this.selected = None;
                                 this.known.remove(&card.task_id);
-                                if matches!(command, Command::QueueSelection(_)) {
-                                    None
-                                } else {
-                                    Some("Run accepted")
-                                }
+                                Some("Run accepted")
                             } else {
                                 this.selected = Some((card.task_id.clone(), card.revision));
                                 let mut base = this
@@ -1188,6 +1214,20 @@ impl Board {
                                 if pending.error != Kind::OperationConflict {
                                     pending.error = kind;
                                 }
+                            }
+                            if kind == Kind::OutcomeUnknown
+                                && let Command::QueueSelection(request) = &command
+                            {
+                                this.manual_start = Some((
+                                    request.enqueue.task_id.clone(),
+                                    request.enqueue.operation_id.clone(),
+                                ));
+                                this.contexts.open = false;
+                                this.editing = false;
+                                this.selected = None;
+                                this.message = None;
+                                cx.notify();
+                                return;
                             }
                             if matches!(kind, Kind::OutcomeUnknown | Kind::OperationConflict)
                                 && command.operation().is_some()

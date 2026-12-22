@@ -24,7 +24,8 @@ crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
 step_case = os.getenv("F03_STEP", "")
 panel_case = os.getenv("F04_PANEL_CASE", "")
-restart_case = panel_case.startswith("restart")
+enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
+restart_case = panel_case.startswith("restart") or enqueue_case.startswith("restart")
 options_case = panel_case.startswith("options-")
 edit_case = panel_case.startswith("dirty-")
 seed_options = options_case or (edit_case and "options" in panel_case)
@@ -1056,7 +1057,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     if step_case.startswith(("drop-", "unknown-")):
         drop_method = "tasks." + step_case.split("-", 1)[1]
     if probe == "selection-confirm":
-        drop_method = "tasks.start"
+        drop_method = "queue.enqueue" if enqueue_case in ("live", "manual", "foreign", "bad-revision") or (enqueue_case and restart_case) else "tasks.start"
     previews = []
     def proxy():
         while listener.fileno() >= 0:
@@ -1092,6 +1093,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         trace.append((False, refusal))
                                         ide.sendall(json.dumps(refusal).encode() + b"\n")
                                         continue
+                                    if message["method"] == "queue.enqueue":
+                                        connection["operation"] = message["params"]["operation_id"]
                                     if message["method"] == drop_method:
                                         if not writes:
                                             lost = message["id"]
@@ -1131,19 +1134,28 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         line = json.dumps(message).encode()
                                     if lookup and message.get("id") == lookup and len(checks) == 1 and panel_case == "restart-drop":
                                         raise EOFError
-                                    if lookup and message.get("id") == lookup and len(checks) == 1 and panel_case in (
-                                            "restart-unknown", "restart-again", "restart-refuse", "restart-swap"):
+                                    if lookup and message.get("id") == lookup and len(checks) == 1 and (enqueue_case == "restart-again" or panel_case in (
+                                            "restart-unknown", "restart-again", "restart-refuse", "restart-swap")):
                                         kind = "outcome_unknown" if panel_case == "restart-unknown" else "access_denied"
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Rejected", data=dict(kind=kind))
+                                        line = json.dumps(message).encode()
+                                    if lookup and lookup == message.get("id") and enqueue_case in ("foreign", "bad-revision"):
+                                        card = message["result"]["task"]
+                                        if enqueue_case == "foreign":
+                                            card["task_id"] = "other"
+                                        else:
+                                            card["revision"] = "900"
                                         line = json.dumps(message).encode()
                                     if archive and lookup and message.get("id") == lookup and len(checks) <= 2:
                                         assert message["result"]["task"]["archived"]
                                         message["result"]["task"]["archived"] = False
                                         line = json.dumps(message).encode()
+                                    if connection.get("transition") and connection.get("operation") and message.get("result", {}).get("operation_id") == connection.get("operation"):
+                                        connection.pop("transition")(message["result"])
                                     if lost and message.get("id") == lost:
                                         assert message["result"]["operation_id"] == writes[0]
-                                        if step_case.startswith("unknown-"):
+                                        if step_case.startswith("unknown-") or enqueue_case in ("manual", "foreign", "bad-revision"):
                                             message = dict(jsonrpc="2.0", id=lost, error=dict(
                                                 code=-32000, message="Request rejected", data=dict(kind="outcome_unknown")))
                                             line = json.dumps(message).encode()
@@ -1160,8 +1172,16 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                             for active in view["active"]:
                                                 active["run"] = None
                                             line = json.dumps(message).encode()
+                                    payload = message.get("params", message.get("result", {}))
+                                    if enqueue_case == "restricted" or connection.get("restrict"):
+                                        for card in payload.get("tasks", []):
+                                            if "queue.enqueue" in card.get("allowed_actions", []):
+                                                card["allowed_actions"].remove("queue.enqueue")
+                                                line = json.dumps(message).encode()
                                     result = message.get("result")
                                     if probe and isinstance(result, dict):
+                                        if "capabilities" in result and enqueue_case == "without-enqueue":
+                                            result["capabilities"].remove("context.enqueue")
                                         if "capabilities" in result and panel_case.startswith("without-"):
                                             result["capabilities"].remove("context." + panel_case.removeprefix("without-"))
                                         if "isolate_new_tasks" in result:
@@ -1347,7 +1367,7 @@ def write_scenario(stack, env, data):
             desktop_process.wait(timeout=6)
             original.kill()
             original.wait(timeout=6)
-            if panel_case == "restart-replaced":
+            if panel_case == "restart-replaced" or enqueue_case == "restart-replaced":
                 project.rename(profile / "old")
                 project.mkdir()
             replacement = launch(stack, [hub, "--service"], env)
@@ -1459,7 +1479,7 @@ def write_scenario(stack, env, data):
             import hashlib
 
             before = task()
-            if panel_case == "enqueue":
+            if enqueue_case:
                 import uuid
 
                 call = ipc_caller(stack, data)
@@ -1479,6 +1499,12 @@ def write_scenario(stack, env, data):
 
                 def approvals():
                     return call("approvals.list", project_id=scope)["pending"]
+                def release(task_id):
+                    pending, = approvals()
+                    assert pending["task_id"] == task_id
+                    call("approvals.respond", project_id=scope, task_id=task_id,
+                         expected_revision=pending["revision"], run_token=pending["run_token"],
+                         request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=True)
                 wait_for(approvals, "blocker permission")
                 focus(window)
                 time.sleep(1)
@@ -1563,7 +1589,7 @@ def write_scenario(stack, env, data):
                     keys("shift+Tab", "Return")
                 else:
                     attach_editor()
-            elif panel_case in ("editor", "enqueue"):
+            elif panel_case == "editor" or enqueue_case:
                 attach_editor()
             elif prefix:
                 keys("Tab", "Return")
@@ -1572,7 +1598,7 @@ def write_scenario(stack, env, data):
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
-                if panel_case not in ("editor", "enqueue") and not edit_case:
+                if panel_case != "editor" and not enqueue_case and not edit_case:
                     keys("shift+Tab", "Return")
                 if probe == "selection-form":
                     keys("Tab", "Tab", "Tab", "ctrl+a")
@@ -1588,7 +1614,9 @@ def write_scenario(stack, env, data):
                 elif probe == "selection-remove":
                     keys("Tab", "Tab", "Return")
                 elif probe not in ("selection-private", "selection-ignored"):
-                    if panel_case == "enqueue":
+                    if enqueue_case in ("restricted", "without-enqueue"):
+                        keys("shift+Tab", "Return")
+                    elif enqueue_case:
                         click(1120, 716 if english else 739)
                     else:
                         keys("shift+Tab", "Return")
@@ -1615,9 +1643,16 @@ def write_scenario(stack, env, data):
 
                     save_frames()
                     assert len(previews) == 1 and not writes
-                    if panel_case == "enqueue":
+                    if enqueue_case:
                         welcome = next(frame["result"] for out, frame in trace
                                        if not out and "capabilities" in frame.get("result", {}))
+                        if enqueue_case in ("restricted", "without-enqueue"):
+                            assert previews[0].get("confirm_method") != "queue.enqueue"
+                            assert not requests("queue.enqueue") and not requests("tasks.start")
+                            release(blocker["task_id"])
+                            time.sleep(1)
+                            print("PASS ordinary preview only", enqueue_case)
+                            return
                         assert welcome["version"] == "1.3" and "context.enqueue" in welcome["capabilities"]
                         assert previews[0]["confirm_method"] == "queue.enqueue"
                         assert previews[0]["task_id"] == str(before["id"])
@@ -1636,6 +1671,31 @@ def write_scenario(stack, env, data):
                         assert plan["context"]["confirmation"]["method"] == "queue.enqueue"
                         assert plan["wait_reason"] == "workspace_busy"
                         assert plan["allowed_actions"] == ["queue.enqueue"]
+                        if enqueue_case in ("fast", "removed"):
+                            def transition(receipt):
+                                if enqueue_case == "fast":
+                                    release(blocker["task_id"])
+                                    wait_for(approvals, "fast selection")
+                                else:
+                                    call("queue.dequeue", project_id=scope, task_id=receipt["task"]["task_id"],
+                                         expected_revision=receipt["task"]["revision"], operation_id=str(uuid.uuid4()))
+                            connection["transition"] = transition
+                        if enqueue_case in ("changed", "revoked-action"):
+                            if enqueue_case == "changed":
+                                call("tasks.edit", project_id=scope, task_id=plan["task_id"],
+                                     expected_revision=plan["revision"], prompt="Changed")
+                            else:
+                                connection["restrict"] = True
+                                call("tasks.create", project_id=scope, title="Event", prompt="Refresh")
+                            time.sleep(1)
+                            capture("invalidated")
+                            keys("shift+Tab", "Return")
+                            save_frames()
+                            assert not requests("queue.enqueue") and not requests("tasks.start") and len(previews) == 2
+                            release(blocker["task_id"])
+                            time.sleep(1)
+                            print("PASS confirmation invalidated", enqueue_case)
+                            return
                         keys("shift+Tab", "Return")
                         time.sleep(1)
                         capture("queue-waiting")
@@ -1644,20 +1704,106 @@ def write_scenario(stack, env, data):
                         assert command["preview_id"] == plan["preview_id"]
                         assert command["prompt_sha256"] == plan["context"]["prompt_sha256"]
                         assert command["snapshot_sha256"] == plan["context"]["confirmation"]["snapshot_sha256"]
-                        receipt, = [frame["result"] for out, frame in trace if not out
-                                    and frame.get("result", {}).get("operation_id") == command["operation_id"]]
+                        operation = command["operation_id"]
+                        if restart_case:
+                            wait_for(lambda: connection.get("ready"), "replacement owner")
+                            time.sleep(2)
+                            desktop = open_desktop_window()
+                            focus(window)
+                            capture("lost")
+                            assert not checks and writes == [operation]
+                            click(1134, 162)
+                            time.sleep(1.7)
+                            rows = permissions(desktop, "second-grant", ["pending"])
+                            click(60 if enqueue_case == "restart-denied" else 180, rows[0])
+                            time.sleep(3)
+                            focus(window)
+                            capture("reauthorized")
+                            save_frames()
+                            assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+                            if enqueue_case in ("restart-denied", "restart-replaced"):
+                                assert not checks
+                                print("PASS isolated pending queue", enqueue_case)
+                                return
+                            assert checks == [operation]
+                            if enqueue_case == "restart-again":
+                                click(1134, 162)
+                                time.sleep(1.7)
+                                rows = permissions(desktop, "third-grant", ["granted", "pending"])
+                                click(180, rows[-1])
+                                time.sleep(3)
+                                focus(window)
+                                capture("third-access")
+                                save_frames()
+                                assert checks == [operation, operation]
+                            subscriptions = requests("events.subscribe")
+                            assert len(subscriptions) == len(checks) + 1
+                            assert subscriptions[-1]["project_id"] != command["project_id"]
+                            assert [query["project_id"] for query in requests("operations.get")] == [sub["project_id"] for sub in subscriptions[1:]]
+                            view = next(frame["result"] for out, frame in trace if not out
+                                        and "queue" in frame.get("result", {})
+                                        and frame["result"]["project_id"] == subscriptions[-1]["project_id"])
+                            row, = view["queue"]
+                            assert row["state"] == "paused" and row["reason"] == "stale_result"
+                            card = next(card for card in view["tasks"] if card["task_id"] == command["task_id"])
+                            assert card["allowed_actions"] == ["queue.dequeue"]
+                            click(1120, 291 if english else 314)
+                            capture("paused")
+                            keys("shift+Tab", "Return")
+                            capture("paused-details")
+                            keys("shift+Tab", "Return")
+                            time.sleep(1)
+                            capture("dequeued")
+                            save_frames()
+                            assert not requests("queue.resume") and len(requests("queue.dequeue")) == 1
+                            assert requests("queue.dequeue")[0]["task_id"] == command["task_id"]
+                            assert any(not out and frame.get("method") == "events.changed"
+                                       and frame["params"]["project_id"] == subscriptions[-1]["project_id"]
+                                       and frame["params"]["queue"] == [] for out, frame in trace)
+                            assert not any(item["runs"] for item in json.loads((data / "topics.tasks.json").read_bytes())["tasks"]
+                                           if str(item["id"]) == command["task_id"])
+                            assert checks == writes * (len(subscriptions) - 1) and len(requests("queue.enqueue")) == 1
+                            print("PASS queue restart", operation, checks)
+                            return
+                        if enqueue_case in ("manual", "foreign", "bad-revision"):
+                            assert not checks
+                            uuid_row = panel_rows(134, 157)
+                            click(1120, 174)
+                            time.sleep(1)
+                            capture("checked")
+                            save_frames()
+                            assert checks == [operation]
+                            assert (panel_rows(134, 157) == uuid_row) == (enqueue_case != "manual")
+                            if enqueue_case != "manual":
+                                click(1120, 207)
+                                capture("finished")
+                                assert panel_rows(134, 157) != uuid_row
+                        if enqueue_case == "live":
+                            wait_for(lambda: checks, "automatic lookup")
+                            time.sleep(1)
+                            capture("recovered")
+                            save_frames()
+                        assert checks == writes
+                        receipt = [frame["result"] for out, frame in trace if not out
+                                   and frame.get("result", {}).get("operation_id") == operation][0]
                         assert receipt.get("active") is None and receipt["task"]["task_id"] == command["task_id"]
-                        row, = call("queue.list", project_id=scope)["queue"]
-                        assert row["task_id"] == command["task_id"] and row["state"] == "waiting"
-
-                        def release(task_id):
-                            pending, = approvals()
-                            assert pending["task_id"] == task_id
-                            call("approvals.respond", project_id=scope, task_id=task_id,
-                                 expected_revision=pending["revision"], run_token=pending["run_token"],
-                                 request_id=pending["request_id"], operation_id=str(uuid.uuid4()), allow=True)
-
-                        release(blocker["task_id"])
+                        rows = call("queue.list", project_id=scope)["queue"]
+                        if enqueue_case in ("removed", "fast"):
+                            assert not rows and "transition" not in connection
+                        else:
+                            row, = rows
+                            assert row["task_id"] == command["task_id"] and row["state"] == "waiting"
+                        if enqueue_case != "fast":
+                            release(blocker["task_id"])
+                        if enqueue_case == "removed":
+                            time.sleep(1)
+                            capture("removed")
+                            save_frames()
+                            assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+                            items = json.loads((data / "topics.tasks.json").read_bytes())["tasks"]
+                            assert not next(item["runs"] for item in items if str(item["id"]) == command["task_id"])
+                            print("PASS external removal")
+                            return
                         wait_for(approvals, "selection permission")
                         time.sleep(1)
                         capture("queue-started")
@@ -1672,7 +1818,7 @@ def write_scenario(stack, env, data):
                         capture("queue-completed")
                         save_frames()
                         assert len(attempts()) == 1 and not call("queue.list", project_id=scope)["queue"]
-                        assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start") and not checks
+                        assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start") and checks == writes
                         print("PASS one enqueue, one completed selection attempt")
                         return
                     if edit_case:
@@ -1869,7 +2015,7 @@ def write_scenario(stack, env, data):
                             assert grants[-1]["project_id"] != grants[0]["project_id"]
                             current = grants[-1]["project_id"]
                             assert requests("events.subscribe")[-1]["project_id"] == current
-                            if panel_case == "restart-replaced":
+                            if panel_case == "restart-replaced" or enqueue_case == "restart-replaced":
                                 assert not checks
                             else:
                                 lookup, = requests("operations.get")
