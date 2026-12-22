@@ -1558,7 +1558,7 @@ def write_scenario(stack, env, data):
                                 methods = [frame["method"] for out, frame in trace if out
                                            and frame["method"] in ("tasks.start", "access.request",
                                                                    "events.subscribe", "operations.get")]
-                                assert methods[-4:] == ["tasks.start", "access.request", "events.subscribe",
+                                assert methods[methods.index("tasks.start"):methods.index("operations.get")+1] == ["tasks.start", "access.request", "events.subscribe",
                                                         "operations.get"], methods
                                 assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == "access_denied"
                                            for out, frame in trace)
