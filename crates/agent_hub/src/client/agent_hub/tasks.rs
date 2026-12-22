@@ -99,6 +99,11 @@ impl Command {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
             && match self {
+                Self::Create(create) => {
+                    receipt.task.revision.0 == 1
+                        && receipt.task.title == create.title
+                        && receipt.active.is_none()
+                }
                 Self::Edit(edit) => {
                     edit.task_id == receipt.task.task_id
                         && edit.expected_revision.0.checked_add(1) == Some(receipt.task.revision.0)

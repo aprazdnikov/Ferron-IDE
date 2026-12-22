@@ -27,8 +27,17 @@ pub(super) enum ButtonAction {
     Refresh,
 }
 
+#[derive(Clone)]
+pub(super) struct TargetChoice {
+    scope: DraftKey,
+    pub intent: SelectionAction,
+    pub fragment: Fragment,
+}
+
 #[derive(Default)]
 pub(super) struct Drafts {
+    pub choice: Option<TargetChoice>,
+    pub creating: Option<(OperationId, TargetChoice)>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
@@ -273,6 +282,73 @@ impl SelectionAction {
 }
 
 impl Board {
+    pub(super) fn choose_target(
+        &mut self,
+        snapshot: &Snapshot,
+        intent: SelectionAction,
+        cx: &App,
+    ) -> Result<(), &'static str> {
+        self.contexts.choice = None;
+        let fragment = self
+            .selection_fragment(snapshot, cx)
+            .ok_or(INVALID_SELECTION)?;
+        self.contexts.choice = Some(TargetChoice {
+            scope: key(snapshot, ""),
+            intent,
+            fragment,
+        });
+        Ok(())
+    }
+
+    pub(super) fn target_current(
+        &self,
+        choice: &TargetChoice,
+        snapshot: &Snapshot,
+        cx: &App,
+    ) -> bool {
+        snapshot.context
+            && choice.scope == key(snapshot, "")
+            && choice
+                .fragment
+                .selection
+                .as_ref()
+                .is_some_and(|stamp| self.selection_stamp(snapshot, cx).as_ref() == Some(stamp))
+    }
+
+    pub(super) fn bind_created(
+        &mut self,
+        created: &Create,
+        card: &Card,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((operation, choice)) = self.contexts.creating.as_ref() else {
+            return false;
+        };
+        if *operation != created.operation_id || choice.scope != key(snapshot, "") {
+            return false;
+        }
+        let draft = ContextDraft {
+            fragments: vec![choice.fragment.clone()],
+        };
+        self.contexts.creating = None;
+        self.contexts.choice = None;
+        self.source.update(cx, |source, _| {
+            source
+                .context_drafts
+                .entry(key(snapshot, &card.task_id))
+                .or_insert(draft);
+        });
+        if self
+            .drafts
+            .get(&None)
+            .is_some_and(|saved| saved.title == created.title && saved.text == created.prompt)
+        {
+            self.drafts.remove(&None);
+        }
+        true
+    }
+
     fn active_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         self.source
             .read(cx)

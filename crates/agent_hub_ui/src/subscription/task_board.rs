@@ -24,6 +24,7 @@ enum Control {
     Context(context_preview::ButtonAction),
     Decision(inbox::Action),
     Queue(queues::ButtonAction),
+    CancelTarget,
     DiscardDraft,
     CopyDraft,
     Transfer,
@@ -448,6 +449,9 @@ impl Board {
                 "escape" if this.queues.open => {
                     this.activate(Control::Queue(queues::ButtonAction::Back), window, cx)
                 }
+                "escape" if !this.editing && this.contexts.choice.is_some() => {
+                    this.activate(Control::CancelTarget, window, cx)
+                }
                 "escape" if this.editing => this.activate(Control::Back, window, cx),
                 "enter" if !modifiers.shift => {
                     let Some(stop) = current.and_then(|index| stops.get(index)) else {
@@ -841,6 +845,11 @@ impl Board {
                 })
     }
 
+    fn notify_stale_choice(&mut self, cx: &mut Context<Self>) {
+        self.message = Some("Context changed. Review again");
+        cx.notify();
+    }
+
     fn details(
         &mut self,
         card: &Card,
@@ -854,6 +863,7 @@ impl Board {
         };
         let id = card.task_id.clone();
         let revision = card.revision;
+        let choice = self.contexts.choice.take();
         let future = session.submit(
             snapshot.clone(),
             Command::Get(GetTask {
@@ -887,6 +897,13 @@ impl Board {
                                 this.known.insert(id, (revision, fields));
                                 let action = this.action;
                                 this.open(Some(card), &now, window, cx);
+                                if let Some(choice) = choice {
+                                    if !this.target_current(&choice, &now, cx) {
+                                        return this.notify_stale_choice(cx);
+                                    }
+                                    this.attach_selection(choice.intent, window, cx);
+                                    return;
+                                }
                                 if matches!(action, Action::Retry(_)) {
                                     this.action = action;
                                 }
@@ -963,6 +980,14 @@ impl Board {
                 }
                 if text.len() > 16384 {
                     return Err("Instructions exceed 16,384 UTF-8 bytes");
+                }
+                if let Some(choice) = &self.contexts.choice {
+                    if !self.target_current(choice, &snapshot, cx) {
+                        return Err("Context changed. Review again");
+                    }
+                    if !crate::context::safe_text(&title) || !crate::context::safe_text(&text) {
+                        return Err("Check task instructions for empty text or private data");
+                    }
                 }
                 Command::Create(Create {
                     project_id,
@@ -1094,6 +1119,13 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         let form = self.prompt.entity_id();
+        if let Command::Create(created) = &command {
+            self.contexts.creating = self
+                .contexts
+                .choice
+                .clone()
+                .map(|choice| (created.operation_id.clone(), choice));
+        }
         let action = self.action;
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
         let options = self.values(cx);
@@ -1181,7 +1213,7 @@ impl Board {
                             this.copies.is_empty().then_some("No working copies")
                         }
                         Ok(Response::Receipt(receipt))
-                            if matches!(command, Command::Edit(_))
+                            if matches!(command, Command::Edit(_) | Command::Create(_))
                                 && !command.confirms(&receipt, &snapshot.view.project_id) =>
                         {
                             this.recovery = Some(Recovery {
@@ -1235,13 +1267,36 @@ impl Board {
                                     if let Command::Edit(edit) = &pending.command {
                                         this.accept_edit(edit, receipt.task.revision, cx);
                                     }
-                                    if let Command::Create(created) = pending.command
-                                        && this.editing
-                                        && this.selected.is_none()
-                                        && this.title.read(cx).text(cx) == created.title
-                                        && this.prompt.read(cx).text(cx) == created.prompt
-                                    {
-                                        this.editing = false;
+                                    if let Command::Create(created) = pending.command {
+                                        let attached = this.bind_created(
+                                            &created,
+                                            &receipt.task,
+                                            &snapshot,
+                                            cx,
+                                        );
+                                        if this.editing
+                                            && this.selected.is_none()
+                                            && this.title.read(cx).text(cx) == created.title
+                                            && this.prompt.read(cx).text(cx) == created.prompt
+                                        {
+                                            if attached {
+                                                let card = receipt.task;
+                                                this.selected =
+                                                    Some((card.task_id.clone(), card.revision));
+                                                this.known.insert(
+                                                    card.task_id,
+                                                    (
+                                                        card.revision,
+                                                        Fields {
+                                                            prompt: Some(created.prompt),
+                                                            options: None,
+                                                        },
+                                                    ),
+                                                );
+                                            } else {
+                                                this.editing = false;
+                                            }
+                                        }
                                     }
                                 }
                                 Some("Receipt found")
@@ -1300,6 +1355,9 @@ impl Board {
                                 this.known.remove(&card.task_id);
                                 Some("Run accepted")
                             } else {
+                                if let Command::Create(created) = &command {
+                                    this.bind_created(created, &card, &snapshot, cx);
+                                }
                                 this.selected = Some((card.task_id.clone(), card.revision));
                                 let mut base = this
                                     .known
@@ -1381,6 +1439,22 @@ impl Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
+        if !self.editing
+            && !self.busy
+            && !self.contexts.open
+            && self.inbox.is_none()
+            && !self.queues.open
+            && self.recovery.is_none()
+            && self.manual_start.is_none()
+            && snapshot.context
+            && intent != SelectionAction::Add
+        {
+            self.message = self.choose_target(&snapshot, intent, cx).err();
+            self.root.focus(window, cx);
+            self.route.scroll.set_offset(Default::default());
+            cx.notify();
+            return;
+        }
         if self.busy
             || self.inbox.is_some()
             || self.queues.open
@@ -1473,7 +1547,25 @@ impl Form<Control> for Board {
                 }
             }
             Control::Archive => self.archive = !self.archive,
-            Control::New => self.open(None, &snapshot, window, cx),
+            Control::CancelTarget => self.contexts.choice = None,
+            Control::New => {
+                let instruction = if let Some(choice) = &self.contexts.choice {
+                    if !self.target_current(choice, &snapshot, cx) {
+                        return self.notify_stale_choice(cx);
+                    }
+                    choice.intent.instruction()
+                } else {
+                    None
+                };
+                self.open(None, &snapshot, window, cx);
+                if let Some(instruction) = instruction
+                    && !self.drafts.contains_key(&None)
+                {
+                    let text = UiLanguage::label(cx, instruction).to_string();
+                    self.prompt
+                        .update(cx, |editor, cx| editor.set_text(text, window, cx));
+                }
+            }
             Control::Search | Control::ProjectQuery | Control::Open(_) | Control::Step(_, _) => {
                 if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
                     actionable(card)
@@ -1493,6 +1585,17 @@ impl Form<Control> for Board {
                         {
                             return;
                         }
+                    }
+                    if self.contexts.choice.is_some()
+                        && (!allowed(card, "tasks.edit")
+                            || !allowed(card, "tasks.preview")
+                            || attempt_count(&snapshot, card) != 0
+                            || self.drafts.contains_key(&Some(card.task_id.clone()))
+                            || card.archived)
+                    {
+                        self.message = Some("Select a planned task in Agent Hub first");
+                        cx.notify();
+                        return;
                     }
                     self.open(Some(card), &snapshot, window, cx);
                     if let Control::Step(_, run) = control
@@ -1515,6 +1618,9 @@ impl Form<Control> for Board {
                 }
             }
             Control::Finish | Control::FinishStart => {
+                if control == Control::Finish && self.contexts.creating.take().is_some() {
+                    self.contexts.choice = None;
+                }
                 let operation = if control == Control::FinishStart {
                     self.manual_start.take().map(|(_, operation)| operation)
                 } else {
@@ -1648,6 +1754,7 @@ impl Form<Control> for Board {
                 }
             }
             Control::Back => {
+                self.contexts.choice = None;
                 let key = self.selected.as_ref().map(|(id, _)| id.clone());
                 let text = self.prompt.read(cx).text(cx);
                 let options = self.values(cx);
@@ -1690,6 +1797,7 @@ impl Form<Control> for Board {
                 });
                 self.prompt.focus_handle(cx).focus(window, cx)
             }
+            Control::Prompt if self.contexts.choice.is_some() => self.root.focus(window, cx),
             Control::Title => self.prompt.focus_handle(cx).focus(window, cx),
             _ if self.recovery.is_some()
                 && !matches!(control, Control::Check | Control::Copies) =>
@@ -1813,6 +1921,23 @@ impl Render for Board {
                     window,
                     cx,
                 ));
+        }
+        if let Some(choice) = &self.contexts.choice {
+            body = body
+                .child(Label::new(label(if self.editing {
+                    "The selection stays local until you request a preview."
+                } else {
+                    "Choose a planned task or create a new task"
+                })))
+                .child(Label::new(choice.fragment.location()).truncate());
+            if !self.editing {
+                body = body.child(route.button(
+                    Control::CancelTarget,
+                    Button::new("cancel-target", label("Cancel")),
+                    window,
+                    cx,
+                ));
+            }
         }
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
