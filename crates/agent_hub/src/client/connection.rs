@@ -64,6 +64,14 @@ pub struct Connection {
     events: UnixStream,
 }
 
+#[derive(Clone, Copy)]
+enum Negotiation {
+    Read,
+    Write,
+    #[cfg(feature = "git-ipc-test")]
+    Git,
+}
+
 impl Connection {
     pub(super) fn readable(&self) -> io::Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -91,14 +99,14 @@ impl Connection {
 
     #[cfg(test)]
     fn hello(stream: UnixStream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
-        Self::negotiate(stream, cancelled, deadline, false)
+        Self::negotiate(stream, cancelled, deadline, Negotiation::Read)
     }
 
     fn negotiate(
         stream: UnixStream,
         cancelled: Arc<AtomicBool>,
         deadline: Instant,
-        write: bool,
+        mode: Negotiation,
     ) -> Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(POLL))?;
@@ -119,16 +127,17 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let confirm = write
+        let write = !matches!(mode, Negotiation::Read);
+        let confirm = matches!(mode, Negotiation::Write)
             && cfg!(feature = "context-confirm-test")
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
-        let welcome = if confirm {
-            client.hello_confirm()
-        } else if write {
-            client.hello_context()
-        } else {
-            client.hello()
+        let welcome = match mode {
+            Negotiation::Read => client.hello(),
+            Negotiation::Write if confirm => client.hello_confirm(),
+            Negotiation::Write => client.hello_context(),
+            #[cfg(feature = "git-ipc-test")]
+            Negotiation::Git => client.hello_git(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -151,9 +160,22 @@ impl Connection {
                 && welcome.limits.title_bytes > 0,
             "Invalid Hub limits"
         );
+        let compatible = match mode {
+            Negotiation::Read => true,
+            Negotiation::Write => {
+                matches!(welcome.version.as_str(), "1.1" | "1.2")
+                    || confirm && welcome.version == "1.3"
+            }
+            #[cfg(feature = "git-ipc-test")]
+            Negotiation::Git => {
+                welcome.version == "1.4"
+                    && ["tasks.read", "git.prepare"].iter().all(|capability| {
+                        welcome.capabilities.iter().any(|name| name == capability)
+                    })
+            }
+        };
         if write
-            && (!(matches!(welcome.version.as_str(), "1.1" | "1.2")
-                || confirm && welcome.version == "1.3")
+            && (!compatible
                 || !welcome
                     .capabilities
                     .iter()
@@ -445,6 +467,17 @@ impl Endpoint {
         self.connect_mode(access, selection, launch, cancelled, false)
     }
 
+    #[cfg(feature = "git-ipc-test")]
+    pub(super) fn connect_git_test(&self) -> Result<Connection> {
+        let deadline = Instant::now() + TIMEOUT;
+        ensure!(
+            self.home.join("git-stand").is_file(),
+            "Missing Git fixture marker"
+        );
+        let stream = self.attach()?.context("Test owner unavailable")?;
+        Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Git)
+    }
+
     pub(super) fn connect_mode(
         &self,
         access: &Access,
@@ -455,9 +488,14 @@ impl Endpoint {
     ) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         self.check_access(access, selection)?;
+        let mode = if write {
+            Negotiation::Write
+        } else {
+            Negotiation::Read
+        };
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
-            return Connection::negotiate(stream, cancelled, deadline, write);
+            return Connection::negotiate(stream, cancelled, deadline, mode);
         }
         let installation = match launch {
             Launch::AttachOnly => bail!("Hub is not running"),
@@ -475,7 +513,7 @@ impl Endpoint {
         };
         if let Some(stream) = self.attach()? {
             drop(guard);
-            return Connection::negotiate(stream, cancelled, deadline, write);
+            return Connection::negotiate(stream, cancelled, deadline, mode);
         }
         ensure!(
             installation
@@ -486,7 +524,7 @@ impl Endpoint {
         check(&cancelled, deadline)?;
         if let Some(stream) = self.attach()? {
             drop(guard);
-            return Connection::negotiate(stream, cancelled, deadline, write);
+            return Connection::negotiate(stream, cancelled, deadline, mode);
         }
         self.launch(installation, &cancelled, deadline)?;
         // A losing launcher may exit before the other process publishes its socket.
@@ -494,7 +532,7 @@ impl Endpoint {
             check(&cancelled, deadline)?;
             if let Some(stream) = self.attach()? {
                 drop(guard);
-                return Connection::negotiate(stream, cancelled, deadline, write);
+                return Connection::negotiate(stream, cancelled, deadline, mode);
             }
             thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
         }

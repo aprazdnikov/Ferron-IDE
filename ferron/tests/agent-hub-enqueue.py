@@ -270,6 +270,5 @@ def run(root, mode):
 spec = importlib.util.spec_from_file_location("stand", "/delivery/scripts/ferron-owner-tests.py")
 stand = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stand)
-stand.run = run
 for scenario in ("success", "lost", "restart", "removed", "started", "refresh", "lost-removed", "lost-started", "lost-refresh"):
-    stand.isolated(scenario)
+    stand.isolated(scenario, run)

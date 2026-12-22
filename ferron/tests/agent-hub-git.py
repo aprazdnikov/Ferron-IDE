@@ -1,0 +1,102 @@
+"""Private X11 and a disposable local remote. Run with agent-hub-git.sh."""
+import importlib.util
+import json
+from pathlib import Path
+import select
+import subprocess
+import sys
+import uuid
+
+spec = importlib.util.spec_from_file_location("owner", "/delivery/scripts/ferron-owner-tests.py")
+owner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(owner)
+
+
+def run(root, case):
+    home = root / "fixture"
+    repo = home / "repo"
+    owner.fixture.prepare(home, "run")
+    home.chmod(0o700)
+    env = owner.fixture.environment(home, "run")
+    del env["AGENT_HUB_FIXTURE"]
+    env["GIT_ALLOW_PROTOCOL"] = "file"
+    (home / "git-stand").touch()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True, timeout=8).strip()
+
+    git("branch", "-M", "main")
+    git("clone", "--bare", "-q", ".", root / "origin.git")
+    git("remote", "add", "origin", root / "origin.git")
+    git("fetch", "-q", "origin")
+    head = git("rev-parse", "HEAD")
+    (repo / "local").touch()
+    before = git("status", "--porcelain")
+    task = "1" if case == "shared" else "2"
+    command = ["/client", home, str(uuid.uuid4()), str(uuid.uuid4()), task, "1", "review/isolated"]
+    if case == "isolated":
+        command.append(str(uuid.uuid4()))
+    with subprocess.Popen([owner.binary, "--service"], cwd=home, env=env) as process:
+        try:
+            owner.until(lambda: (home / "data/agent-hub/run/ferron.sock").is_socket(), "socket")
+            if case == "legacy":
+                old = subprocess.run(command, env=env, capture_output=True, text=True, timeout=10)
+                assert old.returncode and "Incompatible" in old.stderr, old
+                print("PASS old owner, Git disabled")
+                return
+            with subprocess.Popen([owner.binary], cwd=home, env=env) as desktop:
+                try:
+                    owner.until(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name",
+                                f"isolated {process.pid}$"], capture_output=True).returncode == 0, "Desktop")
+                    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          text=True) as client:
+                        def line():
+                            assert select.select([client.stdout], [], [], 12)[0]
+                            return client.stdout.readline().strip()
+                        assert line() == "pending"
+                        if case == "denied":
+                            original = owner.click
+                            owner.click = lambda x, y: original(60, y)
+                            try:
+                                owner.approve(root)
+                            finally:
+                                owner.click = original
+                            output, _ = client.communicate(timeout=10)
+                            assert client.returncode != 0 and not output
+                            print("PASS denied, no preview")
+                            return
+                        owner.approve(root)
+                        plan = json.loads(line())
+                        print(plan)
+                        assert plan["head"] == head and plan["base"]["cached_sha"] == head
+                        assert plan["changes"]["total"] and plan["actual_root"] == str(repo)
+                        if case == "shared":
+                            assert plan["mode"] == "shared" and not plan["allowed_actions"]
+                        else:
+                            assert plan["mode"] == "isolated"
+                        choice = {"isolated": "prepare", "revoke": "revoke"}.get(case, "cancel")
+                        output, _ = client.communicate(choice + "\n",
+                                                       timeout=18)
+                        assert client.returncode == 0
+                        if case == "isolated":
+                            status = json.loads(output)
+                            print(status)
+                            assert status["state"] == "Ready" and status["prepared_sha"] == head
+                            assert status["operation_id"] == command[3]
+                            assert git("-C", plan["execution_dir"], "rev-parse", "HEAD") == head
+                            assert not (Path(plan["execution_dir"]) / "local").exists()
+                        else:
+                            assert output.strip() == ("revoked" if case == "revoke" else "")
+                            assert not (repo / ".agent-hub-worktrees/2").exists()
+                    assert git("branch", "--show-current") == "main" and git("status", "--porcelain") == before
+                    assert not any(task.get("runs") for task in json.loads(
+                        (home / "data/agent-hub/topics.tasks.json").read_bytes())["tasks"])
+                    print("PASS", case, "no automatic start")
+                finally:
+                    desktop.terminate()
+        finally:
+            process.terminate()
+
+
+for scenario in sys.argv[2:]:
+    owner.isolated(scenario, run)

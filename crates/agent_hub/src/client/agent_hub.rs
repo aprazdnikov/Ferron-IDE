@@ -729,7 +729,7 @@ impl Worker {
                     .iter()
                     .any(|name| name == "context.enqueue"),
             confirm_context: cfg!(feature = "context-confirm-test")
-                && connection.welcome().version == "1.3"
+                && matches!(connection.welcome().version.as_str(), "1.3" | "1.4")
                 && ["context.confirm", "context.snapshot"]
                     .iter()
                     .all(|required| {
@@ -741,7 +741,7 @@ impl Worker {
                     }),
             context: shared.tasks.write
                 && project.confirmed
-                && matches!(connection.welcome().version.as_str(), "1.2" | "1.3")
+                && matches!(connection.welcome().version.as_str(), "1.2" | "1.3" | "1.4")
                 && connection
                     .welcome()
                     .capabilities
