@@ -22,6 +22,8 @@ hub = "/opt/agent-hub"
 scenario = os.environ.get("G02_RESUME")
 crash = scenario in ("crash", "worker", "timeout")
 external = crash or scenario in ("run", "permission", "team")
+panel_case = os.getenv("F04_PANEL_CASE", "")
+restart_case = panel_case.startswith("restart")
 fixture_mode = "run" if scenario == "crash" else scenario
 
 
@@ -1098,12 +1100,18 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         line = json.dumps(message).encode()
                                     owner.sendall(line + b"\n")
                                 else:
+                                    if panel_case == "restart-unknown" and lookup and message.get("id") == lookup:
+                                        del message["result"]
+                                        message["error"] = dict(code=-32000, message="Unknown", data=dict(kind="outcome_unknown"))
+                                        line = json.dumps(message).encode()
                                     if archive and lookup and message.get("id") == lookup and len(checks) <= 2:
                                         assert message["result"]["task"]["archived"]
                                         message["result"]["task"]["archived"] = False
                                         line = json.dumps(message).encode()
                                     if lost and message.get("id") == lost:
                                         assert message["result"]["operation_id"] == writes[0]
+                                        if restart_case:
+                                            connection["restart"]()
                                         raise EOFError
                                     if os.getenv("F03_LIVE_QUEUE") == "preflight":
                                         # The release owner has no barrier before numbering a run.
@@ -1115,6 +1123,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                             line = json.dumps(message).encode()
                                     result = message.get("result")
                                     if probe and isinstance(result, dict):
+                                        if "capabilities" in result and panel_case.startswith("without-"):
+                                            result["capabilities"].remove("context." + panel_case.removeprefix("without-"))
                                         if "isolate_new_tasks" in result:
                                             count = sum(out and frame.get("method") == "projects.rules" for out, frame in trace)
                                             if count == 1 and probe == "rules":
@@ -1256,7 +1266,7 @@ def write_scenario(stack, env, data):
     project.mkdir()
     probe = os.getenv("F04_PROBE")
     prefix = ""
-    if probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
+    if panel_case == "rules" or probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
         seed_draft(stack, env, data, project)
         path = data / "topics.tasks.json"
         book = json.loads(path.read_bytes())
@@ -1276,10 +1286,31 @@ def write_scenario(stack, env, data):
         observer = launch(stack, ["/opt/fixture-owner", "--service"], env)
         wait_for(lambda: (data / "run/ferron.sock").exists(), "isolated fixture owner")
     desktop_program = "/opt/fixture-owner" if observer else hub
+    if restart_case:
+        original = launch(stack, [hub, "--service"], env)
+        wait_for(lambda: (data / "run/ferron.sock").is_socket(), "first owner")
     desktop_process = launch(stack, [desktop_program], env)
     desktop = open_desktop_window()
     time.sleep(1.3)
     connection = {}
+    if panel_case == "legacy":
+        connection["ceiling"] = "1.2"
+    if restart_case:
+        def restart():
+            desktop_process.terminate()
+            desktop_process.wait(timeout=6)
+            original.kill()
+            original.wait(timeout=6)
+            if panel_case == "restart-replaced":
+                project.rename(profile / "old")
+                project.mkdir()
+            replacement = launch(stack, [hub, "--service"], env)
+            time.sleep(1.7)
+            assert replacement.poll() is None
+            launch(stack, [hub], env)
+            time.sleep(1.5)
+            connection["ready"] = True
+        connection["restart"] = restart
     trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" else None
     if os.getenv("F03_LIVE_QUEUE"):
         writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, trace, connection)
@@ -1357,21 +1388,28 @@ def write_scenario(stack, env, data):
             import hashlib
 
             before = task()
-            if prefix:
+            if panel_case == "editor":
+                xdo("mousemove", "185", "141", "click", "3")
+                time.sleep(0.5)
+                capture("editor-menu")
+                click(330, 468)
+                time.sleep(0.8)
+            elif prefix:
                 keys("Tab", "Return")
             else:
                 keys("shift+Tab", "shift+Tab", "Return")
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             if selection_case:
-                keys("shift+Tab", "Return")
+                if panel_case != "editor":
+                    keys("shift+Tab", "Return")
                 if probe == "selection-form":
                     keys("Tab", "Tab", "Tab", "ctrl+a")
                     expected_text = "answer = 67"
                     type_text(expected_text)
                     keys("shift+Tab", "shift+Tab")
                 capture("selection")
-                if probe not in ("selection-private", "selection-ignored"):
+                if not prefix and probe not in ("selection-private", "selection-ignored"):
                     selection_status(screen(), english, "saved" if saved else "dirty")
                 assert not previews and not any(out and "draft = 71" in str(frame) for out, frame in trace)
                 if probe == "selection-cancel":
@@ -1403,6 +1441,23 @@ def write_scenario(stack, env, data):
 
                     save_frames()
                     assert len(previews) == 1 and not writes
+                    if panel_case in ("rules", "legacy", "without-confirm", "without-snapshot", "normal"):
+                        assert "confirm_method" not in previews[0]
+                        welcome = next(frame["result"] for out, frame in trace
+                                       if not out and "capabilities" in frame.get("result", {}))
+                        if panel_case in ("legacy", "normal"):
+                            assert welcome["version"] == "1.2"
+                        else:
+                            assert welcome["version"] == "1.3"
+                        if panel_case.startswith("without-"):
+                            assert "context." + panel_case.removeprefix("without-") not in welcome["capabilities"]
+                        plan, = [frame["result"] for out, frame in trace
+                                 if not out and "context" in frame.get("result", {})]
+                        assert plan["prompt"].startswith(prefix + "Original") and expected_text in plan["prompt"]
+                        assert not plan["allowed_actions"] and not plan["context"].get("confirmation")
+                        assert not requests("tasks.start") and task() == before
+                        print("PASS panel preview only", panel_case)
+                        return
                     keys("Escape")
                     capture("cancelled")
                     assert not writes and task() == before
@@ -1432,6 +1487,12 @@ def write_scenario(stack, env, data):
                         type_text("draft = 72")
                         keys("ctrl+z", "ctrl+a")
                         capture("invalidated")
+                        pixels = screen()
+                        warning = b"".join(pixels[(1400*y+1055)*4:(1400*y+1359)*4] for y in range(310, 363))
+                        assert hashlib.sha256(warning).hexdigest()[:16] == (
+                            "8b13ba2508815dbf" if english else "b6ad1cb2da3b0c87")
+                        click(1130, 749)
+                        time.sleep(0.5)
                         save_frames()
                         assert len(previews) == 2 and not requests("tasks.start") and task() == before
                         print("PASS panel invalidated on buffer edit and Undo")
@@ -1447,7 +1508,69 @@ def write_scenario(stack, env, data):
                         assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == refusal
                                    for out, frame in trace)
                         assert len(previews) == 2 and not requests("queue.enqueue")
+                        if refusal == "busy":
+                            click(1120, 278)
+                            time.sleep(1)
+                            capture("refreshed")
+                            assert len(previews) == 2
+                            keys("shift+Tab", "Return")
+                            capture("retried-preview")
+                            save_frames()
+                            assert len(previews) == 3 and previews[-1] == request
+                            plans = [frame["result"]["preview_id"] for out, frame in trace
+                                     if not out and "context" in frame.get("result", {})]
+                            assert len(set(plans)) == 3 and len(requests("tasks.start")) == 1
                         print("PASS panel refusal without retry", refusal)
+                        return
+                    if restart_case:
+                        wait_for(lambda: connection.get("ready"), "replacement owner")
+                        time.sleep(2)
+                        desktop = open_desktop_window()
+                        focus(window)
+                        capture("lost")
+                        save_frames()
+                        assert not checks and len(writes) == 1
+                        click(1134, 162)
+                        time.sleep(1.7)
+                        rows = permissions(desktop, "second-grant", ["pending"])
+                        click(60 if panel_case == "restart-denied" else 180, rows[0])
+                        time.sleep(3)
+                        focus(window)
+                        capture("reauthorized")
+                        save_frames()
+                        grants = [frame["result"] for out, frame in trace if not out
+                                  and frame.get("result", {}).get("state") == "granted"
+                                  and "binding_id" in frame["result"]]
+                        assert len(requests("tasks.start")) == len(task()["runs"]) == 1
+                        assert task()["runs"][0]["state"] == "interrupted"
+                        if panel_case == "restart-denied":
+                            assert not checks and any(not out and frame.get("result", {}).get("state") == "denied"
+                                                      for out, frame in trace)
+                        else:
+                            assert grants[-1]["project_id"] != grants[0]["project_id"]
+                            current = grants[-1]["project_id"]
+                            assert requests("events.subscribe")[-1]["project_id"] == current
+                            if panel_case == "restart-replaced":
+                                assert not checks
+                            else:
+                                lookup, = requests("operations.get")
+                                assert lookup == dict(project_id=current, operation_id=writes[0])
+                                methods = [frame["method"] for out, frame in trace if out
+                                           and frame["method"] in ("tasks.start", "access.request",
+                                                                   "events.subscribe", "operations.get")]
+                                assert methods[-4:] == ["tasks.start", "access.request", "events.subscribe",
+                                                        "operations.get"], methods
+                                assert any(not out and frame.get("error", {}).get("data", {}).get("kind") == "access_denied"
+                                           for out, frame in trace)
+                                replies = [frame["result"] for out, frame in trace if not out
+                                           and frame.get("result", {}).get("operation_id") == writes[0]]
+                                if panel_case == "restart-unknown":
+                                    assert len(replies) == 1 and any(not out and frame.get("error", {}).get("data", {}).get("kind") == "outcome_unknown"
+                                                                     for out, frame in trace)
+                                else:
+                                    assert len(replies) == 2 and replies[-1]["project_id"] == current
+                                assert replies[-1]["task"]["task_id"] == request["task_id"]
+                        print("PASS", panel_case, "starts", writes, "lookups", checks, "one interrupted attempt")
                         return
                     wait_for(lambda: checks, "receipt after dropped reply")
                     capture("recovered")
@@ -2858,7 +2981,7 @@ def main():
                 assert saved and all(len(task["runs"]) == 1 and task["runs"][0]["state"] == "completed"
                                      for task in saved)
                 print("PASS G03 replacement owner has no pending decision or duplicate attempt")
-        elif (data / "run/ferron.sock").is_socket():
+        elif not restart_case and (data / "run/ferron.sock").is_socket():
             subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
 
 

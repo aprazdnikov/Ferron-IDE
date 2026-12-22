@@ -5,21 +5,26 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
+    panel-restart) scenarios=(panel-restart panel-restart-denied panel-restart-replaced panel-restart-unknown) ;;
+    panel-preview) scenarios=(panel-rules panel-legacy panel-without-confirm panel-without-snapshot) ;;
+    panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;
     panel-confirm) scenarios=(panel-confirm) ;;
     selection-checks) scenarios=(context-selection-saved context-selection-part context-selection-line context-selection-multi context-selection-ru context-selection-form context-selection-dirty context-selection-private context-selection-ignored context-selection-change context-selection-edit context-selection-neighbor context-selection-remove context-selection-cancel) ;;
     context-checks) scenarios=(context context-rules context-policy context-isolate context-late context-stale_rules context-1.0 context-1.1 context-revoke context-ascii context-utf8 context-limit_exceeded context-source context-options context-checkout context-preview-wrong context-rules-wrong context-rules-project context-final-rules context-replace-root context-instructions context-rules-instructions context-rules-ascii context-rules-utf8 context-access-extra context-verification context-workflow) ;;
     all) scenarios=(context queues archive-receipt pause preflight allow deny decision-receipt questions windows answer-revision race cycle conflict started legacy partial dual-draft short-lease lease-aba lease-denied lease-reverse lease-restricted claim message-claim message-late reservation review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|all]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-restart|panel-preview|panel-editor|panel-normal|all]" >&2; exit 2 ;;
 esac
 for scenario in "${scenarios[@]}"; do
     flags=()
     case "$scenario" in
-        panel-confirm|panel-busy|panel-undo|panel-outcome_unknown)
+        panel-*)
             flags=(-e F03_LIVE_QUEUE=context -e F04_PROBE=selection-confirm -e FERRON_TEST_CONTEXT_CONFIRM=1)
-            if [[ $scenario != panel-confirm ]]; then
+            if [[ $scenario == panel-busy || $scenario == panel-undo || $scenario == panel-outcome_unknown ]]; then
                 flags+=(-e "F04_REFUSAL=${scenario#panel-}")
+            elif [[ $scenario != panel-confirm ]]; then
+                flags+=(-e "F04_PANEL_CASE=${scenario#panel-}")
             elif [[ -n ${FERRON_FIXTURE_OWNER:-} ]]; then
                 flags+=(-v "$(realpath "$FERRON_FIXTURE_OWNER"):/opt/fixture-owner:ro")
             fi ;;
