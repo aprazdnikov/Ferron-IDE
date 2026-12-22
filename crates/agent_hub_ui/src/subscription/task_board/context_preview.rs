@@ -12,6 +12,7 @@ const UNSUPPORTED: &str = "Context unsupported · Draft kept locally";
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ButtonAction {
     Open,
+    OpenSelection,
     Back,
     Add,
     AddSelection,
@@ -446,7 +447,7 @@ impl Board {
             .ok_or("Task changed. Reopen the task")?;
         let id = card.task_id.clone();
         let available = self.context_available(&snapshot, card);
-        if matches!(action, Open | AddSelection) {
+        if matches!(action, Open | OpenSelection | AddSelection) {
             self.confirmation = None;
             self.contexts.editor_watch = self.active_editor(cx).map(|editor| {
                 cx.subscribe(&editor, |this, _, event, cx| {
@@ -467,7 +468,7 @@ impl Board {
                 })
             });
         }
-        if action == Open {
+        if matches!(action, Open | OpenSelection) {
             self.contexts.scope = Some(key(&snapshot, &id));
             self.contexts.open = true;
             self.contexts.invalidate();
@@ -491,7 +492,7 @@ impl Board {
         if !self.contexts.open || self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
             return Err(CHANGED);
         }
-        if action == AddSelection {
+        if matches!(action, AddSelection | OpenSelection) {
             let fragment = self
                 .selection_fragment(&snapshot, cx)
                 .ok_or(INVALID_SELECTION)?;
@@ -506,7 +507,9 @@ impl Board {
             fields.push(FieldsPair::new(Some(&fragment), window, cx));
             self.contexts.changed();
             self.keep_context(cx);
-            return Ok(());
+            if action == AddSelection {
+                return Ok(());
+            }
         }
         if matches!(action, Add | Remove(_)) {
             let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
@@ -535,7 +538,7 @@ impl Board {
             None
         };
         let sent = match action {
-            Open | Refresh => {
+            Open | OpenSelection | Refresh => {
                 self.contexts.invalidate();
                 None
             }

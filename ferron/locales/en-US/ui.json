@@ -236,6 +236,8 @@
   "ui-hub-task-effort": "Effort",
   "ui-hub-task-rules-profile": "Rules profile",
   "ui-hub-task-task-agent": "Task agent",
+  "ui-hub-selection-action": "Agent Hub: Add Selection to Selected Task",
+  "ui-hub-selection-task": "Select a planned task in Agent Hub first",
   "ui-hub-panel-toggle": "Agent Hub: Toggle Panel",
   "ui-hub-panel-running-tasks": "Running tasks",
   "ui-hub-panel-pending-decisions": "Pending decisions",

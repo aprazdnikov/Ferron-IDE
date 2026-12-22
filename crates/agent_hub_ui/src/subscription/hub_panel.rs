@@ -271,6 +271,22 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     })
     .detach();
     workspace.add_panel(hub, window, cx);
+    workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
+        if enabled(cx)
+            && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
+        {
+            // Reading the active editor requires the workspace update to have finished.
+            window.defer(cx, move |window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.overview = false;
+                    if let Some((_, board)) = &panel.live {
+                        board.update(cx, |board, cx| board.attach_selection(window, cx));
+                    }
+                    cx.notify();
+                });
+            });
+        }
+    });
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);
     });

@@ -55,6 +55,7 @@ impl MenuIndex {
         let original =
             match action.name() {
                 "agent_hub::ConnectProject" => "Agent Hub: Connect Project",
+                "agent_hub::AddSelectionToTask" => "Agent Hub: Add Selection to Selected Task",
                 "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",
                 "agent_hub::OpenMemory" => "Agent Hub: Open Memory",
                 "ferron::ToggleRun" => "Run",

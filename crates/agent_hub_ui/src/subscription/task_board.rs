@@ -1088,6 +1088,31 @@ impl Board {
     }
 }
 
+impl Board {
+    pub(super) fn attach_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot(cx) else {
+            return;
+        };
+        if self.busy
+            || self.inbox.is_some()
+            || self.queues.open
+            || !self
+                .card(&snapshot)
+                .is_some_and(|card| self.context_available(&snapshot, card))
+        {
+            self.message = Some("Select a planned task in Agent Hub first");
+        } else {
+            let action = if self.contexts.open {
+                context_preview::ButtonAction::AddSelection
+            } else {
+                context_preview::ButtonAction::OpenSelection
+            };
+            self.activate(Control::Context(action), window, cx);
+        }
+        cx.notify();
+    }
+}
+
 impl Form<Control> for Board {
     fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {

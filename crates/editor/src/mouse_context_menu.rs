@@ -273,6 +273,15 @@ pub fn deploy_context_menu(
             cx,
         );
 
+        let hub_selection = !disable_ai
+            && has_selections
+            && cx
+                .global::<settings::SettingsStore>()
+                .merged_settings()
+                .agent_hub
+                .as_ref()
+                .is_some_and(|settings| settings.enabled == Some(true))
+            && window.is_action_available(&crate::AddSelectionToTask, cx);
         let is_markdown = editor
             .buffer()
             .read(cx)
@@ -353,6 +362,12 @@ pub fn deploy_context_menu(
                         quick_launch: false,
                     }),
                 )
+                .when(hub_selection, |menu| {
+                    menu.action(
+                        label("Agent Hub: Add Selection to Selected Task"),
+                        Box::new(crate::AddSelectionToTask),
+                    )
+                })
                 .when(!disable_ai && has_selections, |this| {
                     this.action(label("Add to Agent Thread"), Box::new(AddSelectionToThread))
                 })
