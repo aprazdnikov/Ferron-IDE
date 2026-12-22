@@ -1,6 +1,9 @@
 use crate::context::{ContextDraft, Fragment, INVALID, LIMIT, TOO_LONG, safe_text};
 pub(super) use agent_hub::client::agent_hub::wire::context::text_hash as digest;
-use agent_hub::client::agent_hub::wire::{Counter, ProjectId, context::Source};
+use agent_hub::client::agent_hub::wire::{
+    Counter, ProjectId,
+    context::{Origin, Source},
+};
 #[cfg(test)]
 use serde_json::Value;
 const CHANGED: &str = "Context changed. Review again";
@@ -40,6 +43,82 @@ impl Candidate<'_> {
     }
 }
 
+enum EditorInput {
+    Line(usize),
+    Symbol(std::ops::Range<usize>),
+    CodeAction(std::ops::Range<usize>),
+    File,
+}
+
+impl Candidate<'_> {
+    fn fragment(
+        &self,
+        scope: &Scope,
+        index: usize,
+        input: EditorInput,
+        unsaved: bool,
+    ) -> Result<Fragment, &'static str> {
+        if !self.permitted(scope) {
+            return Err(INVALID);
+        }
+        let document = std::str::from_utf8(self.bytes).map_err(|_| INVALID)?;
+        let range = match input {
+            EditorInput::File => None,
+            EditorInput::Line(cursor) => {
+                let left = document.get(..cursor).ok_or(INVALID)?;
+                let right = document.get(cursor..).ok_or(INVALID)?;
+                let start = left.rfind('\n').map_or(0, |offset| offset + 1);
+                Some(start..cursor + right.find('\n').unwrap_or(right.len()))
+            }
+            EditorInput::Symbol(range) | EditorInput::CodeAction(range) => Some(range),
+        };
+        let path = self.path.to_owned();
+        let (text, origin) = if let Some(range) = range {
+            let text = document
+                .get(range.clone())
+                .filter(|text| !text.is_empty())
+                .ok_or(INVALID)?;
+            let prefix = document.get(..range.start).ok_or(INVALID)?;
+            let start_line =
+                u32::try_from(prefix.matches('\n').count() + 1).map_err(|_| INVALID)?;
+            let span = u32::try_from(
+                text.strip_suffix('\n')
+                    .unwrap_or(text)
+                    .matches('\n')
+                    .count(),
+            )
+            .map_err(|_| INVALID)?;
+            let end_line = start_line.checked_add(span).ok_or(INVALID)?;
+            (
+                text,
+                Origin::Selection {
+                    path,
+                    start_line,
+                    end_line,
+                },
+            )
+        } else {
+            (document, Origin::File { path })
+        };
+        if text.len() > LIMIT {
+            return Err(TOO_LONG);
+        }
+        let source = Source {
+            text: text.to_owned(),
+            sha256: digest(text),
+            unsaved,
+            origin,
+        };
+        source.validate().map_err(|_| INVALID)?;
+        Ok(Fragment {
+            index,
+            source,
+            selection: None,
+            disk: (!unsaved).then(|| text.to_owned()),
+        })
+    }
+}
+
 pub(super) struct Fixture {
     pub scope: Scope,
     pub input: ContextDraft,
@@ -50,6 +129,10 @@ impl Fixture {
     pub fn new(scope: Scope) -> Result<Self, &'static str> {
         if !scope.trusted || !scope.writable {
             return Err(CHANGED);
+        }
+        #[cfg(feature = "test-client")]
+        if let Ok(mode) = std::env::var("FERRON_TEST_EDITOR_SOURCE") {
+            return Self::editor_example(scope, &mode);
         }
         let sources: Vec<Source> =
             serde_json::from_str(include_str!("context/sources.json")).map_err(|_| INVALID)?;
@@ -87,6 +170,44 @@ impl Fixture {
             input: ContextDraft { fragments },
             plan: None,
         })
+    }
+
+    fn editor_example(scope: Scope, mode: &str) -> Result<Self, &'static str> {
+        let function = "fn sum() -> i32 {\n    1 + 2\n}\n";
+        let document = format!("// сумма\n{function}");
+        let start = document.len() - function.len();
+        let input = match mode {
+            "line" => EditorInput::Line(start),
+            "symbol" => EditorInput::Symbol(start..document.len()),
+            "action" => EditorInput::CodeAction(start..document.len()),
+            "files" => EditorInput::File,
+            _ => return Err(INVALID),
+        };
+        let resolved = format!("{}/src/sum.rs", scope.root);
+        let candidate = Candidate {
+            path: "src/sum.rs",
+            resolved: &resolved,
+            private: false,
+            ignored: false,
+            bytes: document.as_bytes(),
+        };
+        let mut fragments = vec![candidate.fragment(&scope, 0, input, true)?];
+        if mode == "files" {
+            let second = Candidate {
+                path: "src/lib.rs",
+                resolved: &format!("{}/src/lib.rs", scope.root),
+                bytes: b"mod sum;\n",
+                ..candidate
+            };
+            fragments.push(second.fragment(&scope, 1, EditorInput::File, false)?);
+        }
+        let draft = Self {
+            scope,
+            input: ContextDraft { fragments },
+            plan: None,
+        };
+        draft.check(&draft.scope)?;
+        Ok(draft)
     }
 
     pub fn edit(&mut self, index: usize, text: String) {
@@ -329,6 +450,54 @@ mod tests {
         draft.edit(0, "password = hidden".into());
         assert_eq!(draft.confirm(&scope(), |_| unreachable!()), Err(INVALID));
         Ok(())
+    }
+
+    #[test]
+    fn editor_inputs_require_current_scope_and_new_consent() -> Result<(), &'static str> {
+        for (mode, location) in [
+            ("line", "src/sum.rs:2–2"),
+            ("symbol", "src/sum.rs:2–4"),
+            ("action", "src/sum.rs:2–4"),
+            ("files", "src/sum.rs"),
+        ] {
+            let mut draft = Fixture::editor_example(scope(), mode)?;
+            let first = draft.input.fragments.first().ok_or(INVALID)?;
+            assert_eq!(first.location(), location);
+            assert!(first.source.unsaved);
+            if mode == "files" {
+                assert_eq!(draft.input.fragments.len(), 2);
+                draft.exclude(1);
+            }
+            assert!(draft.plan.is_none());
+            draft.confirm(&scope(), fixture_preview)?;
+            draft.edit(0, "new".into());
+            assert!(draft.plan.is_none());
+            let mut changed = scope();
+            changed.buffer_version += 1;
+            assert_eq!(draft.confirm(&changed, |_| unreachable!()), Err(CHANGED));
+            changed = scope();
+            changed.root = "/b/demo";
+            assert_eq!(draft.confirm(&changed, |_| unreachable!()), Err(CHANGED));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn editor_ranges_are_byte_offsets_at_utf8_boundaries() {
+        let candidate = Candidate {
+            path: "x",
+            resolved: "/a/demo/x",
+            private: false,
+            ignored: false,
+            bytes: "я\n".as_bytes(),
+        };
+        for input in [
+            EditorInput::Line(1),
+            EditorInput::Symbol(0..1),
+            EditorInput::CodeAction(2..7),
+        ] {
+            assert!(candidate.fragment(&scope(), 0, input, false).is_err());
+        }
     }
 
     #[test]

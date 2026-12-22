@@ -3699,6 +3699,12 @@ def tasks_scenario(stack, roots):
         keys("shift+Tab", "Return")
         plan = panel("plan")
         assert plan != first_screen
+        if os.getenv("FERRON_TEST_EDITOR_SOURCE"):
+            keys("Escape")
+            assert panel("back-to-source") == first_screen
+            assert not (profile / "data/agent-hub/run/ferron.sock").exists()
+            print("PASS local preview and cancel", os.environ["FERRON_TEST_EDITOR_SOURCE"])
+            return
         keys("Escape")
         tabs(6)
         keys("Return")
