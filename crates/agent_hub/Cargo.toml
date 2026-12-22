@@ -30,8 +30,13 @@ util = { workspace = true, optional = true }
 
 [features]
 context-confirm-test = []
+context-queue-test = []
 ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]
 ferron-tests = ["ferron", "project/test-support", "gpui/test-support", "settings/test-support"]
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[example]]
+name = "selection_queue"
+required-features = ["context-queue-test"]

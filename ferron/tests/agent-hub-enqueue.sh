@@ -4,30 +4,22 @@ cd "$(dirname "$0")/../.."
 package=${HUB_PACKAGE:?Set HUB_PACKAGE to the isolated queue delivery}
 (
     cd "$package"
-    case "$(sha256sum DELIVERY.SHA256SUMS | cut -d' ' -f1)" in
-        25dd89f520df8aaebb90b65fc7339bff9741fe60c8954e366398a5ffdf6f3287)
-            client=328e8ed71befd57e1f1cf10afa799dbae59b60eb6959531c5f440a2df95deb92
-            protocol=e93506390f92c2ae2e46de11566d9b17890644a56fc3ea4d96182e1c6aab2447 ;;
-        5d3a0d15015c933accc3d1646008fc2761a1ae6c0cd9e4753aa7e74da3ad065c)
-            client=d49e65be4d7141528bbf25116b62d074ec97074e36f0875f029d094a7f1325f0
-            protocol=445bb82f6dbc472dbdf91dddd1992f3ff1b27408ce09f3bc72865183b5ea7ead ;;
-        *) echo "Unexpected Hub delivery" >&2; exit 1 ;;
-    esac
-    printf '%s  CLIENT.SHA256SUMS\n%s  protocol/ferron/v1/SHA256SUMS\n' "$client" "$protocol" | sha256sum --quiet -c -
+    sha256sum --quiet -c - <<'HASH'
+5d3a0d15015c933accc3d1646008fc2761a1ae6c0cd9e4753aa7e74da3ad065c  DELIVERY.SHA256SUMS
+d49e65be4d7141528bbf25116b62d074ec97074e36f0875f029d094a7f1325f0  CLIENT.SHA256SUMS
+445bb82f6dbc472dbdf91dddd1992f3ff1b27408ce09f3bc72865183b5ea7ead  protocol/ferron/v1/SHA256SUMS
+HASH
     sha256sum --quiet -c DELIVERY.SHA256SUMS
     sha256sum --quiet -c CLIENT.SHA256SUMS
     cd protocol/ferron/v1
     sha256sum --quiet -c SHA256SUMS
 )
-mkdir -p target
-work=$(mktemp -d "$PWD/target/confirm.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-cp -R "$package"/{Cargo.toml,Cargo.lock,crates,protocol} "$work/"
-mkdir -p "$work/crates/hub-client/examples"
-cp ferron/tests/agent-hub-enqueue.rs "$work/crates/hub-client/examples/ferron.rs"
-export CARGO_TARGET_DIR="$PWD/target/hub-enqueue"
-cargo build --manifest-path "$work/Cargo.toml" --locked --offline -p hub-client --example ferron
-export FERRON_QUEUE_CLIENT="$CARGO_TARGET_DIR/debug/examples/ferron"
+for crate in hub-client hub-protocol; do
+    diff -qr "$package/crates/$crate/src" "vendor/agent-hub/crates/$crate/src"
+done
+diff -qr "$package/protocol/ferron/v1" ferron/tests/fixtures/agent-hub/v1
+cargo build --locked --offline -p agent_hub --features context-queue-test --example selection_queue
+FERRON_QUEUE_CLIENT="${CARGO_TARGET_DIR:-$PWD/target}/debug/examples/selection_queue"
 deps=()
 if [[ -n ${G03_X11_PREFIX:-} ]]; then
     deps+=(--ro-bind "$(realpath "$G03_X11_PREFIX")" /x11)
