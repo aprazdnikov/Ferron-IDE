@@ -1087,9 +1087,9 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
         lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
-    if creation and explain in ("create-lost", "create-busy"):
+    if creation and explain in ("create-lost", "create-busy", "create-lookup"):
         drop_method = "tasks.create"
-    if edit_loss and edit_loss != "refused":
+    if edit_loss and edit_loss not in ("refused", "primary"):
         drop_method = "tasks.edit"
     previews = []
     def proxy():
@@ -1109,6 +1109,17 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                             while b"\n" in buffers[source]:
                                 line, buffers[source] = buffers[source].split(b"\n", 1)
                                 message = json.loads(line)
+                                if source is owner and message.get("result", {}).get("operation_id"):
+                                    card = message["result"].get("task", {})
+                                    if (explain in ("create-existing", "create-equal", "create-lookup")
+                                            and card.get("task_id") == "4" and not connection.get("swapped")
+                                            and (explain != "create-lookup" or lookup == message.get("id"))):
+                                        card["task_id"] = "3"
+                                        connection["swapped"] = True
+                                        line = json.dumps(message).encode()
+                                    if edit_loss == "primary" and card.get("revision") == "2" and not lookup:
+                                        card["task_id"] = "900"
+                                        line = json.dumps(message).encode()
                                 if trace is not None:
                                     trace.append((source is ide, message))
                                 if source is ide:
@@ -1171,7 +1182,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         del message["result"]
                                         message["error"] = dict(code=-32000, message="Revoked", data=dict(kind="access_denied"))
                                         line = json.dumps(message).encode()
-                                    if (edit_loss or explain == "create-busy") and lookup and message.get("id") == lookup and len(checks) <= (2 if edit_loss.endswith("-twice") else 1):
+                                    if ((edit_loss and edit_loss != "primary") or explain == "create-busy") and lookup and message.get("id") == lookup and len(checks) <= (2 if edit_loss.endswith("-twice") else 1):
                                         assert message["result"]["operation_id"] == writes[0]
                                         kind = edit_loss.split("-")[0] or "busy"
                                         if kind in ("revision", "task_id"):
@@ -1520,6 +1531,20 @@ def write_scenario(stack, env, data):
                     json.dumps(dict(outgoing=out, frame=frame), ensure_ascii=False) + "\n"
                     for out, frame in trace))
 
+        prior = explain in ("create-existing", "create-equal", "create-lookup")
+        if prior:
+            keys("Tab", "Tab", "Tab", "Return")
+            type_text("New example" if explain == "create-equal" else "Prior task")
+            keys("Tab")
+            type_text("Original")
+            keys("Tab", "Return")
+            time.sleep(1)
+            capture("prior-task")
+            assert str(task()["id"]) == "3"
+            keys("Escape")
+            trace.clear()
+            writes.clear()
+            checks.clear()
         keys("ctrl+shift+a")
         time.sleep(0.6)
         type_text("agent hub " + palette_command)
@@ -1528,6 +1553,31 @@ def write_scenario(stack, env, data):
         assert not requests("tasks.create") and not previews
         keys("Tab", "Tab", "Tab", "Tab", "Return")
         capture("target-form")
+        if explain in ("create-untouched", "create-changed"):
+            initial = panel_rows(205, 295)
+            if explain == "create-changed":
+                type_text("Local refactoring")
+                keys("Tab", "ctrl+a")
+                type_text("Local edits")
+                capture("first-edited")
+            first = panel_rows(282, 297, 1066, 1132)
+            for name in ("tests", "refactoring"):
+                keys("Escape", "ctrl+shift+a")
+                time.sleep(0.6)
+                type_text("agent hub " + name)
+                capture(name + "-palette")
+                keys("Return")
+                capture(name + "-choice")
+                keys("Tab", "Tab", "Tab", "Tab", "Return")
+                capture(name + "-form")
+                evidence()
+                if name == "tests":
+                    assert initial != panel_rows(205, 295)
+                else:
+                    assert first == panel_rows(282, 297, 1066, 1132)
+            assert not requests("tasks.create") and not previews
+            print("PASS separate task templates and edits")
+            return
         type_text("New example")
         keys("Tab", "ctrl+a")
         type_text("Review this function")
@@ -1544,16 +1594,60 @@ def write_scenario(stack, env, data):
         capture("target-created")
         evidence()
         create, = requests("tasks.create")
-        if explain == "create-busy":
-            wait_for(lambda: checks, "automatic create lookup")
+        if restart_case:
+            wait_for(lambda: connection.get("ready"), "replacement owner")
+            time.sleep(2)
+            desktop = open_desktop_window()
+            focus(window)
+            capture("lost")
+            evidence()
+            assert not checks and not previews
+            click(1134, 162)
+            time.sleep(1.7)
+            if panel_case == "restart-replaced":
+                evidence()
+                assert not checks and not previews and len(requests("tasks.create")) == 1
+                print("PASS replacement root blocked")
+                return
+            rows = permissions(desktop, "second-grant", ["pending"])
+            click(180 if panel_case != "restart-denied" else 60, rows[0])
+            time.sleep(4)
+            focus(window)
+            capture("reauthorized")
+            evidence()
+            if panel_case == "restart-denied":
+                assert not checks and not previews
+                print("PASS denied replacement grant")
+                return
+            assert len(requests("events.subscribe")) >= 2
+            assert requests("operations.get")[-1]["project_id"] == requests("events.subscribe")[-1]["project_id"]
+            if panel_case in ("restart-unknown", "restart-drop"):
+                click(1103, 206)
+                time.sleep(1.5)
+                capture("target-checked")
+                evidence()
+            assert checks == [create["operation_id"]] * (2 if panel_case != "restart" else 1)
+            assert not previews
+            click(1110, 358)
+            time.sleep(1)
+            capture("created-again")
+        if explain == "create-busy" or prior:
+            if explain in ("create-busy", "create-lookup"):
+                wait_for(lambda: checks, "automatic create lookup")
             click(1103, 206)
             time.sleep(1)
             capture("target-checked")
-        assert checks == [create["operation_id"]] * {"create-lost": 1, "create-busy": 2}.get(explain, 0)
+        evidence()
+        if not restart_case:
+            count = {"create-lost": 1, "create-busy": 2, "create-lookup": 2}.get(explain, int(prior))
+            assert checks == [create["operation_id"]] * count
         assert task()["title"] == create["title"] == "New example"
         assert task()["prompt"] == create["prompt"] == "Review this function"
         assert not previews and not any(out and expected_text in str(frame) for out, frame in trace)
-        keys("shift+Tab", "shift+Tab", "Return")
+        if restart_case:
+            click(1104, 304)
+        else:
+            keys("shift+Tab", "shift+Tab", "Return")
         time.sleep(1)
         capture("target-local")
         assert not previews and requests("projects.rules")
@@ -1817,7 +1911,15 @@ def write_scenario(stack, env, data):
                     print("PASS write refused by owner")
                     return
                 assert edit["prompt"] == selected_task()["prompt"] == instruction
-                if edit_loss:
+                if edit_loss == "primary":
+                    capture("primary-rejected")
+                    edit_evidence()
+                    assert not checks
+                    click(1103, 206)
+                    time.sleep(1)
+                    assert checks == [edit["operation_id"]]
+                    capture("primary-checked")
+                elif edit_loss:
                     wait_for(lambda: checks, "automatic tasks.edit lookup")
                     time.sleep(1)
                     assert len(writes) == 1 and checks == writes
