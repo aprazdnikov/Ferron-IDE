@@ -649,6 +649,7 @@ impl Worker {
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
+        let task_change = matches!(command, Command::Edit(_) | Command::Create(_));
         let lookup = match &command {
             Command::Lookup(query) => Some(query.operation_id.clone()),
             _ => None,
@@ -662,6 +663,7 @@ impl Worker {
         let mut result = match response {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
+            Err(hub_client::Error::Protocol(_)) if task_change => Err(Kind::OutcomeUnknown),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
                 Err(Kind::WrongProject)
             }
