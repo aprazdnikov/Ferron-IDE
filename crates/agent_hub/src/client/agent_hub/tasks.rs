@@ -640,13 +640,17 @@ impl Worker {
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
+        let lookup = match &command {
+            Command::Lookup(query) => Some(query.operation_id.clone()),
+            _ => None,
+        };
         let response = command.execute(connection);
         let untrusted_enqueue = enqueue
             && matches!(
                 &response,
                 Err(hub_client::Error::Protocol(Kind::WrongProject))
             );
-        let result = match response {
+        let mut result = match response {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
@@ -705,17 +709,23 @@ impl Worker {
         }
         if let Ok(Response::Receipt(receipt)) = &result {
             let mut shared = self.current()?;
-            if shared.tasks.lost_start.as_ref().is_some_and(|lost| {
-                lost.operation == receipt.operation_id
+            if let Some(lost) = &shared.tasks.lost_start
+                && lookup.as_ref() == Some(&lost.operation)
+                && lost.root == project.actual_root
+            {
+                if lost.operation == receipt.operation_id
                     && lost.enqueue_revision.is_none_or(|revision| {
                         receipt.active.is_none()
                             && revision.checked_add(1) == Some(receipt.task.revision.0)
                     })
                     && lost.task == receipt.task.task_id
                     && project.project_id == receipt.project_id
-                    && lost.root == project.actual_root
-            }) {
-                shared.tasks.forget_start();
+                {
+                    shared.tasks.forget_start();
+                } else if lost.enqueue_revision.is_some() {
+                    // A mismatched lookup is not an operation_conflict from the owner.
+                    result = Err(Kind::OutcomeUnknown);
+                }
             }
         }
         let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));

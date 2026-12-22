@@ -25,6 +25,10 @@ case "${1:-all}" in
             panel-enqueue-edit-live-other panel-enqueue-edit-removed panel-enqueue-edit-live-removed
             panel-enqueue-receipt-task panel-enqueue-receipt-revision panel-enqueue-receipt-twice
             panel-enqueue-receipt-project panel-enqueue-receipt-project-denied
+            panel-enqueue-live-bad-task panel-enqueue-live-bad-revision
+            panel-enqueue-live-bad-task-twice panel-enqueue-live-bad-revision-twice
+            panel-enqueue-manual-bad-task panel-enqueue-manual-bad-revision
+            panel-enqueue-manual-bad-task-twice panel-enqueue-manual-bad-revision-twice
             panel-enqueue-receipt-project-replaced panel-enqueue-stale)
         ;;
     panel-editor|panel-normal) scenarios=("$1") ;;
