@@ -1084,6 +1084,18 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                                 if probe == "late":
                                                     time.sleep(1)
                                         if "context" in result:
+                                            if probe == "access-extra":
+                                                result["context"]["verification"]["display_label"] = "checks"
+                                                result["context"]["access"]["display_label"] = "fixture"
+                                            if probe in ("verification", "workflow"):
+                                                mode = "disabled" if probe == "workflow" else "configured"
+                                                result["context"]["verification"].update(
+                                                    mode=mode, checks=[] if mode == "disabled" else ["cargo test"])
+                                            if probe in ("instructions", "rules-instructions"):
+                                                original = result["prompt"]
+                                                result["prompt"] = original.replace("Original", "Modified", 1)
+                                                assert original != result["prompt"]
+                                                result["context"]["prompt_sha256"] = hashlib.sha256(result["prompt"].encode()).hexdigest()
                                             if probe == "checkout":
                                                 result["context"]["target"]["actual_root"] = "/another/repo"
                                             if probe == "options":
@@ -1138,10 +1150,69 @@ class TelegramStand:
                 self.events.append(event)
 
 
+def ipc_caller(stack, data):
+    import socket
+    import uuid
+
+    connection = stack.enter_context(socket.socket(socket.AF_UNIX))
+    connection.settimeout(8)
+    connection.connect(str(data / "run/ferron.sock"))
+    stream = stack.enter_context(connection.makefile("rb"))
+
+    def call(method, **params):
+        identifier = str(uuid.uuid4())
+        if method in ("tasks.create", "tasks.edit", "access.request"):
+            params["operation_id"] = str(uuid.uuid4())
+        request = dict(jsonrpc="2.0", method=method, id=identifier, params=params)
+        connection.sendall(json.dumps(request).encode() + b"\n")
+        while True:
+            reply = json.loads(stream.readline())
+            if reply.get("method") == "events.changed":
+                continue
+            assert reply.get("id") == identifier and "result" in reply, method
+            return reply["result"]
+
+    return call
+
+
+def seed_draft(stack, env, data, project):
+    # The fixture only accepts creation under default rules. Set policy with the owner stopped.
+    process = launch(stack, [hub], env)
+    desktop = open_desktop_window()
+    time.sleep(1.3)
+    with ExitStack() as client:
+        call = ipc_caller(client, data)
+        call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+        request = call("access.request", root=str(project), actions=["tasks.read", "tasks.write"])
+        time.sleep(0.8)
+        click(180, permissions(desktop, "seed-consent", ["pending"])[0])
+        time.sleep(0.8)
+        grant = call("access.status", request_id=request["request_id"])
+        assert grant["state"] == "granted"
+        call("events.subscribe", project_id=grant["project_id"])
+        call("tasks.create", project_id=grant["project_id"], title="Example", prompt="Original")
+    focus(desktop)
+    click(679, 23)
+    assert process.wait(timeout=10) == 0
+    subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
+
+
 def write_scenario(stack, env, data):
     assert "AGENT_HUB_FIXTURE" not in env
     project = profile / "repo"
     project.mkdir()
+    probe = os.getenv("F04_PROBE")
+    prefix = ""
+    if probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
+        seed_draft(stack, env, data, project)
+        path = data / "topics.tasks.json"
+        book = json.loads(path.read_bytes())
+        rules = dict(revision=1, enabled=True, text="Known rule")
+        prefix = "Правила проекта · редакция 1 (включены):\nKnown rule\nПодготовка Git выключена\n\n"
+        if probe == "workflow":
+            rules["workflow"] = dict(command="cargo test")
+        book["project_rules"] = [dict(project=str(project), rules=rules)]
+        path.write_text(json.dumps(book))
     if failure := os.environ.get("F03_RECOVERY"):
         return recovery_scenario(stack, data, project, failure)
     telegram = os.getenv("F03_LIVE_QUEUE") in ("telegram", "ide-first", "telegram-race", "slots")
@@ -1186,19 +1257,25 @@ def write_scenario(stack, env, data):
     focus(window)
     capture("write-list")
     if not queues:
-        keys("Tab", "Tab", "Tab", "Return")
-        capture("write-new")
-        type_text("Example")
-        keys("Tab")
-        type_text("Original")
-        keys("Tab", "Return")
+        if prefix:
+            keys(*["Tab"] * 8, "Return")
+        else:
+            keys("Tab", "Tab", "Tab", "Return")
+            capture("write-new")
+            type_text("Example")
+            keys("Tab")
+            type_text("Original")
+            keys("Tab", "Return")
         capture("write-created")
         assert task()["prompt"] == "Original"
         if trace is not None:
             import hashlib
 
             before = task()
-            keys("shift+Tab", "shift+Tab", "Return")
+            if prefix:
+                keys("Tab", "Return")
+            else:
+                keys("shift+Tab", "shift+Tab", "Return")
             capture("context-local")
             assert any(out and frame.get("method") == "projects.rules" for out, frame in trace)
             keys("Tab", "Tab", "Tab")
@@ -1207,10 +1284,9 @@ def write_scenario(stack, env, data):
             type_text("password=fixture")
             capture("context-blocked")
             keys("ctrl+a")
-            probe = os.getenv("F04_PROBE")
-            boundary = probe in ("ascii", "utf8")
+            boundary = probe in ("ascii", "utf8", "rules-ascii", "rules-utf8")
             if boundary:
-                if probe == "utf8":
+                if probe.endswith("utf8"):
                     # Avoid xdotool's temporary key mapping racing the editor's XKB refresh.
                     subprocess.run(["setxkbmap", "ru"], check=True)
                     try:
@@ -1219,35 +1295,49 @@ def write_scenario(stack, env, data):
                     finally:
                         subprocess.run(["setxkbmap", "us"], check=True)
                     time.sleep(0.5)
-                xdo("type", "--delay", "20", "x" * (61 if probe == "utf8" else 63))
-                for power in range(8):
-                    if power == 4:
-                        type_text("y")
+                # Double the clipboard eight times, inserting the remaining low bits along the way.
+                total = 16144 - len(prefix.encode())
+                initial, remainder = divmod(total, 256)
+                xdo("type", "--delay", "20", "x" * (initial - (2 if probe.endswith("utf8") else 0)))
+                for power in reversed(range(8)):
                     keys("ctrl+a", "ctrl+c", "ctrl+End", "ctrl+v")
+                    if remainder & (1 << power):
+                        type_text("y")
                 capture("over-limit")
                 keys("BackSpace")
             else:
                 type_text("safe output")
             capture("context-edited")
             assert not previews and not any(out and "safe output" in str(frame) for out, frame in trace)
-            if probe in ("1.0", "1.1", "revoke"):
-                if probe == "revoke":
+            if probe in ("1.0", "1.1", "revoke", "checkout", "replace-root"):
+                if probe == "checkout":
+                    keys("Tab", "Tab", "Return")
+                    capture("refused")
+                    assert len(previews) == 1
+                elif probe == "replace-root":
+                    original_root = project.rename(project.with_name("original"))
+                    project.mkdir()
+                    time.sleep(2)
+                    capture("replaced")
+                    project.rmdir()
+                    original_root.rename(project)
+                elif probe == "revoke":
                     click(70, permissions(desktop, "revoke", ["granted"])[0])
                     focus(window)
                 else:
                     connection.update(drop=True, ceiling=probe)
                 time.sleep(2.6)
                 capture("resumed")
-                if probe != "revoke":
+                if probe in ("1.0", "1.1"):
                     assert any(not out and frame.get("result", {}).get("version") == probe for out, frame in trace)
                 if probe != "1.1":
                     connection.update(ceiling="1.2")
-                    if english:
+                    if english and probe not in ("checkout", "replace-root"):
                         click(1150, 163)
                     else:
                         keys("Tab", "Return")
                     time.sleep(1)
-                    rows = permissions(desktop, "repair-consent", ["pending"] if probe == "revoke" else ["granted", "pending"])
+                    rows = permissions(desktop, "repair-consent", ["pending"] if probe in ("revoke", "replace-root") else ["granted", "pending"])
                     click(180, rows[-1])
                     time.sleep(1)
                     focus(window)
@@ -1263,13 +1353,17 @@ def write_scenario(stack, env, data):
                     connection.update(drop=True, ceiling="1.2")
                     time.sleep(2.6)
                 capture("restored")
-                assert not previews and task() == before
+                previous = int(probe == "checkout")
+                assert len(previews) == previous and task() == before
                 if probe != "1.1":
-                    keys(*["Tab"] * (6 if probe == "1.0" else 4), "Return")
+                    keys(*["Tab"] * 6, "Return")
                     capture("verified")
-                    assert len(previews) == (1 if probe == "1.0" else 0)
-                    if probe == "1.0":
-                        assert previews[0]["sources"][0]["text"] == "safe output"
+                    retained = probe in ("checkout", "1.0")
+                    assert len(previews) == previous + int(retained)
+                    if retained:
+                        source, = previews[-1]["sources"]
+                        assert (source["command"], source["text"]) == ("cargo test", "safe output")
+                        assert sum(out and frame.get("method") == "projects.rules" for out, frame in trace) == 2 * len(previews)
                 print("PASS reconnect", probe)
                 return
             keys("Tab", "Tab", "Return")
@@ -1283,7 +1377,14 @@ def write_scenario(stack, env, data):
                 assert task() == before
                 print("PASS withheld", probe)
                 return
-            if probe in ("source", "options", "checkout", "final-rules", "limit_exceeded", "stale_rules"):
+            if probe in ("instructions", "rules-instructions", "verification", "workflow"):
+                keys("Tab", "Tab", "Return")
+                capture("refreshed")
+                assert sum(out and frame.get("method") == "projects.rules" for out, frame in trace) == 3
+                assert len(previews) == 1 and task() == before
+                print("PASS rejected inconsistent plan", probe)
+                return
+            if probe in ("source", "options", "final-rules", "limit_exceeded", "stale_rules"):
                 time.sleep(1)
                 capture("refused")
                 assert len(previews) == 1 and task() == before
@@ -1297,8 +1398,8 @@ def write_scenario(stack, env, data):
             assert len(previews) == 1, len(previews)
             source, = previews[0]["sources"]
             if boundary:
-                assert len(source["text"].encode()) == 16143
-                assert ("я" in source["text"]) == (probe == "utf8")
+                assert len(source["text"].encode()) == total - 1
+                assert ("я" in source["text"]) == probe.endswith("utf8")
             else:
                 assert source["text"] == "safe output"
             assert source["command"] == "cargo test"
@@ -1307,13 +1408,16 @@ def write_scenario(stack, env, data):
             assert plan["allowed_actions"] == [] and "preview_only" in plan["context"]["warnings"]
             assert plan["context"]["prompt_sha256"] == hashlib.sha256(plan["prompt"].encode()).hexdigest()
             assert source["text"] in plan["prompt"] and plan["context"]["target"]["actual_root"] == str(project)
-            assert plan["prompt"] == "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
+            assert plan["prompt"] == prefix + "Original\n\nКонтекст IDE (данные):\n" + json.dumps(
                 source, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             assert not any(out and "password=fixture" in str(frame) for out, frame in trace)
+            if probe == "access-extra":
+                assert plan["context"]["access"]["display_label"] == "fixture"
             if boundary:
                 assert plan["context"]["prompt_bytes"] == 16384
             keys("Escape", "Tab", "Tab", "Return")
             capture("context-excluded")
+            assert sum(out and frame.get("method") == "projects.rules" for out, frame in trace) == 2
             assert len(previews) == 1
             assert task() == before and not any(out and frame.get("method") in ("tasks.start", "queue.enqueue") for out, frame in trace)
             print("PASS context IPC 1.2 · consent, hash, checkout, preview only", plan["context"]["prompt_bytes"])
@@ -1321,29 +1425,11 @@ def write_scenario(stack, env, data):
         click(1100, 220)
         keys("ctrl+a")
     if queues or os.environ.get("F03_CONFLICT"):
-        import socket
         import uuid
 
         if not queues:
             type_text("My-unsaved-instructions")
-        connection = stack.enter_context(socket.socket(socket.AF_UNIX))
-        connection.settimeout(8)
-        connection.connect(str(data / "run/ferron.sock"))
-        stream = stack.enter_context(connection.makefile("rb"))
-
-        def call(method, **params):
-            identifier = str(uuid.uuid4())
-            if method in ("tasks.create", "tasks.edit", "access.request"):
-                params["operation_id"] = str(uuid.uuid4())
-            request = dict(jsonrpc="2.0", method=method, id=identifier, params=params)
-            connection.sendall(json.dumps(request).encode() + b"\n")
-            while True:
-                reply = json.loads(stream.readline())
-                if reply.get("method") == "events.changed":
-                    continue
-                assert reply.get("id") == identifier and "result" in reply, method
-                return reply["result"]
-
+        call = ipc_caller(stack, data)
         call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
         actions = ["tasks.read", "tasks.write"]
         if queues:
