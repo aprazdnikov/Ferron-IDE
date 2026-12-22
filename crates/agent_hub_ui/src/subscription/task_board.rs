@@ -1016,22 +1016,11 @@ impl Board {
         .detach();
     }
 
-    fn accept_enqueue(&mut self, receipt: Receipt) {
+    fn accept_enqueue(&mut self, _receipt: Receipt) {
         self.message = None;
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|(task, _)| task == &receipt.task.task_id)
-        {
-            self.contexts.open = false;
-            self.confirmation = None;
-            self.editing = false;
-            self.selected = None;
-            self.known.remove(&receipt.task.task_id);
-        }
         #[cfg(feature = "context-queue-test")]
         {
-            self.queued_selection = Some(receipt);
+            self.queued_selection = Some(_receipt);
         }
     }
 
@@ -1043,6 +1032,7 @@ impl Board {
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        let form = self.prompt.entity_id();
         let action = self.action;
         let submitted = self.selected.as_ref().map(|(id, _)| id.clone());
         let options = self.values(cx);
@@ -1065,6 +1055,24 @@ impl Board {
             if this
                 .update(cx, |this, cx| {
                     this.busy = false;
+                    // A later receipt lookup has no ownership of the currently open form.
+                    if let Command::QueueSelection(request) = &command
+                        && (matches!(&result, Ok(Response::Receipt(receipt))
+                            if command.confirms(receipt, &snapshot.view.project_id))
+                            || matches!(&result, Err(Kind::OutcomeUnknown)))
+                        && this.contexts.open
+                        && this.prompt.entity_id() == form
+                        && this.selected.as_ref().is_some_and(|(task, revision)| {
+                            task == &request.enqueue.task_id
+                                && revision.0 == request.enqueue.expected_revision.0
+                        })
+                    {
+                        this.contexts.open = false;
+                        this.confirmation = None;
+                        this.editing = false;
+                        this.selected = None;
+                        this.known.remove(&request.enqueue.task_id);
+                    }
                     this.message = match result {
                         Ok(Response::Plan(plan)) => {
                             if let Some(request) = preview
@@ -1251,9 +1259,6 @@ impl Board {
                                     request.enqueue.task_id.clone(),
                                     request.enqueue.operation_id.clone(),
                                 ));
-                                this.contexts.open = false;
-                                this.editing = false;
-                                this.selected = None;
                                 this.message = None;
                                 cx.notify();
                                 return;

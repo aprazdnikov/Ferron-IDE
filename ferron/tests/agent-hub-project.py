@@ -26,6 +26,7 @@ step_scenario = os.getenv("F03_STEP", "")
 step_case = step_scenario.removeprefix("edited-").removeprefix("escape-")
 panel_case = os.getenv("F04_PANEL_CASE", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
+edit_after_enqueue = enqueue_case.startswith("edit-")
 restart_case = panel_case.startswith("restart") or enqueue_case.startswith("restart")
 options_case = panel_case.startswith("options-")
 edit_case = panel_case.startswith("dirty-")
@@ -1058,7 +1059,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     if step_case.startswith(("drop-", "unknown-")):
         drop_method = "tasks." + step_case.split("-", 1)[1]
     if probe == "selection-confirm":
-        drop_method = "queue.enqueue" if enqueue_case in ("live", "manual", "foreign", "bad-revision") or (enqueue_case and restart_case) else "tasks.start"
+        drop_method = "queue.enqueue" if edit_after_enqueue or enqueue_case in ("live", "manual", "foreign", "bad-revision") or (enqueue_case and restart_case) else "tasks.start"
     previews = []
     def proxy():
         while listener.fileno() >= 0:
@@ -1156,7 +1157,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         connection.pop("transition")(message["result"])
                                     if lost and message.get("id") == lost:
                                         assert message["result"]["operation_id"] == writes[0]
-                                        if step_case.startswith("unknown-") or enqueue_case in ("manual", "foreign", "bad-revision"):
+                                        if step_case.startswith("unknown-") or (edit_after_enqueue and "live" not in enqueue_case) or enqueue_case in ("manual", "foreign", "bad-revision"):
                                             message = dict(jsonrpc="2.0", id=lost, error=dict(
                                                 code=-32000, message="Request rejected", data=dict(kind="outcome_unknown")))
                                             line = json.dumps(message).encode()
@@ -1779,23 +1780,82 @@ def write_scenario(stack, env, data):
                                 click(1120, 207)
                                 capture("finished")
                                 assert panel_rows(134, 157) != uuid_row
-                        if enqueue_case == "live":
+                        if enqueue_case == "live" or "live" in enqueue_case:
                             wait_for(lambda: checks, "automatic lookup")
                             time.sleep(1)
                             capture("recovered")
                             save_frames()
-                        assert checks == writes
-                        receipt = [frame["result"] for out, frame in trace if not out
-                                   and frame.get("result", {}).get("operation_id") == operation][0]
-                        assert receipt.get("active") is None and receipt["task"]["task_id"] == command["task_id"]
+                        if not edit_after_enqueue:
+                            assert checks == writes
+                        receipts = [frame["result"] for out, frame in trace if not out
+                                   and frame.get("result", {}).get("operation_id") == operation]
+                        assert receipts[0].get("active") is None and receipts[0]["task"]["task_id"] == command["task_id"]
                         rows = call("queue.list", project_id=scope)["queue"]
                         if enqueue_case in ("removed", "fast"):
                             assert not rows and "transition" not in connection
                         else:
                             row, = rows
                             assert row["task_id"] == command["task_id"] and row["state"] == "waiting"
+                        def verify_new_form():
+                            other = enqueue_case.endswith("other")
+                            target_id = blocker["task_id"] if other else command["task_id"]
+                            current = call("tasks.get", project_id=scope, task_id=target_id)["task"]
+                            assert int(current["revision"]) > int(command["expected_revision"])
+                            def open_form():
+                                keys(*(["shift+Tab"] * (3 if other else 1)), "Return")
+                                time.sleep(0.6)
+                            open_form()
+                            capture("new-form")
+                            if enqueue_case.endswith("removed"):
+                                keys("ctrl+a")
+                            type_text("NEWER-INSTRUCTIONS")
+                            capture("pending-edit")
+                            if "live" not in enqueue_case:
+                                assert not checks
+                                click(1120, 174)
+                                time.sleep(1)
+                            capture("receipt")
+                            save_frames()
+                            assert requests("operations.get") == [dict(project_id=command["project_id"], operation_id=operation)]
+                            keys("Escape")
+                            open_form()
+                            capture("reopen")
+                            if enqueue_case.endswith("removed"):
+                                keys("Return")
+                                time.sleep(1)
+                                save_frames()
+                                edit, = requests("tasks.edit")
+                                assert edit["prompt"] == "NEWER-INSTRUCTIONS"
+                                assert edit["task_id"] == target_id and edit["expected_revision"] == current["revision"]
+                                current = call("tasks.get", project_id=scope, task_id=target_id)["task"]
+                                keys("Escape")
+                                open_form()
+                                keys("Tab", "Tab", "Return")
+                            elif other:
+                                keys("Tab", "Return")
+                            else:
+                                keys("Tab", "Tab", "Return")
+                            capture("new-preview")
+                            save_frames()
+                            assert previews[-1]["task_id"] == target_id
+                            assert previews[-1]["expected_revision"] == current["revision"]
+                            if enqueue_case.endswith("removed"):
+                                assert any(not out and frame.get("result", {}).get("prompt") == "NEWER-INSTRUCTIONS"
+                                           for out, frame in trace)
+                            else:
+                                assert previews[-1].get("instructions") == "NEWER-INSTRUCTIONS", previews[-1]
+                            assert checks == writes == [operation] and len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+
+                        if edit_after_enqueue and enqueue_case.endswith("removed"):
+                            call("queue.dequeue", project_id=scope, task_id=command["task_id"],
+                                 expected_revision=receipts[0]["task"]["revision"], operation_id=str(uuid.uuid4()))
                         if enqueue_case != "fast":
                             release(blocker["task_id"])
+                        if edit_after_enqueue and enqueue_case.endswith("removed"):
+                            time.sleep(1)
+                            verify_new_form()
+                            print("PASS edit after removal")
+                            return
                         if enqueue_case == "removed":
                             time.sleep(1)
                             capture("removed")
@@ -1818,8 +1878,11 @@ def write_scenario(stack, env, data):
                         time.sleep(1)
                         capture("queue-completed")
                         save_frames()
+                        if edit_after_enqueue:
+                            verify_new_form()
                         assert len(attempts()) == 1 and not call("queue.list", project_id=scope)["queue"]
-                        assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start") and checks == writes
+                        assert len(requests("queue.enqueue")) == 1 and not requests("tasks.start")
+                        assert checks == writes
                         print("PASS one enqueue, one completed selection attempt")
                         return
                     if edit_case:

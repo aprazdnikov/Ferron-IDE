@@ -18,7 +18,9 @@ case "${1:-all}" in
             panel-enqueue-revoked-action panel-enqueue-changed panel-enqueue-live
             panel-enqueue-manual panel-enqueue-foreign panel-enqueue-bad-revision
             panel-enqueue-restart panel-enqueue-restart-again panel-enqueue-restart-denied
-            panel-enqueue-restart-replaced panel-enqueue-fast panel-enqueue-removed)
+            panel-enqueue-restart-replaced panel-enqueue-fast panel-enqueue-removed
+            panel-enqueue-edit-same panel-enqueue-edit-live-same panel-enqueue-edit-other
+            panel-enqueue-edit-live-other panel-enqueue-edit-removed panel-enqueue-edit-live-removed)
         ;;
     panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;
