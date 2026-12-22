@@ -6,7 +6,7 @@ test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
     panel-receipts) scenarios=(panel-direct-found panel-direct-unknown panel-direct-foreign panel-direct panel-direct-denied panel-direct-swap) ;;
-    step-drafts) scenarios=(step-retry step-resume step-drop-retry step-drop-resume) ;;
+    step-drafts) scenarios=(step-retry step-resume step-drop-retry step-drop-resume step-unknown-retry step-unknown-resume step-switch-retry step-switch-resume) ;;
     panel-revisions) scenarios=(panel-renewed panel-dirty-resaved-escape panel-dirty-resaved-options-escape panel-direct panel-direct-denied panel-direct-swap) ;;
     panel-drafts) scenarios=(panel-dirty-open panel-dirty-escape panel-dirty-options panel-dirty-options-escape panel-dirty-panel panel-dirty-panel-escape panel-dirty-panel-options panel-dirty-panel-options-escape) ;;
     panel-options) scenarios=(panel-options-model panel-options-mode panel-options-effort panel-options-empty) ;;

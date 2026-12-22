@@ -1053,8 +1053,8 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
     archive = os.getenv("F03_LIVE_QUEUE") == "archive-receipt"
     drop_method = {"archive-receipt": "tasks.archive", "decision-receipt": "approvals.respond"}.get(
         os.getenv("F03_LIVE_QUEUE"), "messages.enqueue")
-    if step_case.startswith("drop-"):
-        drop_method = "tasks." + step_case.removeprefix("drop-")
+    if step_case.startswith(("drop-", "unknown-")):
+        drop_method = "tasks." + step_case.split("-", 1)[1]
     if probe == "selection-confirm":
         drop_method = "tasks.start"
     previews = []
@@ -1143,9 +1143,15 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                         line = json.dumps(message).encode()
                                     if lost and message.get("id") == lost:
                                         assert message["result"]["operation_id"] == writes[0]
-                                        if restart_case:
-                                            connection["restart"]()
-                                        raise EOFError
+                                        if step_case.startswith("unknown-"):
+                                            message = dict(jsonrpc="2.0", id=lost, error=dict(
+                                                code=-32000, message="Request rejected", data=dict(kind="outcome_unknown")))
+                                            line = json.dumps(message).encode()
+                                            lost = None
+                                        else:
+                                            if restart_case:
+                                                connection["restart"]()
+                                            raise EOFError
                                     if os.getenv("F03_LIVE_QUEUE") == "preflight":
                                         # The release owner has no barrier before numbering a run.
                                         # Keep the live token and revision, hide only its number.
@@ -2684,6 +2690,20 @@ def write_scenario(stack, env, data):
         print("RUN", number, last.get("step_number", last["id"]), last.get("retry_of"), last["state"])
         assert last["state"] == "completed"
 
+    def check_step(action):
+        if step_case == "unknown-" + action:
+            assert not checks
+            capture("unknown")
+            click(1120, 198)
+            time.sleep(1)
+            capture("checked")
+            assert checks == writes and len(checks) == 1
+            keys("Escape")
+            click(1120, 459 if action == "retry" else 510)
+            time.sleep(0.7)
+        else:
+            keys("shift+Tab", "Return")
+
     def reopen_step(action):
         if step_case.endswith(action):
             keys("Escape")
@@ -2694,13 +2714,17 @@ def write_scenario(stack, env, data):
     def after_step(action):
         if step_case.endswith(action):
             capture("after-step")
+            type_text("Fresh")
+            keys("Tab", "Return")
+            capture("fresh-plan")
+            assert previews[-1].get("instructions") == "Fresh" and previews[-1]["action"] == "resume"
             if Path("/screens").is_dir():
                 Path("/screens/trace.jsonl").write_text("".join(
                     json.dumps(dict(outgoing=out, frame=frame)) + "\n" for out, frame in step_trace))
             methods = [frame["method"] for out, frame in step_trace if out]
             assert methods.count("tasks." + action) == 1
             assert "tasks.get" in methods[methods.index("tasks." + action)+1:]
-            assert checks == writes and len(checks) == int(step_case.startswith("drop-"))
+            assert checks == writes and len(checks) == int(step_case.startswith(("drop-", "unknown-")))
             assert task()["runs"][-1]["step"] == ("Replacement" if action == "retry" else "Continuation")
             print("PASS", step_case, len(task()["runs"]), "attempts", checks)
             return True
@@ -2708,21 +2732,28 @@ def write_scenario(stack, env, data):
     execute(1)
     keys("shift+Tab", "Return")
     capture("write-choices")
-    keys("shift+Tab", "Return")
+    if step_case != "switch-retry":
+        keys("shift+Tab", "Return")
     type_text("Replacement")
     reopen_step("retry")
+    if step_case == "switch-retry":
+        keys("shift+Tab", "Return")
     keys("Tab", "Return")
     capture("write-retry")
     execute(2)
-    keys("shift+Tab", "Return")
+    check_step("retry")
     if after_step("retry"):
         return
+    if step_case == "switch-resume":
+        keys("shift+Tab", "Return")
     type_text("Continuation")
     reopen_step("resume")
+    if step_case == "switch-resume":
+        click(1110, 212)
     keys("Tab", "Return")
     capture("write-resume")
     execute(3)
-    keys("shift+Tab", "Return")
+    check_step("resume")
     if after_step("resume"):
         return
     keys("shift+Tab", "shift+Tab", "Return")

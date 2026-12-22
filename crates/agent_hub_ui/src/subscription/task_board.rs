@@ -563,21 +563,53 @@ impl Board {
             .collect()
     }
 
-    fn remove_replaced(&mut self, command: &Command, previous: Option<&Arc<Draft>>) {
-        let key = match command {
-            Command::Create(_) => None,
-            Command::Edit(edit) => Some(edit.task_id.clone()),
-            Command::Retry(step)
-                if previous.is_some_and(|draft| draft.action == Action::Retry(step.run)) =>
+    fn complete_submission(
+        &mut self,
+        command: &Command,
+        previous: Option<&Arc<Draft>>,
+        text: &str,
+        cx: &App,
+    ) {
+        let step = match command {
+            Command::Retry(step) => Some((
+                &step.task_id,
+                step.expected_revision,
+                Action::Retry(step.run),
+            )),
+            Command::Resume(step) => Some((&step.task_id, step.expected_revision, Action::Resume)),
+            _ => None,
+        };
+        let key = if let Some((id, revision, action)) = step {
+            if self.editing
+                && self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|(selected, version)| selected == id && version.0 == revision.0)
+                && self.action == action
+                && self.prompt.read(cx).text(cx) == text
             {
-                Some(step.task_id.clone())
+                self.editing = false;
+                self.selected = None;
+                self.confirmation = None;
             }
-            Command::Resume(step)
-                if previous.is_some_and(|draft| draft.action == Action::Resume) =>
-            {
-                Some(step.task_id.clone())
+            self.known.remove(id);
+            // Switching Retry/Resume reuses the same editor without saving the new action.
+            if !previous.is_some_and(|draft| {
+                draft
+                    .revision
+                    .is_some_and(|version| version.0 == revision.0)
+                    && draft.action != Action::Start
+                    && draft.text == text
+            }) {
+                return;
             }
-            _ => return,
+            Some(id.clone())
+        } else {
+            match command {
+                Command::Create(_) => None,
+                Command::Edit(edit) => Some(edit.task_id.clone()),
+                _ => return,
+            }
         };
         if let Some(previous) = previous
             && self
@@ -1052,9 +1084,11 @@ impl Board {
                                     );
                                 }
                                 if let Some(pending) = this.recovery.take() {
-                                    this.remove_replaced(
+                                    this.complete_submission(
                                         &pending.command,
                                         pending.replaced.as_ref(),
+                                        &pending.text,
+                                        cx,
                                     );
                                     if let Command::Create(created) = pending.command
                                         && this.editing
@@ -1104,7 +1138,12 @@ impl Board {
                                 cx.notify();
                                 return;
                             }
-                            this.remove_replaced(&command, replaced.as_ref());
+                            this.complete_submission(&command, replaced.as_ref(), &text, cx);
+                            if matches!(command, Command::Retry(_) | Command::Resume(_)) {
+                                this.message = Some("Run accepted");
+                                cx.notify();
+                                return;
+                            }
                             if control == Control::Launch {
                                 this.contexts.open = false;
                                 this.editing = false;
