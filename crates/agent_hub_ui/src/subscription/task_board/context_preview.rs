@@ -37,6 +37,7 @@ pub(super) struct TargetChoice {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
+    targets: Vec<(TargetChoice, Arc<Draft>)>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
@@ -48,6 +49,31 @@ pub(super) struct Drafts {
     requested_at: Option<std::time::Instant>,
     version: u64,
     over_limit: bool,
+}
+
+impl TargetChoice {
+    fn same_source(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.intent == other.intent
+            && self.fragment.selection == other.fragment.selection
+    }
+}
+
+impl Drafts {
+    pub(super) fn target_draft(&self, choice: &TargetChoice) -> Option<&Arc<Draft>> {
+        self.targets
+            .iter()
+            .find(|(saved, _)| saved.same_source(choice))
+            .map(|(_, draft)| draft)
+    }
+
+    pub(super) fn save_target(&mut self, choice: TargetChoice, draft: Option<Arc<Draft>>) {
+        self.targets
+            .retain(|(saved, _)| !saved.same_source(&choice));
+        if let Some(draft) = draft {
+            self.targets.push((choice, draft));
+        }
+    }
 }
 
 fn standard_rules(rules: &Rules) -> bool {
@@ -339,11 +365,11 @@ impl Board {
                 .or_insert(draft);
         });
         if self
-            .drafts
-            .get(&None)
+            .contexts
+            .target_draft(&choice)
             .is_some_and(|saved| saved.title == created.title && saved.text == created.prompt)
         {
-            self.drafts.remove(&None);
+            self.contexts.save_target(choice, None);
         }
         true
     }

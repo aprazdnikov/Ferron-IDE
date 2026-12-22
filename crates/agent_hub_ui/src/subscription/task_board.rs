@@ -789,7 +789,11 @@ impl Board {
                 options = base.options.clone().unwrap_or_default();
             }
         }
-        if let Some(draft) = self.drafts.get(&id) {
+        let draft = match (&id, &self.contexts.choice) {
+            (None, Some(choice)) => self.contexts.target_draft(choice),
+            _ => self.drafts.get(&id),
+        };
+        if let Some(draft) = draft {
             title = draft.title.clone();
             prompt = draft.text.clone();
             self.action = draft.action;
@@ -1218,7 +1222,11 @@ impl Board {
         ) {
             self.save_form(text.clone(), options.clone(), cx);
         }
-        let replaced = self.drafts.get(&submitted).cloned();
+        let replaced = if matches!(command, Command::Create(_)) && self.contexts.choice.is_some() {
+            None
+        } else {
+            self.drafts.get(&submitted).cloned()
+        };
         let future = self
             .source
             .read(cx)
@@ -1650,7 +1658,11 @@ impl Form<Control> for Board {
                 };
                 self.open(None, &snapshot, window, cx);
                 if let Some(instruction) = instruction
-                    && !self.drafts.contains_key(&None)
+                    && !self
+                        .contexts
+                        .choice
+                        .as_ref()
+                        .is_some_and(|choice| self.contexts.target_draft(choice).is_some())
                 {
                     let text = UiLanguage::label(cx, instruction).to_string();
                     self.prompt
@@ -1852,7 +1864,7 @@ impl Form<Control> for Board {
                 }
             }
             Control::Back => {
-                self.contexts.choice = None;
+                let choice = self.contexts.choice.take();
                 let key = self.selected.as_ref().map(|(id, _)| id.clone());
                 let text = self.prompt.read(cx).text(cx);
                 let options = self.values(cx);
@@ -1870,7 +1882,26 @@ impl Form<Control> for Board {
                                 .as_ref()
                                 .is_some_and(|original| original != &options)
                     });
-                if dirty {
+                if let Some(choice) = choice.filter(|_| key.is_none()) {
+                    let title = self.title.read(cx).text(cx);
+                    let suggested = choice
+                        .intent
+                        .instruction()
+                        .map(|instruction| UiLanguage::label(cx, instruction).to_string());
+                    let edited = !title.is_empty() || suggested.as_ref() != Some(&text);
+                    self.contexts.save_target(
+                        choice,
+                        edited.then(|| {
+                            Arc::new(Draft {
+                                title,
+                                text,
+                                action: self.action,
+                                revision: None,
+                                options,
+                            })
+                        }),
+                    );
+                } else if dirty {
                     self.save_form(text, options, cx);
                 } else {
                     self.drafts.remove(&key);
