@@ -429,17 +429,12 @@ impl Worker {
         let decision = matches!(command, Command::Answer(_) | Command::Approve(_));
         let operation = command.operation();
         let previewing_context = matches!(command, Command::Context(_));
+        let context_request = previewing_context || matches!(command, Command::Rules(_));
         let result = match command.execute(connection) {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
-            Err(hub_client::Error::Protocol(Kind::WrongProject)) if previewing_context => {
-                // A failed reply check invalidates this binding without revoking local edits.
-                if let Err(async_channel::TrySendError::Full(_)) =
-                    reply.try_send(Err(Kind::WrongProject))
-                {
-                    return Err(Phase::Failed);
-                }
-                return Err(Phase::ProjectMismatch);
+            Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
+                Err(Kind::WrongProject)
             }
             Err(hub_client::Error::Protocol(Kind::StaleRevision)) => Err(Kind::StaleRevision),
             Err(hub_client::Error::Protocol(
@@ -463,6 +458,7 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
+        let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));
         let denied = !(decision && matches!(result, Err(Kind::Expired)))
             && matches!(
                 result,
@@ -481,6 +477,9 @@ impl Worker {
         self.check()?;
         if let Err(async_channel::TrySendError::Full(_)) = reply.try_send(result) {
             return Err(Phase::Failed);
+        }
+        if project_mismatch {
+            return Err(Phase::ProjectMismatch);
         }
         if denied {
             return Err(Phase::Revoked);

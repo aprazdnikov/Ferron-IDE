@@ -1077,6 +1077,11 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                             if count == 1 and probe == "rules":
                                                 result["rules_revision"] = "999"
                                             if count == 2:
+                                                if probe == "rules-project":
+                                                    result["project_id"] = "other"
+                                                if probe == "rules-wrong":
+                                                    del message["result"]
+                                                    message["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="wrong_project"))
                                                 if probe == "isolate":
                                                     result["isolate_new_tasks"] = True
                                                 if probe == "policy":
@@ -1096,7 +1101,10 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                                 result["prompt"] = original.replace("Original", "Modified", 1)
                                                 assert original != result["prompt"]
                                                 result["context"]["prompt_sha256"] = hashlib.sha256(result["prompt"].encode()).hexdigest()
-                                            if probe == "checkout":
+                                            if probe == "preview-wrong" and len(previews) == 1:
+                                                del message["result"]
+                                                message["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="wrong_project"))
+                                            if probe == "checkout" and len(previews) == 1:
                                                 result["context"]["target"]["actual_root"] = "/another/repo"
                                             if probe == "options":
                                                 result.update(model="unexpected", provider="other", policy="wrong")
@@ -1309,11 +1317,19 @@ def write_scenario(stack, env, data):
                 type_text("safe output")
             capture("context-edited")
             assert not previews and not any(out and "safe output" in str(frame) for out, frame in trace)
-            if probe in ("1.0", "1.1", "revoke", "checkout", "replace-root"):
-                if probe == "checkout":
+            mismatch = probe in ("checkout", "preview-wrong", "rules-wrong", "rules-project")
+            previous = int(probe in ("checkout", "preview-wrong"))
+            if mismatch or probe in ("1.0", "1.1", "revoke", "replace-root"):
+                if mismatch:
                     keys("Tab", "Tab", "Return")
                     capture("refused")
-                    assert len(previews) == 1
+                    # The mismatch label must never be replaced by the revocation label.
+                    pixels = screen()
+                    label = b"".join(pixels[(1400*y+1055)*4:(1400*y+1359)*4] for y in range(90, 115))
+                    assert hashlib.sha256(label).hexdigest() == (
+                        "450490e3e8830fa2f96a9c9fdff1ce19b268783b1feef6818b9003e6b616b2dd" if english else
+                        "96c3c4fe49ab515a304d67446c299296683651dc2decf9a455e8422cc081474f")
+                    assert len(previews) == previous
                 elif probe == "replace-root":
                     original_root = project.rename(project.with_name("original"))
                     project.mkdir()
@@ -1332,7 +1348,7 @@ def write_scenario(stack, env, data):
                     assert any(not out and frame.get("result", {}).get("version") == probe for out, frame in trace)
                 if probe != "1.1":
                     connection.update(ceiling="1.2")
-                    if english and probe not in ("checkout", "replace-root"):
+                    if english and not mismatch and probe != "replace-root":
                         click(1150, 163)
                     else:
                         keys("Tab", "Return")
@@ -1353,20 +1369,18 @@ def write_scenario(stack, env, data):
                     connection.update(drop=True, ceiling="1.2")
                     time.sleep(2.6)
                 capture("restored")
-                previous = int(probe == "checkout")
                 assert len(previews) == previous and task() == before
                 if probe != "1.1":
                     keys(*["Tab"] * 6, "Return")
                     capture("verified")
-                    retained = probe in ("checkout", "1.0")
+                    retained = mismatch or probe == "1.0"
                     assert len(previews) == previous + int(retained)
                     if retained:
                         source, = previews[-1]["sources"]
                         assert (source["command"], source["text"]) == ("cargo test", "safe output")
                         methods = [frame["method"] for out, frame in trace
                                    if out and frame.get("method") in ("projects.rules", "tasks.preview")]
-                        # The downgrade occurs before consent, the checkout mismatch after it.
-                        initial = ["projects.rules"] * 2 + ["tasks.preview"] if previous else ["projects.rules"]
+                        initial = ["projects.rules"] * (2 if mismatch else 1) + ["tasks.preview"] * previous
                         assert methods == initial + ["projects.rules", "projects.rules", "tasks.preview"], methods
                 print("PASS reconnect", probe)
                 return
