@@ -810,6 +810,52 @@ mod tests {
     }
 
     #[test]
+    fn comparison_waits_for_scan_and_keeps_distinct_clippy_messages() -> anyhow::Result<()> {
+        let category = (
+            "Rust".to_string(),
+            "clippy".to_string(),
+            "unused".to_string(),
+        );
+        let mut scan = Scan {
+            started: true,
+            category: Some(category.clone()),
+            task: Some(Task::ready(())),
+            ..Default::default()
+        };
+        assert!(!scan.ready_for_comparison());
+        scan.task = None;
+        scan.interrupted = true;
+        assert!(!scan.ready_for_comparison());
+        scan.interrupted = false;
+        assert!(scan.ready_for_comparison());
+        let mut groups = Groups::default();
+        for (tree, end, detail) in [(1, 5, "a"), (1, 5, "b"), (1, 8, "a"), (2, 5, "a")] {
+            let path: ProjectPath = (
+                project::WorktreeId::from_usize(tree),
+                util::rel_path::RelPath::from_unix_str("src/lib.rs")?.into_arc(),
+            )
+                .into();
+            groups.0.entry(category.clone()).or_default().push(Problem {
+                target: Some((path, 4, 2)),
+                warning: true,
+                source: "LSP",
+                message: format!("unused\n{detail}"),
+                diagnostic: Some(workspace::ferron::ProblemDiagnostic {
+                    provider: category.1.clone(),
+                    code: Some(category.2.clone()),
+                    end: (4, end),
+                }),
+            });
+        }
+        assert_eq!(groups.rows(&mut scan).len(), 4);
+        groups.0.clear();
+        assert!(groups.rows(&mut scan).is_empty());
+        assert!(!groups.contains(&category));
+        assert!(scan.selected_category().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn categories_filter_and_reset_when_diagnostics_disappear() {
         let key = ("Rust".into(), "rustc".into(), "unused".into());
         let other = ("Rust".into(), "clippy".into(), "unused".into());
