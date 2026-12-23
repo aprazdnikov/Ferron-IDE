@@ -1849,7 +1849,9 @@ impl Board {
                     || ![&system, &module, &command]
                         .into_iter()
                         .all(|value| crate::context::safe_text(value))
-                    || tests.iter().any(|test| !crate::context::safe_text(test))
+                    || tests
+                        .iter()
+                        .any(|(_, test)| !crate::context::safe_text(test))
                 {
                     return Err(INVALID_SELECTION);
                 }
@@ -1867,6 +1869,7 @@ impl Board {
                     },
                     output,
                 ));
+                let previous = Arc::new(problems.clone());
                 for problem in problems {
                     let Some((path, line, _)) = problem.target.clone() else {
                         continue;
@@ -1888,6 +1891,8 @@ impl Board {
                     ));
                     provenance.push(Some(crate::context::LocalSource::Problem(
                         workspace::ferron::HubProblem {
+                            previous: previous.clone(),
+                            server: None,
                             filter: problem.source,
                             row: problem,
                             category: None,
@@ -1895,14 +1900,15 @@ impl Board {
                         },
                     )));
                 }
-                for test_name in tests {
+                for (selector, test_name) in tests {
                     provenance.push(Some(crate::context::LocalSource::Test(
                         workspace::ferron::RepeatHubTests {
                             entry,
                             tree,
                             directory: root.clone(),
                             checkout: base.clone(),
-                            tests: vec![test_name.clone()],
+                            tests: vec![(selector, test_name.clone())],
+                            branch: None,
                         },
                         directory.clone(),
                     )));
@@ -2179,7 +2185,12 @@ impl Board {
                     "#{} · 1 · {} · {}",
                     scope.task,
                     request.checkout.display(),
-                    request.tests.join(", ")
+                    request
+                        .tests
+                        .iter()
+                        .map(|(index, label)| format!("{} · {label}", index + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )
             })
             .collect()

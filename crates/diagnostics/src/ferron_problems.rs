@@ -41,7 +41,8 @@ struct ProblemBaseline {
     task: String,
     run: u32,
     root: std::path::PathBuf,
-    pending: BTreeSet<ProjectPath>,
+    pending: BTreeSet<(ProjectPath, usize)>,
+    previous: std::collections::HashSet<Problem>,
     pending_build: bool,
     filter: &'static str,
     category: Option<(String, String, String)>,
@@ -58,7 +59,8 @@ struct ProblemsPanel {
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
-    baseline: Option<ProblemBaseline>,
+    baselines: Vec<ProblemBaseline>,
+    waiting: Vec<workspace::ferron::HubComparison>,
     marked: std::collections::HashSet<Problem>,
     filter: &'static str,
     scroll: gpui::UniformListScrollHandle,
@@ -81,8 +83,17 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             &owner,
             |this: &mut ProblemsPanel, _, event: &BuildProblems, cx| {
                 this.builds = event.0.clone();
-                if let Some(saved) = &mut this.baseline {
-                    saved.pending_build = false;
+                if let Some((tree, module)) = &event.1 {
+                    for saved in &mut this.baselines {
+                        if module.starts_with(&saved.root)
+                            && saved.files.iter().all(|path| {
+                                path.worktree_id == *tree
+                                    && saved.root.join(path.path.as_unix_str()).starts_with(module)
+                            })
+                        {
+                            saved.pending_build = false;
+                        }
+                    }
                 }
                 cx.notify();
             },
@@ -91,53 +102,13 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         cx.subscribe(
             &owner,
             |this: &mut ProblemsPanel, _, event: &workspace::ferron::HubComparison, cx| {
-                this.baseline = None;
-                let Some(first) = event.problems.first() else {
-                    return;
-                };
-                let Some(tree) = this
-                    .project
-                    .read(cx)
-                    .worktrees(cx)
-                    .find(|tree| tree.read(cx).abs_path().as_ref() == event.root.as_path())
-                else {
-                    return;
-                };
-                let mut rows = std::collections::HashSet::new();
-                let mut files = BTreeSet::new();
-                let mut pending = BTreeSet::new();
-                let mut pending_build = false;
-                for source in &event.problems {
-                    if source.filter != first.filter
-                        || source.category != first.category
-                        || source.warnings != first.warnings
-                    {
-                        return;
-                    }
-                    let mut row = source.row.clone();
-                    let Some((path, ..)) = &mut row.target else {
-                        continue;
-                    };
-                    path.worktree_id = tree.read(cx).id();
-                    files.insert(path.clone());
-                    if row.diagnostic.is_some() {
-                        pending.insert(path.clone());
-                    }
-                    pending_build |= row.source.contains("Build") || row.source == "Tests";
-                    rows.insert(row);
-                }
-                this.baseline = Some(ProblemBaseline {
+                this.waiting.push(workspace::ferron::HubComparison {
                     task: event.task.clone(),
                     run: event.run,
                     root: event.root.clone(),
-                    pending,
-                    pending_build,
-                    filter: first.filter,
-                    category: first.category.clone(),
-                    warnings: first.warnings,
-                    rows,
-                    files,
+                    problems: event.problems.clone(),
                 });
+                this.attach_comparisons(cx);
                 cx.notify();
             },
         )
@@ -145,13 +116,21 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         cx.subscribe(
             workspace.project(),
             |this: &mut ProblemsPanel, project, event: &project::Event, cx| {
-                if let project::Event::DiagnosticsUpdated { paths, .. } = event {
-                    if let Some(saved) = &mut this.baseline {
+                if !this.waiting.is_empty() {
+                    this.attach_comparisons(cx);
+                    cx.notify();
+                }
+                if let project::Event::DiagnosticsUpdated {
+                    paths,
+                    language_server_id,
+                } = event
+                {
+                    for saved in &mut this.baselines {
                         for path in paths {
-                            saved.pending.remove(path);
+                            saved.pending.remove(&(path.clone(), language_server_id.0));
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                     let project = project.read(cx);
                     let before = this.detected.len();
                     for path in paths {
@@ -210,7 +189,8 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             builds: vec![],
             rows: vec![],
             selected: None,
-            baseline: None,
+            baselines: Vec::new(),
+            waiting: Vec::new(),
             marked: Default::default(),
             filter: "All",
             scroll: Default::default(),
@@ -224,6 +204,72 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     workspace.register_action(|workspace, _: &ToggleProblems, window, cx| {
         workspace.toggle_panel_focus::<ProblemsPanel>(window, cx);
     });
+}
+impl ProblemsPanel {
+    fn attach_comparisons(&mut self, cx: &App) {
+        let project = self.project.read(cx);
+        for event in std::mem::take(&mut self.waiting) {
+            let Some(tree) = project
+                .worktrees(cx)
+                .find(|tree| tree.read(cx).abs_path().as_ref() == event.root.as_path())
+            else {
+                self.waiting.push(event);
+                continue;
+            };
+            let tree = tree.read(cx).id();
+            let mut scopes: Vec<ProblemBaseline> = Vec::new();
+            for source in event.problems {
+                let mut row = source.row;
+                let Some((path, ..)) = &mut row.target else {
+                    continue;
+                };
+                path.worktree_id = tree;
+                let position = scopes.iter().position(|saved| {
+                    saved.filter == source.filter
+                        && saved.category == source.category
+                        && saved.warnings == source.warnings
+                });
+                let scope = match position.and_then(|index| scopes.get_mut(index)) {
+                    Some(scope) => scope,
+                    None => {
+                        scopes.push(ProblemBaseline {
+                            task: event.task.clone(),
+                            run: event.run,
+                            root: event.root.clone(),
+                            filter: source.filter,
+                            category: source.category,
+                            warnings: source.warnings,
+                            pending: Default::default(),
+                            pending_build: false,
+                            previous: Default::default(),
+                            rows: Default::default(),
+                            files: Default::default(),
+                        });
+                        let Some(scope) = scopes.last_mut() else {
+                            continue;
+                        };
+                        scope
+                    }
+                };
+                if let Some(server) = source.server {
+                    scope.pending.insert((path.clone(), server));
+                }
+                scope.pending_build |= row.source.contains("Build") || row.source == "Tests";
+                if scope.files.insert(path.clone()) {
+                    for mut prior in source.previous.iter().cloned() {
+                        if let Some((old, ..)) = &mut prior.target
+                            && old.path == path.path
+                        {
+                            old.worktree_id = tree;
+                            scope.previous.insert(prior);
+                        }
+                    }
+                }
+                scope.rows.insert(row);
+            }
+            self.baselines.extend(scopes);
+        }
+    }
 }
 impl Render for ProblemsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -256,6 +302,7 @@ impl Render for ProblemsPanel {
             .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
+        let mut servers = std::collections::HashMap::new();
 
         let project = self.project.read(cx);
         for path in project
@@ -273,9 +320,11 @@ impl Render for ProblemsPanel {
                 .unwrap_or_else(|| "LSP".to_owned());
             let root = language::DiagnosticPresentation::local_root(&snapshot, cx);
             let collect = self.filter == "Inspections" && (folder.is_none() || folder == root);
-            for entry in snapshot
-                .diagnostics_in_range::<_, Point>(Point::zero()..snapshot.max_point(), false)
-            {
+            for (server, raw) in snapshot.diagnostic_entries_in_range_with_server_id(
+                Point::zero()..snapshot.max_point(),
+                false,
+            ) {
+                let entry: language::DiagnosticEntryRef<'_, Point> = raw.resolve(&snapshot);
                 let diagnostic = &entry.diagnostic;
                 if !diagnostic.is_primary || diagnostic.severity > lsp::DiagnosticSeverity::WARNING
                 {
@@ -297,6 +346,7 @@ impl Render for ProblemsPanel {
                     warning,
                     target: Some((path.clone(), point.row, point.column)),
                 };
+                servers.insert(problem.clone(), server.0);
                 if self.filter == "Inspect Code"
                     && self.scan.includes(&path)
                     && (!warning || diagnostics.include_warnings)
@@ -364,17 +414,22 @@ impl Render for ProblemsPanel {
             let russian = matches!(language, UiLanguage::Russian);
             let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
             let warnings = diagnostics.include_warnings;
+            let servers = std::sync::Arc::new(servers);
             let add = |id: &'static str, label: &'static str, rows: Vec<Problem>| {
                 let sources = rows
                     .into_iter()
                     .filter(|row| row.target.is_some())
                     .collect::<Vec<_>>();
+                let servers = servers.clone();
                 Button::new(id, label)
                     .disabled(sources.is_empty())
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        let previous = std::sync::Arc::new(this.rows.clone());
                         let sources = sources
                             .iter()
                             .map(|row| workspace::ferron::HubProblem {
+                                server: servers.get(row).copied(),
+                                previous: previous.clone(),
                                 row: row.clone(),
                                 filter: this.filter,
                                 warnings,
@@ -482,76 +537,80 @@ impl Render for ProblemsPanel {
                     marked,
                 ));
             }
-            if let Some(saved) = &self.baseline
-                && saved.filter == self.filter
-                && saved.warnings == warnings
-                && saved.files.iter().all(|path| {
-                    project
-                        .worktree_for_id(path.worktree_id, cx)
-                        .is_some_and(|tree| {
-                            tree.read(cx).abs_path().as_ref() == saved.root.as_path()
-                        })
-                })
-                && (self.filter != "Inspect Code"
-                    || (self.scan.ready_for_comparison()
-                        && (self.scan.selected_category() == saved.category
-                            || self.scan.selected_category().is_none()
-                                && saved
-                                    .category
-                                    .as_ref()
-                                    .is_some_and(|category| !groups.contains(category)))
-                        && saved.files.iter().all(|path| self.scan.includes(path))))
-                && saved
-                    .files
-                    .iter()
-                    .all(|path| project.get_open_buffer(path, cx).is_some())
-            {
-                let caption = format!("#{} · {} · {}", saved.task, saved.run, saved.root.display());
-                if !saved.pending.is_empty() || saved.pending_build {
-                    toolbar = toolbar.child(Label::new(format!(
-                        "{caption} · {}",
-                        if russian {
-                            "Ожидание свежих данных"
-                        } else {
-                            "Waiting for fresh results"
-                        }
-                    )));
-                } else {
-                    let baseline = &saved.rows;
-                    let current = self
-                        .rows
+            for saved in &self.baselines {
+                if saved.filter == self.filter
+                    && saved.warnings == warnings
+                    && saved.files.iter().all(|path| {
+                        project
+                            .worktree_for_id(path.worktree_id, cx)
+                            .is_some_and(|tree| {
+                                tree.read(cx).abs_path().as_ref() == saved.root.as_path()
+                            })
+                    })
+                    && (self.filter != "Inspect Code"
+                        || (self.scan.ready_for_comparison()
+                            && (self.scan.selected_category() == saved.category
+                                || self.scan.selected_category().is_none()
+                                    && saved
+                                        .category
+                                        .as_ref()
+                                        .is_some_and(|category| !groups.contains(category)))
+                            && saved.files.iter().all(|path| self.scan.includes(path))))
+                    && saved
+                        .files
                         .iter()
-                        .filter(|_| {
-                            saved.category.is_none() || self.scan.selected_category().is_some()
-                        })
-                        .filter(|row| {
-                            row.target
-                                .as_ref()
-                                .is_some_and(|(path, ..)| saved.files.contains(path))
-                        })
-                        .cloned()
-                        .collect::<std::collections::HashSet<_>>();
-                    let counts = format!(
-                        "−{} / ={} / +{}",
-                        baseline.difference(&current).count(),
-                        baseline.intersection(&current).count(),
-                        current.difference(baseline).count()
-                    );
-                    toolbar = toolbar.child(Label::new(format!("{caption} · {counts}")));
-                    for (symbol, rows) in [
-                        ("−", baseline.difference(&current).collect::<Vec<_>>()),
-                        ("=", baseline.intersection(&current).collect()),
-                        ("+", current.difference(baseline).collect()),
-                    ] {
-                        for row in rows {
-                            if let Some((path, line, column)) = &row.target {
-                                toolbar = toolbar.child(Label::new(format!(
-                                    "{symbol} {}:{}:{} · {}",
-                                    path.path.as_unix_str(),
-                                    line + 1,
-                                    column + 1,
-                                    row.message
-                                )));
+                        .all(|path| project.get_open_buffer(path, cx).is_some())
+                {
+                    let caption =
+                        format!("#{} · {} · {}", saved.task, saved.run, saved.root.display());
+                    if !saved.pending.is_empty() || saved.pending_build {
+                        toolbar = toolbar.child(Label::new(format!(
+                            "{caption} · {}",
+                            if russian {
+                                "Ожидание свежих данных"
+                            } else {
+                                "Waiting for fresh results"
+                            }
+                        )));
+                    } else {
+                        let baseline = &saved.rows;
+                        let current = self
+                            .rows
+                            .iter()
+                            .filter(|_| {
+                                saved.category.is_none() || self.scan.selected_category().is_some()
+                            })
+                            .filter(|row| {
+                                (baseline.contains(row) || !saved.previous.contains(row))
+                                    && row
+                                        .target
+                                        .as_ref()
+                                        .is_some_and(|(path, ..)| saved.files.contains(path))
+                            })
+                            .cloned()
+                            .collect::<std::collections::HashSet<_>>();
+                        let counts = format!(
+                            "−{} / ={} / +{}",
+                            baseline.difference(&current).count(),
+                            baseline.intersection(&current).count(),
+                            current.difference(baseline).count()
+                        );
+                        toolbar = toolbar.child(Label::new(format!("{caption} · {counts}")));
+                        for (symbol, rows) in [
+                            ("−", baseline.difference(&current).collect::<Vec<_>>()),
+                            ("=", baseline.intersection(&current).collect()),
+                            ("+", current.difference(baseline).collect()),
+                        ] {
+                            for row in rows {
+                                if let Some((path, line, column)) = &row.target {
+                                    toolbar = toolbar.child(Label::new(format!(
+                                        "{symbol} {}:{}:{} · {}",
+                                        path.path.as_unix_str(),
+                                        line + 1,
+                                        column + 1,
+                                        row.message
+                                    )));
+                                }
                             }
                         }
                     }

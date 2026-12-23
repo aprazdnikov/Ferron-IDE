@@ -241,6 +241,8 @@ pub struct Problem {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct HubProblem {
+    pub previous: std::sync::Arc<Vec<Problem>>,
+    pub server: Option<usize>,
     pub row: Problem,
     pub filter: &'static str,
     pub category: Option<(String, String, String)>,
@@ -255,7 +257,10 @@ pub struct HubComparison {
 }
 impl gpui::EventEmitter<HubComparison> for crate::Workspace {}
 
-pub struct BuildProblems(pub Vec<Problem>);
+pub struct BuildProblems(
+    pub Vec<Problem>,
+    pub Option<(project::WorktreeId, std::path::PathBuf)>,
+);
 impl gpui::EventEmitter<BuildProblems> for crate::Workspace {}
 
 // GPUI clips children to rectangular bounds, including the editor canvas.
@@ -438,7 +443,7 @@ pub enum HubSources {
         root: std::path::PathBuf,
         system: String,
         module: String,
-        tests: Vec<String>,
+        tests: Vec<(usize, String)>,
         command: String,
         exit_code: Option<i32>,
         output: String,
@@ -462,7 +467,8 @@ pub fn hub_enabled(cx: &App) -> bool {
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(no_json, no_register)]
 pub struct RepeatHubTests {
-    pub tests: Vec<String>,
+    pub tests: Vec<(usize, String)>,
+    pub branch: Option<String>,
     pub checkout: std::path::PathBuf,
     pub entry: usize,
     pub tree: project::WorktreeId,

@@ -231,7 +231,12 @@ pub(super) fn init(cx: &mut App) {
                     if !workspace::ferron::hub_enabled(cx)
                         || !sdk::trusted(project, cx)
                         || request.tests.is_empty()
-                        || !request.tests.iter().all(|test| entry.failed.contains(test))
+                        || !request.tests.iter().all(|(index, label)| {
+                            entry
+                                .failed
+                                .get(*index)
+                                .is_some_and(|test| hub_line(test) == *label)
+                        })
                         || entry.spec.root != request.directory
                         || request.directory.canonicalize().ok().as_ref()
                             != Some(&request.directory)
@@ -281,7 +286,24 @@ pub(super) fn init(cx: &mut App) {
                         cx.notify();
                         return;
                     };
-                    let rerun = (tree, entry.spec.system, request.tests.clone(), module);
+                    if let Some(branch) = &request.branch
+                        && !on_task_branch(&request.checkout, branch)
+                    {
+                        this.error = if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
+                            "Ветка задачи изменилась"
+                        } else {
+                            "Task branch changed"
+                        }
+                        .into();
+                        cx.notify();
+                        return;
+                    }
+                    let tests = request
+                        .tests
+                        .iter()
+                        .filter_map(|(index, _)| entry.failed.get(*index).cloned())
+                        .collect();
+                    let rerun = (tree, entry.spec.system, tests, module);
                     this.start(Mode::Test, Some(rerun), cx);
                 });
             },
@@ -580,7 +602,13 @@ impl Builds {
                                 entry.update(message);
                             }
                             if entry.stop.is_none() {
-                                this.publish_problems(cx);
+                                let completed = (entry.status != "Stopped"
+                                    && matches!(
+                                        entry.spec.mode,
+                                        Mode::Test | Mode::Build | Mode::Coverage
+                                    ))
+                                .then(|| (entry.tree, entry.spec.root.clone()));
+                                this.publish_problems(completed, cx);
                             }
                             cx.notify();
                         }
@@ -757,6 +785,7 @@ impl Entry {
             Message::TestDetail(name, time, location) => {
                 self.details.insert(name, (time, location));
             }
+            Message::Truncated => self.truncated = true,
             Message::Line(line) => {
                 let line = redact(&line);
                 if self.spec.system == System::Cargo
@@ -1186,7 +1215,8 @@ impl Render for Builds {
                                         tests: entry
                                             .failed
                                             .iter()
-                                            .map(|test| hub_line(test))
+                                            .enumerate()
+                                            .map(|(index, test)| (index, hub_line(test)))
                                             .collect(),
                                         command: hub_relative(command, &entry.spec.root),
                                         exit_code: *exit_code,
@@ -1347,7 +1377,11 @@ fn hides_registry_credentials() {
 }
 
 impl Builds {
-    fn publish_problems(&self, cx: &mut Context<Self>) {
+    fn publish_problems(
+        &self,
+        completed: Option<(WorktreeId, std::path::PathBuf)>,
+        cx: &mut Context<Self>,
+    ) {
         let mut scopes = Vec::new();
         let mut problems = Vec::new();
         for entry in &self.history {
@@ -1372,7 +1406,7 @@ impl Builds {
         let owner = self.owner.clone();
         cx.defer(move |cx| {
             if let Some(owner) = owner.upgrade() {
-                owner.update(cx, |_, cx| cx.emit(BuildProblems(problems)));
+                owner.update(cx, |_, cx| cx.emit(BuildProblems(problems, completed)));
             }
         });
     }
@@ -1594,4 +1628,21 @@ fn filters_private_build_lines_before_drafting() {
         "cargo test --manifest-path sub/Cargo.toml"
     );
     assert_eq!(hub_line("cargo test"), "cargo test");
+}
+
+fn on_task_branch(checkout: &std::path::Path, branch: &str) -> bool {
+    let git = checkout.join(".git");
+    let metadata = if git.is_dir() {
+        git
+    } else {
+        let Ok(reference) = std::fs::read_to_string(git) else {
+            return false;
+        };
+        let Some(path) = reference.trim().strip_prefix("gitdir: ") else {
+            return false;
+        };
+        checkout.join(path)
+    };
+    std::fs::read_to_string(metadata.join("HEAD"))
+        .is_ok_and(|head| head.trim_end() == format!("ref: refs/heads/{branch}"))
 }

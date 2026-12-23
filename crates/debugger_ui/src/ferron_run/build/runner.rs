@@ -43,6 +43,7 @@ pub(super) struct Spec {
 }
 pub(super) enum Message {
     Line(String),
+    Truncated,
     FailedCommand(String, Option<i32>),
     Coverage(String, usize, Vec<(u32, bool)>, bool),
     TestDetail(String, String, Option<super::model::Location>),
@@ -76,7 +77,7 @@ fn test_lines(
                 bytes
                     .iter()
                     .take(length)
-                    .take(16000usize.saturating_sub(line.len())),
+                    .take(16001usize.saturating_sub(line.len())),
             );
             let finished = newline.is_some() || bytes.is_empty();
             reader.consume_unpin(length + usize::from(newline.is_some()));
@@ -188,6 +189,9 @@ pub(super) async fn execute(
                 futures::future::select(lines.try_next(), timer).await
             {
                 if let Some(line) = item? {
+                    if line.chars().nth(4000).is_some() {
+                        sender.send(Message::Truncated).await?;
+                    }
                     sender
                         .send(Message::Line(line.chars().take(4000).collect()))
                         .await?;
