@@ -1473,6 +1473,18 @@ def git_trace(stack, data):
                                 responses[calls[frame["id"]]] = frame["result"]
                             with Path("/screens/trace.jsonl").open("a") as log:
                                 log.write(json.dumps(dict(outgoing=side is front, frame=frame), ensure_ascii=False) + "\n")
+                            if side is back and "id" in frame and "result" in frame:
+                                method = calls[frame["id"]]
+                                fault = os.getenv("F04_GIT_FAULT")
+                                if fault == method:
+                                    print("Dropped", method, frame["result"]["operation_id"], flush=True)
+                                    return
+                                if fault == "absent-action" and method in ("tasks.get", "events.subscribe"):
+                                    result = frame["result"]
+                                    for card in result.get("tasks", [result.get("task")]):
+                                        if card and "tasks.preview" in card.get("allowed_actions", []):
+                                            card["allowed_actions"].remove("tasks.preview")
+                                    line = json.dumps(frame).encode()
                             (back if side is front else front).sendall(line + b"\n")
             except (ConnectionResetError, BrokenPipeError):
                 return
@@ -1758,10 +1770,45 @@ def write_scenario(stack, env, data):
                 keys("Tab")
             keys("Return")
             time.sleep(2)
+            fault = os.getenv("F04_GIT_FAULT")
+
+            def recover():
+                keys("Tab", "Return")
+                rows = permissions(desktop, "git-regrant", ["granted", "granted", "pending"])
+                click(180, rows[-1])
+                time.sleep(3)
+                focus(window)
+                capture("git-recovered")
+                submitted, = [item["params"] for item in frames if item["method"] == fault]
+                receipt = replies["operations.get"]
+                assert submitted["operation_id"] == receipt["operation_id"]
+                assert receipt["task"]["task_id"] == "3"
+                assert len(task().get("runs", [])) == int(fault in ("tasks.start", "queue.enqueue"))
+                if fault == "git.prepare":
+                    assert replies["git.status"]["state"] == "Ready"
+                print("PASS recovered", fault, submitted["operation_id"])
+
             capture("git-review")
+            if fault == "tasks.create":
+                recover()
+                return
+            if fault == "moved":
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "commit", "-qm", "external", "--allow-empty"], cwd=project, env=env, check=True)
             keys("Tab","Return")
             time.sleep(3)
             capture("git-ready")
+            if fault == "git.prepare":
+                recover()
+                return
+            if fault == "moved":
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("git-review-again")
+                assert sum(item["method"] == "tasks.create" for item in frames) == 1
+                assert [item["params"]["task_id"] for item in frames if item["method"] == "git.preview"] == ["3", "3"]
+                print("PASS refreshed HEAD")
+                return
             print("book",task(),flush=True)
             assert not task().get("runs") and task()["git"]["state"].lower()=="ready"
             keys("Tab")
@@ -1770,6 +1817,10 @@ def write_scenario(stack, env, data):
             keys("Return")
             time.sleep(2)
             capture("git-plan")
+            if fault == "absent-action":
+                assert not any(item["method"] == "tasks.preview" for item in frames)
+                print("PASS missing permission")
+                return
             with subprocess.Popen(["python3","-I","/opt/scripts/ferron-observe-input.py",str(profile)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as observer_input:
                 try:
                     assert "Waiting for one fixture input" in observer_input.stderr.readline()
@@ -1781,6 +1832,8 @@ def write_scenario(stack, env, data):
                     Path("/screens/input.json").write_text(line)
                 finally:
                     observer_input.terminate()
+            if fault in ("tasks.start", "queue.enqueue"):
+                recover()
             assert len(task()["runs"]) == 1
             plan = replies["tasks.preview"]
             target = plan["context"]["target"]
