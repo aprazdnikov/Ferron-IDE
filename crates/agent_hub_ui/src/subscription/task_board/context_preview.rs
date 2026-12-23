@@ -22,6 +22,7 @@ pub(super) enum ButtonAction {
     Add,
     AddSelection,
     Remove(usize),
+    RemoveFrame(usize, usize),
     Field(usize, bool),
     Confirm(u64),
     QueuePreview(u64),
@@ -177,6 +178,39 @@ struct FieldsPair {
     output: Entity<Editor>,
 }
 
+fn is_frame(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("at ")
+        || line.starts_with("File ")
+        || line
+            .split_once(": ")
+            .is_some_and(|(index, _)| index.parse::<u32>().is_ok())
+}
+
+fn without_frame(text: &str, index: usize) -> Option<String> {
+    let selected = text
+        .split_inclusive('\n')
+        .enumerate()
+        .filter(|(_, line)| is_frame(line))
+        .nth(index)?
+        .0;
+    Some(
+        text.split_inclusive('\n')
+            .enumerate()
+            .filter_map(|(i, line)| (i != selected).then_some(line))
+            .collect(),
+    )
+}
+
+#[test]
+fn excluding_duplicate_frame_removes_only_the_selected_occurrence() {
+    assert_eq!(
+        without_frame("error\nat a\nmore\nat a\n", 1).as_deref(),
+        Some("error\nat a\nmore\n")
+    );
+    assert!(without_frame("error", 0).is_none());
+}
+
 impl FieldsPair {
     fn new(saved: Option<&Fragment>, window: &mut Window, cx: &mut Context<Board>) -> Self {
         let command = field("Command", 1, window, cx);
@@ -233,13 +267,7 @@ impl FieldsPair {
                         .text
                         .lines()
                         .map(str::trim)
-                        .filter(|line| {
-                            line.starts_with("at ")
-                                || line.starts_with("File ")
-                                || line
-                                    .split_once(": ")
-                                    .is_some_and(|(index, _)| index.parse::<u32>().is_ok())
-                        })
+                        .filter(|line| is_frame(line))
                         .take(8)
                         .map(str::to_owned)
                         .collect::<Vec<_>>();
@@ -628,6 +656,29 @@ impl Board {
             })
     }
 
+    pub(super) fn remove_frame(
+        &mut self,
+        id: &str,
+        index: usize,
+        frame: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        let pair = self
+            .contexts
+            .entries
+            .get(id)
+            .and_then(|items| items.get(index))
+            .ok_or(CHANGED)?;
+        let text = pair.output.read(cx).text(cx);
+        let cleaned = without_frame(&text, frame).ok_or(CHANGED)?;
+        pair.output
+            .update(cx, |editor, cx| editor.set_text(cleaned, window, cx));
+        self.contexts.changed();
+        self.keep_context(cx);
+        Ok(())
+    }
+
     pub(super) fn context_action(
         &mut self,
         action: ButtonAction,
@@ -793,6 +844,9 @@ impl Board {
             if action == AddSelection {
                 return Ok(());
             }
+        }
+        if let RemoveFrame(index, frame) = action {
+            return self.remove_frame(&id, index, frame, window, cx);
         }
         if matches!(action, Add | Remove(_)) {
             let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
@@ -1404,6 +1458,23 @@ impl Board {
                     } => Some(format!("{module} · {test_name}")),
                     _ => None,
                 };
+                if let Origin::Command {
+                    stack: Some(frames),
+                    ..
+                } = &data.source.origin
+                {
+                    for (number, frame) in frames.iter().enumerate() {
+                        body = body.child(route.button(
+                            Control::Context(RemoveFrame(index, number)),
+                            Button::new(
+                                ("stack-frame", index * 8 + number),
+                                format!("{} · {frame}", label("Exclude")),
+                            ),
+                            window,
+                            cx,
+                        ));
+                    }
+                }
                 let text = &data.source.text;
                 body = body.child(
                     v_flex()
@@ -1752,6 +1823,7 @@ impl Board {
                 return Ok(());
             }
             HubSources::Failure {
+                problems,
                 entry,
                 tree,
                 root,
@@ -1795,6 +1867,34 @@ impl Board {
                     },
                     output,
                 ));
+                for problem in problems {
+                    let Some((path, line, _)) = problem.target.clone() else {
+                        continue;
+                    };
+                    if path.worktree_id != tree || self.source_path(&snapshot, &path, cx).is_none()
+                    {
+                        return Err(INVALID_SELECTION);
+                    }
+                    fragments.push((
+                        Origin::Diagnostic {
+                            path: path.path.as_unix_str().to_string(),
+                            start_line: line + 1,
+                            end_line: line + 1,
+                            severity: "error".into(),
+                            source: Some(system.clone()),
+                            code: None,
+                        },
+                        problem.message.clone(),
+                    ));
+                    provenance.push(Some(crate::context::LocalSource::Problem(
+                        workspace::ferron::HubProblem {
+                            filter: problem.source,
+                            row: problem,
+                            category: None,
+                            warnings: true,
+                        },
+                    )));
+                }
                 for test_name in tests {
                     provenance.push(Some(crate::context::LocalSource::Test(
                         workspace::ferron::RepeatHubTests {

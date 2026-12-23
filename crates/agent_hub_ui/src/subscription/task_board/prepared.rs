@@ -17,6 +17,7 @@ pub(super) enum Action {
     Confirm(bool),
     Lookup,
     Exclude(usize),
+    RemoveFrame(usize, usize),
     Exit,
 }
 
@@ -299,6 +300,7 @@ impl Board {
         &mut self,
         action: Action,
         snapshot: &Snapshot,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if action == Action::Exit {
@@ -323,6 +325,17 @@ impl Board {
             cx.notify();
             return;
         };
+        if let Action::RemoveFrame(index, frame) = action {
+            if let Some(id) = self
+                .git
+                .as_ref()
+                .and_then(|flow| flow.import_target(snapshot))
+            {
+                self.message = self.remove_frame(&id, index, frame, window, cx).err();
+                cx.notify();
+            }
+            return;
+        }
         if let Action::Exclude(index) = action {
             if let Some(id) = self
                 .git
@@ -350,8 +363,10 @@ impl Board {
             }
             draft.fragments.extend(extras.fragments);
         }
-        let title = self.title.read(cx).text(cx);
-        let prompt = self.prompt.read(cx).text(cx);
+        let (title, prompt) = match &self.git {
+            Some(flow) => (flow.title.clone(), flow.prompt.clone()),
+            None => (self.title.read(cx).text(cx), self.prompt.read(cx).text(cx)),
+        };
         if !checking
             && (!safe_text(&title)
                 || !safe_text(&prompt)
@@ -478,6 +493,21 @@ impl Board {
                 }
             };
             body = body.child(Label::new(message).color(Color::Error));
+        }
+        if flow
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("result_evicted") || error.contains("Evicted"))
+        {
+            return body.child(route.button(
+                Control::Git(Action::Exit),
+                Button::new(
+                    "finish-evicted",
+                    UiLanguage::label(cx, "Finish manual review"),
+                ),
+                window,
+                cx,
+            ));
         }
         match &flow.stage {
             Stage::Choose => {
@@ -607,6 +637,36 @@ impl Board {
                     body = body.child(Label::new(choice.fragment.source.text.clone()));
                 }
                 for fragment in self.contexts.input(&ready.task_id, cx).fragments {
+                    if let context::Origin::Command {
+                        command,
+                        stack,
+                        truncated,
+                        ..
+                    } = &fragment.source.origin
+                    {
+                        body = body.child(div().text_sm().child(command.clone()));
+                        if *truncated {
+                            body = body.child(
+                                Label::new(if ru {
+                                    "Вывод сокращён"
+                                } else {
+                                    "Output truncated"
+                                })
+                                .color(Color::Warning),
+                            );
+                        }
+                        for (number, frame) in stack.iter().flatten().enumerate() {
+                            body = body.child(route.button(
+                                Control::Git(Action::RemoveFrame(fragment.index, number)),
+                                Button::new(
+                                    ("git-frame", fragment.index * 8 + number),
+                                    format!("{} · {frame}", UiLanguage::label(cx, "Exclude")),
+                                ),
+                                window,
+                                cx,
+                            ));
+                        }
+                    }
                     body = body
                         .child(div().text_sm().child(format!(
                             "{} · {}\n{}",

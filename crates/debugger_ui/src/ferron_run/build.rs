@@ -44,6 +44,7 @@ struct Entry {
     status: &'static str,
     stop: Option<Stop>,
     output: VecDeque<String>,
+    truncated: bool,
     failure: Option<(String, Option<i32>)>,
     stages: Vec<String>,
     tests: std::collections::BTreeMap<String, Vec<(String, bool)>>,
@@ -797,6 +798,7 @@ impl Entry {
                 }
                 if self.output.len() >= 5000 {
                     self.output.pop_front();
+                    self.truncated = true;
                 }
                 self.output.push_back(line);
             }
@@ -1138,7 +1140,17 @@ impl Render for Builds {
                                         lines.push(cleaned);
                                     }
                                     lines.reverse();
+                                    let mut problems = Vec::new();
+                                    entry.collect_problems(&mut problems);
+                                    problems.retain(|problem| {
+                                        problem.target.is_some() && !problem.warning
+                                    });
+                                    for problem in &mut problems {
+                                        problem.message =
+                                            hub_relative(&problem.message, &entry.spec.root);
+                                    }
                                     let request = workspace::ferron::HubSources::Failure {
+                                        problems,
                                         entry: id,
                                         tree,
                                         root: entry.spec.root.clone(),
@@ -1156,7 +1168,8 @@ impl Render for Builds {
                                         command: hub_relative(command, &entry.spec.root),
                                         exit_code: *exit_code,
                                         output: format!("Module: {module}\n{}", lines.join("\n")),
-                                        truncated: lines.len() != entry.output.len(),
+                                        truncated: entry.truncated
+                                            || lines.len() != entry.output.len(),
                                     };
                                     window.dispatch_action(Box::new(request), cx);
                                 }
@@ -1353,6 +1366,7 @@ impl Entry {
             status: "Running",
             stop: None,
             output: VecDeque::new(),
+            truncated: false,
             failure: None,
             stages: vec![],
             tests: Default::default(),
@@ -1488,7 +1502,8 @@ fn build_problems_preserve_module_and_panic_location() {
 
 fn hub_relative(line: &str, root: &std::path::Path) -> String {
     if let Some(root) = root.to_str().filter(|root| root.len() > 1) {
-        return hub_line(&line.replace(&format!("{root}/"), ""));
+        let relative = line.replace(&format!("{root}/"), "");
+        return hub_line(&relative);
     }
     hub_line(line)
 }

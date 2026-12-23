@@ -432,6 +432,7 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
 #[action(no_json, no_register)]
 pub enum HubSources {
     Failure {
+        problems: Vec<Problem>,
         entry: usize,
         tree: project::WorktreeId,
         root: std::path::PathBuf,

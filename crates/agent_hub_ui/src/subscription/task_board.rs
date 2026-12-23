@@ -1671,7 +1671,7 @@ impl Form<Control> for Board {
         self.message = None;
         #[cfg(feature = "git-context-test")]
         if let Control::Git(action) = control {
-            self.git_action(action, &snapshot, cx);
+            self.git_action(action, &snapshot, window, cx);
             return;
         }
         #[cfg(feature = "git-context-test")]
