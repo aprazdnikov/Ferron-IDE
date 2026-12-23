@@ -1584,18 +1584,59 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         })
         .into_iter()
         .collect();
-        baseline.previous.extend(both);
-        assert_eq!(
-            baseline.current(&[build.clone(), diagnostic.clone(), neighbor, other.clone()]),
-            baseline.rows
-        );
-        baseline.previous.insert(other.clone());
+        baseline.previous.extend(both.clone());
         assert_eq!(baseline.rows.len(), 1);
-        assert_eq!(
-            baseline.current(&[build.clone(), diagnostic.clone(), other]),
-            baseline.rows
-        );
-        for remaining in [build, diagnostic] {
+        for previous in [
+            vec![neighbor.clone(), other.clone()],
+            vec![neighbor.clone()],
+            vec![other.clone()],
+            Vec::new(),
+        ] {
+            let mut current = both.to_vec();
+            current.extend(previous);
+            assert_eq!(baseline.current(&current), baseline.rows);
+        }
+
+        // A newly reported component of B must not be hidden by its existing counterpart.
+        baseline.previous.remove(&neighbor);
+        let mut current = both.to_vec();
+        current.extend([neighbor.clone(), other]);
+        let mut expected = baseline.rows.clone();
+        expected.insert(neighbor);
+        assert_eq!(baseline.current(&current), expected);
+
+        let mut strict_warning = diagnostic;
+        strict_warning.warning = true;
+        let mut prefixed = build;
+        prefixed.warning = false;
+        prefixed.message = format!("error: {}", strict_warning.message);
+        let mut displayed_warning = strict_warning.clone();
+        displayed_warning.warning = false;
+        baseline.pairs.clear();
+        let displayed = [prefixed.clone(), displayed_warning];
+        baseline.rows = combine_with_origins(&displayed, |merged, original| {
+            let mut selected = merged.clone();
+            selected.warning = strict_warning.warning;
+            baseline.pairs.insert(selected, original);
+        })
+        .into_iter()
+        .map(|mut row| {
+            row.warning = strict_warning.warning;
+            row
+        })
+        .collect();
+        let raw = [prefixed.clone(), strict_warning.clone()];
+        baseline.previous = raw.iter().cloned().collect();
+        assert_eq!(baseline.rows.len(), 1);
+        assert_eq!(baseline.current(&raw), baseline.rows);
+        let mut changed = raw.clone();
+        changed[0].message.push_str(": changed");
+        assert!(baseline.current(&changed).is_disjoint(&baseline.rows));
+        assert_eq!(baseline.current(&changed).len(), 2);
+        let mut changed = raw;
+        changed[1].warning = false;
+        assert!(baseline.current(&changed).is_disjoint(&baseline.rows));
+        for remaining in [prefixed, strict_warning] {
             assert_eq!(
                 baseline.current(std::slice::from_ref(&remaining)),
                 [remaining].into()
