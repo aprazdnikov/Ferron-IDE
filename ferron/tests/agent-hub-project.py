@@ -2139,6 +2139,30 @@ def write_scenario(stack, env, data):
         keys("Tab", "Return")
         time.sleep(1.5)
         capture("target-created")
+        if os.getenv("F04_CLOSED_FILES"):
+            prior_rules = len(requests("projects.rules"))
+            keys("alt+1")
+            time.sleep(1)
+            keys("shift+Down", "Menu")
+            capture("closed-menu")
+            click(1215, 579)
+            time.sleep(2)
+            capture("closed-files")
+            assert not requests("tasks.preview")
+            assert len(requests("projects.rules")) > prior_rules
+            keys("shift+Tab", "Return")
+            time.sleep(2)
+            capture("closed-files-plan")
+            evidence()
+            plan, = requests("tasks.preview")
+            selection, first, second = plan["sources"]
+            assert selection["kind"] == "selection" and selection["text"] == expected_text
+            assert first["kind"] == second["kind"] == "file"
+            assert {item["path"] for item in (first, second)} == {"Main-example.py", "Neighbor.py"}
+            assert all(item["text"] == (project / item["path"]).read_text() for item in (first, second))
+            assert not requests("tasks.start") and not requests("queue.enqueue") and not task().get("runs")
+            print("PASS files from closed context")
+            return
         evidence()
         create, = requests("tasks.create")
         if restart_case:
