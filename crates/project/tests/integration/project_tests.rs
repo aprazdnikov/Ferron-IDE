@@ -4815,6 +4815,75 @@ async fn test_removing_worktree_notifies_settings_only_for_local_settings(
     assert_eq!(did_change_count.load(atomic::Ordering::Acquire), 1);
 }
 
+#[gpui::test]
+async fn test_published_diagnostics_order_after_change(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/dir"), json!({ "a.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+    let languages = project.read_with(cx, |project, _| project.languages().clone());
+    languages.add(rust_lang());
+    let mut servers = languages.register_fake_lsp("Rust", FakeLspAdapter::default());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/a.rs"), cx)
+        })
+        .await
+        .expect("test document");
+    let _handle = project.update(cx, |project, cx| {
+        project.register_buffer_with_language_servers(&buffer, cx)
+    });
+    let mut server = servers.next().await.expect("test server");
+    let opened = server
+        .receive_notification::<lsp::notification::DidOpenTextDocument>()
+        .await;
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "\n")], None, cx));
+    let changed = server
+        .receive_notification::<lsp::notification::DidChangeTextDocument>()
+        .await;
+    let old = Some(opened.text_document.version);
+    let current = Some(changed.text_document.version);
+    for (version, nonempty, expected) in [
+        (old, true, 1),
+        (current, true, 1),
+        (old, false, 1),
+        (current, false, 0),
+        (old, true, 0),
+        (None, true, 1),
+        (None, false, 0),
+    ] {
+        let line = u32::from(version != old);
+        server.notify::<lsp::notification::PublishDiagnostics>(lsp::PublishDiagnosticsParams {
+            uri: opened.text_document.uri.clone(),
+            version,
+            diagnostics: nonempty
+                .then(|| lsp::Diagnostic {
+                    range: lsp::Range::new(
+                        lsp::Position::new(line, 0),
+                        lsp::Position::new(line, 2),
+                    ),
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    message: lsp::DiagnosticMessage::from("sample"),
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+        });
+        cx.executor().run_until_parked();
+        buffer.read_with(cx, |buffer, _| {
+            assert_eq!(
+                buffer
+                    .snapshot()
+                    .diagnostics_in_range::<_, Point>(0..buffer.len(), false)
+                    .count(),
+                expected,
+                "version {version:?}, nonempty {nonempty}"
+            );
+        });
+    }
+}
+
 #[gpui::test(iterations = 3)]
 async fn test_transforming_diagnostics(cx: &mut gpui::TestAppContext) {
     init_test(cx);

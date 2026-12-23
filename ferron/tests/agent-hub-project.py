@@ -2633,7 +2633,7 @@ def write_scenario(stack, env, data):
                             time.sleep(1)
                             capture("outdated")
                             digest = hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16]
-                            assert digest == ("92f49a371a6f0bc9" if english else "f29996e88fc2407b"), digest
+                            assert digest == ("4aec495b458e8412" if english else "436fa5d4c36d1fa4"), digest
                         restored = "49ad88354d09c941" if english else "79ae598a1563df36"
                         wait_for(lambda: hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16] == restored,
                                  "original diagnostic in the new publication")
