@@ -404,6 +404,22 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn only_a_unique_attempt_can_prove_the_operation() -> Result<()> {
+        let operation = OperationId(Uuid::new_v4());
+        let mut attempt: hub_protocol::Attempt = serde_json::from_str(
+            r#"{"run":1,"step":1,"state":"completed","task_id":"3","retry_of":null,"rework_of":null}"#,
+        )?;
+        let legacy = attempt.clone();
+        assert!(unique_attempt(std::slice::from_ref(&legacy), "3", &operation)?.is_none());
+        attempt.operation_id = Some(operation.clone());
+        assert!(unique_attempt(std::slice::from_ref(&attempt), "3", &operation)?.is_some());
+        assert!(unique_attempt(std::slice::from_ref(&attempt), "4", &operation).is_err());
+        assert!(unique_attempt(&[attempt.clone(), legacy], "3", &operation).is_err());
+        assert!(unique_attempt(&[attempt.clone(), attempt], "3", &operation).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn ready_requires_exact_operation_revision_and_sha() -> Result<()> {
         let request = Prepare {
             project_id: ProjectId("project".into()),
