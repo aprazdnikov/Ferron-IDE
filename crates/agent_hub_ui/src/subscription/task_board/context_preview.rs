@@ -382,9 +382,7 @@ impl Board {
         cx: &App,
     ) -> Result<(), &'static str> {
         self.contexts.choice = None;
-        let fragment = self
-            .selection_fragment(snapshot, cx)
-            .ok_or(INVALID_SELECTION)?;
+        let fragment = self.selection_fragment(snapshot, cx)?;
         self.contexts.choice = Some(TargetChoice {
             scope: key(snapshot, ""),
             intent,
@@ -510,7 +508,7 @@ impl Board {
         let text = multi.snapshot(cx);
         let anchors = view.selections.newest_anchor().range();
         let range = anchors.start.to_offset(&text).0..anchors.end.to_offset(&text).0;
-        if range.is_empty() || range.len() > LIMIT {
+        if range.is_empty() {
             return None;
         }
         Some(crate::context::SelectionStamp {
@@ -523,9 +521,18 @@ impl Board {
         })
     }
 
-    pub(super) fn selection_fragment(&self, snapshot: &Snapshot, cx: &App) -> Option<Fragment> {
-        let stamp = self.selection_stamp(snapshot, cx)?;
-        let editor = self.active_editor(cx)?;
+    pub(super) fn selection_fragment(
+        &self,
+        snapshot: &Snapshot,
+        cx: &App,
+    ) -> Result<Fragment, &'static str> {
+        let stamp = self
+            .selection_stamp(snapshot, cx)
+            .ok_or(INVALID_SELECTION)?;
+        if stamp.range.len() > LIMIT {
+            return Err(TOO_LONG);
+        }
+        let editor = self.active_editor(cx).ok_or(INVALID_SELECTION)?;
         let text = editor.read(cx).buffer().read(cx).snapshot(cx);
         let start = editor::MultiBufferOffset(stamp.range.start);
         let end = editor::MultiBufferOffset(stamp.range.end);
@@ -533,7 +540,7 @@ impl Board {
         let last = text.offset_to_point(end);
         let selected: String = text.text_for_range(start..end).collect();
         if !crate::context::safe_text(&selected) {
-            return None;
+            return Err(INVALID_SELECTION);
         }
         let source = Source {
             sha256: text_hash(&selected),
@@ -545,8 +552,8 @@ impl Board {
                 end_line: last.row + u32::from(last.column != 0),
             },
         };
-        source.validate().ok()?;
-        Some(Fragment {
+        source.validate().map_err(|_| INVALID_SELECTION)?;
+        Ok(Fragment {
             local: None,
             index: 0,
             disk: None,
@@ -785,10 +792,7 @@ impl Board {
             _ => None,
         };
         let selection = if matches!(action, Suggest(_) | OpenSelection | AddSelection) {
-            Some(
-                self.selection_fragment(&snapshot, cx)
-                    .ok_or(INVALID_SELECTION)?,
-            )
+            Some(self.selection_fragment(&snapshot, cx)?)
         } else {
             None
         };
