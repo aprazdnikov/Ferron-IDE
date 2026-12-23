@@ -68,11 +68,12 @@ case "${1:-all}" in
     panel-editor|panel-normal) scenarios=("$1") ;;
     panel-refusals) scenarios=(panel-busy panel-undo panel-outcome_unknown) ;;
     panel-confirm) scenarios=(panel-confirm) ;;
+    selection-length) scenarios=(length-16384 length-16385 menu-16384 menu-16385) ;;
     selection-checks) scenarios=(context-selection-saved context-selection-part context-selection-line context-selection-multi context-selection-ru context-selection-form context-selection-dirty context-selection-private context-selection-ignored context-selection-change context-selection-edit context-selection-neighbor context-selection-remove context-selection-cancel) ;;
     context-checks) scenarios=(context context-rules context-policy context-isolate context-late context-stale_rules context-1.0 context-1.1 context-revoke context-ascii context-utf8 context-limit_exceeded context-source context-options context-checkout context-preview-wrong context-rules-wrong context-rules-project context-final-rules context-replace-root context-instructions context-rules-instructions context-rules-ascii context-rules-utf8 context-access-extra context-verification context-workflow) ;;
     all) scenarios=(context queues archive-receipt pause preflight allow deny decision-receipt questions windows answer-revision race cycle conflict started legacy partial dual-draft short-lease lease-aba lease-denied lease-reverse lease-restricted claim message-claim message-late reservation review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [run42|editor-import|editor-creation|editor-targets|editor-actions|editor-repeat-confirm|explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [run42|editor-import|editor-creation|editor-targets|editor-actions|editor-repeat-confirm|explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-length|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
 esac
 jobs_limit=${FERRON_TEST_JOBS:-1}
 workers=()
@@ -113,6 +114,9 @@ for scenario in "${scenarios[@]}"; do
             elif [[ -n ${FERRON_FIXTURE_OWNER:-} ]]; then
                 flags+=(-v "$(realpath "$FERRON_FIXTURE_OWNER"):/opt/fixture-owner:ro")
             fi ;;
+        length-*|menu-*)
+            flags=(-e F03_LIVE_QUEUE=context -e F04_PROBE=selection-saved -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal -e "F04_LENGTH=${scenario#*-}")
+            if [[ $scenario == menu-* ]]; then flags+=(-e F04_LENGTH_MENU=1); fi ;;
         step-*) flags=(-e F03_LIVE_QUEUE=step -e "F03_STEP=${scenario#step-}") ;;
         cycle) ;;
         context-*) flags=(-e F03_LIVE_QUEUE=context -e "F04_PROBE=${scenario#context-}") ;;

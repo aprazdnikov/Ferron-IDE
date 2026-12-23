@@ -284,6 +284,8 @@ def open_project(stack, name, project, neighbor=None):
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
         "ctrl-alt-q": "zed::Quit",
         "ctrl-alt-t": "ferron::RunProjectTests",
+        "ctrl-alt-m": "editor::StopLanguageServer",
+        "ctrl-alt-r": "editor::RestartLanguageServer",
         "ctrl-alt-n": "ferron::BuildProject",
         "ctrl-alt-j": "agent_hub::ConnectProject",
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
@@ -322,7 +324,11 @@ def open_project(stack, name, project, neighbor=None):
         previous_windows = xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines()
     if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
         roots.append(project / "Sibling.py")
-    launch(stack, ["target/debug/ferron", *roots, source], env)
+    if size := os.getenv("F04_LENGTH"):
+        source.write_text("я" * (int(size) // 2) + "a" * (int(size) % 2))
+    child = launch(stack, ["target/debug/ferron", *roots, source], env)
+    if os.getenv("F04_GIT_STATE") == "descriptors":
+        (profile / "editor.pid").write_text(str(child.pid))
     if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
         window = wait_for(lambda: next((item for item in xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines() if item not in previous_windows), None), "second editor").decode()
     elif os.getenv("F04_EXPLAIN") == "refactor-create-scope":
@@ -1491,10 +1497,22 @@ def git_trace(stack, data):
                                 method = calls[frame["id"]]
                                 fault = os.getenv("F04_GIT_FAULT")
                                 variant = os.getenv("F04_GIT_STATE")
+                                if variant == "badack" and method in ("tasks.start", "queue.enqueue"):
+                                    line = json.dumps({**frame, "result": {**frame["result"], "project_id": "foreign"}}).encode()
+                                    print("Rejected acknowledgement", method, flush=True)
+                                if os.getenv("F04_LOST_EFFECT") and method == "operations.get" and ("tasks.start" in responses or "queue.enqueue" in responses):
+                                    line = json.dumps(dict(jsonrpc="2.0", id=frame["id"], error=dict(code=-32000, message="Request rejected", data=dict(kind="outcome_unknown")))).encode()
+                                    print("Missing durable effect", flush=True)
                                 if variant == "receipt-busy" and method == "tasks.get" and frame["result"].get("attempts") and not responses.get("first_busy"):
                                     responses["first_busy"] = True
                                     frame.pop("result")
-                                    frame["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="busy"))
+                                    frame["error"] = dict(code=-32000, message="Request rejected", data=dict(kind=os.getenv("F04_ORIGIN_ERROR", "busy")))
+                                    line = json.dumps(frame).encode()
+                                if variant == "mismatch" and method == "events.subscribe" and frame["result"].get("results"):
+                                    attempt, = frame["result"]["results"]
+                                    assert attempt["operation_id"] == responses["queue.enqueue"]["operation_id"]
+                                    attempt["operation_id"] = "799bbad7-ef9a-4bdb-b972-776b7f50e541"
+                                    responses["mismatch"] = True
                                     line = json.dumps(frame).encode()
                                 if variant == "forged" and method == "tasks.get" and frame["result"].get("attempts"):
                                     attempt, = frame["result"]["attempts"]
@@ -1539,7 +1557,7 @@ def git_trace(stack, data):
                                             card["allowed_actions"].remove("tasks.preview")
                                     line = json.dumps(frame).encode()
                             if side is front and frame.get("method") in ("tasks.start", "queue.enqueue") and os.getenv("F04_GIT_STATE") in ("capacity","refusal"):
-                                kind = "access_denied" if frame["method"] == "tasks.start" else "limit_exceeded"
+                                kind = os.getenv("F04_REFUSAL_KIND", "access_denied") if frame["method"] == "tasks.start" else "limit_exceeded"
                                 rejected = dict(jsonrpc="2.0", id=frame["id"], error=dict(code=-32000,message="Request rejected",data=dict(kind=kind)))
                                 front.sendall(json.dumps(rejected).encode() + b"\n")
                                 continue
@@ -1770,7 +1788,11 @@ def write_scenario(stack, env, data):
             trace.clear()
             writes.clear()
             checks.clear()
-        if os.getenv("F04_ALT_ENTER"):
+        if os.getenv("F04_LENGTH_MENU"):
+            xdo("mousemove", "185", "141", "click", "3")
+            capture("editor-menu")
+            click(330, menu_position)
+        elif os.getenv("F04_ALT_ENTER"):
             click(555, 145)
             keys("ctrl+a", "alt+Return")
             time.sleep(1)
@@ -1786,6 +1808,14 @@ def write_scenario(stack, env, data):
             type_text("agent hub " + palette_command)
             keys("Return")
         capture("target-choice")
+        if size := os.getenv("F04_LENGTH"):
+            assert len(original_file.encode()) == int(size)
+            assert not requests("tasks.create") and not previews
+            labels = ("99cad3c289ba5aee", "9b7fba38fc5b756a") if int(size) > 16384 else ("100906b24bba7938", "a47c82ae4be7ca18")
+            digest = hashlib.sha256(panel_rows(108, 158)).hexdigest()[:16]
+            assert digest == labels[0 if english else 1], digest
+            print("PASS local selection", size)
+            return
         assert not requests("tasks.create") and not previews
         keys("Tab", "Tab", "Tab", "Tab", "Return")
         capture("target-form")
@@ -2175,6 +2205,54 @@ def write_scenario(stack, env, data):
                 assert not {"queue.enqueue", "tasks.start"}.intersection(methods()) and not task().get("runs")
                 print("PASS stale buffer blocked", variant)
                 return
+            if variant == "descriptors":
+                import uuid
+                peer = ipc_caller(stack, data)
+                peer("system.hello", client="ferron", min_version="1.0", max_version="1.5")
+                grant = peer("access.bind", root=str(project), operation_id=str(uuid.uuid4()),
+                                 binding_id=replies["access.status"]["binding_id"])
+                detail = dict(project_id=grant["project_id"], task_id="3")
+                peer("events.subscribe", project_id=grant["project_id"])
+                card = peer("tasks.get", **detail)
+                (profile / "hold-slot").touch()
+                query = next(frame["params"].copy() for frame in frames if frame["method"] == "tasks.preview")
+                query.update(**detail, confirm_method="queue.enqueue", expected_revision=card["task"]["revision"])
+                plan = peer("tasks.preview", **query)
+                command = dict(**detail, expected_revision=query["expected_revision"],
+                               rules_revision=query["rules_revision"], preview_id=plan["preview_id"],
+                               operation_id=str(uuid.uuid4()), prompt_sha256=plan["context"]["prompt_sha256"],
+                               snapshot_sha256=plan["context"]["confirmation"]["snapshot_sha256"])
+                queued = peer("queue.enqueue", **command)
+                removed = peer("queue.dequeue", **detail, expected_revision=queued["task"]["revision"],
+                               operation_id=str(uuid.uuid4()))
+                (profile / "hold-slot").unlink()
+                assert int(removed["task"]["revision"]) > int(card["task"]["revision"])
+                print("Revision", card["task"]["revision"], removed["task"]["revision"], flush=True)
+
+                def counts():
+                    handles = list((Path("/proc") / (profile / "editor.pid").read_text() / "fd").iterdir())
+                    watches = 0
+                    for handle in handles:
+                        try:
+                            watches += "inotify" in str(handle.readlink())
+                        except FileNotFoundError:
+                            continue
+                    print("Descriptors and watches", len(handles), watches, flush=True)
+                    return len(handles), watches
+
+                time.sleep(2)
+                before = counts()
+                keys("Tab")
+                for index in range(6):
+                    keys("Return")
+                    time.sleep(0.8)
+                    current = counts()
+                    assert current[1] <= before[1] and current[0] <= before[0] + 2
+                    capture("refused" + str(index))
+                assert not {"queue.enqueue", "tasks.start"}.intersection(methods())
+                assert not task().get("runs")
+                print("PASS stable descriptors")
+                return
             if variant in ("capacity", "refusal"):
                 count = methods().count("operations.get")
                 keys("Tab", "Return")
@@ -2182,6 +2260,13 @@ def write_scenario(stack, env, data):
                 capture("refused")
                 keys("Tab", "Return")
                 time.sleep(2)
+                if variant == "refusal":
+                    rows = permissions(desktop, "git-regrant", ["granted", "granted", "pending"])
+                    click(60 if os.getenv("F04_DENY_AGAIN") else 180, rows[-1])
+                    time.sleep(3)
+                    focus(window)
+                    assert methods().count("access.request") == 2
+                    assert methods().count("tasks.preview") == 1
                 capture("after-refusal")
                 assert not task().get("runs") and methods().count("operations.get") == count
                 assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
@@ -2313,6 +2398,8 @@ def write_scenario(stack, env, data):
                     Path("/screens/input.json").write_text(line)
                 finally:
                     observer_input.terminate()
+            if variant == "badack":
+                fault = "queue.enqueue" if "queue.enqueue" in methods() else "tasks.start"
             if fault in ("tasks.start", "queue.enqueue"):
                 recover()
             assert len(task()["runs"]) == 1
@@ -2369,6 +2456,26 @@ def write_scenario(stack, env, data):
                 if variant in ("comparison", "by-type"):
                     time.sleep(4)
                     capture("awaiting-lsp")
+                    if os.getenv("F04_STOP_LSP"):
+                        click(560, 185)
+                        waiting = panel_rows(625, 697, 42, 1010)
+                        keys("ctrl+alt+m")
+                        time.sleep(3)
+                        capture("stopped-lsp")
+                        stopped = panel_rows(625, 697, 42, 1010)
+                        keys("ctrl+alt+r")
+                        time.sleep(5)
+                        capture("restarted-lsp")
+                        restarted = panel_rows(625, 697, 42, 1010)
+                        # Removing server rows moves the waiting label. Only the restart shows −0 / =1 / +0.
+                        expected = (('92f49a371a6f0bc9', '4aec495b458e8412', '49ad88354d09c941')
+                                    if english else ('f29996e88fc2407b', '436fa5d4c36d1fa4', '79ae598a1563df36'))
+                        observed = tuple(hashlib.sha256(rows).hexdigest()[:16]
+                                         for rows in (waiting, stopped, restarted))
+                        assert observed == expected, observed
+                        assert len(task()["runs"]) == 1
+                        print("PASS comparison waits through server restart")
+                        return
                     (profile / "fixed").touch()
                     click(560, 185)
                     keys("ctrl+End", "Return")
@@ -2409,16 +2516,28 @@ def write_scenario(stack, env, data):
                 capture("repeat-result")
                 if variant == "receipt-busy":
                     assert replies.get("first_busy") and not marker.exists()
+                    if os.getenv("F04_ORIGIN_ERROR"):
+                        click(180, permissions(desktop, "origin-regrant", ["granted", "granted", "pending"])[-1])
+                        time.sleep(3)
+                        focus(window)
+                        assert methods().count("access.request") == 2
                     capture("verified-again")
                     keys("Tab","Return")
                     time.sleep(4)
                     assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
-                if variant == "legacy":
-                    assert replies.get("legacy") and not marker.exists() and len(task()["runs"]) == 1
+                if variant in ("legacy", "mismatch"):
+                    assert replies.get(variant) and not marker.exists() and len(task()["runs"]) == 1
+                    if variant == "mismatch":
+                        attempt, = replies["tasks.get"]["attempts"]
+                        assert attempt["operation_id"] == replies["queue.enqueue"]["operation_id"]
                     print("PASS no repeat without origin")
                     return
                 if variant in ("dequeued", "forged"):
-                    assert variant != "forged" or replies.get("forged")
+                    if variant == "forged" and not replies.get("forged"):
+                        # Seeing the dequeue can retire A before B starts, avoiding the lookup entirely.
+                        last = max(index for index, item in enumerate(frames) if item["method"] == "queue.enqueue")
+                        assert not any(item["method"] == "tasks.get" for item in frames[last + 1:])
+                        print("Binding retired before lookup")
                     attempt, = peer("tasks.get", **detail)["attempts"]
                     assert attempt["operation_id"] == command["operation_id"] != first["operation_id"]
                     assert not marker.exists() and len(task()["runs"]) == 1

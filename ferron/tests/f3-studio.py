@@ -91,7 +91,7 @@ def symbols(project):
                     (project / "armed").touch()
 
                     def publish(uri, original):
-                        for _ in range(500):
+                        for _ in range(3600):
                             if (project / "signal").exists():
                                 break
                             time.sleep(0.05)
