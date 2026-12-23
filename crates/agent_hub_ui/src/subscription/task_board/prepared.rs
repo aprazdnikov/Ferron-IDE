@@ -504,7 +504,9 @@ impl Board {
         }
         if action == Action::ReplaceSelection {
             let fragment = self.selection_fragment(snapshot, cx);
-            if let Ok(fragment) = fragment
+            if let Err(message) = &fragment {
+                self.message = Some(*message);
+            } else if let Ok(fragment) = fragment
                 && let Some(choice) = &mut self.contexts.choice
                 && choice.scope == crate::context::DraftKey::new(&snapshot.project, "")
                 && let Some(flow) = &mut self.git
@@ -516,7 +518,7 @@ impl Board {
                 flow.error = None;
                 self.message = None;
             } else {
-                self.message = Some(fragment.err().unwrap_or("Context changed. Review again"));
+                self.message = Some("Context changed. Review again");
             }
             cx.notify();
             return;
