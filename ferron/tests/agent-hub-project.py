@@ -284,6 +284,7 @@ def open_project(stack, name, project, neighbor=None):
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
         "ctrl-alt-q": "zed::Quit",
         "ctrl-alt-t": "ferron::RunProjectTests",
+        "ctrl-alt-k": "workspace::AddFolderToProject",
         "ctrl-alt-m": "editor::StopLanguageServer",
         "ctrl-alt-r": "editor::RestartLanguageServer",
         "ctrl-alt-n": "ferron::BuildProject",
@@ -327,7 +328,7 @@ def open_project(stack, name, project, neighbor=None):
     if size := os.getenv("F04_LENGTH"):
         source.write_text("я" * (int(size) // 2) + "a" * (int(size) % 2))
     child = launch(stack, ["target/debug/ferron", *roots, source], env)
-    if os.getenv("F04_GIT_STATE") == "descriptors":
+    if os.getenv("F04_GIT_STATE") == "descriptors" or os.getenv("F04_DELAY_ACK"):
         (profile / "editor.pid").write_text(str(child.pid))
     if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
         window = wait_for(lambda: next((item for item in xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines() if item not in previous_windows), None), "second editor").decode()
@@ -1497,6 +1498,8 @@ def git_trace(stack, data):
                                 method = calls[frame["id"]]
                                 fault = os.getenv("F04_GIT_FAULT")
                                 variant = os.getenv("F04_GIT_STATE")
+                                if variant == "dequeued" and method == "queue.enqueue" and os.getenv("F04_DELAY_ACK"):
+                                    wait_for(lambda: Path("/screens/release").exists(), "dequeued before ack")
                                 if variant == "badack" and method in ("tasks.start", "queue.enqueue"):
                                     line = json.dumps({**frame, "result": {**frame["result"], "project_id": "foreign"}}).encode()
                                     print("Rejected acknowledgement", method, flush=True)
@@ -1522,7 +1525,7 @@ def git_trace(stack, data):
                                     responses["forged"] = True
                                     line = json.dumps(frame).encode()
                                 if (((variant == "preview-edit" or os.getenv("F04_REFRESH") in ("preview", "unrelated")) and method == "tasks.get" and "git.status" in responses)
-                                        or ((variant == "confirm-edit" or os.getenv("F04_REFRESH") == "confirm") and method == "projects.rules" and "tasks.preview" in responses)):
+                                        or ((variant == "confirm-edit" or os.getenv("F04_REFRESH") == "confirm" or os.getenv("F04_PROFILE") == "confirm") and method == "projects.rules" and "tasks.preview" in responses)):
                                     Path("/screens/held").touch()
                                     wait_for(lambda: Path("/screens/release").exists(), "edited draft")
                                 if variant == "legacy" and method == "tasks.get" and frame["result"].get("attempts"):
@@ -1531,6 +1534,9 @@ def git_trace(stack, data):
                                     line = json.dumps(frame).encode()
                                 if method == "projects.rules":
                                     count = sum(item["method"] == method for item in requests)
+                                    if os.getenv("F04_RENEW_RULES") and sum(item["method"] == "access.request" for item in requests) > 1:
+                                        frame["result"]["rules_revision"] = "3"
+                                        line = json.dumps(frame).encode()
                                     if (variant == "rules-early" and count == 2) or (variant == "rules-late" and "git.status" in responses and not responses.get("injected")):
                                         responses["injected"] = True
                                         frame["result"]["rules_revision"] = str(int(frame["result"]["rules_revision"]) + 1)
@@ -1591,7 +1597,8 @@ def write_scenario(stack, env, data):
                 '#[test] fn check_result(){std::fs::write("target/observed-test",std::env::current_dir().unwrap().display().to_string()).unwrap();assert_eq!(1,2); }\n'
             )
             if os.getenv("F04_BUILD_ONLY"):
-                (project / "src/lib.rs").write_text("pub fn broken(){missing();}\n")
+                broken = 'pub const BROKEN: &str = include_str!("/opt/example/missing.rs");' if os.getenv("F04_RUSTC_PATH") else "pub fn broken(){missing();}"
+                (project / "src/lib.rs").write_text(broken + "\n")
             if os.getenv("F04_SUBSET") == "history":
                 (project / "src/lib.rs").write_text(
                     '#[test] fn check_result(){if !std::path::Path::new("target/round-b").exists(){'
@@ -1608,7 +1615,7 @@ def write_scenario(stack, env, data):
             if os.getenv("F04_GIT_STATE") == "frames":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("at src/lib.rs:3\nat src/lib.rs:4"); assert_eq!(1,2)'))
             if os.getenv("F04_GIT_STATE") == "compiler":
-                code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("clang -I/home/example/sdk/include\nincluded from </opt/example/tool.h>\nclang -o/tmp/example/product.o\nclang -include/opt/example/prefix.h\nrustc @/home/example/build.rsp\nld -Wl,-rpath,/opt/example/lib\nsrc/module.c:4"); assert_eq!(1,2)'))
+                code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("clang -I/home/example/sdk/include\nincluded from </opt/example/tool.h>\nclang -o/tmp/example/product.o\nclang -include/opt/example/prefix.h\nrustc @/home/example/build.rsp\nld -Wl,-rpath,/opt/example/lib\nsrc/module.c:4\nerror: cannot open `/opt/example/backtick.h`"); assert_eq!(1,2)'))
             if os.getenv("F04_GIT_STATE") == "longline":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", 'println!("{}", "a".repeat(5000)); assert_eq!(1,2)'))
             (project / ".gitignore").open("a").write("\ntarget/\nCargo.lock\n")
@@ -1763,6 +1770,10 @@ def write_scenario(stack, env, data):
     click(180, permissions(desktop, "write-consent", ["granted", "pending"] if "peer" in connection else ["pending"])[-1])
     time.sleep(1)
     focus(window)
+    if creation and (os.getenv("F04_GIT") or os.getenv("F04_LENGTH")):
+        listing = "6ec06531ba0249ca" if english else "e991655e2e1509c5"
+        wait_for(lambda: hashlib.sha256(panel_rows(108, 158)).hexdigest()[:16] == listing,
+                 "task list after write consent")
     capture("write-list")
     if creation:
         def requests(method):
@@ -1807,13 +1818,16 @@ def write_scenario(stack, env, data):
             time.sleep(0.6)
             type_text("agent hub " + palette_command)
             keys("Return")
+        if os.getenv("F04_GIT") or os.getenv("F04_LENGTH"):
+            oversized = int(os.getenv("F04_LENGTH", "0")) > 16384
+            labels = (("99cad3c289ba5aee", "9b7fba38fc5b756a") if oversized
+                      else ("100906b24bba7938", "a47c82ae4be7ca18"))
+            wait_for(lambda: hashlib.sha256(panel_rows(108, 158)).hexdigest()[:16] == labels[0 if english else 1],
+                     "selection limit or target chooser before keyboard input")
         capture("target-choice")
         if size := os.getenv("F04_LENGTH"):
             assert len(original_file.encode()) == int(size)
             assert not requests("tasks.create") and not previews
-            labels = ("99cad3c289ba5aee", "9b7fba38fc5b756a") if int(size) > 16384 else ("100906b24bba7938", "a47c82ae4be7ca18")
-            digest = hashlib.sha256(panel_rows(108, 158)).hexdigest()[:16]
-            assert digest == labels[0 if english else 1], digest
             print("PASS local selection", size)
             return
         assert not requests("tasks.create") and not previews
@@ -2083,17 +2097,41 @@ def write_scenario(stack, env, data):
                 time.sleep(1)
                 keys("Down")
                 capture("inspections")
+                nested = os.getenv("F04_NESTED_INSPECTION")
+                if nested:
+                    click(727, 642)
+                    time.sleep(0.6)
+                    click(252, 672)
+                    click(342, 672)
+                    time.sleep(2)
+                    click(121, 725)
+                    capture("inspection-selected")
+                profile_change = os.getenv("F04_PROFILE")
+                def select_profile(position):
+                    click(360, 642)
+                    time.sleep(0.6)
+                    click(position, 672)
+                    time.sleep(0.6)
+                    click(55, 642)
+                    time.sleep(0.5)
+
+                if profile_change:
+                    select_profile(300 if profile_change == "strict" else 245)
+                    keys("Down")
                 click(555, 145)
                 keys("ctrl+a")
-                click((637 if english else 782) if variant == "by-type" else (565 if english else 700), 641)
+                group_button = (637 if english else 782) if variant == "by-type" else (565 if english else 700)
+                click(477 if nested else group_button, 641)
                 time.sleep(1)
                 capture("group-added")
+                if profile_change == "preview":
+                    select_profile(364)
                 assert "tasks.preview" not in methods()
                 if variant in ("comparison", "by-type"):
                     if variant == "comparison":
                         click(1080, 657 if english else 679)
                     capture("exclude-b")
-                    click(1105, (579 if english else 602) + (32 if git_case.endswith("queue") else 0))
+                    click(1105, (579 if english and not nested else 602) + (32 if git_case.endswith("queue") else 0))
                 else:
                     click(1105, 689 if english else 712)
             print("book",task(),flush=True)
@@ -2169,6 +2207,24 @@ def write_scenario(stack, env, data):
                     keys("Tab")
             if not os.getenv("F04_SUBSET") and variant not in ("comparison", "inspections", "by-type"):
                 keys("Return")
+            if change := os.getenv("F04_PROFILE"):
+                time.sleep(2)
+                capture("profile-plan")
+                if change == "confirm":
+                    keys("Tab", "Return")
+                    wait_for(lambda: Path("/screens/held").exists(), "rules during confirmation")
+                    select_profile(364)
+                    capture("hidden-before-release")
+                    Path("/screens/release").touch()
+                    time.sleep(2)
+                    capture("hidden-before-start")
+                assert methods().count("tasks.preview") == int(change != "preview")
+                assert not {"queue.enqueue", "tasks.start"}.intersection(methods())
+                if change == "strict":
+                    assert "tasks.preview" in replies
+                assert not task().get("runs")
+                print("PASS inspection profile", change)
+                return
             if refresh := os.getenv("F04_REFRESH"):
                 if refresh == "confirm":
                     wait_for(lambda: "tasks.preview" in replies, "confirmed preview")
@@ -2205,6 +2261,17 @@ def write_scenario(stack, env, data):
                 assert not {"queue.enqueue", "tasks.start"}.intersection(methods()) and not task().get("runs")
                 print("PASS stale buffer blocked", variant)
                 return
+            def counts():
+                handles = list((Path("/proc") / (profile / "editor.pid").read_text() / "fd").iterdir())
+                watches = 0
+                for handle in handles:
+                    try:
+                        watches += "inotify" in str(handle.readlink())
+                    except FileNotFoundError:
+                        continue
+                print("Descriptors and watches", len(handles), watches, flush=True)
+                return len(handles), watches
+
             if variant == "descriptors":
                 import uuid
                 peer = ipc_caller(stack, data)
@@ -2228,17 +2295,6 @@ def write_scenario(stack, env, data):
                 (profile / "hold-slot").unlink()
                 assert int(removed["task"]["revision"]) > int(card["task"]["revision"])
                 print("Revision", card["task"]["revision"], removed["task"]["revision"], flush=True)
-
-                def counts():
-                    handles = list((Path("/proc") / (profile / "editor.pid").read_text() / "fd").iterdir())
-                    watches = 0
-                    for handle in handles:
-                        try:
-                            watches += "inotify" in str(handle.readlink())
-                        except FileNotFoundError:
-                            continue
-                    print("Descriptors and watches", len(handles), watches, flush=True)
-                    return len(handles), watches
 
                 time.sleep(2)
                 before = counts()
@@ -2270,6 +2326,16 @@ def write_scenario(stack, env, data):
                 capture("after-refusal")
                 assert not task().get("runs") and methods().count("operations.get") == count
                 assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
+                if os.getenv("F04_RENEW_RULES"):
+                    queue = os.getenv("F04_RENEW_RULES") == "queue"
+                    keys(*(["Tab"] * (2 if queue else 1)), "Return")
+                    wait_for(lambda: methods().count("tasks.preview") == 2, "fresh preview after reauthorization")
+                    renewed = [frame["params"] for frame in frames if frame["method"] == "tasks.preview"][-1]
+                    assert renewed["rules_revision"] == "3" and renewed["task_id"] == "3"
+                    assert renewed["confirm_method"] == ("queue.enqueue" if queue else "tasks.start")
+                    capture("renewed-preview")
+                    assert methods().count("tasks.create") == methods().count("git.prepare") == 1
+                    assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
                 print("PASS known rejection", variant)
                 return
             if variant == "reimport":
@@ -2366,6 +2432,8 @@ def write_scenario(stack, env, data):
                     assert "Waiting for one fixture input" in observer_input.stderr.readline()
                     if variant in ("dequeued", "forged"):
                         (profile / "hold-slot").touch()
+                        if os.getenv("F04_DELAY_ACK"):
+                            before = counts()
                     keys("Tab","Return")
                     time.sleep(2)
                     capture("git-result")
@@ -2384,6 +2452,19 @@ def write_scenario(stack, env, data):
                         (profile / "hold-slot").unlink()
                         card = peer("tasks.get", **detail)
                         assert not card.get("attempts")
+                        if os.getenv("F04_DELAY_ACK"):
+                            held = counts()
+                            Path("/screens/release").touch()
+                            time.sleep(3)
+                            capture("arrival")
+                            keys("Tab", "Return")
+                            time.sleep(3)
+                            capture("back")
+                            after = counts()
+                            assert held[1] > before[1] >= after[1] and after[0] <= before[0]
+                            assert methods().count("queue.enqueue") == 1 and not task().get("runs")
+                            print("PASS dequeue before acknowledgement", first["operation_id"])
+                            return
                         query = next(frame["params"].copy() for frame in frames if frame["method"] == "tasks.preview")
                         query.update(**detail, confirm_method="tasks.start", expected_revision=card["task"]["revision"])
                         plan = peer("tasks.preview", **query)
@@ -2407,13 +2488,16 @@ def write_scenario(stack, env, data):
             target = plan["context"]["target"]
             actual = json.loads(line)
             assert actual == dict(cwd=target["actual_root"], branch=target["branch"], sha=target["sha"], prompt=plan["prompt"])
+            if os.getenv("F04_RUSTC_PATH") or os.getenv("F04_LSP_PATH"):
+                assert "/opt/example" not in actual["prompt"] and "/opt/example" not in str(frames)
             if os.getenv("F04_GIT_FILES"):
                 assert "another = 43" in actual["prompt"] and "answer = 42" in actual["prompt"]
             if os.getenv("F04_BUILD_ONLY"):
                 sources, = [frame["params"]["sources"] for frame in frames if frame["method"] == "tasks.preview"]
                 command, = [item for item in sources if item["kind"] == "command"]
                 assert "Module: ." in command["text"] and "cargo" in command["command"]
-                assert "missing" in command["text"] and "/tmp/" not in command["text"]
+                assert "/tmp/" not in command["text"]
+                assert ("read" if os.getenv("F04_RUSTC_PATH") else "missing") in command["text"]
                 assert any(item["kind"] == "diagnostic" and item["path"] == "src/lib.rs" for item in sources)
                 assert all(item["kind"] != "test" for item in sources)
             elif os.getenv("F04_GIT_TESTS") or variant in ("comparison", "by-type"):
@@ -2437,6 +2521,12 @@ def write_scenario(stack, env, data):
                     command, = [item for item in preview["sources"] if item["kind"] == "command"]
                     assert command["truncated"] is True
                 assert '"kind":"diagnostic"' in actual["prompt"]
+                if os.getenv("F04_EARLY_STOP"):
+                    focus(window)
+                    click(560, 185)
+                    keys("ctrl+alt+m")
+                    time.sleep(3)
+                    capture("stopped-lsp-before")
                 import uuid
                 call = ipc_caller(stack, data)
                 call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
@@ -2456,6 +2546,56 @@ def write_scenario(stack, env, data):
                 if variant in ("comparison", "by-type"):
                     time.sleep(4)
                     capture("awaiting-lsp")
+                    if os.getenv("F04_NESTED_INSPECTION"):
+                        checkout = Path(actual["cwd"])
+                        assert checkout == project / ".agent-hub-worktrees" / "3"
+                        for entry in [checkout, checkout / "Main-example.py"]:
+                            keys("ctrl+alt+k")
+                            time.sleep(1)
+                            keys("ctrl+a")
+                            type_text(str(entry))
+                            time.sleep(1.3)
+                            keys("Return")
+                            time.sleep(3)
+
+                        def compare(label, expected):
+                            wait_for(lambda: hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16] == expected, label)
+                            capture(label)
+
+                        click(341, 672)
+                        time.sleep(2)
+                        click(124, 725)
+                        compare("isolated-retained", "87cff43110a4b1ec")
+                        click(549, 721)
+                        compare("inspection-cleared", "333aa3ede99cc769")
+                        (profile / "clear-copy").touch()
+                        click(440, 155)
+                        keys("ctrl+End", "Return")
+                        time.sleep(2)
+                        click(345, 672)
+                        compare("isolated-resolved", "5ecdafac8fbeb157")
+                        assert len(task()["runs"]) == 1
+                        print("PASS nested inspection retained then resolved, main still has A and B")
+                        return
+                    if os.getenv("F04_EARLY_STOP") or os.getenv("F04_STALE_VERSION"):
+                        click(560, 185)
+                        if os.getenv("F04_EARLY_STOP"):
+                            keys("ctrl+alt+r")
+                        else:
+                            (profile / "fixed").touch()
+                            keys("ctrl+End", "Return")
+                            wait_for((profile / "stale").exists, "outdated publication")
+                            time.sleep(1)
+                            capture("outdated")
+                            digest = hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16]
+                            assert digest == ("4aec495b458e8412" if english else "436fa5d4c36d1fa4"), digest
+                        restored = "49ad88354d09c941" if english else "79ae598a1563df36"
+                        wait_for(lambda: hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16] == restored,
+                                 "original diagnostic in the new publication")
+                        capture("current-lsp")
+                        assert len(task()["runs"]) == 1
+                        print("PASS comparison from current server and version")
+                        return
                     if os.getenv("F04_STOP_LSP"):
                         click(560, 185)
                         waiting = panel_rows(625, 697, 42, 1010)
@@ -2487,6 +2627,8 @@ def write_scenario(stack, env, data):
                         "comparison": ("494b541c0d155b8c", "aea4ea3564afea83"),
                     }
                     digest = hashlib.sha256(panel_rows(625, 725, 42, 1010)).hexdigest()[:16]
+                    if os.getenv("F04_LSP_PATH"):
+                        expected["by-type"] = ("0c4eba0ade039d70", "7292aef4b1492e72")
                     assert digest == expected[variant][0 if english else 1], (variant, digest)
                     assert len(task()["runs"]) == 1
                     print("PASS comparison fixture after one attempt")

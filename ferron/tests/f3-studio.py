@@ -80,12 +80,27 @@ def symbols(project):
             if document["uri"].endswith("Main-example.py"):
                 issues = (("B", 5), ("C", 6)) if (project / "fixed").exists() else (("A", 3), ("B", 5))
                 rows = [dict(range=dict(start=dict(line=0, character=0), end=dict(line=0, character=end)),
-                             severity=1, source="clippy", code="demo-" + name, message="same heading\nissue " + name)
+                             severity=2 if os.getenv("F04_PROFILE") else 1, source="clippy", code="demo-" + name, message="same heading\nissue " + name + (" included from /opt/example/path.h" if os.getenv("F04_LSP_PATH") else ""))
                         for name, end in issues]
-                packet = json.dumps(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
-                                         params=dict(uri=document["uri"], diagnostics=rows))).encode()
-                sys.stdout.buffer.write(f"Content-Length: {len(packet)}\r\n\r\n".encode() + packet)
-                sys.stdout.buffer.flush()
+                if ".agent-hub-worktrees/" in document["uri"] and (project / "clear-copy").exists():
+                    rows = []
+
+                def send_issues(items, **fields):
+                    packet = json.dumps(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
+                                             params=dict(uri=document["uri"], diagnostics=items, **fields))).encode()
+                    sys.stdout.buffer.write(f"Content-Length: {len(packet)}\r\n\r\n".encode() + packet)
+                    sys.stdout.buffer.flush()
+
+                if os.getenv("F04_STALE_VERSION"):
+                    if (project / "fixed").exists():
+                        send_issues([], version=document["version"] - 1)
+                        (project / "stale").touch()
+                        time.sleep(5)
+                    else:
+                        unchanged = rows
+                    send_issues(unchanged, version=document["version"])
+                else:
+                    send_issues(rows)
                 if os.getenv("F04_REFRESH") and not (project / "armed").exists():
                     import threading
                     (project / "armed").touch()
