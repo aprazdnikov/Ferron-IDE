@@ -28,6 +28,7 @@ pub struct Stand {
     connection: Connection,
     project: Resolved,
     binding: String,
+    lost_prepare: Option<std::io::ErrorKind>,
 }
 
 pub struct Review {
@@ -54,7 +55,19 @@ impl Stand {
             "Invalid profile"
         );
         let profile = Directory::capture(home)?;
-        let endpoint = Endpoint::isolated("git-stand", home)?;
+        let traced = home.join("trace");
+        let fixture = if std::env::var_os("FERRON_TEST_GIT_TRACE").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            ensure!(
+                home.join("git-stand").is_file(),
+                "Missing Git fixture marker"
+            );
+            &traced
+        } else {
+            home
+        };
+        let endpoint = Endpoint::isolated("git-stand", fixture)?;
         let root = home.join("repo");
         let directory = Directory::capture(&root)?;
         let root = root.to_str().context("Non-UTF8 fixture")?.to_owned();
@@ -108,6 +121,7 @@ impl Stand {
             directory,
             connection,
             project,
+            lost_prepare: None,
             binding: grant.binding_id.context("Missing Git binding")?,
         })
     }
@@ -128,6 +142,7 @@ impl Stand {
         branch: String,
     ) -> Result<Review> {
         self.check()?;
+        let prepared = self.supports_prepared();
         let client = &mut self.connection.client;
         let view = client.view().context("Subscription required")?;
         let card = view
@@ -141,6 +156,14 @@ impl Stand {
                 && !view.results.iter().any(|entry| entry.task_id == task_id),
             "Task is not idle"
         );
+        if prepared {
+            ensure!(
+                card.allowed_actions
+                    .iter()
+                    .any(|name| name == "git.preview"),
+                "Git preview unavailable"
+            );
+        }
         let query = Preview {
             project_id: self.project.project_id.clone(),
             task_id,
@@ -165,7 +188,12 @@ impl Stand {
     pub fn confirm(&mut self, review: Review, operation_id: OperationId) -> Result<Prepare> {
         self.check()?;
         ensure!(
-            review.can_prepare() && review.plan.project_id == self.project.project_id,
+            (review.can_prepare()
+                || (self.supports_prepared()
+                    && review.plan.mode == Mode::Shared
+                    && review.plan.allowed_actions == ["git.prepare"]
+                    && review.issued.elapsed() < Duration::from_secs(300)))
+                && review.plan.project_id == self.project.project_id,
             "New isolated review required"
         );
         let request = review
@@ -176,7 +204,8 @@ impl Stand {
         // Keep the original UUID and body even if the owner disconnects after accepting the write.
         eprintln!("{}", serde_json::to_string(&request)?);
         match self.connection.client.call(request.clone()) {
-            Ok(_) | Err(Error::Protocol(_)) | Err(Error::Io(_)) => (),
+            Ok(_) | Err(Error::Protocol(_)) => (),
+            Err(Error::Io(error)) => self.lost_prepare = Some(error.kind()),
             Err(Error::Remote(remote)) if remote.data.kind == Kind::OutcomeUnknown => (),
             Err(error) => return Err(failure(error)),
         }
@@ -251,6 +280,9 @@ impl Stand {
     }
 
     pub fn reconcile(&mut self, request: &Prepare) -> Result<Outcome> {
+        if let Some(kind) = self.lost_prepare {
+            return Err(std::io::Error::from(kind).into());
+        }
         self.check()?;
         let client = &mut self.connection.client;
         let project_id = self.project.project_id.clone();
@@ -396,5 +428,179 @@ mod tests {
                 .contains("result_evicted")
         );
         Ok(())
+    }
+}
+
+use hub_protocol::{
+    GetTask, OperationGet, Receipt,
+    context::{
+        ConfirmMethod, ConfirmPreview, ContextPlan, ContextPreview, EnqueuePreview, Rules,
+        RulesQuery,
+    },
+    git,
+};
+
+impl Stand {
+    pub fn supports_prepared(&self) -> bool {
+        let hello = self.connection.welcome();
+        hello.version == "1.5"
+            && [
+                "git.context",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+                "context.enqueue",
+            ]
+            .iter()
+            .all(|cap| hello.capabilities.iter().any(|name| name == cap))
+    }
+
+    pub fn rules(&mut self) -> Result<Rules> {
+        self.check()?;
+        ensure!(self.supports_prepared(), "IPC 1.5 required");
+        let project_id = self.project.project_id.clone();
+        let client = &mut self.connection.client;
+        client.subscribe(project_id.clone()).map_err(failure)?;
+        client.call(RulesQuery { project_id }).map_err(failure)
+    }
+
+    pub fn create(
+        &mut self,
+        title: String,
+        prompt: String,
+        mode: Mode,
+        rules: &Rules,
+        operation_id: OperationId,
+    ) -> Result<Receipt> {
+        let current = self.rules()?;
+        ensure!(
+            current.rules_revision.0 == rules.rules_revision.0,
+            "Rules changed"
+        );
+        let project_id = current.project_id;
+        let command = git::Create {
+            project_id,
+            title: title.clone(),
+            prompt,
+            git_mode: mode,
+            rules_revision: rules.rules_revision,
+            operation_id: operation_id.clone(),
+        };
+        let response = self.connection.client.call(command).map_err(failure)?;
+        let receipt = self.lookup(operation_id)?;
+        ensure!(
+            receipt.task.task_id == response.task.task_id
+                && receipt.task.title == title
+                && receipt.task.revision.0 == response.task.revision.0,
+            "Wrong creation"
+        );
+        Ok(receipt)
+    }
+
+    pub fn lookup(&mut self, operation_id: OperationId) -> Result<Receipt> {
+        self.check()?;
+        let project_id = self.project.project_id.clone();
+        let client = &mut self.connection.client;
+        if client.view().is_none() {
+            client.subscribe(project_id.clone()).map_err(failure)?;
+        }
+        client
+            .call(OperationGet {
+                project_id,
+                operation_id,
+            })
+            .map_err(failure)
+    }
+
+    pub fn prepared_preview(
+        &mut self,
+        plan: &Plan,
+        ready: &Outcome,
+        mut query: ContextPreview,
+        queue: bool,
+    ) -> Result<(ContextPreview, ContextPlan)> {
+        let rules = self.rules()?;
+        ensure!(
+            ready.state == State::Ready
+                && ready.task_id == plan.task_id
+                && rules.rules_revision.0 == plan.rules_revision.0
+                && query.task_id == plan.task_id
+                && query.expected_revision.0 == ready.revision.0,
+            "Review Git again"
+        );
+        query.project_id = self.project.project_id.clone();
+        query.target.repository_id = self.project.repository_id.clone();
+        query.target.base = "prepared".into();
+        query.target.mode = match plan.mode {
+            Mode::Isolated => "isolated",
+            Mode::Shared => "shared",
+        }
+        .into();
+        let card = self
+            .connection
+            .client
+            .call(GetTask {
+                project_id: query.project_id.clone(),
+                task_id: query.task_id.clone(),
+            })
+            .map_err(failure)?
+            .task;
+        ensure!(
+            card.revision.0 == ready.revision.0 && !card.archived,
+            "Task changed"
+        );
+        let result = if queue {
+            self.connection
+                .client
+                .call(EnqueuePreview::new(query.clone()))
+        } else {
+            self.connection.client.call(ConfirmPreview {
+                preview: query.clone(),
+                confirm_method: ConfirmMethod::Start,
+            })
+        }
+        .map_err(failure)?;
+        let target = &result.context.target;
+        ensure!(
+            target.actual_root == plan.execution_dir
+                && target.branch.as_ref() == Some(&plan.branch)
+                && target.sha == ready.prepared_sha,
+            "Unexpected checkout"
+        );
+        Ok((query, result))
+    }
+
+    pub fn launch(
+        &mut self,
+        query: ContextPreview,
+        plan: &ContextPlan,
+        queue: bool,
+        operation: OperationId,
+    ) -> Result<Receipt> {
+        self.check()?;
+        ensure!(
+            query.project_id == self.project.project_id && self.supports_prepared(),
+            "Wrong project"
+        );
+        let client = &mut self.connection.client;
+        if queue {
+            client.call(
+                EnqueuePreview::new(query)
+                    .confirm(plan, operation)
+                    .map_err(Error::Protocol)
+                    .map_err(failure)?,
+            )
+        } else {
+            client.call(
+                ConfirmPreview {
+                    preview: query,
+                    confirm_method: ConfirmMethod::Start,
+                }
+                .confirm(plan, operation)
+                .map_err(Error::Protocol)
+                .map_err(failure)?,
+            )
+        }
+        .map_err(failure)
     }
 }

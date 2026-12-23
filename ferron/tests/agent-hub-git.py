@@ -3,6 +3,9 @@ import importlib.util
 import json
 from pathlib import Path
 import select
+import socket
+import threading
+import time
 import subprocess
 import sys
 import uuid
@@ -10,6 +13,39 @@ import uuid
 spec = importlib.util.spec_from_file_location("owner", "/delivery/scripts/ferron-owner-tests.py")
 owner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(owner)
+
+
+def drop_first_receipt(channel, operation):
+    upstream = channel.with_name("upstream.sock")
+    channel.rename(upstream)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(channel))
+    channel.chmod(0o600)
+    listener.listen(1)
+
+    def serve():
+        with listener, listener.accept()[0] as incoming, socket.socket(socket.AF_UNIX) as service:
+            service.connect(str(upstream))
+            with incoming.makefile("rb") as requests, service.makefile("rb") as replies:
+                for line in requests:
+                    method = json.loads(line)["method"]
+                    service.sendall(line)
+                    for reply in replies:
+                        payload = json.loads(reply)
+                        if "id" not in payload:
+                            incoming.sendall(reply)
+                            continue
+                        if method == "git.prepare":
+                            assert payload["result"]["operation_id"] == operation
+                            print("Dropped first git.prepare receipt", operation)
+                            channel.unlink()
+                            upstream.rename(channel)
+                            incoming.shutdown(socket.SHUT_RDWR)
+                            return
+                        incoming.sendall(reply)
+                        break
+
+    threading.Thread(target=serve, daemon=True).start()
 
 
 def run(root, case):
@@ -54,6 +90,8 @@ def run(root, case):
                 try:
                     owner.until(lambda: subprocess.run(["xdotool", "search", "--onlyvisible", "--name",
                                 f"isolated {process.pid}$"], capture_output=True).returncode == 0, "Desktop")
+                    if case == "early":
+                        drop_first_receipt(home / "data/agent-hub/run/ferron.sock", command[3])
                     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                           text=True) as client:
                         def line():
@@ -80,6 +118,26 @@ def run(root, case):
                             assert plan["mode"] == "shared" and not plan["allowed_actions"]
                         else:
                             assert plan["mode"] == "isolated"
+                        if case == "early":
+                            client.stdin.write("prepare\n")
+                            client.stdin.flush()
+                            assert line() == "disconnected"
+                            client.stdin.write("reconnect\n")
+                            client.stdin.flush()
+                            assert line() == "pending"
+                            time.sleep(1)
+                            window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name",
+                                f"isolated {process.pid}$"]).splitlines()[0]
+                            owner.x("windowsize", window.decode(), 1200, 900)
+                            owner.approve(root)
+                            status = json.loads(line())
+                            print(status)
+                            assert status["operation_id"] == command[3] and status["state"] == "Ready"
+                            assert client.wait(timeout=8) == 0
+                            assert not any(t.get("runs") for t in json.loads(
+                                (home / "data/agent-hub/topics.tasks.json").read_bytes())["tasks"])
+                            print("PASS first receipt lost, one preparation, no run")
+                            return
                         if case == "restart":
                             client.stdin.write("prepare\n")
                             client.stdin.flush()

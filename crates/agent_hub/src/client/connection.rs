@@ -137,7 +137,7 @@ impl Connection {
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
             #[cfg(feature = "git-ipc-test")]
-            Negotiation::Git => client.hello_git(),
+            Negotiation::Git => client.hello_git_context(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -168,7 +168,7 @@ impl Connection {
             }
             #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => {
-                welcome.version == "1.4"
+                matches!(welcome.version.as_str(), "1.4" | "1.5")
                     && ["tasks.read", "git.prepare"].iter().all(|capability| {
                         welcome.capabilities.iter().any(|name| name == capability)
                     })

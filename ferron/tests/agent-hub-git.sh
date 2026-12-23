@@ -29,5 +29,5 @@ stand() {
         --setenv LD_LIBRARY_PATH /x11/lib/x86_64-linux-gnu:/x11/lib \
         /usr/bin/python3 -I -u /check.py /owner "${@:2}"
 }
-stand "$package/agent-hub-git" shared cancel isolated revoke denied restart
+stand "$package/agent-hub-git" shared cancel isolated revoke denied restart early
 stand "${OLD_HUB_PACKAGE:-$package}/agent-hub" legacy
