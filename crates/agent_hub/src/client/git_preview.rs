@@ -560,6 +560,7 @@ impl Stand {
         ready: &Outcome,
         mut query: ContextPreview,
         queue: bool,
+        validate_sources: impl FnOnce() -> Result<()>,
     ) -> Result<(ContextPreview, ContextPlan)> {
         let rules = self.rules()?;
         ensure!(
@@ -607,6 +608,7 @@ impl Stand {
             card.revision.0 == ready.revision.0 && !card.archived && allowed(&card.allowed_actions),
             "Task changed"
         );
+        validate_sources()?;
         let result = if queue {
             self.connection
                 .client

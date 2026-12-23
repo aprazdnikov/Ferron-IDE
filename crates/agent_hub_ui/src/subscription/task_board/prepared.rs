@@ -16,6 +16,8 @@ pub(super) enum Action {
     Preview(bool),
     Confirm(bool),
     Lookup,
+    EditSources,
+    ToggleSelection,
     Exclude(usize),
     RemoveFrame(usize, usize),
     Exit,
@@ -200,7 +202,13 @@ impl Flow {
                         &self.prompt,
                     )
                     .map_err(anyhow::Error::msg)?;
-                let (query, result) = self.stand.prepared_preview(plan, ready, query, queue)?;
+                let (query, result) =
+                    self.stand.prepared_preview(plan, ready, query, queue, || {
+                        if let Some(path) = draft.stale_file() {
+                            anyhow::bail!("Source changed: {path}")
+                        }
+                        Ok(())
+                    })?;
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
                 let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
                 ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
@@ -223,6 +231,10 @@ impl Flow {
                 if !context_preview::same_rules(&self.rules, &current) {
                     self.stage = Stage::Ready(git_plan.clone(), ready.clone());
                     anyhow::bail!("Rules changed");
+                }
+                if let Some(path) = draft.stale_file() {
+                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                    anyhow::bail!("Source changed: {path}");
                 }
                 let task = query.task_id.clone();
                 let query = query.clone();
@@ -339,6 +351,9 @@ impl Board {
     ) {
         if action == Action::Exit {
             self.git = None;
+            self.contexts.primary = None;
+            self.contexts.omit_primary = false;
+            self.contexts.edit_git = false;
             self.contexts.choice = None;
             self.editing = false;
             cx.notify();
@@ -347,12 +362,39 @@ impl Board {
         let Some(home) = self.git_home(cx) else {
             return;
         };
+        if matches!(action, Action::EditSources | Action::ToggleSelection) {
+            if let Some(flow) = &mut self.git {
+                if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
+                    flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                }
+                if matches!(flow.stage, Stage::Ready(..)) {
+                    if action == Action::ToggleSelection {
+                        self.contexts.omit_primary = !self.contexts.omit_primary
+                    } else {
+                        if self.contexts.primary.is_none()
+                            && let Some(choice) = &self.contexts.choice
+                        {
+                            self.contexts.primary = Some(context_preview::FieldsPair::new(
+                                Some(&choice.fragment),
+                                window,
+                                cx,
+                            ));
+                        }
+                        self.contexts.edit_git = !self.contexts.edit_git;
+                    }
+                    flow.error = None;
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let checking = matches!(
             action,
             Action::Lookup | Action::Status | Action::Reauthorize | Action::Refresh
         );
         let Some(choice) = self.contexts.choice.as_ref().filter(|choice| {
-            (checking && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
+            ((checking || self.contexts.omit_primary)
+                && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
                 || self.target_current(choice, snapshot, cx)
         }) else {
             self.message = Some("Context changed. Review again");
@@ -381,16 +423,36 @@ impl Board {
             }
             return;
         }
-        let mut draft = if checking {
+        let mut draft = if checking || self.contexts.omit_primary {
             ContextDraft::default()
         } else {
             ContextDraft {
-                fragments: vec![choice.fragment.clone()],
+                fragments: vec![
+                    self.contexts
+                        .primary
+                        .as_ref()
+                        .map(|fields| fields.fragment(0, cx))
+                        .unwrap_or_else(|| choice.fragment.clone()),
+                ],
             }
         };
         if !checking && let Some(id) = self.git.as_ref().and_then(Flow::sources_id) {
             let extras = self.contexts.input(id, cx);
             if !extras.fragments.is_empty() && !self.sources_current(snapshot, id, cx) {
+                if let Some(flow) = &mut self.git {
+                    if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
+                        flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                    }
+                    flow.error = Some(format!(
+                        "Source changed: {}",
+                        extras
+                            .fragments
+                            .iter()
+                            .map(|f| f.path())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
                 self.message = Some("Context changed. Review again");
                 cx.notify();
                 return;
@@ -501,7 +563,22 @@ impl Board {
                 .child(Label::new(flow.prompt.clone()));
         }
         if let Some(error) = &flow.error {
-            let message = if error.contains("Git status result_evicted") {
+            if let Some(path) = error.strip_prefix("Source changed: ") {
+                body = body.child(
+                    Label::new(format!(
+                        "{} · {path}",
+                        UiLanguage::label(cx, "Context changed. Review again")
+                    ))
+                    .color(Color::Error),
+                );
+            }
+            let message = if error.contains("Source changed: ") {
+                if ru {
+                    "Исключите изменённый файл и добавьте его заново."
+                } else {
+                    "Exclude the changed file and add it again."
+                }
+            } else if error.contains("Git status result_evicted") {
                 if ru {
                     "Квитанция подтверждена, но результат подготовки Git больше не хранится."
                 } else {
@@ -718,10 +795,90 @@ impl Board {
                     plan.branch,
                     ready.prepared_sha.as_deref().unwrap_or_default()
                 )));
-                if let Some(choice) = &self.contexts.choice {
-                    body = body.child(Label::new(choice.fragment.source.text.clone()));
+                let extras = self.contexts.input(&ready.task_id, cx);
+                let primary = self
+                    .contexts
+                    .choice
+                    .as_ref()
+                    .filter(|_| !self.contexts.omit_primary)
+                    .map(|choice| {
+                        self.contexts
+                            .primary
+                            .as_ref()
+                            .map(|field| field.fragment(0, cx))
+                            .unwrap_or_else(|| choice.fragment.clone())
+                    });
+                let size =
+                    extras.size() + primary.as_ref().map_or(0, |item| item.source.text.len());
+                let details = if ru {
+                    "Модель · scripted · права · tasks.read, tasks.write, git.prepare · правила"
+                } else {
+                    "Model · scripted · access · tasks.read, tasks.write, git.prepare · rules"
+                };
+                body = body.child(div().text_sm().child(format!(
+                    "{details} #{} · {size} B UTF-8\n{}",
+                    flow.rules.rules_revision.0, flow.rules.text
+                )));
+                let control = |id: &'static str, text: &'static str, action: Action| {
+                    Button::new(id, text).on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(snapshot) = this.snapshot(cx) {
+                            this.git_action(action, &snapshot, window, cx);
+                        }
+                    }))
+                };
+                body = body.child(
+                    h_flex()
+                        .child(control(
+                            "git-edit",
+                            match (self.contexts.edit_git, ru) {
+                                (true, true) => "Готово",
+                                (true, false) => "Done",
+                                (false, true) => "Изменить",
+                                (false, false) => "Edit",
+                            },
+                            Action::EditSources,
+                        ))
+                        .child(control(
+                            "git-toggle",
+                            match (self.contexts.omit_primary, ru) {
+                                (true, true) => "Вернуть выделение",
+                                (true, false) => "Restore selection",
+                                (false, true) => "Исключить выделение",
+                                (false, false) => "Exclude selection",
+                            },
+                            Action::ToggleSelection,
+                        )),
+                );
+                if let Some(fragment) = primary {
+                    let status = if fragment.source.unsaved {
+                        "Unsaved buffer"
+                    } else {
+                        "Saved buffer"
+                    };
+                    body = body.child(div().text_sm().child(format!(
+                        "{} · {} · {} B",
+                        fragment.location(),
+                        UiLanguage::label(cx, status),
+                        fragment.source.text.len()
+                    )));
+                    if self.contexts.edit_git
+                        && let Some(field) = &self.contexts.primary
+                    {
+                        body = body.child(h_flex().child(field.output.clone()));
+                    } else {
+                        body = body.child(div().text_sm().child(fragment.source.text));
+                    }
                 }
-                for fragment in self.contexts.input(&ready.task_id, cx).fragments {
+                for fragment in extras.fragments {
+                    if self.contexts.edit_git
+                        && let Some(field) = self
+                            .contexts
+                            .entries
+                            .get(&ready.task_id)
+                            .and_then(|entries| entries.get(fragment.index))
+                    {
+                        body = body.child(h_flex().child(field.output.clone()));
+                    }
                     if let context::Origin::Command {
                         command,
                         stack,
@@ -786,28 +943,55 @@ impl Board {
                     },
                 ));
             }
-            Stage::Preview(_, plan, queue, ..) => {
+            Stage::Preview(query, plan, queue, ..) => {
                 let target = &plan.context.target;
-                let disk = match plan
-                    .context
-                    .sources
-                    .first()
-                    .map(|source| source.disk.as_str())
-                {
-                    Some("matches") => "Matches disk",
-                    Some("differs") => "Differs from disk",
-                    _ => "Disk comparison unavailable",
+                let operation = match (*queue, ru) {
+                    (true, true) => "Очередь",
+                    (true, false) => "Queue",
+                    (false, true) => "Запуск",
+                    (false, false) => "Launch",
                 };
-                body = body.child(Label::new(format!(
-                    "IDE · {} · {}",
-                    UiLanguage::label(cx, disk),
-                    match (*queue, ru) {
-                        (true, true) => "Очередь",
-                        (true, false) => "Queue",
-                        (false, true) => "Запуск",
-                        (false, false) => "Launch",
-                    }
+                let details = if ru {
+                    "Модель · права · правила"
+                } else {
+                    "Model · access · rules"
+                };
+                body = body.child(div().text_sm().child(format!(
+                    "{operation} · {} B UTF-8\n{details}\n{} · {} · #{}\n{}",
+                    plan.context.prompt_bytes,
+                    plan.plan.model.as_deref().unwrap_or_default(),
+                    plan.context.access,
+                    plan.context.rules.rules_revision.0,
+                    plan.context.rules.text
                 )));
+                for (source, info) in query.sources.iter().zip(&plan.context.sources) {
+                    let fragment = crate::context::Fragment {
+                        local: None,
+                        selection: None,
+                        index: info.index,
+                        disk: None,
+                        source: source.clone(),
+                    };
+                    let status = if source.unsaved {
+                        UiLanguage::label(cx, "Unsaved buffer")
+                    } else {
+                        ""
+                    };
+                    body = body.child(div().text_sm().child(format!(
+                        "{} · {} · {} · {} B {status}",
+                        UiLanguage::label(cx, fragment.kind()),
+                        fragment.location(),
+                        UiLanguage::label(
+                            cx,
+                            match info.disk.as_str() {
+                                "matches" => "Matches disk",
+                                "differs" => "Differs from disk",
+                                _ => "Disk comparison unavailable",
+                            }
+                        ),
+                        source.text.len()
+                    )));
+                }
                 body = body.child(Label::new(format!(
                     "{} · {}\n{}\n{}",
                     target.actual_root,
@@ -822,6 +1006,14 @@ impl Board {
                         (true, false) => "Enqueue",
                         (false, true) => "Подтвердить запуск",
                         (false, false) => "Confirm launch",
+                    },
+                ));
+                actions.push((
+                    Action::EditSources,
+                    if ru {
+                        "Изменить фрагменты"
+                    } else {
+                        "Edit fragments"
                     },
                 ));
             }

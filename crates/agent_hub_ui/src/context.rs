@@ -61,6 +61,7 @@ pub(crate) struct SelectionStamp {
 
 #[derive(Clone)]
 pub(crate) enum LocalSource {
+    File(agent_hub::memory::ImportedFile),
     Problem(workspace::ferron::HubProblem),
     Test(
         workspace::ferron::RepeatHubTests,
@@ -143,6 +144,18 @@ pub(crate) struct ContextDraft {
 }
 
 impl ContextDraft {
+    pub fn stale_file(&self) -> Option<&str> {
+        self.fragments.iter().find_map(|fragment| {
+            if let Some(LocalSource::File(file)) = &fragment.local
+                && !file.current()
+            {
+                Some(fragment.path())
+            } else {
+                None
+            }
+        })
+    }
+
     pub fn size(&self) -> usize {
         self.fragments
             .iter()

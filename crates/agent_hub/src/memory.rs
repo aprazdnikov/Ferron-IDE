@@ -609,3 +609,60 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(Clone)]
+pub struct ImportedFile {
+    identity: Arc<same_file::Handle>,
+    path: PathBuf,
+    content: Arc<str>,
+}
+
+impl ImportedFile {
+    pub fn read(path: &Path, limit: usize) -> Result<Self> {
+        ensure!(
+            path.canonicalize()? == path && path.is_file(),
+            "Invalid source"
+        );
+        let file = std::fs::File::open(path)?;
+        ensure!(file.metadata()?.is_file(), "Invalid source");
+        let identity = same_file::Handle::from_file(file.try_clone()?)?;
+        let mut content = String::new();
+        file.take(limit as u64 + 1).read_to_string(&mut content)?;
+        ensure!(content.len() <= limit, "Source too long");
+        ensure!(
+            path.canonicalize()? == path && identity == same_file::Handle::from_path(path)?,
+            "Source replaced"
+        );
+        Ok(Self {
+            identity: Arc::new(identity),
+            path: path.into(),
+            content: content.into(),
+        })
+    }
+
+    pub fn text(&self) -> &str {
+        &self.content
+    }
+
+    pub fn current(&self) -> bool {
+        Self::read(&self.path, self.content.len())
+            .is_ok_and(|new| self.identity == new.identity && self.content == new.content)
+    }
+}
+
+#[test]
+fn imported_file_requires_original_identity_and_contents() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?.join("source");
+    std::fs::write(&path, "43")?;
+    let original = ImportedFile::read(&path, 2)?;
+    assert!(original.current());
+    std::fs::write(&path, "99")?;
+    assert!(!original.current());
+    std::fs::rename(&path, dir.path().join("old"))?;
+    std::fs::write(&path, "43")?;
+    assert!(!original.current());
+    std::fs::remove_file(path)?;
+    assert!(!original.current());
+    Ok(())
+}

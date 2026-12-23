@@ -40,13 +40,20 @@ pub(super) struct TargetChoice {
 #[derive(Default)]
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
+    pub(super) stale_file: Option<String>,
+    #[cfg(feature = "git-context-test")]
+    pub(super) primary: Option<FieldsPair>,
+    #[cfg(feature = "git-context-test")]
+    pub(super) omit_primary: bool,
+    #[cfg(feature = "git-context-test")]
+    pub(super) edit_git: bool,
     targets: Vec<(TargetChoice, Arc<Draft>)>,
     pub(super) followup: Vec<Followup>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
     scope: Option<DraftKey>,
-    entries: HashMap<String, Vec<FieldsPair>>,
+    pub(super) entries: HashMap<String, Vec<FieldsPair>>,
     binding: Option<Arc<Snapshot>>,
     rules: Option<Rules>,
     plan: Option<Box<ContextPlan>>,
@@ -172,10 +179,10 @@ fn key(snapshot: &Snapshot, id: &str) -> DraftKey {
     DraftKey::new(&snapshot.project, id)
 }
 
-struct FieldsPair {
+pub(super) struct FieldsPair {
     original: Option<Fragment>,
     command: Entity<Editor>,
-    output: Entity<Editor>,
+    pub(super) output: Entity<Editor>,
 }
 
 fn is_frame(line: &str) -> bool {
@@ -212,7 +219,11 @@ fn excluding_duplicate_frame_removes_only_the_selected_occurrence() {
 }
 
 impl FieldsPair {
-    fn new(saved: Option<&Fragment>, window: &mut Window, cx: &mut Context<Board>) -> Self {
+    pub(super) fn new(
+        saved: Option<&Fragment>,
+        window: &mut Window,
+        cx: &mut Context<Board>,
+    ) -> Self {
         let command = field("Command", 1, window, cx);
         let output = field("Redacted output", 3, window, cx);
         if let Some(fragment) = saved {
@@ -248,7 +259,7 @@ impl FieldsPair {
         }
     }
 
-    fn fragment(&self, index: usize, cx: &App) -> Fragment {
+    pub(super) fn fragment(&self, index: usize, cx: &App) -> Fragment {
         let text = self.output.read(cx).text(cx);
         if let Some(mut fragment) = self.original.clone() {
             fragment.edit(text);
@@ -300,6 +311,7 @@ impl FieldsPair {
 
 impl Drafts {
     fn changed(&mut self) {
+        self.stale_file = None;
         self.plan = None;
         self.requested_at = None;
         self.version = self.version.wrapping_add(1);
@@ -909,6 +921,7 @@ impl Board {
             }
             _ => return Ok(()),
         };
+        let imported = sent.as_ref().map(|_| self.contexts.input(&id, cx));
         let version = self.contexts.version;
         let session = self
             .source
@@ -925,11 +938,19 @@ impl Board {
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let result = future.await;
+            let stale = cx
+                .background_spawn(async move {
+                    imported.and_then(|draft| draft.stale_file().map(str::to_owned))
+                })
+                .await;
             let next = this
                 .update(cx, |this, cx| {
                     this.busy = false;
                     cx.notify();
-                    if !this.context_current(&snapshot, &id, version, cx) {
+                    this.contexts.stale_file = stale;
+                    if this.contexts.stale_file.is_some()
+                        || !this.context_current(&snapshot, &id, version, cx)
+                    {
                         this.message = Some(CHANGED);
                         return None;
                     }
@@ -1153,6 +1174,9 @@ impl Board {
                     .is_some_and(|card| self.sources_current(snapshot, &card.task_id, cx))
         });
         let mut body = v_flex()
+            .when_some(draft.stale_file.as_ref(), |body, path| {
+                body.child(Label::new(format!("{} · {path}", label(CHANGED))).color(Color::Error))
+            })
             .flex_none()
             .gap_2()
             .child(route.button(
@@ -1779,7 +1803,6 @@ impl Board {
                     files.push((path, absolute));
                 }
                 let task = cx.background_spawn(async move {
-                    use std::io::Read;
                     let mut remaining = LIMIT;
                     let mut loaded = Vec::new();
                     for (path, absolute) in files {
@@ -1788,14 +1811,10 @@ impl Board {
                         {
                             return Err(INVALID_SELECTION);
                         }
-                        let mut text = String::new();
-                        std::fs::File::open(&absolute)
-                            .map_err(|_| INVALID_SELECTION)?
-                            .take(remaining as u64 + 1)
-                            .read_to_string(&mut text)
+                        let file = agent_hub::memory::ImportedFile::read(&absolute, LIMIT)
                             .map_err(|_| INVALID_SELECTION)?;
-                        remaining = remaining.checked_sub(text.len()).ok_or(TOO_LONG)?;
-                        loaded.push((path, absolute, text));
+                        remaining = remaining.checked_sub(file.text().len()).ok_or(TOO_LONG)?;
+                        loaded.push((path, absolute, file));
                     }
                     Ok(loaded)
                 });
@@ -1806,7 +1825,7 @@ impl Board {
                         board.busy = false;
                         board.message = result
                             .and_then(|loaded| {
-                                for (path, absolute, text) in loaded {
+                                for (path, absolute, file) in loaded {
                                     if board.source_path(&snapshot, &path, cx) != Some(absolute) {
                                         return Err(CHANGED);
                                     }
@@ -1814,10 +1833,12 @@ impl Board {
                                         Origin::File {
                                             path: path.path.as_unix_str().to_owned(),
                                         },
-                                        text,
+                                        file.text().to_owned(),
                                     ));
+                                    provenance.push(Some(crate::context::LocalSource::File(file)));
                                 }
-                                board.append_sources(snapshot, id, fragments, vec![], window, cx)
+                                board
+                                    .append_sources(snapshot, id, fragments, provenance, window, cx)
                             })
                             .err();
                         cx.notify();
@@ -2113,7 +2134,7 @@ impl Board {
                         tests.push((request, original.clone(), target));
                     }
                 }
-                None => {}
+                Some(crate::context::LocalSource::File(_)) | None => {}
             }
         }
         if !problems.is_empty() || !tests.is_empty() {
