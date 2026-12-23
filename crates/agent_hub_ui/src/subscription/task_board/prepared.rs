@@ -16,6 +16,7 @@ pub(super) enum Action {
     Preview(bool),
     Confirm(bool),
     Lookup,
+    Exclude(usize),
     Exit,
 }
 
@@ -48,6 +49,29 @@ enum Stage {
 }
 
 impl Flow {
+    pub(super) fn import_target(&self, snapshot: &Snapshot) -> Option<String> {
+        let Stage::Ready(_, ready) = &self.stage else {
+            return None;
+        };
+        snapshot
+            .view
+            .tasks
+            .iter()
+            .find(|card| {
+                card.task_id == ready.task_id
+                    && card.revision.0 == ready.revision.0
+                    && !card.archived
+                    && allowed(card, "tasks.preview")
+            })
+            .map(|card| card.task_id.clone())
+    }
+    fn sources_id(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Ready(_, ready) | Stage::Preview(_, _, _, _, ready) => Some(&ready.task_id),
+            _ => None,
+        }
+    }
+
     fn perform(&mut self, action: Action, draft: &ContextDraft, home: &Path) -> Result<()> {
         let operation = OperationId(Uuid::new_v4());
         if action == Action::Reauthorize
@@ -152,6 +176,16 @@ impl Flow {
             (Stage::Preview(query, plan, queued, git_plan, ready), Action::Confirm(queue))
                 if *queued == queue =>
             {
+                ensure!(
+                    draft.lines().map_err(anyhow::Error::msg)?
+                        == query
+                            .sources
+                            .iter()
+                            .map(|source| source.line())
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|_| anyhow::anyhow!("Invalid source"))?,
+                    "Source changed"
+                );
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
@@ -284,13 +318,33 @@ impl Board {
             cx.notify();
             return;
         };
-        let draft = if checking {
+        if let Action::Exclude(index) = action {
+            if let Some(id) = self
+                .git
+                .as_ref()
+                .and_then(|flow| flow.import_target(snapshot))
+            {
+                self.exclude_git_source(&id, index);
+                cx.notify();
+            }
+            return;
+        }
+        let mut draft = if checking {
             ContextDraft::default()
         } else {
             ContextDraft {
                 fragments: vec![choice.fragment.clone()],
             }
         };
+        if !checking && let Some(id) = self.git.as_ref().and_then(Flow::sources_id) {
+            let extras = self.contexts.input(id, cx);
+            if !extras.fragments.is_empty() && !self.sources_current(snapshot, id, cx) {
+                self.message = Some("Context changed. Review again");
+                cx.notify();
+                return;
+            }
+            draft.fragments.extend(extras.fragments);
+        }
         let title = self.title.read(cx).text(cx);
         let prompt = self.prompt.read(cx).text(cx);
         if !checking
@@ -359,9 +413,11 @@ impl Board {
         let Some(flow) = &self.git else { return body };
         let ru = matches!(UiLanguage::current(cx), UiLanguage::Russian);
         let mut actions = vec![];
-        body = body
-            .child(Label::new(flow.title.clone()))
-            .child(Label::new(flow.prompt.clone()));
+        if !flow.reconnect {
+            body = body
+                .child(Label::new(flow.title.clone()))
+                .child(Label::new(flow.prompt.clone()));
+        }
         if let Some(error) = &flow.error {
             let message = if error.contains("Interrupted") {
                 if ru {
@@ -423,7 +479,9 @@ impl Board {
                 ));
             }
             Stage::Created(id) | Stage::Submitted(id, _, _, _) => {
-                body = body.child(Label::new(id.0.to_string()));
+                if !flow.reconnect {
+                    body = body.child(Label::new(id.0.to_string()));
+                }
                 if flow.reconnect {
                     actions.push((
                         Action::Reauthorize,
@@ -501,7 +559,9 @@ impl Board {
                     )));
             }
             Stage::Preparing(_, request) => {
-                body = body.child(Label::new(request.operation_id.0.to_string()));
+                if !flow.reconnect {
+                    body = body.child(Label::new(request.operation_id.0.to_string()));
+                }
                 if flow.reconnect {
                     actions.push((
                         Action::Reauthorize,
@@ -524,6 +584,24 @@ impl Board {
                 )));
                 if let Some(choice) = &self.contexts.choice {
                     body = body.child(Label::new(choice.fragment.source.text.clone()));
+                }
+                for fragment in self.contexts.input(&ready.task_id, cx).fragments {
+                    body = body
+                        .child(div().text_sm().child(format!(
+                            "{} · {}\n{}",
+                            UiLanguage::label(cx, fragment.kind()),
+                            fragment.location(),
+                            fragment.source.text
+                        )))
+                        .child(route.button(
+                            Control::Git(Action::Exclude(fragment.index)),
+                            Button::new(
+                                ("git-exclude", fragment.index),
+                                UiLanguage::label(cx, "Exclude"),
+                            ),
+                            window,
+                            cx,
+                        ));
                 }
                 actions.push((
                     Action::Preview(false),

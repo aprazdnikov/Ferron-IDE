@@ -296,7 +296,7 @@ impl Drafts {
             .as_ref()
             .is_some_and(|bound| std::ptr::eq(bound.as_ref(), snapshot))
     }
-    fn input(&self, id: &str, cx: &App) -> ContextDraft {
+    pub(super) fn input(&self, id: &str, cx: &App) -> ContextDraft {
         ContextDraft {
             fragments: self
                 .entries
@@ -517,7 +517,7 @@ impl Board {
         })
     }
 
-    fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
+    pub(super) fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
         self.contexts.entries.get(id).is_some_and(|items| {
             items.iter().all(|fields| {
                 let Some(fragment) = fields.original.as_ref() else {
@@ -975,7 +975,7 @@ impl Board {
                         && this.manual_start.is_none()
                         && base.exact
                         && this.recovery.is_none()
-                        && matches!(draft.fragments.as_slice(), [item] if item.selection.is_some());
+                        && !draft.fragments.is_empty();
                     if enqueue
                         && (!selection
                             || !snapshot.enqueue_context
@@ -1534,7 +1534,7 @@ impl Board {
                 && self.manual_start.is_none()
                 && self.recovery.is_none()
                 && self.context_prompt(card).is_some()
-                && matches!(draft.input(&card.task_id, cx).fragments.as_slice(), [item] if item.selection.is_some())
+                && !draft.input(&card.task_id, cx).fragments.is_empty()
             {
                 body = body.child(route.button(
                     Control::Context(QueuePreview(draft.version)),
@@ -1643,6 +1643,16 @@ mod tests {
 }
 
 impl Board {
+    #[cfg(feature = "git-context-test")]
+    pub(super) fn exclude_git_source(&mut self, id: &str, index: usize) {
+        if let Some(entries) = self.contexts.entries.get_mut(id)
+            && index < entries.len()
+        {
+            entries.remove(index);
+            self.contexts.changed();
+        }
+    }
+
     fn source_path(
         &self,
         snapshot: &Snapshot,
@@ -1692,6 +1702,16 @@ impl Board {
     ) {
         self.message = self.try_attach_sources(sources, window, cx).err();
     }
+    fn import_target(&self, snapshot: &Snapshot, cx: &App) -> Option<String> {
+        #[cfg(feature = "git-context-test")]
+        if let Some(flow) = &self.git {
+            return flow.import_target(snapshot);
+        }
+        self.card(snapshot)
+            .filter(|card| self.context_available(snapshot, card, cx))
+            .map(|card| card.task_id.clone())
+    }
+
     fn try_attach_sources(
         &mut self,
         sources: workspace::ferron::HubSources,
@@ -1700,16 +1720,12 @@ impl Board {
     ) -> Result<(), &'static str> {
         use workspace::ferron::HubSources;
         let snapshot = self.snapshot(cx).ok_or(CHANGED)?;
-        let card = self
-            .card(&snapshot)
-            .filter(|card| {
-                !self.busy
-                    && !self.queues.open
-                    && self.inbox.is_none()
-                    && self.context_available(&snapshot, card, cx)
-            })
+        if self.busy || self.queues.open || self.inbox.is_some() {
+            return Err(CHANGED);
+        }
+        let id = self
+            .import_target(&snapshot, cx)
             .ok_or("Select a planned task in Agent Hub first")?;
-        let id = card.task_id.clone();
         let mut fragments = Vec::new();
         match sources {
             HubSources::Files(paths) => {
@@ -1887,9 +1903,7 @@ impl Board {
             || self
                 .snapshot(cx)
                 .is_none_or(|now| !Arc::ptr_eq(&now, &snapshot))
-            || self.card(&snapshot).is_none_or(|card| {
-                card.task_id != id || !self.context_available(&snapshot, card, cx)
-            })
+            || self.import_target(&snapshot, cx).as_ref() != Some(&id)
         {
             return Err(CHANGED);
         }
@@ -1911,6 +1925,17 @@ impl Board {
                 disk: None,
                 source,
             });
+        }
+        #[cfg(feature = "git-context-test")]
+        if self.git.is_some() {
+            let entries = self.contexts.entries.entry(id).or_default();
+            entries.extend(
+                fragments
+                    .iter()
+                    .map(|item| FieldsPair::new(Some(item), window, cx)),
+            );
+            self.contexts.changed();
+            return Ok(());
         }
         let opening = !self.contexts.open;
         if opening {
