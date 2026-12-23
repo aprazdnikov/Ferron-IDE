@@ -313,14 +313,7 @@ impl ProblemsPanel {
                     }
                 };
                 if let Some(server) = source.server {
-                    let server_name = {
-                        let store = project.lsp_store();
-                        store
-                            .read(cx)
-                            .language_server_statuses()
-                            .find(|(id, _)| id.0 == server)
-                            .map(|(_, status)| status.name.0.to_string())
-                    };
+                    let server_name = source.server_name;
                     scope.pending.insert((path.clone(), server, server_name));
                 }
                 if let Some(origin) = row.build.as_ref() {
@@ -375,6 +368,14 @@ impl Render for ProblemsPanel {
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
         let mut servers = std::collections::HashMap::new();
+        let server_names = self
+            .project
+            .read(cx)
+            .lsp_store()
+            .read(cx)
+            .language_server_statuses()
+            .map(|(id, status)| (id.0, status.name.0.to_string()))
+            .collect::<std::collections::HashMap<_, _>>();
 
         let project = self.project.read(cx);
         for path in project
@@ -419,10 +420,14 @@ impl Render for ProblemsPanel {
                     warning,
                     target: Some((path.clone(), point.row, point.column)),
                 };
-                servers.insert(problem.clone(), server.0);
+                let identity = (
+                    server.0,
+                    diagnostic.severity == lsp::DiagnosticSeverity::WARNING,
+                );
+                servers.insert(problem.clone(), identity);
                 let mut merged = problem.clone();
                 merged.source = "LSP + Build";
-                servers.insert(merged, server.0);
+                servers.insert(merged, identity);
                 if self.filter == "Inspect Code"
                     && self.scan.includes(&path)
                     && (!warning || diagnostics.include_warnings)
@@ -440,6 +445,8 @@ impl Render for ProblemsPanel {
             (a.warning, &a.target, a.source, &a.message)
                 .cmp(&(b.warning, &b.target, b.source, &b.message))
         });
+        let comparison_rows =
+            (self.filter == "All" && !self.baselines.is_empty()).then(|| rows.clone());
         let combined = combined_rows(&rows);
         let mut toolbar = h_flex()
             .flex_wrap()
@@ -491,39 +498,62 @@ impl Render for ProblemsPanel {
             let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
             let warnings = diagnostics.include_warnings;
             let servers = std::sync::Arc::new(servers);
+            let server_names = std::sync::Arc::new(server_names);
             let add = |id: &'static str, label: &'static str, rows: Vec<Problem>| {
                 let sources = rows
                     .into_iter()
                     .filter(|row| row.target.is_some())
                     .collect::<Vec<_>>();
                 let servers = servers.clone();
+                let names = server_names.clone();
                 Button::new(id, label)
                     .disabled(sources.is_empty())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let previous = std::sync::Arc::new(this.rows.clone());
+                        let mut previous = std::collections::HashMap::<_, Vec<Problem>>::new();
+                        for row in &this.rows {
+                            if let Some((path, ..)) = &row.target {
+                                previous
+                                    .entry(path.worktree_id)
+                                    .or_default()
+                                    .push(row.clone());
+                            }
+                        }
+                        let previous = previous
+                            .into_iter()
+                            .map(|(tree, rows)| (tree, std::sync::Arc::new(rows)))
+                            .collect::<std::collections::HashMap<_, _>>();
                         let sources = sources
                             .iter()
-                            .map(|row| workspace::ferron::HubProblem {
-                                group: row
-                                    .diagnostic
-                                    .as_ref()
-                                    .filter(|_| id == "hub-code")
-                                    .map(|detail| (detail.provider.clone(), detail.code.clone())),
-                                server: servers
-                                    .get(row)
-                                    .or_else(|| {
-                                        let mut key = row.clone();
-                                        key.build = None;
-                                        servers.get(&key)
-                                    })
-                                    .copied(),
-                                previous: previous.clone(),
-                                row: row.clone(),
-                                filter: this.filter,
-                                warnings,
-                                category: (this.filter == "Inspect Code")
-                                    .then(|| this.scan.selected_category())
-                                    .flatten(),
+                            .map(|row| {
+                                let mut key = row.clone();
+                                key.build = None;
+                                let identity = servers.get(&key);
+                                workspace::ferron::HubProblem {
+                                    group: row
+                                        .diagnostic
+                                        .as_ref()
+                                        .filter(|_| id == "hub-code")
+                                        .map(|detail| {
+                                            (detail.provider.clone(), detail.code.clone())
+                                        }),
+                                    server: identity.map(|entry| entry.0),
+                                    original_warning: identity.map(|entry| entry.1),
+                                    server_name: identity
+                                        .and_then(|entry| names.get(&entry.0))
+                                        .cloned(),
+                                    previous: row
+                                        .target
+                                        .as_ref()
+                                        .and_then(|(path, ..)| previous.get(&path.worktree_id))
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                    row: row.clone(),
+                                    filter: this.filter,
+                                    warnings,
+                                    category: (this.filter == "Inspect Code")
+                                        .then(|| this.scan.selected_category())
+                                        .flatten(),
+                                }
                             })
                             .collect::<Vec<_>>();
                         window.dispatch_action(
@@ -677,8 +707,9 @@ impl Render for ProblemsPanel {
                         )));
                     } else {
                         let baseline = &saved.rows;
-                        let current = self
-                            .rows
+                        let current = comparison_rows
+                            .as_ref()
+                            .unwrap_or(&self.rows)
                             .iter()
                             .filter(|_| {
                                 saved.category.is_none() || self.scan.selected_category().is_some()
@@ -1132,6 +1163,8 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         group: None,
         previous: Default::default(),
         server: Some(47),
+        server_name: None,
+        original_warning: None,
         filter: "All",
         category: None,
         warnings: true,
@@ -1250,6 +1283,8 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
 
     let inspection = HubProblem {
         server: Some(53),
+        server_name: None,
+        original_warning: None,
         category: Some(("Rust".into(), "clippy".into(), "demo".into())),
         filter: "Inspect Code",
         warnings: true,

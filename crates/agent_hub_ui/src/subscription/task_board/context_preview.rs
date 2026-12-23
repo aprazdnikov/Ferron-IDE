@@ -1979,6 +1979,8 @@ impl Board {
                             group: None,
                             previous: previous.clone(),
                             server: None,
+                            server_name: None,
+                            original_warning: None,
                             filter: problem.source,
                             row: problem,
                             category: None,
@@ -2021,7 +2023,7 @@ impl Board {
                     .as_ref()
                     .ok_or(CHANGED)?
                     .worktree_id;
-                for mut item in rows {
+                for item in rows {
                     if item
                         .row
                         .target
@@ -2030,11 +2032,6 @@ impl Board {
                     {
                         continue;
                     }
-                    Arc::make_mut(&mut item.previous).retain(|row| {
-                        row.target
-                            .as_ref()
-                            .is_some_and(|(path, ..)| path.worktree_id == tree)
-                    });
                     let problem = item.row.clone();
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
                     provenance.push(Some(crate::context::LocalSource::Problem(

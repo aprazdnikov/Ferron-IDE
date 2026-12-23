@@ -246,6 +246,8 @@ pub struct HubProblem {
     pub group: Option<(String, Option<String>)>,
     pub previous: std::sync::Arc<Vec<Problem>>,
     pub server: Option<usize>,
+    pub server_name: Option<String>,
+    pub original_warning: Option<bool>,
     pub row: Problem,
     pub filter: &'static str,
     pub category: Option<(String, String, String)>,
@@ -307,23 +309,30 @@ impl crate::Workspace {
             return false;
         };
         let snapshot = buffer.read(cx).snapshot();
-        snapshot
-            .diagnostic_entries_in_range_with_server_id(Point::zero()..snapshot.max_point(), false)
-            .any(|(id, raw)| {
-                if id.0 != server {
-                    return false;
-                }
-                let entry: language::DiagnosticEntryRef<'_, Point> = raw.resolve(&snapshot);
-                let diagnostic = entry.diagnostic;
-                diagnostic.is_primary
-                    && diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
-                    && row.warning == (diagnostic.severity == lsp::DiagnosticSeverity::WARNING)
-                    && entry.range.start == Point::new(*line, *column)
-                    && (entry.range.end.row, entry.range.end.column) == detail.end
-                    && diagnostic.source.as_deref().unwrap_or("LSP") == detail.provider
-                    && diagnostic.code.as_ref().map(ToString::to_string) == detail.code
-                    && diagnostic.message.to_string() == row.message
-            })
+        let matches = |snapshot: &language::BufferSnapshot, warning: bool| {
+            snapshot
+                .diagnostic_entries_in_range_with_server_id(
+                    Point::zero()..snapshot.max_point(),
+                    false,
+                )
+                .any(|(id, raw)| {
+                    if id.0 != server {
+                        return false;
+                    }
+                    let entry: language::DiagnosticEntryRef<'_, Point> = raw.resolve(&snapshot);
+                    let diagnostic = entry.diagnostic;
+                    diagnostic.is_primary
+                        && diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
+                        && warning == (diagnostic.severity == lsp::DiagnosticSeverity::WARNING)
+                        && entry.range.start == Point::new(*line, *column)
+                        && (entry.range.end.row, entry.range.end.column) == detail.end
+                        && diagnostic.source.as_deref().unwrap_or("LSP") == detail.provider
+                        && diagnostic.code.as_ref().map(ToString::to_string) == detail.code
+                        && diagnostic.message.to_string() == row.message
+                })
+        };
+        matches(&snapshot, problem.original_warning.unwrap_or(row.warning))
+            && matches(&snapshot.for_diagnostic_display(cx), row.warning)
     }
 }
 
