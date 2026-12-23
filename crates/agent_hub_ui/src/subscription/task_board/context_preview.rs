@@ -12,6 +12,7 @@ const UNSUPPORTED: &str = "Context unsupported · Draft kept locally";
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ButtonAction {
     Open,
+    OpenSources,
     OpenSelection,
     Suggest(SelectionAction),
     SaveInstructions,
@@ -730,7 +731,7 @@ impl Board {
         } else {
             action
         };
-        if matches!(action, Open | OpenSelection | AddSelection) {
+        if matches!(action, Open | OpenSources | OpenSelection | AddSelection) {
             self.confirmation = None;
             self.contexts.editor_watch = self.active_editor(cx).map(|editor| {
                 cx.subscribe(&editor, |this, _, event, cx| {
@@ -751,7 +752,7 @@ impl Board {
                 })
             });
         }
-        if matches!(action, Open | OpenSelection) {
+        if matches!(action, Open | OpenSources | OpenSelection) {
             self.contexts.scope = Some(key(&snapshot, &id));
             self.contexts.open = true;
             self.contexts.editing_instructions = false;
@@ -772,6 +773,9 @@ impl Board {
             };
             self.contexts.entries.clear();
             self.contexts.entries.insert(id.clone(), fields);
+            if action == OpenSources {
+                return Ok(());
+            }
         }
         if !self.contexts.open || self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
             return Err(CHANGED);
@@ -1908,8 +1912,9 @@ impl Board {
                 source,
             });
         }
-        if !self.contexts.open {
-            self.context_action(ButtonAction::Open, snapshot.clone(), window, cx)?;
+        let opening = !self.contexts.open;
+        if opening {
+            self.context_action(ButtonAction::OpenSources, snapshot.clone(), window, cx)?;
         }
         if self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
             return Err(CHANGED);
@@ -1929,6 +1934,9 @@ impl Board {
         );
         self.contexts.changed();
         self.keep_context(cx);
+        if opening {
+            self.context_action(ButtonAction::Refresh, snapshot, window, cx)?;
+        }
         Ok(())
     }
 }
