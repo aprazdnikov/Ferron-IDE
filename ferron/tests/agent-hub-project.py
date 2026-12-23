@@ -1479,6 +1479,11 @@ def git_trace(stack, data):
                                 if fault == method:
                                     print("Dropped", method, frame["result"]["operation_id"], flush=True)
                                     return
+                                if method == "operations.get" and os.getenv("F04_BAD_REVISION") and "queue.enqueue" in responses and frame["result"]["operation_id"] == responses["queue.enqueue"]["operation_id"]:
+                                    card = frame["result"]["task"]
+                                    print("Rejected revision probe", card["revision"], flush=True)
+                                    card["revision"] = str(int(card["revision"]) - 1)
+                                    line = json.dumps(frame).encode()
                                 if fault == "absent-action" and method in ("tasks.get", "events.subscribe"):
                                     result = frame["result"]
                                     for card in result.get("tasks", [result.get("task")]):
@@ -1773,7 +1778,16 @@ def write_scenario(stack, env, data):
             fault = os.getenv("F04_GIT_FAULT")
 
             def recover():
-                keys("Tab", "Return")
+                if os.getenv("F04_EDIT_BEFORE_LOOKUP"):
+                    click(555, 145)
+                    keys("ctrl+End")
+                    type_text(" changed")
+                    time.sleep(0.6)
+                    capture("before-lookup")
+                    click(1120, 243)
+                else:
+                    keys("Tab", "Return")
+                time.sleep(1)
                 rows = permissions(desktop, "git-regrant", ["granted", "granted", "pending"])
                 click(180, rows[-1])
                 time.sleep(3)
@@ -1786,12 +1800,22 @@ def write_scenario(stack, env, data):
                 assert len(task().get("runs", [])) == int(fault in ("tasks.start", "queue.enqueue"))
                 if fault == "git.prepare":
                     assert replies["git.status"]["state"] == "Ready"
-                print("PASS recovered", fault, submitted["operation_id"])
+                if os.getenv("F04_BAD_REVISION"):
+                    assert int(receipt["task"]["revision"]) == int(submitted["expected_revision"])
+                    previous = sum(item["method"] == "operations.get" for item in frames)
+                    keys("Tab", "Return")
+                    time.sleep(2)
+                    assert sum(item["method"] == "operations.get" for item in frames) == previous + 1
+                    assert len(task()["runs"]) == 1
+                assert not any("71 changed" in str(item) for item in frames)
+                print("PASS recovery check", fault, submitted["operation_id"])
 
             capture("git-review")
             if fault == "tasks.create":
                 recover()
                 return
+            if fault == "fetch-failed":
+                (profile / "origin.git").rename(profile / "holding.git")
             if fault == "moved":
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                                 "commit", "-qm", "external", "--allow-empty"], cwd=project, env=env, check=True)
@@ -1801,7 +1825,10 @@ def write_scenario(stack, env, data):
             if fault == "git.prepare":
                 recover()
                 return
-            if fault == "moved":
+            if fault == "fetch-failed":
+                (profile / "holding.git").rename(profile / "origin.git")
+                assert task()["git"]["state"].lower() == "failed"
+            if fault in ("moved", "fetch-failed"):
                 keys("Tab", "Return")
                 time.sleep(2)
                 capture("git-review-again")
@@ -1817,6 +1844,21 @@ def write_scenario(stack, env, data):
             keys("Return")
             time.sleep(2)
             capture("git-plan")
+            if fault == "stale-start":
+                dest = Path(replies["tasks.preview"]["context"]["target"]["actual_root"])
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "commit", "-qm", "external", "--allow-empty"], cwd=dest, env=env, check=True)
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("git-refused")
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("after-refusal")
+                assert not task().get("runs")
+                assert [item["params"]["task_id"] for item in frames if item["method"] == "git.preview"] == ["3", "3"]
+                assert sum(item["method"] == "tasks.create" for item in frames) == 1
+                print("PASS refreshed stale preview")
+                return
             if fault == "absent-action":
                 assert not any(item["method"] == "tasks.preview" for item in frames)
                 print("PASS missing permission")

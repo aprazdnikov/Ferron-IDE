@@ -14,7 +14,11 @@ use std::{
 fn failure(error: Error) -> anyhow::Error {
     match error {
         Error::Remote(remote) => {
-            anyhow::anyhow!("Hub {:?} {:?}", remote.data.kind, remote.data.reason)
+            anyhow::anyhow!(
+                "Hub {:?} {}",
+                remote.data.kind,
+                remote.data.reason.as_deref().unwrap_or_default()
+            )
         }
         Error::Protocol(kind) => anyhow::anyhow!("IPC {kind:?}"),
         Error::Io(error) => error.into(),
@@ -600,6 +604,33 @@ impl Stand {
         Ok((query, result))
     }
 
+    pub fn verify_launch(
+        &self,
+        receipt: &Receipt,
+        task: &str,
+        operation: &OperationId,
+        revision: hub_protocol::Counter,
+        queue: bool,
+    ) -> Result<()> {
+        ensure!(
+            receipt.project_id == self.project.project_id
+                && receipt.operation_id == *operation
+                && receipt.task.task_id == task
+                && revision.0.checked_add(1) == Some(receipt.task.revision.0)
+                && !receipt.task.archived
+                && if queue {
+                    receipt.active.is_none()
+                } else {
+                    receipt
+                        .active
+                        .as_ref()
+                        .is_some_and(|active| active.task_id == task)
+                },
+            "Invalid execution receipt"
+        );
+        Ok(())
+    }
+
     pub fn launch(
         &mut self,
         query: ContextPreview,
@@ -631,6 +662,24 @@ impl Stand {
                 .map_err(failure)?,
             )
         }
-        .map_err(failure)
+        .map_err(|error| match error {
+            Error::Remote(remote)
+                if matches!(
+                    remote.data.kind,
+                    Kind::StaleResult | Kind::StaleRules | Kind::Busy | Kind::StaleRevision
+                ) =>
+            {
+                failure(Error::Remote(remote)).context(RefreshRequired)
+            }
+            other => failure(other),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct RefreshRequired;
+impl std::fmt::Display for RefreshRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Refresh Git preview")
     }
 }

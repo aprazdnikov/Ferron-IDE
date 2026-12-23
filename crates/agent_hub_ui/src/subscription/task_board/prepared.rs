@@ -36,8 +36,13 @@ enum Stage {
     Refresh(git::Plan),
     Preparing(git::Plan, git::Prepare),
     Ready(git::Plan, git::Outcome),
-    Preview(context::ContextPreview, context::ContextPlan, bool),
-    Submitted(OperationId, String, bool),
+    Preview(
+        context::ContextPreview,
+        context::ContextPlan,
+        bool,
+        git::Plan,
+    ),
+    Submitted(OperationId, String, bool, Counter),
     Done(Receipt, bool),
 }
 
@@ -107,12 +112,18 @@ impl Flow {
             }
             (Stage::Preparing(plan, request), Action::Status) => {
                 let ready = self.stand.reconcile(request)?;
-                ensure!(
-                    ready.state == git::State::Ready,
-                    "{:?} {:?}",
-                    ready.state,
-                    ready.reason
-                );
+                if ready.state != git::State::Ready {
+                    if matches!(ready.state, git::State::Failed | git::State::Interrupted) {
+                        let mut plan = plan.clone();
+                        plan.expected_revision = ready.revision;
+                        self.stage = Stage::Refresh(plan);
+                    }
+                    anyhow::bail!(
+                        "{:?} {}",
+                        ready.state,
+                        ready.reason.as_deref().unwrap_or_default()
+                    )
+                }
                 self.stage = Stage::Ready(plan.clone(), ready);
             }
             (Stage::Ready(plan, ready), Action::Preview(queue)) => {
@@ -130,20 +141,35 @@ impl Flow {
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
                 let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
                 ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
-                self.stage = Stage::Preview(query, result, queue);
+                self.stage = Stage::Preview(query, result, queue, plan.clone());
             }
-            (Stage::Preview(query, plan, queued), Action::Confirm(queue)) if *queued == queue => {
+            (Stage::Preview(query, plan, queued, git_plan), Action::Confirm(queue))
+                if *queued == queue =>
+            {
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
-                self.stage = Stage::Submitted(operation.clone(), task.clone(), queue);
-                let receipt = self.stand.launch(query, &plan, queue, operation)?;
-                ensure!(receipt.task.task_id == task, "Wrong task");
+                let mut refresh = git_plan.clone();
+                refresh.expected_revision = query.expected_revision;
+                let revision = query.expected_revision;
+                self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
+                let receipt = match self.stand.launch(query, &plan, queue, operation.clone()) {
+                    Ok(receipt) => receipt,
+                    Err(error) => {
+                        if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
+                            self.stage = Stage::Refresh(refresh);
+                        }
+                        return Err(error);
+                    }
+                };
+                self.stand
+                    .verify_launch(&receipt, &task, &operation, revision, queue)?;
                 self.stage = Stage::Done(receipt, queue);
             }
-            (Stage::Submitted(id, task, queue), Action::Lookup) => {
+            (Stage::Submitted(id, task, queue, revision), Action::Lookup) => {
                 let receipt = self.stand.lookup(id.clone())?;
-                ensure!(receipt.task.task_id == *task, "Wrong task");
+                self.stand
+                    .verify_launch(&receipt, task, id, *revision, *queue)?;
                 self.stage = Stage::Done(receipt, *queue);
             }
             _ => anyhow::bail!("Review required"),
@@ -199,26 +225,33 @@ impl Board {
         let Some(home) = self.git_home(cx) else {
             return;
         };
-        let Some(choice) = self
-            .contexts
-            .choice
-            .as_ref()
-            .filter(|choice| self.target_current(choice, snapshot, cx))
-        else {
+        let checking = matches!(
+            action,
+            Action::Lookup | Action::Status | Action::Reauthorize | Action::Refresh
+        );
+        let Some(choice) = self.contexts.choice.as_ref().filter(|choice| {
+            (checking && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
+                || self.target_current(choice, snapshot, cx)
+        }) else {
             self.message = Some("Context changed. Review again");
             cx.notify();
             return;
         };
-        let draft = ContextDraft {
-            fragments: vec![choice.fragment.clone()],
+        let draft = if checking {
+            ContextDraft::default()
+        } else {
+            ContextDraft {
+                fragments: vec![choice.fragment.clone()],
+            }
         };
         let title = self.title.read(cx).text(cx);
         let prompt = self.prompt.read(cx).text(cx);
-        if !safe_text(&title)
-            || !safe_text(&prompt)
-            || draft.lines().is_err()
-            || title.len() > 256
-            || prompt.len() > 16384
+        if !checking
+            && (!safe_text(&title)
+                || !safe_text(&prompt)
+                || draft.lines().is_err()
+                || title.len() > 256
+                || prompt.len() > 16384)
         {
             self.message = Some("Check task instructions for empty text or private data");
             cx.notify();
@@ -303,7 +336,7 @@ impl Board {
                     },
                 ));
             }
-            Stage::Created(id) | Stage::Submitted(id, _, _) => {
+            Stage::Created(id) | Stage::Submitted(id, _, _, _) => {
                 body = body.child(Label::new(id.0.to_string()));
                 if flow.reconnect {
                     actions.push((
@@ -414,7 +447,7 @@ impl Board {
                     },
                 ));
             }
-            Stage::Preview(_, plan, queue) => {
+            Stage::Preview(_, plan, queue, _) => {
                 let target = &plan.context.target;
                 let disk = match plan
                     .context

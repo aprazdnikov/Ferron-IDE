@@ -30,7 +30,7 @@ pub(super) enum ButtonAction {
 
 #[derive(Clone)]
 pub(super) struct TargetChoice {
-    scope: DraftKey,
+    pub(super) scope: DraftKey,
     pub intent: SelectionAction,
     pub fragment: Fragment,
 }
