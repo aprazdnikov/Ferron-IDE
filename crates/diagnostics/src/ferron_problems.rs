@@ -1300,7 +1300,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             task: "3".into(),
             run: 1,
             root: path!("/copy").into(),
-            problems: problems.into(),
+            problems: problems.clone().into(),
         })
     });
     panel.read_with(&cx, |panel, _| {
@@ -1410,6 +1410,50 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             problems: vec![inspection],
         });
     });
+    for mode in ["Build", "Test", "Coverage"] {
+        for module in ["", "crates/app"] {
+            let mut issue = problems.first().expect("test issue").clone();
+            issue.server = None;
+            issue.row.build = Some(origin(module, mode));
+            issue.previous = std::sync::Arc::new(vec![issue.row.clone()]);
+            workspace.update(&mut cx, |_, cx| {
+                cx.emit(HubComparison {
+                    checkout_current: std::sync::Arc::new(|| true),
+                    task: "5".into(),
+                    run: 1,
+                    root: path!("/repo/.agent-hub-worktrees/3").into(),
+                    problems: vec![issue],
+                });
+            });
+            let expected = format!(".agent-hub-worktrees/3/{module}");
+            let destination = origin(expected.trim_end_matches('/'), mode);
+            for (event, waiting) in [(origin(module, mode), true), (destination.clone(), false)] {
+                workspace.update(&mut cx, |workspace, cx| {
+                    workspace.publish_build_problems(
+                        BuildProblems(Vec::new(), Some((original, event))),
+                        cx,
+                    );
+                });
+                panel.read_with(&cx, |panel, _| {
+                    let scope = panel.baselines.last().expect("mapped module");
+                    assert_eq!(
+                        scope
+                            .pending_build
+                            .contains(&(original, destination.clone())),
+                        waiting
+                    );
+                    assert_eq!(scope.previous, scope.rows);
+                    assert_eq!(
+                        scope.current(&scope.rows.iter().cloned().collect::<Vec<_>>()),
+                        scope.rows
+                    );
+                });
+            }
+        }
+    }
+    panel.update(&mut cx, |panel, _| {
+        panel.baselines.retain(|saved| saved.task != "5")
+    });
     let isolated = original;
     for (root, pending) in [
         (path!("/repo/main.rs"), true),
@@ -1461,4 +1505,47 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             }
         });
     }
+    panel.update(&mut cx, |panel, _| {
+        let baseline = panel.baselines.last_mut().expect("inspection");
+        baseline.filter = "All";
+        baseline.category = None;
+        let mut diagnostic = baseline.rows.iter().next().expect("diagnostic").clone();
+        diagnostic.message = "missing `/opt/Team Green/private.h`".into();
+        let mut other = diagnostic.clone();
+        other.message = "missing `/opt/Team Green/other.h`".into();
+        assert_eq!(
+            workspace::ferron::clean_hub_message(&diagnostic.message),
+            workspace::ferron::clean_hub_message(&other.message)
+        );
+        baseline.rows = [diagnostic.clone()].into();
+        baseline.previous = baseline.rows.clone();
+        assert_eq!(
+            baseline.current(std::slice::from_ref(&diagnostic)),
+            baseline.rows
+        );
+        assert_ne!(
+            baseline.current(std::slice::from_ref(&other)),
+            baseline.rows
+        );
+        let mut build = diagnostic.clone();
+        build.source = "Build";
+        build.diagnostic = None;
+        build.build = Some(origin("first", "Test"));
+        let both = [build.clone(), diagnostic.clone()];
+        baseline.rows = combined_rows(&both).into_iter().collect();
+        baseline.previous = baseline.rows.clone();
+        baseline.previous.insert(other.clone());
+        assert_eq!(baseline.rows.len(), 1);
+        assert_eq!(
+            baseline.current(&[build.clone(), diagnostic.clone(), other]),
+            baseline.rows
+        );
+        for remaining in [build, diagnostic] {
+            assert_eq!(
+                baseline.current(std::slice::from_ref(&remaining)),
+                [remaining].into()
+            );
+        }
+        assert!(baseline.current(&[]).is_empty());
+    });
 }
