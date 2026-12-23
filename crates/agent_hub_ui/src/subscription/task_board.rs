@@ -1182,7 +1182,7 @@ impl Board {
                         .tasks
                         .iter()
                         .find(|card| card.task_id == receipt.task.task_id)
-                        .is_none_or(|card| card.title == created.title && card.revision.0 == 1)
+                        .is_none_or(|card| card.revision.0 > receipt.task.revision.0 || (card.title == created.title && card.revision.0 == 1))
             })
     }
 
@@ -1262,6 +1262,12 @@ impl Board {
                         this.selected = None;
                         this.known.remove(&request.enqueue.task_id);
                     }
+                    let newer_creation = |receipt: &Receipt| {
+                        this.snapshot(cx).is_some_and(|now| now.view.tasks.iter().any(|card| {
+                            card.task_id == receipt.task.task_id && card.revision.0 > receipt.task.revision.0
+                        }))
+                    };
+                    let advanced = matches!(&result, Ok(Response::Receipt(receipt)) if newer_creation(receipt));
                     this.message = match result {
                         Ok(Response::Plan(plan)) => {
                             if let Some(request) = preview
@@ -1348,6 +1354,7 @@ impl Board {
                                         cx,
                                     );
                                 }
+                                let receipt_creation = this.recovery.as_ref().is_some_and(|pending| matches!(pending.command, Command::Create(_)));
                                 if let Some(pending) = this.recovery.take() {
                                     this.complete_submission(
                                         &pending.command,
@@ -1370,7 +1377,7 @@ impl Board {
                                             && this.title.read(cx).text(cx) == created.title
                                             && this.prompt.read(cx).text(cx) == created.prompt
                                         {
-                                            if attached {
+                                            if attached && !advanced {
                                                 let card = receipt.task;
                                                 this.selected =
                                                     Some((card.task_id.clone(), card.revision));
@@ -1390,7 +1397,11 @@ impl Board {
                                         }
                                     }
                                 }
-                                Some("Receipt found")
+                                Some(if advanced && receipt_creation {
+                                    "Task changed. Reopen the task"
+                                } else {
+                                    "Receipt found"
+                                })
                             } else if this.recovery.as_ref().is_some_and(|pending| {
                                 matches!(pending.command, Command::Archive(_))
                             }) {
@@ -1448,6 +1459,12 @@ impl Board {
                             } else {
                                 if let Command::Create(created) = &command {
                                     this.bind_created(created, &card, &snapshot, cx);
+                                    if advanced {
+                                        this.editing = false;
+                                        this.message = Some("Task changed. Reopen the task");
+                                        cx.notify();
+                                        return;
+                                    }
                                 }
                                 this.selected = Some((card.task_id.clone(), card.revision));
                                 let mut base = this
