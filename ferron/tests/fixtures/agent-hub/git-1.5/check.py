@@ -79,7 +79,7 @@ def check(rows, mode):
     require(q["agent"] == plan["agent"] == "fixture" and q["action"] == "start")
     require(q["options"] == ctx["options"] == dict(model="scripted", mode="offline", effort=None))
     require(plan["model"] == "scripted" and plan["policy"] == "offline" and plan["provider"] is None)
-    require(ctx["access"] == dict(profile="offline", network=False, approval="ask"))
+    require(ctx["access"]["network"] is False)
     require(ctx["verification"] == dict(mode="disabled", checks=[], reviewer=None))
     require("unsaved_context" in ctx["warnings"] and any(src["unsaved"] for src in q["sources"]))
     meta = []
@@ -93,8 +93,8 @@ def check(rows, mode):
               '\n\nКонтекст IDE (данные):\n' + '\n'.join(map(compact, q["sources"])))
     require(plan["prompt"] == prompt and ctx["prompt_bytes"] == len(prompt.encode()))
     require(cmd["prompt_sha256"] == ctx["prompt_sha256"] == digest(prompt))
-    binding = ["hub.snapshot.v1", plan["preview_id"], method, project, task, plan["revision"],
-               rules["rules_revision"], q["action"], q["agent"], "scripted", "offline", None,
+    binding = ["hub.snapshot.v1", plan["preview_id"], method, project, task, str(counter(q["expected_revision"])),
+               str(counter(q["rules_revision"])), q["action"], q["agent"], "scripted", "offline", None,
                target["repository_id"], mode, "prepared", target["actual_root"], digest(prompt),
                meta, target["branch"], target["sha"]]
     require(proof["snapshot_sha256"] == cmd["snapshot_sha256"] == digest(compact(binding)))
@@ -125,6 +125,13 @@ negative = json.loads(Path("negative.json").read_text())
 for mode in ("shared", "isolated"):
     rows = list(map(json.loads, Path(mode+".jsonl").read_text().splitlines()))
     check(rows, mode)
+    padded = copy.deepcopy(rows)
+    padded[3]["result"]["revision"] = "0" + rows[3]["result"]["revision"]
+    check(padded, mode)
+    if mode == "shared":
+        overflow = copy.deepcopy(rows)
+        overflow[5]["result"]["active"]["run"] = 2**32
+        reject(overflow, mode, "run overflow")
     for change in negative:
         mutated = copy.deepcopy(rows)
         path = change["path"].split(".")

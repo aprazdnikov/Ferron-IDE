@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-package=${HUB_PACKAGE:?Set HUB_PACKAGE to the isolated 313d17a delivery}
+package=${HUB_PACKAGE:?Set HUB_PACKAGE to the isolated 024d7be delivery}
 (
     cd "$package"
     sha256sum --quiet -c - <<'HASH'
-aff963d4d78dc50c3a68abc632800040709ed6df9e20c219b651610ac0672587  DELIVERY.SHA256SUMS
-616f1ce85f3f582f8c3a648efdfd7dab812f77f85152af2a03db4339e7186c52  CLIENT.SHA256SUMS
-10ce640e31c1a09ea443b7e1d0d00e1898e808f5283a09c57ffefe6d18760f50  protocol/ferron/v1/SHA256SUMS
+fa8923ca4ae479bf0f9dc095c7e5f31c3e23ba57d54f4ce4cd3b31ba58bf24c0  DELIVERY.SHA256SUMS
+cf1b4bb155d544f4671820cdcb4fdb98a3368fb66066bdec7003d623d9fd7e43  CLIENT.SHA256SUMS
+f3615a236eb662f18c2670e3cc5375af3216f49b6c4c314187ffa969cbc57fe4  protocol/ferron/v1/SHA256SUMS
 HASH
     sha256sum --quiet -c DELIVERY.SHA256SUMS
     sha256sum --quiet -c CLIENT.SHA256SUMS

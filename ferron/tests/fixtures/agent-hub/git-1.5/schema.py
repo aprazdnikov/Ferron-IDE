@@ -21,9 +21,11 @@ def generate():
         pair = methods["tasks.preview"][key]
         pairs["tasks.preview." + key] = pair
         target = pair["request"]["$defs"]["Target"]
+        target["properties"]["repository_id"]["minLength"] = 1
         target["properties"].update(mode=mode, base={"const": "prepared"})
         result = pair["response"]["$defs"]
         plan = result["ContextPlan"]["properties"]
+        result["Context"]["properties"]["access"] = {"const": {"profile": "offline", "network": False, "approval": "ask"}}
         plan["last_run"] = {"type": "null"}
         if key == "confirm":
             plan["wait_reason"] = plan["occupied_by"] = {"type": "null"}
@@ -39,6 +41,8 @@ def generate():
         for part in ["request", "response"]:
             for obj in pair[part]["$defs"].values():
                 props = obj.get("properties", {})
+                if "run" in props:
+                    props["run"]["maximum"] = 2**32 - 1
                 if "preview_id" in props:
                     props["preview_id"] = {"type": "string", "pattern": "^context:confirm:git:[0-9a-f-]{36}$"}
                 if "task_id" in props:

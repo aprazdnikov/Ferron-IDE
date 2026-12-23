@@ -98,6 +98,7 @@
             },
             "run": {
               "format": "uint32",
+              "maximum": 4294967295,
               "minimum": 1,
               "type": [
                 "integer",
@@ -316,6 +317,7 @@
             },
             "run": {
               "format": "uint32",
+              "maximum": 4294967295,
               "minimum": 1,
               "type": [
                 "integer",
@@ -778,6 +780,7 @@
               ]
             },
             "repository_id": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -868,6 +871,7 @@
               ]
             },
             "repository_id": {
+              "minLength": 1,
               "type": "string"
             },
             "sha": {
@@ -916,7 +920,13 @@
         },
         "Context": {
           "properties": {
-            "access": true,
+            "access": {
+              "const": {
+                "approval": "ask",
+                "network": false,
+                "profile": "offline"
+              }
+            },
             "confirmation": {
               "$ref": "#/$defs/Confirmation"
             },
@@ -1507,6 +1517,7 @@
               ]
             },
             "repository_id": {
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -1597,6 +1608,7 @@
               ]
             },
             "repository_id": {
+              "minLength": 1,
               "type": "string"
             },
             "sha": {
@@ -1645,7 +1657,13 @@
         },
         "Context": {
           "properties": {
-            "access": true,
+            "access": {
+              "const": {
+                "approval": "ask",
+                "network": false,
+                "profile": "offline"
+              }
+            },
             "confirmation": {
               "$ref": "#/$defs/Confirmation"
             },
@@ -2037,6 +2055,7 @@
             },
             "run": {
               "format": "uint32",
+              "maximum": 4294967295,
               "minimum": 1,
               "type": [
                 "integer",

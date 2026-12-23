@@ -1,4 +1,6 @@
 [
+  {"path":"3.result.context.access.network","value":0},
+  {"path":"2.params.target.repository_id","value":""},
   {"path":"0.params.rules_revision"},
   {"path":"0.params.git_mode"},
   {"path":"0.params.rules_revision","value":1},
