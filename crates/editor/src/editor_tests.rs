@@ -53209,3 +53209,76 @@ fn completion_menu_state(cx: &mut EditorLspTestContext) -> Vec<String> {
             .collect()
     })
 }
+
+#[gpui::test]
+async fn quick_launch_schedules_the_only_runnable_without_opening_a_menu(cx: &mut TestAppContext) {
+    use anyhow::Context as _;
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/a"), json!({ "main.rs": "fn main() {}" }))
+        .await;
+    let project = Project::test(fs, [path!("/a").as_ref()], cx).await;
+    let tree = project
+        .read_with(cx, |project, cx| {
+            project.worktrees(cx).next().map(|tree| tree.read(cx).id())
+        })
+        .expect("missing worktree");
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let mut cx = VisualTestContext::from_window(*window, cx);
+    let workspace = window
+        .read_with(&mut cx, |view, _| view.workspace().clone())
+        .expect("test window");
+    let editor = workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            workspace.open_path((tree, rel_path("main.rs")), None, true, window, cx)
+        })
+        .await
+        .expect("open main.rs")
+        .downcast::<Editor>()
+        .expect("missing editor");
+    cx.run_until_parked();
+    let buffer_id = editor
+        .update_in(&mut cx, |editor, window, cx| -> anyhow::Result<_> {
+            let buffer = editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .context("missing buffer")?;
+            let id = buffer.read(cx).remote_id();
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor.runnables.insert(
+                id,
+                0,
+                buffer.read(cx).version(),
+                RunnableTasks {
+                    templates: vec![(
+                        project::TaskSourceKind::UserInput,
+                        task::TaskTemplate {
+                            label: "Quick launch".into(),
+                            command: "true".into(),
+                            ..Default::default()
+                        },
+                    )],
+                    offset: snapshot.anchor_before(MultiBufferOffset(0)),
+                    column: 0,
+                    extra_variables: HashMap::default(),
+                    context_range: BufferOffset(0)..BufferOffset(0),
+                },
+            );
+            editor.toggle_code_actions(
+                &ToggleCodeActions {
+                    deployed_from: Some(crate::actions::CodeActionSource::RunMenu(DisplayRow(0))),
+                    quick_launch: true,
+                },
+                window,
+                cx,
+            );
+            Ok(id)
+        })
+        .expect("register runnable");
+    cx.run_until_parked();
+    editor.update_in(&mut cx, |editor, _, _| {
+        assert!(!editor.context_menu_visible());
+        assert!(editor.runnable_task_status(buffer_id, 0).is_some());
+    });
+}
