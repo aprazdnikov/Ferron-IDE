@@ -2087,7 +2087,7 @@ def write_scenario(stack, env, data):
                 if variant == "replaced":
                     neighbor.rename(project / "old.py")
                     neighbor.write_text("another = 43\n")
-                if variant == "removed":
+                if variant in ("removed", "reimport"):
                     neighbor.unlink()
                 assert not any(item["method"] == "tasks.preview" for item in frames)
                 if not os.getenv("F04_GIT_TESTS"):
@@ -2167,6 +2167,32 @@ def write_scenario(stack, env, data):
                 assert not task().get("runs") and methods().count("operations.get") == count
                 assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
                 print("PASS known rejection", variant)
+                return
+            if variant == "reimport":
+                assert "tasks.preview" not in methods()
+                keys("shift+Tab", "Return")
+                capture("excluded-source")
+                neighbor.write_text("another = 99\n")
+                time.sleep(1)
+                keys("alt+1")
+                time.sleep(1)
+                click(1230, 135)
+                keys("Menu")
+                capture("reimport-menu")
+                click(1215, 545)
+                time.sleep(2)
+                capture("reimported")
+                assert "tasks.preview" not in methods()
+                click(150, 60)
+                time.sleep(1)
+                click(1130, 689 if english else 712)
+                time.sleep(2)
+                capture("new-plan")
+                query, = [item["params"] for item in frames if item["method"] == "tasks.preview"]
+                assert [source["text"].strip() for source in query["sources"]] == [
+                    "draft = 71", "answer = 42", "another = 99"]
+                assert not task().get("runs")
+                print("PASS excluded removed file and consented to new text")
                 return
             if variant in ("changed", "replaced", "removed", "limit", "near", "oversize"):
                 assert not {"tasks.preview", "tasks.start", "queue.enqueue"}.intersection(methods())

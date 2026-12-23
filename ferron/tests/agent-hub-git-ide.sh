@@ -6,7 +6,7 @@ run_case() {
     local mode=$1 fault=${2:-} change=${3:-} directory
     local -a flags=()
     case "$change" in
-        changed|removed|replaced|late|limit|near|oversize) flags+=(-e F04_GIT_STATE="$change" -e F04_GIT_FILES=1) ;;
+        changed|removed|replaced|late|limit|near|reimport|oversize) flags+=(-e F04_GIT_STATE="$change" -e F04_GIT_FILES=1) ;;
         refusal|capacity|preview-edit|confirm-edit|by-type|inspections|comparison|rules-early|rules-late|status-gone|branch|masked|frames|longline|compiler|receipt-busy|forged|dequeued|legacy|kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
         build) flags+=(-e F04_BUILD_ONLY=1) ;;
         subset|history) flags+=(-e F04_SUBSET="$change") ;;
@@ -35,7 +35,7 @@ run_case() {
 for language in ru-RU en-US; do
     case ${1:-normal} in
         review)
-            for change in preview-edit confirm-edit near oversize refusal receipt-busy compiler changed by-type comparison; do
+            for change in preview-edit confirm-edit near reimport oversize refusal receipt-busy compiler changed by-type comparison; do
                 run_case shared "" "$change"
             done
             for change in confirm-edit capacity forged; do run_case shared-queue "" "$change"; done ;;
