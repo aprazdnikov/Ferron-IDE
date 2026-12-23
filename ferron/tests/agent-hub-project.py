@@ -2110,7 +2110,10 @@ def write_scenario(stack, env, data):
                 def select_profile(position):
                     click(360, 642)
                     time.sleep(0.6)
-                    click(position, 672)
+                    if position == 364 and (override := os.getenv("F04_OVERRIDE")):
+                        click(916, 704 if override == "unrelated" else 735)
+                    else:
+                        click(position, 672)
                     time.sleep(0.6)
                     click(55, 642)
                     time.sleep(0.5)
@@ -2218,10 +2221,14 @@ def write_scenario(stack, env, data):
                     Path("/screens/release").touch()
                     time.sleep(2)
                     capture("hidden-before-start")
-                assert methods().count("tasks.preview") == int(change != "preview")
+                unrelated = os.getenv("F04_OVERRIDE") == "unrelated"
+                assert methods().count("tasks.preview") == int(change != "preview" or unrelated)
                 assert not {"queue.enqueue", "tasks.start"}.intersection(methods())
-                if change == "strict":
+                if change == "strict" or unrelated:
                     assert "tasks.preview" in replies
+                    selected, = [source for frame in frames if frame["method"] == "tasks.preview"
+                                 for source in frame["params"]["sources"] if source["kind"] == "diagnostic"]
+                    assert selected["code"] == ("demo-B" if unrelated else "demo-A")
                 assert not task().get("runs")
                 print("PASS inspection profile", change)
                 return
