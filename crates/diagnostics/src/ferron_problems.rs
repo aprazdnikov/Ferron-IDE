@@ -1566,7 +1566,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         raw.push(added.clone());
         assert_eq!(baseline.current(&raw), [diagnostic.clone(), added].into());
         baseline.rows = combined_rows(&both).into_iter().collect();
-        baseline.previous.extend(both.clone());
+        baseline.previous.extend(both);
         baseline.align_previous();
         assert_eq!(
             baseline.current(&[build.clone(), diagnostic.clone(), neighbor, other.clone()]),
