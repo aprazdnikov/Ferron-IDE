@@ -1259,7 +1259,9 @@ impl ProjectPanel {
                                 Box::new(OpenWithSystem),
                             )
                         })
-                        .when(self.quick_look_entry(window, cx).is_some(), |menu| menu.action("Quick Look", Box::new(QuickLook)))
+                        .when(self.quick_look_entry(window, cx).is_some(), |menu| {
+                            menu.action("Quick Look", Box::new(QuickLook))
+                        })
                         .action(
                             settings::UiLanguage::label(cx, "Open in Terminal"),
                             Box::new(OpenInTerminal),
@@ -1329,6 +1331,29 @@ impl ProjectPanel {
                         .action(
                             settings::UiLanguage::label(cx, "Copy Relative Path"),
                             Box::new(zed_actions::workspace::CopyRelativePath),
+                        )
+                        .when(
+                            is_local && !is_dir && workspace::ferron::hub_enabled(cx),
+                            |menu| {
+                                let paths = self
+                                    .effective_entries()
+                                    .into_iter()
+                                    .map(|selected| {
+                                        self.project.read(cx).path_for_entry(selected.entry_id, cx)
+                                    })
+                                    .collect::<Option<Vec<_>>>();
+                                if let Some(paths) = paths {
+                                    menu.action(
+                                        settings::UiLanguage::label(
+                                            cx,
+                                            "Agent Hub: Add Files to Selected Task",
+                                        ),
+                                        Box::new(workspace::ferron::HubSources::Files(paths)),
+                                    )
+                                } else {
+                                    menu
+                                }
+                            },
                         )
                         .when(has_git_repo, |menu| {
                             menu.separator()

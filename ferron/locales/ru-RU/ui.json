@@ -257,6 +257,7 @@
   "ui-hub-target-choice": "Выберите запланированную задачу или создайте новую",
   "ui-hub-line-action": "Agent Hub: Объяснить текущую строку",
   "ui-hub-symbol-action": "Agent Hub: Объяснить текущий символ",
+  "ui-hub-files-action": "Agent Hub: Добавить файлы к выбранной задаче",
   "ui-hub-explain-action": "Agent Hub: объяснить выделение",
   "ui-hub-explain-prompt": "Объясни выделенный код. Опиши его назначение, входные данные и результат.",
   "ui-hub-explain-save": "Сохранить поручение в задаче",

@@ -298,6 +298,27 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
         attach_selection(workspace, SelectionAction::Add, window, cx);
     });
+    workspace.register_action(
+        |workspace, sources: &workspace::ferron::HubSources, window, cx| {
+            if enabled(cx)
+                && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
+            {
+                let sources = sources.clone();
+                window.defer(cx, move |window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.overview = false;
+                        if let Some((_, board)) = &panel.live {
+                            board.update(cx, |board, cx| {
+                                board.message = board.attach_sources(sources, window, cx).err();
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    })
+                });
+            }
+        },
+    );
     workspace.register_action(|workspace, _: &editor::ExplainCurrentLine, window, cx| {
         if enabled(cx)
             && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)

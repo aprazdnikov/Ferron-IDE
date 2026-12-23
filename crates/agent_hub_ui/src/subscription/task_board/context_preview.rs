@@ -1514,3 +1514,216 @@ mod tests {
         Ok(())
     }
 }
+
+impl Board {
+    fn source_path(
+        &self,
+        snapshot: &Snapshot,
+        path: &project::ProjectPath,
+        cx: &App,
+    ) -> Option<std::path::PathBuf> {
+        let subscription = self.source.read(cx);
+        let (selection, _) = subscription.permission(cx)?;
+        let project = subscription.project.read(cx);
+        let tree = project.worktree_for_id(path.worktree_id, cx)?.read(cx);
+        let entry = tree.entry_for_path(&path.path)?;
+        let relative = path.path.as_unix_str();
+        let buffer = project.get_open_buffer(path, cx);
+        if !snapshot.project.confirmed
+            || subscription.path.as_ref()?.worktree_id != path.worktree_id
+            || tree.abs_path().as_ref() != std::path::Path::new(&snapshot.project.actual_root)
+            || !entry.is_file()
+            || entry.is_private
+            || entry.is_external
+            || entry.is_ignored
+            || entry.canonical_path.is_some()
+            || tree.as_local()?.settings().is_path_private(&path.path)
+            || tree.is_path_ignored(&path.path)
+            || !crate::context::safe_path(relative)
+            || project::DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx)
+            || !super::super::Access::for_project(
+                project,
+                path,
+                Some(super::super::Consent {
+                    selection: selection.clone(),
+                    channel: super::super::Channel::Hub,
+                }),
+                cx,
+            )
+            .permits(&selection, super::super::Channel::Hub)
+        {
+            return None;
+        }
+        Some(selection.canonical_root.join(relative))
+    }
+
+    pub(in crate::subscription) fn attach_sources(
+        &mut self,
+        sources: workspace::ferron::HubSources,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        use workspace::ferron::HubSources;
+        let snapshot = self.snapshot(cx).ok_or(CHANGED)?;
+        let card = self
+            .card(&snapshot)
+            .filter(|card| {
+                !self.busy
+                    && !self.queues.open
+                    && self.inbox.is_none()
+                    && self.context_available(&snapshot, card, cx)
+            })
+            .ok_or("Select a planned task in Agent Hub first")?;
+        let id = card.task_id.clone();
+        let mut fragments = Vec::new();
+        match sources {
+            HubSources::Files(paths) => {
+                if paths.len() > 16 {
+                    return Err(TOO_LONG);
+                }
+                let mut files = Vec::new();
+                for path in paths {
+                    let absolute = self
+                        .source_path(&snapshot, &path, cx)
+                        .ok_or(INVALID_SELECTION)?;
+                    files.push((path, absolute));
+                }
+                let task = cx.background_spawn(async move {
+                    use std::io::Read;
+                    let mut remaining = LIMIT;
+                    let mut loaded = Vec::new();
+                    for (path, absolute) in files {
+                        if absolute.canonicalize().ok().as_ref() != Some(&absolute)
+                            || !absolute.is_file()
+                        {
+                            return Err(INVALID_SELECTION);
+                        }
+                        let mut text = String::new();
+                        std::fs::File::open(&absolute)
+                            .map_err(|_| INVALID_SELECTION)?
+                            .take(remaining as u64 + 1)
+                            .read_to_string(&mut text)
+                            .map_err(|_| INVALID_SELECTION)?;
+                        remaining = remaining.checked_sub(text.len()).ok_or(TOO_LONG)?;
+                        loaded.push((path, absolute, text));
+                    }
+                    Ok(loaded)
+                });
+                self.busy = true;
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = task.await;
+                    this.update_in(cx, |board, window, cx| {
+                        board.busy = false;
+                        board.message = result
+                            .and_then(|loaded| {
+                                for (path, absolute, text) in loaded {
+                                    if board.source_path(&snapshot, &path, cx) != Some(absolute) {
+                                        return Err(CHANGED);
+                                    }
+                                    fragments.push((
+                                        Origin::File {
+                                            path: path.path.as_unix_str().to_owned(),
+                                        },
+                                        text,
+                                    ));
+                                }
+                                board.append_sources(snapshot, id, fragments, window, cx)
+                            })
+                            .err();
+                        cx.notify();
+                    })
+                    .log_err();
+                })
+                .detach();
+                return Ok(());
+            }
+            HubSources::Problems(rows) => {
+                for (problem, source, code, end) in rows {
+                    let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
+                    self.source_path(&snapshot, &path, cx)
+                        .ok_or(INVALID_SELECTION)?;
+                    if !crate::context::safe_text(&source)
+                        || code
+                            .as_deref()
+                            .is_some_and(|code| !crate::context::safe_text(code))
+                    {
+                        return Err(INVALID_SELECTION);
+                    }
+                    fragments.push((
+                        Origin::Diagnostic {
+                            path: path.path.as_unix_str().to_owned(),
+                            start_line: row + 1,
+                            end_line: end + 1,
+                            severity: if problem.warning { "warning" } else { "error" }.into(),
+                            source: Some(source),
+                            code,
+                        },
+                        problem.message,
+                    ));
+                }
+            }
+        }
+        self.append_sources(snapshot, id, fragments, window, cx)
+    }
+
+    fn append_sources(
+        &mut self,
+        snapshot: Arc<Snapshot>,
+        id: String,
+        items: Vec<(Origin, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if items.is_empty()
+            || self
+                .snapshot(cx)
+                .is_none_or(|now| !Arc::ptr_eq(&now, &snapshot))
+            || self.card(&snapshot).is_none_or(|card| {
+                card.task_id != id || !self.context_available(&snapshot, card, cx)
+            })
+        {
+            return Err(CHANGED);
+        }
+        let mut fragments = Vec::new();
+        for (origin, text) in items {
+            if !crate::context::safe_text(&text) {
+                return Err(INVALID_SELECTION);
+            }
+            let source = Source {
+                sha256: text_hash(&text),
+                text,
+                origin,
+                unsaved: false,
+            };
+            source.validate().map_err(|_| INVALID_SELECTION)?;
+            fragments.push(Fragment {
+                index: fragments.len(),
+                selection: None,
+                disk: None,
+                source,
+            });
+        }
+        if !self.contexts.open {
+            self.context_action(ButtonAction::Open, snapshot.clone(), window, cx)?;
+        }
+        if self.contexts.scope.as_ref() != Some(&key(&snapshot, &id)) {
+            return Err(CHANGED);
+        }
+        let fields = self.contexts.entries.get_mut(&id).ok_or(CHANGED)?;
+        if let [only] = fields.as_slice()
+            && only.original.is_none()
+            && only.command.read(cx).text(cx).is_empty()
+            && only.output.read(cx).text(cx).is_empty()
+        {
+            fields.clear();
+        }
+        fields.extend(
+            fragments
+                .iter()
+                .map(|fragment| FieldsPair::new(Some(fragment), window, cx)),
+        );
+        self.contexts.changed();
+        self.keep_context(cx);
+        Ok(())
+    }
+}

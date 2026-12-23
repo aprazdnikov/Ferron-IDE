@@ -403,3 +403,21 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
             .into_any_element(),
     )
 }
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(no_json, no_register)]
+pub enum HubSources {
+    Files(Vec<project::ProjectPath>),
+    Problems(Vec<(Problem, String, Option<String>, u32)>),
+}
+
+pub fn hub_enabled(cx: &App) -> bool {
+    use settings::Settings;
+    !project::DisableAiSettings::get_global(cx).disable_ai
+        && cx
+            .global::<settings::SettingsStore>()
+            .merged_settings()
+            .agent_hub
+            .as_ref()
+            .is_some_and(|settings| settings.enabled == Some(true))
+}
