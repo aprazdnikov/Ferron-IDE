@@ -36,6 +36,7 @@ pub const SPAWN_TASK: &str = "Spawn Task";
 pub const START_DEBUGGER: &str = "Start Debugger";
 
 pub(super) struct Studio {
+    pub build_problems: Vec<Problem>,
     pub left: Entity<PanelButtons>,
     pub bottom: Entity<PanelButtons>,
     pub right: Entity<PanelButtons>,
@@ -264,6 +265,65 @@ pub struct BuildOrigin {
     pub module: String,
     pub system: String,
     pub mode: String,
+}
+
+impl crate::Workspace {
+    pub fn publish_build_problems(&mut self, problems: BuildProblems, cx: &mut Context<Self>) {
+        self.studio.build_problems.clone_from(&problems.0);
+        cx.emit(problems);
+    }
+
+    pub fn hub_problem_current(&self, problem: &HubProblem, cx: &App) -> bool {
+        use language::Point;
+        let row = &problem.row;
+        let Some((path, line, column)) = row.target.as_ref() else {
+            return false;
+        };
+        if row.build.is_some()
+            && !self.studio.build_problems.iter().any(|entry| {
+                entry.build == row.build
+                    && entry.target == row.target
+                    && entry.warning == row.warning
+                    && (entry.message == row.message
+                        || (row.source == "LSP + Build"
+                            && entry.message.split_once(": ").is_some_and(|(_, text)| {
+                                text == row.message
+                                    || text
+                                        .strip_prefix(&row.message)
+                                        .is_some_and(|suffix| suffix.starts_with(": "))
+                            })))
+            })
+        {
+            return false;
+        }
+        let Some(server) = problem.server else {
+            return row.diagnostic.is_none() && row.build.is_some();
+        };
+        let Some(detail) = row.diagnostic.as_ref() else {
+            return false;
+        };
+        let project = self.project().read(cx);
+        let Some(buffer) = project.get_open_buffer(path, cx) else {
+            return false;
+        };
+        let snapshot = buffer.read(cx).snapshot();
+        snapshot
+            .diagnostic_entries_in_range_with_server_id(Point::zero()..snapshot.max_point(), false)
+            .any(|(id, raw)| {
+                if id.0 != server {
+                    return false;
+                }
+                let entry: language::DiagnosticEntryRef<'_, Point> = raw.resolve(&snapshot);
+                let diagnostic = entry.diagnostic;
+                diagnostic.is_primary
+                    && diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
+                    && entry.range.start == Point::new(*line, *column)
+                    && (entry.range.end.row, entry.range.end.column) == detail.end
+                    && diagnostic.source.as_deref().unwrap_or("LSP") == detail.provider
+                    && diagnostic.code.as_ref().map(ToString::to_string) == detail.code
+                    && diagnostic.message.to_string() == row.message
+            })
+    }
 }
 
 pub struct BuildProblems(

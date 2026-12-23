@@ -603,7 +603,16 @@ impl Board {
                 worktree_id: source.worktree_id,
                 path: relative.into_arc(),
             };
-            if let Some(crate::context::LocalSource::Problem(_, original)) = &fragment.local {
+            if let Some(crate::context::LocalSource::Problem(problem, original)) = &fragment.local {
+                if !self
+                    .source
+                    .read(cx)
+                    .owner
+                    .upgrade()
+                    .is_some_and(|workspace| workspace.read(cx).hub_problem_current(problem, cx))
+                {
+                    return false;
+                }
                 let Some(current) = self.diagnostic_stamp(&path, cx) else {
                     return false;
                 };

@@ -1503,8 +1503,8 @@ def git_trace(stack, data):
                                     attempt["operation_id"] = original["operation_id"]
                                     responses["forged"] = True
                                     line = json.dumps(frame).encode()
-                                if ((variant == "preview-edit" and method == "tasks.get" and "git.status" in responses)
-                                        or (variant == "confirm-edit" and method == "projects.rules" and "tasks.preview" in responses)):
+                                if (((variant == "preview-edit" or os.getenv("F04_REFRESH") in ("preview", "unrelated")) and method == "tasks.get" and "git.status" in responses)
+                                        or ((variant == "confirm-edit" or os.getenv("F04_REFRESH") == "confirm") and method == "projects.rules" and "tasks.preview" in responses)):
                                     Path("/screens/held").touch()
                                     wait_for(lambda: Path("/screens/release").exists(), "edited draft")
                                 if variant == "legacy" and method == "tasks.get" and frame["result"].get("attempts"):
@@ -2063,7 +2063,7 @@ def write_scenario(stack, env, data):
                     if variant == "comparison":
                         click(1080, 657 if english else 679)
                     capture("exclude-b")
-                    click(1105, 579 if english else 602)
+                    click(1105, (579 if english else 602) + (32 if git_case.endswith("queue") else 0))
                 else:
                     click(1105, 689 if english else 712)
             print("book",task(),flush=True)
@@ -2139,6 +2139,25 @@ def write_scenario(stack, env, data):
                     keys("Tab")
             if not os.getenv("F04_SUBSET") and variant not in ("comparison", "inspections", "by-type"):
                 keys("Return")
+            if refresh := os.getenv("F04_REFRESH"):
+                if refresh == "confirm":
+                    wait_for(lambda: "tasks.preview" in replies, "confirmed preview")
+                    capture("git-plan")
+                    keys("Tab", "Return")
+                wait_for(lambda: Path("/screens/held").exists(), "held reply")
+                before = (project / "Main-example.py").stat()
+                (profile / "signal").touch()
+                wait_for(lambda: (profile / "sent").exists(), "fresh publication")
+                capture("changed-without-edit")
+                assert (project / "Main-example.py").stat() == before
+                Path("/screens/release").touch()
+                time.sleep(2)
+                capture("after")
+                assert methods().count("tasks.preview") == int(refresh != "preview")
+                assert not {"queue.enqueue", "tasks.start"}.intersection(methods())
+                assert not task().get("runs")
+                print("PASS live diagnostics", refresh)
+                return
             time.sleep(2)
             capture("git-plan")
             if variant in ("preview-edit", "confirm-edit"):

@@ -1406,7 +1406,9 @@ impl Builds {
         let owner = self.owner.clone();
         cx.defer(move |cx| {
             if let Some(owner) = owner.upgrade() {
-                owner.update(cx, |_, cx| cx.emit(BuildProblems(problems, completed)));
+                owner.update(cx, |owner, cx| {
+                    owner.publish_build_problems(BuildProblems(problems, completed), cx)
+                });
             }
         });
     }

@@ -86,6 +86,26 @@ def symbols(project):
                                          params=dict(uri=document["uri"], diagnostics=rows))).encode()
                 sys.stdout.buffer.write(f"Content-Length: {len(packet)}\r\n\r\n".encode() + packet)
                 sys.stdout.buffer.flush()
+                if os.getenv("F04_REFRESH") and not (project / "armed").exists():
+                    import threading
+                    (project / "armed").touch()
+
+                    def publish(uri, original):
+                        for _ in range(500):
+                            if (project / "signal").exists():
+                                break
+                            time.sleep(0.05)
+                        else:
+                            return
+                        keep = 0 if os.getenv("F04_REFRESH") == "unrelated" else 1
+                        changed = [original[keep], dict(original[1], code="demo-C", message="same heading\nissue C")]
+                        payload = json.dumps(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
+                                                  params=dict(uri=uri, diagnostics=changed))).encode()
+                        sys.stdout.buffer.write(f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
+                        sys.stdout.buffer.flush()
+                        (project / "sent").write_bytes(payload)
+
+                    threading.Thread(target=publish, args=(document["uri"], rows), daemon=True).start()
         if os.getenv("FER_SCAN_PAGES") and request.get("method") == "textDocument/didOpen":
             if request["params"]["textDocument"]["uri"].endswith("a199.rs"):
                 with (project / "page-opens").open("a") as log:

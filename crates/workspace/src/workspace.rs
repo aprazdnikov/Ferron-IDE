@@ -2117,6 +2117,7 @@ impl Workspace {
             .flatten()
             .map(|mw| mw.downgrade());
         let studio = ferron::Studio {
+            build_problems: Vec::new(),
             left: left_dock_buttons,
             bottom: bottom_dock_buttons,
             right: right_dock_buttons,
