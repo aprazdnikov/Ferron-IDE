@@ -1389,6 +1389,26 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             assert_eq!(saved.rows.len(), 1);
             assert!(saved.files.iter().all(|path| path.worktree_id == isolated));
             assert_eq!(saved.pending.is_empty(), !pending);
+            let diagnostic = saved.rows.iter().next().expect("selected LSP message");
+            for mode in ["Build", "Test", "Coverage"] {
+                for message in ["only warning", "unrelated warning"] {
+                    let mut build = diagnostic.clone();
+                    build.source = "Build";
+                    build.diagnostic = None;
+                    build.build = Some(origin("first", mode));
+                    build.message = message.into();
+                    let raw = [build, diagnostic.clone()];
+                    assert_eq!(
+                        combined_rows(&raw).len(),
+                        if message == diagnostic.message { 1 } else { 2 }
+                    );
+                    let relevant = raw
+                        .iter()
+                        .filter(|row| saved.includes(row))
+                        .collect::<Vec<_>>();
+                    assert_eq!(relevant, vec![diagnostic]);
+                }
+            }
         });
     }
 }
