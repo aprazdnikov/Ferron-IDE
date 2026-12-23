@@ -56,7 +56,42 @@ struct ProblemBaseline {
     rows: std::collections::HashSet<Problem>,
     warnings: bool,
 }
+fn map_module(row: &mut Problem, prefix: &str) {
+    if let Some(origin) = row.build.as_mut().filter(|_| !prefix.is_empty()) {
+        origin.module = if origin.module.is_empty() {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}/{}", origin.module)
+        };
+    }
+}
+
 impl ProblemBaseline {
+    fn relevant(&self, row: &Problem) -> bool {
+        row.target.as_ref().is_some_and(|(path, ..)| {
+            self.rows.iter().any(|sent| {
+                sent.target.as_ref().is_some_and(|(file, ..)| file == path)
+                    && ((row.build.is_some() && row.build == sent.build)
+                        || (row.diagnostic.is_some() && sent.diagnostic.is_some()))
+            })
+        })
+    }
+
+    fn current(&self, rows: &[Problem]) -> std::collections::HashSet<Problem> {
+        let mut relevant = rows
+            .iter()
+            .filter(|row| self.relevant(row))
+            .cloned()
+            .collect::<Vec<_>>();
+        if self.filter == "All" && self.rows.iter().any(|row| row.source == "LSP + Build") {
+            relevant = combined_rows(&relevant);
+        }
+        relevant
+            .into_iter()
+            .filter(|row| self.includes(row))
+            .collect()
+    }
+
     fn includes(&self, row: &Problem) -> bool {
         let Some((path, ..)) = &row.target else {
             return false;
@@ -64,12 +99,13 @@ impl ProblemBaseline {
         if !self.files.contains(path) {
             return false;
         }
-        let same_origin = self.rows.iter().any(|sent| {
-            sent.target.as_ref().is_some_and(|(file, ..)| file == path)
-                && ((row.build.is_some() && row.build == sent.build)
-                    || (row.diagnostic.is_some() && sent.diagnostic.is_some()))
-        });
-        same_origin
+        self.relevant(row)
+            && self.category.as_ref().is_none_or(|(_, provider, code)| {
+                row.diagnostic.as_ref().is_some_and(|detail| {
+                    detail.provider == *provider
+                        && detail.code.as_deref().unwrap_or_default() == code
+                })
+            })
             && self.group.as_ref().is_none_or(|(provider, code)| {
                 row.diagnostic
                     .as_ref()
@@ -317,6 +353,8 @@ impl ProblemsPanel {
             let mut scopes: Vec<ProblemBaseline> = Vec::new();
             for source in event.problems {
                 let mut row = source.row;
+                row.warning = source.original_warning.unwrap_or(row.warning);
+                map_module(&mut row, root.path.as_unix_str());
                 let Some((path, ..)) = &mut row.target else {
                     continue;
                 };
@@ -370,6 +408,7 @@ impl ProblemsPanel {
                             && old.path == relative
                         {
                             *old = path.clone();
+                            map_module(&mut prior, root.path.as_unix_str());
                             scope.previous.insert(prior);
                         }
                     }
@@ -411,6 +450,7 @@ impl Render for ProblemsPanel {
             .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
+        let mut comparison_rows = (!self.baselines.is_empty()).then(|| rows.clone());
         let mut servers = std::collections::HashMap::new();
         let server_names = self
             .project
@@ -452,12 +492,8 @@ impl Render for ProblemsPanel {
                 {
                     continue;
                 }
-                let Some(warning) = report.add(&language, diagnostic, collect, root.as_deref(), cx)
-                else {
-                    continue;
-                };
                 let point = entry.range.start;
-                let problem = Problem {
+                let mut problem = Problem {
                     build: None,
                     source: "LSP",
                     message: diagnostic.message.to_string(),
@@ -466,9 +502,17 @@ impl Render for ProblemsPanel {
                         code: diagnostic.code.as_ref().map(ToString::to_string),
                         end: (entry.range.end.row, entry.range.end.column),
                     }),
-                    warning,
+                    warning: diagnostic.severity == lsp::DiagnosticSeverity::WARNING,
                     target: Some((path.clone(), point.row, point.column)),
                 };
+                if let Some(raw) = &mut comparison_rows {
+                    raw.push(problem.clone());
+                }
+                let Some(warning) = report.add(&language, diagnostic, collect, root.as_deref(), cx)
+                else {
+                    continue;
+                };
+                problem.warning = warning;
                 let identity = (
                     server.0,
                     diagnostic.severity == lsp::DiagnosticSeverity::WARNING,
@@ -494,8 +538,17 @@ impl Render for ProblemsPanel {
             (a.warning, &a.target, a.source, &a.message)
                 .cmp(&(b.warning, &b.target, b.source, &b.message))
         });
-        let comparison_rows =
-            (self.filter == "All" && !self.baselines.is_empty()).then(|| rows.clone());
+        if let Some(raw) = &mut comparison_rows {
+            raw.sort_by(|left, right| {
+                (left.warning, &left.target, left.source, &left.message).cmp(&(
+                    right.warning,
+                    &right.target,
+                    right.source,
+                    &right.message,
+                ))
+            });
+            raw.dedup();
+        }
         let combined = combined_rows(&rows);
         let mut toolbar = h_flex()
             .flex_wrap()
@@ -561,10 +614,13 @@ impl Render for ProblemsPanel {
                         let mut previous = std::collections::HashMap::<_, Vec<Problem>>::new();
                         for row in &this.rows {
                             if let Some((path, ..)) = &row.target {
-                                previous
-                                    .entry(path.worktree_id)
-                                    .or_default()
-                                    .push(row.clone());
+                                let mut key = row.clone();
+                                key.build = None;
+                                let mut prior = row.clone();
+                                if let Some((_, warning)) = servers.get(&key) {
+                                    prior.warning = *warning;
+                                }
+                                previous.entry(path.worktree_id).or_default().push(prior);
                             }
                         }
                         let previous = previous
@@ -754,16 +810,7 @@ impl Render for ProblemsPanel {
                         )));
                     } else {
                         let baseline = &saved.rows;
-                        let current = comparison_rows
-                            .as_ref()
-                            .unwrap_or(&self.rows)
-                            .iter()
-                            .filter(|_| {
-                                saved.category.is_none() || self.scan.selected_category().is_some()
-                            })
-                            .filter(|row| saved.includes(row))
-                            .cloned()
-                            .collect::<std::collections::HashSet<_>>();
+                        let current = saved.current(comparison_rows.as_deref().unwrap_or_default());
                         let counts = format!(
                             "−{} / ={} / +{}",
                             baseline.difference(&current).count(),
