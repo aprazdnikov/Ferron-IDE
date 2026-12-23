@@ -2170,7 +2170,7 @@ pub(super) struct Followup {
         agent_hub::memory::Directory,
     )>,
     pub(super) accepted: bool,
-    observed_queued: bool,
+    queue_revision: Option<u64>,
     completed: bool,
 }
 
@@ -2247,7 +2247,7 @@ impl Board {
                 problems,
                 tests,
                 accepted: false,
-                observed_queued: false,
+                queue_revision: None,
                 completed: false,
             });
         }
@@ -2259,6 +2259,7 @@ impl Board {
             receipt.task.task_id == scope.task && receipt.operation_id == scope.operation
         }) {
             scope.accepted = true;
+            scope.queue_revision = receipt.active.is_none().then_some(receipt.task.revision.0);
             scope.run = receipt
                 .active
                 .as_ref()
@@ -2279,7 +2280,7 @@ impl Board {
         let comparison_owner = subscription.owner.clone();
         #[cfg(feature = "git-context-test")]
         let home = self.git_home(cx);
-        self.contexts.followup.retain_mut(|scope| {
+        self.contexts.followup.retain(|scope| {
             if !scope.accepted {
                 return true;
             }
@@ -2289,15 +2290,20 @@ impl Board {
                 .iter()
                 .any(|entry| entry.task_id == scope.task)
             {
-                scope.observed_queued = true;
                 return true;
             }
-            !scope.observed_queued
-                || snapshot
+            // The dequeue can precede the acknowledgement. An older view cannot prove removal.
+            !scope.queue_revision.is_some_and(|revision| {
+                snapshot
                     .view
-                    .active
+                    .tasks
                     .iter()
-                    .any(|entry| entry.task_id == scope.task)
+                    .any(|card| card.task_id == scope.task && card.revision.0 > revision)
+            }) || snapshot
+                .view
+                .active
+                .iter()
+                .any(|entry| entry.task_id == scope.task)
                 || snapshot
                     .view
                     .results

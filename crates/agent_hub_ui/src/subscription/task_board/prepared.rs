@@ -111,18 +111,26 @@ impl Flow {
             && !matches!(self.stage, Stage::Preparing(..))
         {
             stand.renew(home, operation, || {})?;
-            self.rules = stand.rules()?;
+            let current = stand.rules()?;
+            let changed = !context_preview::same_rules(&self.rules, &current);
+            let incompatible = self.rules.git != current.git
+                || self.rules.isolate_new_tasks != current.isolate_new_tasks;
+            self.rules = current;
+            self.reconnect = false;
             self.stage = match &self.stage {
                 Stage::Ready(plan, ready) | Stage::Preview(_, _, _, plan, ready) => {
-                    Stage::Ready(plan.clone(), ready.clone())
+                    if incompatible {
+                        self.stage = Stage::Outdated;
+                        anyhow::bail!("Incompatible rules");
+                    }
+                    let mut refreshed = plan.clone();
+                    refreshed.rules_revision = self.rules.rules_revision;
+                    Stage::Ready(refreshed, ready.clone())
                 }
                 Stage::Review(review) => Stage::Refresh(review.plan().clone()),
-                _ => {
-                    self.reconnect = false;
-                    return Ok(());
-                }
+                _ => return Ok(()),
             };
-            self.reconnect = false;
+            ensure!(!changed, "Rules changed");
             return Ok(());
         }
         match (&self.stage, action) {
