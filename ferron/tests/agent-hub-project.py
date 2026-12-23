@@ -2329,6 +2329,13 @@ def write_scenario(stack, env, data):
                     keys("ctrl+End", "Return")
                     time.sleep(2)
                     capture("fresh-lsp")
+                    # Studio Dark, including the counts, removed A and (file only) added C.
+                    expected = {
+                        "by-type": ("71663d9e352cac17", "32211e4997b1ab3c"),
+                        "comparison": ("494b541c0d155b8c", "aea4ea3564afea83"),
+                    }
+                    digest = hashlib.sha256(panel_rows(625, 725, 42, 1010)).hexdigest()[:16]
+                    assert digest == expected[variant][0 if english else 1], (variant, digest)
                     assert len(task()["runs"]) == 1
                     print("PASS comparison fixture after one attempt")
                     return
