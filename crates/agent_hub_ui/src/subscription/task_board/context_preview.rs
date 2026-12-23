@@ -2195,9 +2195,7 @@ impl Board {
         for fragment in &draft.fragments {
             match &fragment.local {
                 Some(crate::context::LocalSource::Problem(problem, _)) => {
-                    let mut problem = problem.clone();
-                    problem.row.message = fragment.source.text.clone();
-                    problems.push(problem);
+                    problems.push(problem.clone());
                 }
                 Some(crate::context::LocalSource::Test(request, original)) => {
                     if let Some((existing, _, _)) = tests.iter_mut().find(|(other, _, _)| {

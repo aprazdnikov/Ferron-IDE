@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 agent_settings.workspace = true
 anyhow.workspace = true
+clock.workspace = true
 collections.workspace = true
 ctor.workspace = true
 db.workspace = true

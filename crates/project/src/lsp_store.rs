@@ -13883,6 +13883,7 @@ impl LspStore {
                         worktree_id: tree.read(cx).id(),
                         path,
                     };
+                    let mut obsolete = false;
                     let current = update.diagnostics.version.is_none_or(|version| {
                         let Some(buffer) = self.buffer_store.read(cx).get_by_path(&path) else {
                             return false;
@@ -13893,10 +13894,15 @@ impl LspStore {
                             .and_then(|servers| servers.get(&update.server_id))
                             .and_then(|history| history.last())
                             .is_some_and(|last| {
+                                obsolete = version < last.version;
                                 last.version == version
                                     && last.snapshot.version() == &buffer.version()
                             })
                     });
+                    // A late push must not replace diagnostics already published for the new version.
+                    if obsolete && matches!(source_kind, DiagnosticSourceKind::Pushed) {
+                        return None;
+                    }
                     publications.push(DiagnosticPublication {
                         server: update.server_id,
                         path,

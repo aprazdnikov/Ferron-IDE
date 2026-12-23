@@ -45,7 +45,7 @@ struct ProblemBaseline {
     checkout_current: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     received: Vec<(
         (ProjectPath, usize, Option<String>),
-        Option<text::BufferSnapshot>,
+        Option<(text::BufferId, clock::Global)>,
     )>,
     previous: std::collections::HashSet<Problem>,
     pending_build: BTreeSet<(project::WorktreeId, workspace::ferron::BuildOrigin)>,
@@ -147,11 +147,14 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                     .language_server_statuses()
                     .find(|(id, _)| *id == event.server)
                     .map(|(_, status)| status);
-                let snapshot = this
-                    .project
-                    .read(cx)
-                    .get_open_buffer(&event.path, cx)
-                    .map(|buffer| buffer.read(cx).text_snapshot());
+                let snapshot =
+                    this.project
+                        .read(cx)
+                        .get_open_buffer(&event.path, cx)
+                        .map(|buffer| {
+                            let buffer = buffer.read(cx);
+                            (buffer.remote_id(), buffer.version())
+                        });
                 this.baselines.retain(|saved| {
                     !saved.files.contains(&event.path) || (saved.checkout_current)()
                 });
@@ -209,8 +212,8 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                                     project.read(cx).get_open_buffer(&item.0, cx).is_none_or(
                                         |buffer| {
                                             let current = buffer.read(cx);
-                                            current.remote_id() != before.remote_id()
-                                                || &current.version() != before.version()
+                                            current.remote_id() != before.0
+                                                || current.version() != before.1
                                         },
                                     )
                                 }),
