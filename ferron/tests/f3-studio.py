@@ -75,6 +75,17 @@ def symbols(project):
             headers[key.lower()] = value.strip()
             header = stream.readline()
         request = json.loads(stream.read(int(headers["content-length"])))
+        if os.getenv("F04_GIT_STATE") in ("inspections", "comparison") and request.get("method") in ("textDocument/didOpen", "textDocument/didChange"):
+            document = request["params"]["textDocument"]
+            if document["uri"].endswith("Main-example.py"):
+                issues = (("B", 5), ("C", 6)) if (project / "fixed").exists() else (("A", 3), ("B", 5))
+                rows = [dict(range=dict(start=dict(line=0, character=0), end=dict(line=0, character=end)),
+                             severity=1, source="clippy", code="demo-" + name, message="same heading\nissue " + name)
+                        for name, end in issues]
+                packet = json.dumps(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
+                                         params=dict(uri=document["uri"], diagnostics=rows))).encode()
+                sys.stdout.buffer.write(f"Content-Length: {len(packet)}\r\n\r\n".encode() + packet)
+                sys.stdout.buffer.flush()
         if os.getenv("FER_SCAN_PAGES") and request.get("method") == "textDocument/didOpen":
             if request["params"]["textDocument"]["uri"].endswith("a199.rs"):
                 with (project / "page-opens").open("a") as log:

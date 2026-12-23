@@ -94,7 +94,7 @@ for scenario in "${scenarios[@]}"; do
                     panel=editor
                     if [[ $action == *-queue ]]; then panel=enqueue-live; fi
                     flags+=(-e "F04_EXPLAIN=${action%-*}" -e "F04_PANEL_CASE=$panel") ;;
-                explain-alt-enter) flags+=(-e F04_ALT_ENTER=1 -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal) ;;
+                explain-alt-enter) flags+=(-e F04_ALT_LSP=1 -e F04_ALT_ENTER=1 -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal) ;;
                 explain-closed-files) flags+=(-e F04_CLOSED_FILES=1 -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal) ;;
                 explain-restart*) flags+=(-e F04_EXPLAIN=create-lost -e "F04_PANEL_CASE=${scenario#explain-}") ;;
                 explain-find-start) flags+=(-e F04_EXPLAIN=find-palette -e F04_PANEL_CASE=editor) ;;
