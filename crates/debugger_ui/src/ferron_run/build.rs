@@ -209,6 +209,50 @@ pub(super) fn init(cx: &mut App) {
         })
         .detach();
         workspace.add_panel(panel, window, cx);
+        workspace.register_action(
+            |workspace, request: &workspace::ferron::RepeatHubTests, window, cx| {
+                let Some(panel) = workspace.panel::<Builds>(cx) else {
+                    return;
+                };
+                workspace.open_panel::<Builds>(window, cx);
+                panel.update(cx, |this, cx| {
+                    let project = this.project.read(cx);
+                    let Some(entry) = this.history.iter().find(|entry| {
+                        entry.id == request.entry
+                            && entry.tree == request.tree
+                            && entry.status == "Failed"
+                            && !entry.failed.is_empty()
+                    }) else {
+                        this.error = "Project unavailable".into();
+                        cx.notify();
+                        return;
+                    };
+                    if !workspace::ferron::hub_enabled(cx)
+                        || !sdk::trusted(project, cx)
+                        || entry.spec.root != request.directory
+                        || request.directory.canonicalize().ok().as_ref()
+                            != Some(&request.directory)
+                        || !project
+                            .worktree_for_id(request.tree, cx)
+                            .is_some_and(|tree| {
+                                tree.read(cx).abs_path().join(&entry.spec.module)
+                                    == request.directory
+                            })
+                    {
+                        this.error = "Choose a trusted local folder".into();
+                        cx.notify();
+                        return;
+                    }
+                    let rerun = (
+                        request.tree,
+                        entry.spec.system,
+                        entry.failed.clone(),
+                        entry.spec.module.clone(),
+                    );
+                    this.start(Mode::Test, Some(rerun), cx);
+                });
+            },
+        );
         workspace.register_action(|workspace, _: &BuildProject, window, cx| {
             show(workspace, Some(Mode::Build), window, cx)
         });
@@ -1081,13 +1125,14 @@ impl Render for Builds {
                                     }
                                     lines.reverse();
                                     let request = workspace::ferron::HubSources::Failure {
+                                        entry: id,
                                         tree,
                                         root: entry.spec.root.clone(),
                                         system: entry.spec.system.program().into(),
                                         module: if entry.spec.module.is_empty() {
                                             ".".into()
                                         } else {
-                                            hub_line(&entry.spec.module)
+                                            entry.spec.module.clone()
                                         },
                                         tests: entry
                                             .failed

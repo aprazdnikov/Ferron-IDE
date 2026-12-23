@@ -408,6 +408,7 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
 #[action(no_json, no_register)]
 pub enum HubSources {
     Failure {
+        entry: usize,
         tree: project::WorktreeId,
         root: std::path::PathBuf,
         system: String,
@@ -431,4 +432,12 @@ pub fn hub_enabled(cx: &App) -> bool {
             .agent_hub
             .as_ref()
             .is_some_and(|settings| settings.enabled == Some(true))
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(no_json, no_register)]
+pub struct RepeatHubTests {
+    pub entry: usize,
+    pub tree: project::WorktreeId,
+    pub directory: std::path::PathBuf,
 }

@@ -15,6 +15,7 @@ pub(super) enum ButtonAction {
     OpenSelection,
     Suggest(SelectionAction),
     SaveInstructions,
+    RepeatTests(u64),
     Instructions,
     Back,
     Add,
@@ -38,6 +39,11 @@ pub(super) struct TargetChoice {
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
     targets: Vec<(TargetChoice, Arc<Draft>)>,
+    repeat: Option<(
+        DraftKey,
+        workspace::ferron::RepeatHubTests,
+        agent_hub::memory::Directory,
+    )>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
@@ -216,8 +222,32 @@ impl FieldsPair {
         if let Some(mut fragment) = self.original.clone() {
             fragment.edit(text);
             fragment.index = index;
-            if let Origin::Command { command, .. } = &mut fragment.source.origin {
+            if let Origin::Command {
+                command,
+                stack,
+                build_system,
+                ..
+            } = &mut fragment.source.origin
+            {
                 *command = self.command.read(cx).text(cx);
+                if build_system.is_some() {
+                    let frames = fragment
+                        .source
+                        .text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| {
+                            line.starts_with("at ")
+                                || line.starts_with("File ")
+                                || line
+                                    .split_once(": ")
+                                    .is_some_and(|(index, _)| index.parse::<u32>().is_ok())
+                        })
+                        .take(8)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    *stack = (!frames.is_empty()).then_some(frames);
+                }
             }
             return fragment;
         }
@@ -489,11 +519,27 @@ impl Board {
     fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
         self.contexts.entries.get(id).is_some_and(|items| {
             items.iter().all(|fields| {
-                fields
-                    .original
-                    .as_ref()
-                    .and_then(|fragment| fragment.selection.as_ref())
-                    .is_none_or(|stamp| self.selection_stamp(snapshot, cx).as_ref() == Some(stamp))
+                let Some(fragment) = fields.original.as_ref() else {
+                    return true;
+                };
+                if let Some(stamp) = fragment.selection.as_ref() {
+                    return self.selection_stamp(snapshot, cx).as_ref() == Some(stamp);
+                }
+                if !fragment.path().is_empty() {
+                    let Some(source) = self.source.read(cx).path.as_ref() else {
+                        return false;
+                    };
+                    let Ok(relative) = util::rel_path::RelPath::from_unix_str(fragment.path())
+                    else {
+                        return false;
+                    };
+                    let path = project::ProjectPath {
+                        worktree_id: source.worktree_id,
+                        path: relative.into_arc(),
+                    };
+                    return self.source_path(snapshot, &path, cx).is_some();
+                }
+                true
             })
         })
     }
@@ -604,6 +650,34 @@ impl Board {
         let card = self
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
+        if let RepeatTests(version) = action {
+            let (scope, request, directory) = self.contexts.repeat.as_ref().ok_or(CHANGED)?;
+            let plan = self.contexts.plan.as_ref().ok_or(CHANGED)?;
+            let subscription = self.source.read(cx);
+            let (selection, _) = subscription.permission(cx).ok_or(CHANGED)?;
+            if *scope != key(&snapshot, &card.task_id)
+                || !self.contexts.bound(&snapshot)
+                || !self.context_current(&snapshot, &card.task_id, version, cx)
+                || !snapshot.project.confirmed
+                || subscription
+                    .path
+                    .as_ref()
+                    .is_none_or(|path| path.worktree_id != request.tree)
+                || std::path::Path::new(&plan.context.target.actual_root)
+                    != selection.canonical_root
+                || plan.context.target.actual_root != snapshot.project.actual_root
+                || !directory.matches(&request.directory)
+                || !plan
+                    .context
+                    .sources
+                    .iter()
+                    .any(|source| source.kind == "test")
+            {
+                return Err(CHANGED);
+            }
+            window.dispatch_action(Box::new(request.clone()), cx);
+            return Ok(());
+        }
         if action == SaveInstructions {
             if !self.editing_instructions(&snapshot, card)
                 || !self.sources_current(&snapshot, &card.task_id, cx)
@@ -1073,6 +1147,20 @@ impl Board {
         if let Some(reply) = plan {
             let plan = &reply.plan;
             let info = &reply.context;
+            if let Some((scope, request, _)) = &draft.repeat
+                && scope == &key(snapshot, &card.task_id)
+                && info.target.actual_root == snapshot.project.actual_root
+                && info.sources.iter().any(|source| source.kind == "test")
+            {
+                body = body
+                    .child(Label::new(request.directory.display().to_string()))
+                    .child(route.button(
+                        Control::Context(RepeatTests(draft.version)),
+                        Button::new("hub-repeat", label("Run failed tests")),
+                        window,
+                        cx,
+                    ));
+            }
             let proof = info
                 .confirmation
                 .as_ref()
@@ -1318,6 +1406,38 @@ impl Board {
             for (index, fragment) in items.iter().enumerate() {
                 let data = fragment.fragment(index, cx);
                 let location = data.location();
+                let metadata = match &data.source.origin {
+                    Origin::Diagnostic {
+                        severity,
+                        source,
+                        code,
+                        ..
+                    } => Some(format!(
+                        "{} · {} · {}",
+                        source.as_deref().unwrap_or("—"),
+                        code.as_deref().unwrap_or("—"),
+                        severity
+                    )),
+                    Origin::Command {
+                        exit_code,
+                        build_system: Some(system),
+                        truncated,
+                        stack,
+                        ..
+                    } => Some(format!(
+                        "{} · exit {}{}\n{}",
+                        system,
+                        exit_code
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "—".into()),
+                        if *truncated { " …" } else { "" },
+                        stack.as_deref().unwrap_or_default().join("\n")
+                    )),
+                    Origin::Test {
+                        module, test_name, ..
+                    } => Some(format!("{module} · {test_name}")),
+                    _ => None,
+                };
                 let text = &data.source.text;
                 body = body.child(
                     v_flex()
@@ -1336,6 +1456,9 @@ impl Board {
                                     cx,
                                 )),
                         )
+                        .when_some(metadata, |card, metadata| {
+                            card.child(div().text_sm().child(metadata))
+                        })
                         .when(!location.is_empty(), |card| {
                             card.child(div().text_sm().child(location))
                                 .child(Label::new(label(data.disk_status())).color(Color::Muted))
@@ -1646,6 +1769,7 @@ impl Board {
                 return Ok(());
             }
             HubSources::Failure {
+                entry,
                 tree,
                 root,
                 system,
@@ -1658,8 +1782,10 @@ impl Board {
             } => {
                 let subscription = self.source.read(cx);
                 let (selection, _) = subscription.permission(cx).ok_or(CHANGED)?;
-                if selection.canonical_root != root
-                    || std::path::Path::new(&snapshot.project.actual_root) != root
+                let base = &selection.canonical_root;
+                if (module != "." && !crate::context::safe_path(&module))
+                    || base.join(&module) != root
+                    || std::path::Path::new(&snapshot.project.actual_root) != base
                     || subscription
                         .path
                         .as_ref()
@@ -1672,6 +1798,21 @@ impl Board {
                 {
                     return Err(INVALID_SELECTION);
                 }
+                let repeat = if tests.is_empty() {
+                    None
+                } else {
+                    let directory =
+                        agent_hub::memory::Directory::capture(&root).map_err(|_| CHANGED)?;
+                    Some((
+                        key(&snapshot, &id),
+                        workspace::ferron::RepeatHubTests {
+                            entry,
+                            tree,
+                            directory: root,
+                        },
+                        directory,
+                    ))
+                };
                 fragments.push((
                     Origin::Command {
                         command,
@@ -1697,6 +1838,9 @@ impl Board {
                         test_name,
                     ));
                 }
+                self.append_sources(snapshot, id, fragments, window, cx)?;
+                self.contexts.repeat = repeat;
+                return Ok(());
             }
             HubSources::Problems(rows) => {
                 for (problem, source, code, end) in rows {
