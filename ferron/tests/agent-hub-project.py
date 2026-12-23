@@ -300,6 +300,10 @@ def open_project(stack, name, project, neighbor=None):
         window = find(source.name)
     focus(window)
     time.sleep(1)
+    if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
+        if "Sibling.py" in xdo("getwindowname", window).decode():
+            xdo("key", "ctrl+Page_Up")
+        find(source.name)
     if "F03_WRITE" in os.environ or keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
         return window
     xdo("key", "ctrl+alt+j")
@@ -1091,7 +1095,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
         lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
-    if creation and explain in ("create-lost", "create-busy", "create-lookup"):
+    if creation and explain in ("create-lost", "create-busy", "create-lookup", "create-newer"):
         drop_method = "tasks.create"
     if edit_loss and edit_loss not in ("refused", "primary"):
         drop_method = "tasks.edit"
@@ -1113,9 +1117,18 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                             while b"\n" in buffers[source]:
                                 line, buffers[source] = buffers[source].split(b"\n", 1)
                                 message = json.loads(line)
+                                if source is ide and message.get("method") == "tasks.create" and explain in ("create-race", "create-identical"):
+                                    fields = message["params"]
+                                    sibling = connection["peer"]("tasks.create", project_id=connection["scope"],
+                                        title=fields["title"], prompt=fields["prompt"] if explain == "create-identical" else "Other")
+                                    assert sibling["task"]["task_id"] == "3"
+                                if source is owner and message.get("result", {}).get("operation_id") and explain == "create-newer" and not connection.get("edited"):
+                                    connection["edited"] = True
+                                    connection["peer"]("tasks.edit", project_id=connection["scope"], task_id="3",
+                                        expected_revision="1", prompt="Other client edited")
                                 if source is owner and message.get("result", {}).get("operation_id"):
                                     card = message["result"].get("task", {})
-                                    if (explain in ("create-existing", "create-equal", "create-lookup")
+                                    if (explain in ("create-race", "create-identical", "create-existing", "create-equal", "create-lookup")
                                             and card.get("task_id") == "4" and not connection.get("swapped")
                                             and (explain != "create-lookup" or lookup == message.get("id"))):
                                         card["task_id"] = "3"
@@ -1444,6 +1457,17 @@ def write_scenario(stack, env, data):
     desktop = open_desktop_window()
     time.sleep(1.3)
     connection = {}
+    if explain in ("create-race", "create-identical", "create-newer"):
+        peer = ipc_caller(stack, data)
+        peer("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+        req = peer("access.request", root=str(project), actions=["tasks.read", "tasks.write"])
+        time.sleep(1)
+        click(180, permissions(desktop, "peer-consent", ["pending"])[0])
+        time.sleep(1)
+        scope_peer=peer("access.status", request_id=req["request_id"])["project_id"]
+        peer("events.subscribe", project_id=scope_peer)
+        connection["peer"]=peer
+        connection["scope"]=scope_peer
     if panel_case == "legacy":
         connection["ceiling"] = "1.2"
     if restart_case:
@@ -1521,7 +1545,7 @@ def write_scenario(stack, env, data):
         keys("Tab", "Return")
     capture("write-wait")
     time.sleep(0.7)
-    click(180, permissions(desktop, "write-consent", ["pending"])[0])
+    click(180, permissions(desktop, "write-consent", ["granted", "pending"] if "peer" in connection else ["pending"])[-1])
     time.sleep(1)
     focus(window)
     capture("write-list")
@@ -1557,7 +1581,7 @@ def write_scenario(stack, env, data):
         assert not requests("tasks.create") and not previews
         keys("Tab", "Tab", "Tab", "Tab", "Return")
         capture("target-form")
-        if explain in ("create-untouched", "create-changed", "create-scope"):
+        if explain in ("create-untouched", "create-changed", "create-scope", "create-resubmit"):
             initial = panel_rows(205, 295)
             template = panel_rows(282, 297, 1066, 1132)
             if explain != "create-untouched":
@@ -1580,6 +1604,25 @@ def write_scenario(stack, env, data):
                     assert initial != panel_rows(205, 295)
                 else:
                     assert first == panel_rows(282, 297, 1066, 1132)
+            if explain == "create-resubmit":
+                keys("ctrl+a")
+                type_text("Second title")
+                keys("Tab", "ctrl+a")
+                type_text("Second version")
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("second-created")
+                assert task()["prompt"] == "Second version"
+                keys("Escape", "ctrl+shift+a")
+                time.sleep(0.6)
+                type_text("agent hub refactoring")
+                keys("Return", "Tab", "Tab", "Tab", "Tab", "Return")
+                capture("reopened")
+                evidence()
+                assert template == panel_rows(282, 297, 1066, 1132)
+                assert len(requests("tasks.create")) == 1 and not previews
+                print("PASS no replaced draft")
+                return
             if explain == "create-scope":
                 assert first != template
                 keys("Escape", "Tab", "Tab", "Tab", "Return")
@@ -1591,7 +1634,7 @@ def write_scenario(stack, env, data):
                     if scope == "range":
                         keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
                     else:
-                        click(132, 60)
+                        keys("ctrl+Page_Up")
                         find("Sibling.py")
                         keys("ctrl+a")
                     capture("scope-" + scope)
@@ -1662,7 +1705,7 @@ def write_scenario(stack, env, data):
             click(1110, 358)
             time.sleep(1)
             capture("created-again")
-        if explain == "create-busy" or prior:
+        if explain in ("create-busy", "create-race", "create-identical") or prior:
             if explain in ("create-busy", "create-lookup"):
                 wait_for(lambda: checks, "automatic create lookup")
             click(1103, 206)
@@ -1670,8 +1713,14 @@ def write_scenario(stack, env, data):
             capture("target-checked")
         evidence()
         if not restart_case:
-            count = {"create-lost": 1, "create-busy": 2, "create-lookup": 2}.get(explain, int(prior))
+            count = 1 if explain in ("create", "create-lost", "create-newer") else 2
             assert checks == [create["operation_id"]] * count
+        if explain == "create-newer":
+            assert task()["prompt"] == "Other client edited" and not previews
+            assert len(requests("tasks.create")) == 1 and not requests("tasks.edit")
+            capture("newer-response")
+            print("PASS historical receipt retained", checks)
+            return
         assert task()["title"] == create["title"] == "New example"
         assert task()["prompt"] == create["prompt"] == "Review this function"
         assert not previews and not any(out and expected_text in str(frame) for out, frame in trace)

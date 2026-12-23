@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
-    editor-creation) scenarios=(explain-create-existing explain-create-equal explain-create-lookup
+    editor-creation) scenarios=(explain-create-race explain-create-identical explain-create-newer explain-refactor-create-resubmit explain-create-existing explain-create-equal explain-create-lookup
         explain-refactor-create-changed explain-refactor-create-untouched explain-refactor-create-scope explain-edit-primary
         explain-restart explain-restart-{denied,replaced,unknown,drop,stale}) ;;
     editor-targets) scenarios=(explain-choose explain-create explain-create-lost explain-create-busy
