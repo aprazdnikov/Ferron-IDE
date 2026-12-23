@@ -6,12 +6,12 @@ run_case() {
     local mode=$1 fault=${2:-} change=${3:-} directory
     local -a flags=()
     case "$change" in
-        changed|removed|replaced|late|limit) flags+=(-e F04_GIT_STATE="$change" -e F04_GIT_FILES=1) ;;
-        inspections|comparison|rules-early|rules-late|status-gone|branch|masked|frames|longline|dequeued|legacy|kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
+        changed|removed|replaced|late|limit|near|oversize) flags+=(-e F04_GIT_STATE="$change" -e F04_GIT_FILES=1) ;;
+        refusal|capacity|preview-edit|confirm-edit|by-type|inspections|comparison|rules-early|rules-late|status-gone|branch|masked|frames|longline|compiler|receipt-busy|forged|dequeued|legacy|kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
         build) flags+=(-e F04_BUILD_ONLY=1) ;;
         subset|history) flags+=(-e F04_SUBSET="$change") ;;
     esac
-    if [[ $change =~ ^(mixed|build|subset|history|branch|masked|frames|longline|dequeued|legacy)$ ]]; then
+    if [[ $change =~ ^(mixed|build|subset|history|branch|masked|frames|longline|compiler|receipt-busy|forged|dequeued|legacy)$ ]]; then
         flags+=(-e F04_GIT_FILES=1 -e F04_GIT_TESTS=1
             -v "$(rustc --print sysroot):/rust:ro"
             -v /usr/libexec:/usr/libexec:ro -v /usr/include:/usr/include:ro
@@ -34,6 +34,11 @@ run_case() {
 }
 for language in ru-RU en-US; do
     case ${1:-normal} in
+        review)
+            for change in preview-edit confirm-edit near oversize refusal receipt-busy compiler changed by-type comparison; do
+                run_case shared "" "$change"
+            done
+            for change in confirm-edit capacity forged; do run_case shared-queue "" "$change"; done ;;
         normal) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode"; done ;;
         mixed) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode" "" mixed; done ;;
         origin)
@@ -67,6 +72,6 @@ for language in ru-RU en-US; do
             run_case isolated-queue queue.enqueue revision
             run_case isolated stale-start
             run_case isolated fetch-failed ;;
-        *) echo "Usage: $0 [normal|recovery|extended|restart|mixed|failures|sources|origin]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [normal|recovery|extended|restart|mixed|failures|sources|review|origin]" >&2; exit 2 ;;
     esac
 done

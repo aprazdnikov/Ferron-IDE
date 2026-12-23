@@ -288,7 +288,7 @@ def open_project(stack, name, project, neighbor=None):
         "ctrl-alt-j": "agent_hub::ConnectProject",
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
     }}]))
-    if os.getenv("F04_ALT_LSP") or os.getenv("F04_GIT_STATE") in ("inspections", "comparison"):
+    if os.getenv("F04_ALT_LSP") or os.getenv("F04_GIT_STATE") in ("inspections", "comparison", "by-type"):
         import sys
         settings_file = config / "settings.json"
         settings = json.loads(settings_file.read_text())
@@ -296,7 +296,7 @@ def open_project(stack, name, project, neighbor=None):
         settings["file_types"] = {"Rust": ["Main-example.py"]}
         settings["languages"] = {"Rust": {"language_servers": ["rust-analyzer"]}}
         settings["lsp"] = {"rust-analyzer": {"binary": {"path": sys.executable,
-            "arguments": [str(Path(__file__).with_name("f3-studio.py").resolve()), "symbols", str(profile if os.getenv("F04_GIT_STATE") in ("inspections", "comparison") else project)]}}}
+            "arguments": [str(Path(__file__).with_name("f3-studio.py").resolve()), "symbols", str(profile if os.getenv("F04_GIT_STATE") in ("inspections", "comparison", "by-type") else project)]}}}
         settings_file.write_text(json.dumps(settings))
     if os.getenv("F04_PROBE") == "selection-private":
         settings_file = config / "settings.json"
@@ -1491,6 +1491,22 @@ def git_trace(stack, data):
                                 method = calls[frame["id"]]
                                 fault = os.getenv("F04_GIT_FAULT")
                                 variant = os.getenv("F04_GIT_STATE")
+                                if variant == "receipt-busy" and method == "tasks.get" and frame["result"].get("attempts") and not responses.get("first_busy"):
+                                    responses["first_busy"] = True
+                                    frame.pop("result")
+                                    frame["error"] = dict(code=-32000, message="Request rejected", data=dict(kind="busy"))
+                                    line = json.dumps(frame).encode()
+                                if variant == "forged" and method == "tasks.get" and frame["result"].get("attempts"):
+                                    attempt, = frame["result"]["attempts"]
+                                    original, = [item["params"] for item in requests if item["method"] == "queue.enqueue"]
+                                    assert original["operation_id"] != attempt["operation_id"]
+                                    attempt["operation_id"] = original["operation_id"]
+                                    responses["forged"] = True
+                                    line = json.dumps(frame).encode()
+                                if ((variant == "preview-edit" and method == "tasks.get" and "git.status" in responses)
+                                        or (variant == "confirm-edit" and method == "projects.rules" and "tasks.preview" in responses)):
+                                    Path("/screens/held").touch()
+                                    wait_for(lambda: Path("/screens/release").exists(), "edited draft")
                                 if variant == "legacy" and method == "tasks.get" and frame["result"].get("attempts"):
                                     frame["result"].pop("attempts")
                                     responses["legacy"] = True
@@ -1522,6 +1538,11 @@ def git_trace(stack, data):
                                         if card and "tasks.preview" in card.get("allowed_actions", []):
                                             card["allowed_actions"].remove("tasks.preview")
                                     line = json.dumps(frame).encode()
+                            if side is front and frame.get("method") in ("tasks.start", "queue.enqueue") and os.getenv("F04_GIT_STATE") in ("capacity","refusal"):
+                                kind = "access_denied" if frame["method"] == "tasks.start" else "limit_exceeded"
+                                rejected = dict(jsonrpc="2.0", id=frame["id"], error=dict(code=-32000,message="Request rejected",data=dict(kind=kind)))
+                                front.sendall(json.dumps(rejected).encode() + b"\n")
+                                continue
                             (back if side is front else front).sendall(line + b"\n")
             except (ConnectionResetError, BrokenPipeError):
                 return
@@ -1568,13 +1589,17 @@ def write_scenario(stack, env, data):
                 code.write_text(code.read_text().replace("fn check_result()", "fn tokenizes()"))
             if os.getenv("F04_GIT_STATE") == "frames":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("at src/lib.rs:3\nat src/lib.rs:4"); assert_eq!(1,2)'))
+            if os.getenv("F04_GIT_STATE") == "compiler":
+                code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("clang -I/home/example/sdk/include\nincluded from </opt/example/tool.h>\nsrc/module.c:4"); assert_eq!(1,2)'))
             if os.getenv("F04_GIT_STATE") == "longline":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", 'println!("{}", "a".repeat(5000)); assert_eq!(1,2)'))
             (project / ".gitignore").open("a").write("\ntarget/\nCargo.lock\n")
             subprocess.run(["git","add","Cargo.toml","src/lib.rs",".gitignore"],cwd=project,env=env,check=True)
         if os.getenv("F04_GIT_FILES"):
-            (project / "Neighbor.py").write_text("x" * 16120 if os.getenv("F04_GIT_STATE") == "limit" else "another = 43\n")
-            subprocess.run(["git","add","Neighbor.py"],cwd=project,env=env,check=True)
+            size = {"limit": 16120, "near": 15780, "oversize": 16500}.get(os.getenv("F04_GIT_STATE"))
+            neighbor_name = "NeighborEvicted.py" if os.getenv("F04_GIT_STATE") == "changed" else "Neighbor.py"
+            (project / neighbor_name).write_text("x" * size if size else "another = 43\n")
+            subprocess.run(["git","add",neighbor_name],cwd=project,env=env,check=True)
         subprocess.run(["git","add","Main-example.py"],cwd=project,env=env,check=True)
         subprocess.run(["git","-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture"],cwd=project,env=env,check=True)
         subprocess.run(["git","push","origin","main"],cwd=project,env=env,check=True)
@@ -2023,23 +2048,24 @@ def write_scenario(stack, env, data):
                 assert [item["params"]["task_id"] for item in frames if item["method"] == "git.preview"] == ["3", "3"]
                 print("PASS refreshed HEAD")
                 return
-            if variant in ("inspections", "comparison"):
+            if variant in ("inspections", "comparison", "by-type"):
                 keys("alt+6")
                 time.sleep(1)
                 keys("Down")
                 capture("inspections")
                 click(555, 145)
                 keys("ctrl+a")
-                click(565 if english else 700, 641)
+                click((637 if english else 782) if variant == "by-type" else (565 if english else 700), 641)
                 time.sleep(1)
                 capture("group-added")
                 assert "tasks.preview" not in methods()
-                if variant == "comparison":
-                    click(1080, 634 if english else 679)
+                if variant in ("comparison", "by-type"):
+                    if variant == "comparison":
+                        click(1080, 657 if english else 679)
                     capture("exclude-b")
-                    click(1105, 556 if english else 602)
+                    click(1105, 579 if english else 602)
                 else:
-                    click(1105, 666 if english else 712)
+                    click(1105, 689 if english else 712)
             print("book",task(),flush=True)
             assert not task().get("runs") and task()["git"]["state"].lower()=="ready"
             if os.getenv("F04_GIT_FILES"):
@@ -2051,7 +2077,11 @@ def write_scenario(stack, env, data):
                 click(1215, menu_y + (78 if os.getenv("F04_GIT_TESTS") else 0))
                 time.sleep(2)
                 capture("file-added")
-                neighbor = project / "Neighbor.py"
+                neighbor = project / ("NeighborEvicted.py" if variant == "changed" else "Neighbor.py")
+                if variant == "oversize":
+                    assert "tasks.preview" not in methods()
+                    print("PASS oversized file refused")
+                    return
                 if variant == "changed":
                     neighbor.write_text("another = 99\n")
                 if variant == "replaced":
@@ -2095,11 +2125,11 @@ def write_scenario(stack, env, data):
                             capture("excluded-" + name)
                     capture("removed")
                 assert not any(item["method"] == "tasks.preview" for item in frames)
-            if variant in ("comparison", "inspections"):
+            if variant in ("comparison", "inspections", "by-type"):
                 pass
             elif os.getenv("F04_SUBSET"):
                 click(1110, 870 if git_case.endswith("queue") else 839)
-            elif os.getenv("F04_GIT_TESTS") or variant == "comparison":
+            elif os.getenv("F04_GIT_TESTS") or variant in ("comparison", "by-type"):
                 keys("shift+Tab","shift+Tab")
                 if not git_case.endswith("queue"):
                     keys("shift+Tab")
@@ -2107,13 +2137,45 @@ def write_scenario(stack, env, data):
                 keys("Tab")
                 if git_case.endswith("queue"):
                     keys("Tab")
-            if not os.getenv("F04_SUBSET") and variant not in ("comparison", "inspections"):
+            if not os.getenv("F04_SUBSET") and variant not in ("comparison", "inspections", "by-type"):
                 keys("Return")
             time.sleep(2)
             capture("git-plan")
-            if variant in ("changed", "replaced", "removed", "limit"):
+            if variant in ("preview-edit", "confirm-edit"):
+                if variant == "confirm-edit":
+                    keys("Tab", "Return")
+                wait_for(lambda: Path("/screens/held").exists(), "held reply")
+                click(555,145)
+                keys("ctrl+a")
+                type_text("new = 99")
+                capture("edited")
+                Path("/screens/release").touch()
+                time.sleep(2)
+                capture("after-edit")
+                assert methods().count("tasks.preview") == int(variant == "confirm-edit")
+                assert not {"queue.enqueue", "tasks.start"}.intersection(methods()) and not task().get("runs")
+                print("PASS stale buffer blocked", variant)
+                return
+            if variant in ("capacity", "refusal"):
+                count = methods().count("operations.get")
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("refused")
+                keys("Tab", "Return")
+                time.sleep(2)
+                capture("after-refusal")
+                assert not task().get("runs") and methods().count("operations.get") == count
+                assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
+                print("PASS known rejection", variant)
+                return
+            if variant in ("changed", "replaced", "removed", "limit", "near", "oversize"):
                 assert not {"tasks.preview", "tasks.start", "queue.enqueue"}.intersection(methods())
                 assert not task().get("runs")
+                if variant == "changed":
+                    keys("Tab", "Return")
+                    time.sleep(1)
+                    capture("after-source-error")
+                    assert not {"tasks.start", "queue.enqueue", "tasks.preview"}.intersection(methods())
                 print("PASS blocked before transmission", variant)
                 return
             if variant == "rules-late":
@@ -2172,12 +2234,12 @@ def write_scenario(stack, env, data):
             with subprocess.Popen(["python3","-I","/opt/scripts/ferron-observe-input.py",str(profile)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as observer_input:
                 try:
                     assert "Waiting for one fixture input" in observer_input.stderr.readline()
-                    if variant == "dequeued":
+                    if variant in ("dequeued", "forged"):
                         (profile / "hold-slot").touch()
                     keys("Tab","Return")
                     time.sleep(2)
                     capture("git-result")
-                    if variant == "dequeued":
+                    if variant in ("dequeued", "forged"):
                         import uuid
                         peer = ipc_caller(stack, data)
                         peer("system.hello", client="ferron", min_version="1.0", max_version="1.5")
@@ -2222,8 +2284,8 @@ def write_scenario(stack, env, data):
                 assert "missing" in command["text"] and "/tmp/" not in command["text"]
                 assert any(item["kind"] == "diagnostic" and item["path"] == "src/lib.rs" for item in sources)
                 assert all(item["kind"] != "test" for item in sources)
-            elif os.getenv("F04_GIT_TESTS") or variant == "comparison":
-                if variant == "comparison":
+            elif os.getenv("F04_GIT_TESTS") or variant in ("comparison", "by-type"):
+                if variant in ("comparison", "by-type"):
                     assert "demo-A" in actual["prompt"] and "demo-B" not in actual["prompt"]
                 elif variant == "masked":
                     assert "tokenizes" not in actual["prompt"]
@@ -2234,6 +2296,10 @@ def write_scenario(stack, env, data):
                     command, = [item for item in preview["sources"] if item["kind"] == "command"]
                     assert command["stack"] == ["at src/lib.rs:3"], command
                     assert "at src/lib.rs:4" not in actual["prompt"]
+                if variant == "compiler":
+                    assert "src/module.c:4" in actual["prompt"]
+                    for secret in ("/home/example", "/opt/example"):
+                        assert secret not in actual["prompt"] and secret not in str(frames)
                 if variant == "longline":
                     preview, = [item["params"] for item in frames if item["method"] == "tasks.preview"]
                     command, = [item for item in preview["sources"] if item["kind"] == "command"]
@@ -2255,7 +2321,7 @@ def write_scenario(stack, env, data):
                      run_token=pending["run_token"], request_id=pending["request_id"],
                      operation_id=str(uuid.uuid4()), allow=True)
                 focus(window)
-                if variant == "comparison":
+                if variant in ("comparison", "by-type"):
                     time.sleep(4)
                     capture("awaiting-lsp")
                     (profile / "fixed").touch()
@@ -2278,11 +2344,18 @@ def write_scenario(stack, env, data):
                 keys("Tab", "Return")
                 time.sleep(4)
                 capture("repeat-result")
+                if variant == "receipt-busy":
+                    assert replies.get("first_busy") and not marker.exists()
+                    capture("verified-again")
+                    keys("Tab","Return")
+                    time.sleep(4)
+                    assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
                 if variant == "legacy":
                     assert replies.get("legacy") and not marker.exists() and len(task()["runs"]) == 1
                     print("PASS no repeat without origin")
                     return
-                if variant == "dequeued":
+                if variant in ("dequeued", "forged"):
+                    assert variant != "forged" or replies.get("forged")
                     attempt, = peer("tasks.get", **detail)["attempts"]
                     assert attempt["operation_id"] == command["operation_id"] != first["operation_id"]
                     assert not marker.exists() and len(task()["runs"]) == 1

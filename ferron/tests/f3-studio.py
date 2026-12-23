@@ -75,7 +75,7 @@ def symbols(project):
             headers[key.lower()] = value.strip()
             header = stream.readline()
         request = json.loads(stream.read(int(headers["content-length"])))
-        if os.getenv("F04_GIT_STATE") in ("inspections", "comparison") and request.get("method") in ("textDocument/didOpen", "textDocument/didChange"):
+        if os.getenv("F04_GIT_STATE") in ("inspections", "comparison", "by-type") and request.get("method") in ("textDocument/didOpen", "textDocument/didChange"):
             document = request["params"]["textDocument"]
             if document["uri"].endswith("Main-example.py"):
                 issues = (("B", 5), ("C", 6)) if (project / "fixed").exists() else (("A", 3), ("B", 5))
