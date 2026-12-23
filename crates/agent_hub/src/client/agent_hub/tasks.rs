@@ -25,6 +25,7 @@ pub enum Command {
     Get(GetTask),
     Copies(Worktrees),
     Create(Create),
+    CreateFromEditor(Create),
     Edit(Edit),
     Preview(Preview),
     Start(Start),
@@ -73,7 +74,7 @@ impl Command {
             | Self::Copies(_)
             | Self::Preview(_)
             | Self::Lookup(_) => None,
-            Self::Create(value) => Some(value.operation_id.clone()),
+            Self::Create(value) | Self::CreateFromEditor(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
             Self::QueueSelection(value) => Some(value.enqueue.operation_id.clone()),
             Self::StartSelection(value) => Some(value.start.operation_id.clone()),
@@ -99,7 +100,7 @@ impl Command {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
             && match self {
-                Self::Create(create) => {
+                Self::Create(create) | Self::CreateFromEditor(create) => {
                     receipt.task.revision.0 == 1
                         && receipt.task.title == create.title
                         && receipt.active.is_none()
@@ -409,6 +410,21 @@ impl Command {
             Self::Get(value) => return client.call(value).map(Response::Details),
             Self::Copies(value) => return client.call(value).map(Response::Copies),
             Self::Preview(value) => return client.call(value).map(Response::Plan),
+            Self::CreateFromEditor(value) => {
+                let lookup = OperationGet {
+                    project_id: value.project_id.clone(),
+                    operation_id: value.operation_id.clone(),
+                };
+                let receipt = client.call(value)?;
+                // A concurrent client can create an identical card after our last snapshot.
+                match client.call(lookup) {
+                    Ok(found) if receipt.task.task_id == found.task.task_id
+                        && receipt.task.revision == found.task.revision
+                        && receipt.task.title == found.task.title => Ok(found),
+                    Err(error @ hub_client::Error::Io(_)) => Err(error),
+                    _ => Err(hub_client::Error::Protocol(Kind::OutcomeUnknown)),
+                }
+            }
             Self::Create(value) => client.call(value),
             Self::Edit(value) => client.call(value),
             Self::Start(value) => client.call(value),
@@ -649,7 +665,7 @@ impl Worker {
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
-        let task_change = matches!(command, Command::Edit(_) | Command::Create(_));
+        let task_change = matches!(command, Command::Edit(_) | Command::Create(_) | Command::CreateFromEditor(_));
         let lookup = match &command {
             Command::Lookup(query) => Some(query.operation_id.clone()),
             _ => None,

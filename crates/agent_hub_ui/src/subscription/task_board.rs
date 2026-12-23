@@ -1233,7 +1233,10 @@ impl Board {
             .session
             .as_ref()
             .ok_or("No write access")?
-            .submit(snapshot.clone(), command.clone());
+            .submit(snapshot.clone(), match &command {
+                Command::Create(create) if self.contexts.choice.is_some() => Command::CreateFromEditor(create.clone()),
+                _ => command.clone(),
+            });
         self.confirmation = None;
         self.busy = true;
         cx.spawn(async move |this, cx| {
