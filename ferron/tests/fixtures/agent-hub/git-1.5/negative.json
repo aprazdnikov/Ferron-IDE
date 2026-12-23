@@ -1,0 +1,16 @@
+[
+  {"path":"0.params.rules_revision"},
+  {"path":"0.params.git_mode"},
+  {"path":"0.params.rules_revision","value":1},
+  {"path":"1.result.operation_id","value":"00000000-0000-4000-8000-000000000022"},
+  {"path":"2.params.expected_revision","value":"9"},
+  {"path":"2.params.confirm_method","value":"tasks.edit"},
+  {"path":"3.result.context.target.actual_root","value":"/tmp/other"},
+  {"path":"3.result.context.target.sha","value":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+  {"path":"3.result.context.rules.rules_revision","value":"8"},
+  {"path":"3.result.context.prompt_sha256","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  {"path":"4.params.snapshot_sha256","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  {"path":"4.params.operation_id","value":"bad"},
+  {"path":"5.result.task.task_id","value":"99"},
+  {"path":"5.result.project_id","value":"other"}
+]

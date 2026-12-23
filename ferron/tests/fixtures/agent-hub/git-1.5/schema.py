@@ -1,0 +1,38 @@
+"""Generate standalone Git variants from the stable v1 envelopes."""
+import json
+from pathlib import Path
+
+
+def generate():
+    methods = json.loads(Path("../v1/schemas.json").read_text())["methods"]
+    create = methods["tasks.create"]
+    draft = create["request"]["$defs"]["Create"]
+    draft["additionalProperties"] = False
+    mode = {"enum": ["shared", "isolated"]}
+    draft["properties"].update(git_mode=mode, rules_revision={"type": "string", "pattern": "^[1-9][0-9]*$"})
+    draft["required"] += ["git_mode", "rules_revision"]
+    pairs = {"tasks.create": create, "tasks.start": methods["tasks.start"]["confirm"],
+             "queue.enqueue": methods["queue.enqueue"]["enqueue"]}
+    for key in ["confirm", "enqueue"]:
+        pair = methods["tasks.preview"][key]
+        pairs["tasks.preview." + key] = pair
+        target = pair["request"]["$defs"]["Target"]
+        target["properties"].update(mode=mode, base={"const": "prepared"})
+        checkout = pair["response"]["$defs"]["Checkout"]
+        checkout["required"] += ["branch", "sha", "dirty"]
+        checkout["properties"].update(**target["properties"], dirty={"const": False},
+                                      branch={"type": "string", "minLength": 1},
+                                      sha={"type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"})
+    for pair in pairs.values():
+        for part in ["request", "response"]:
+            for obj in pair[part]["$defs"].values():
+                props = obj.get("properties", {})
+                if "preview_id" in props:
+                    props["preview_id"] = {"type": "string", "pattern": "^context:confirm:git:[0-9a-f-]{36}$"}
+                if "task_id" in props:
+                    props["task_id"] = {"type": "string", "pattern": "^[1-9][0-9]*$"}
+    return {key: {part: item[part] for part in ("request", "response")} for key, item in pairs.items()}
+
+
+if __name__ == "__main__":
+    Path("schemas.json").write_text(json.dumps(generate(), sort_keys=True, indent=2) + "\n")
