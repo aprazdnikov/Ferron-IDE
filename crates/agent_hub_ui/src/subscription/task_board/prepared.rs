@@ -41,6 +41,7 @@ enum Stage {
         context::ContextPlan,
         bool,
         git::Plan,
+        git::Outcome,
     ),
     Submitted(OperationId, String, bool, Counter),
     Done(Receipt, bool),
@@ -141,23 +142,22 @@ impl Flow {
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
                 let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
                 ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
-                self.stage = Stage::Preview(query, result, queue, plan.clone());
+                self.stage = Stage::Preview(query, result, queue, plan.clone(), ready.clone());
             }
-            (Stage::Preview(query, plan, queued, git_plan), Action::Confirm(queue))
+            (Stage::Preview(query, plan, queued, git_plan, ready), Action::Confirm(queue))
                 if *queued == queue =>
             {
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
-                let mut refresh = git_plan.clone();
-                refresh.expected_revision = query.expected_revision;
+                let refresh = Stage::Ready(git_plan.clone(), ready.clone());
                 let revision = query.expected_revision;
                 self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
                 let receipt = match self.stand.launch(query, &plan, queue, operation.clone()) {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
-                            self.stage = Stage::Refresh(refresh);
+                            self.stage = refresh;
                         }
                         return Err(error);
                     }
@@ -447,7 +447,7 @@ impl Board {
                     },
                 ));
             }
-            Stage::Preview(_, plan, queue, _) => {
+            Stage::Preview(_, plan, queue, ..) => {
                 let target = &plan.context.target;
                 let disk = match plan
                     .context
