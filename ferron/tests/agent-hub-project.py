@@ -30,6 +30,8 @@ explain = os.getenv("F04_EXPLAIN", "")
 enqueue_case = panel_case.removeprefix("enqueue-") if panel_case.startswith("enqueue") else ""
 editor_commands = {
     "explain": ("explain selection", 495),
+    "line": ("explain current line", None),
+    "symbol": ("explain current symbol", None),
     "find": ("find errors", 522),
     "refactor": ("refactoring", 543),
     "tests": ("tests", 568),
@@ -1614,8 +1616,13 @@ def write_scenario(stack, env, data):
             keys("ctrl+Home", "shift+End")
             expected_text = original_file.rstrip("\n")
         elif not saved:
-            type_text("draft = 71")
-            keys("ctrl+a")
+            if intent == "symbol":
+                expected_text = "def example(): return 71"
+            type_text(expected_text)
+            if intent in ("line", "symbol"):
+                keys("Home", "Right", "Right", "Right", "Right", "Right")
+            else:
+                keys("ctrl+a")
         capture("editor")
     keys("ctrl+alt+shift+j")
     capture("write-request")
