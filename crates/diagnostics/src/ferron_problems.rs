@@ -42,7 +42,11 @@ struct ProblemBaseline {
     run: u32,
     root: std::path::PathBuf,
     pending: BTreeSet<(ProjectPath, usize, Option<String>)>,
-    received: Vec<(ProjectPath, usize, Option<String>)>,
+    checkout_current: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    received: Vec<(
+        (ProjectPath, usize, Option<String>),
+        Option<text::BufferSnapshot>,
+    )>,
     previous: std::collections::HashSet<Problem>,
     pending_build: BTreeSet<(project::WorktreeId, workspace::ferron::BuildOrigin)>,
     group: Option<(String, Option<String>)>,
@@ -121,6 +125,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             &owner,
             |this: &mut ProblemsPanel, _, event: &workspace::ferron::HubComparison, cx| {
                 this.waiting.push(workspace::ferron::HubComparison {
+                    checkout_current: event.checkout_current.clone(),
                     task: event.task.clone(),
                     run: event.run,
                     root: event.root.clone(),
@@ -142,7 +147,25 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                     .language_server_statuses()
                     .find(|(id, _)| *id == event.server)
                     .map(|(_, status)| status);
+                let snapshot = this
+                    .project
+                    .read(cx)
+                    .get_open_buffer(&event.path, cx)
+                    .map(|buffer| buffer.read(cx).text_snapshot());
+                this.baselines.retain(|saved| {
+                    !saved.files.contains(&event.path) || (saved.checkout_current)()
+                });
                 for saved in &mut this.baselines {
+                    if !event.current {
+                        saved.received.retain(|(item, _)| {
+                            if item.0 == event.path && item.1 == event.server.0 {
+                                saved.pending.insert(item.clone());
+                                return false;
+                            }
+                            true
+                        });
+                        continue;
+                    }
                     saved.pending.retain(|(path, original, name)| {
                         if *path != event.path {
                             return true;
@@ -155,9 +178,10 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                             None => *original == event.server.0,
                         };
                         if matches {
-                            saved
-                                .received
-                                .push((path.clone(), event.server.0, name.clone()));
+                            saved.received.push((
+                                (path.clone(), event.server.0, name.clone()),
+                                snapshot.clone(),
+                            ));
                         }
                         !matches
                     });
@@ -173,14 +197,28 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                     this.attach_comparisons(cx);
                     cx.notify();
                 }
-                if let project::Event::LanguageServerRemoved(server) = event {
+                if matches!(
+                    event,
+                    project::Event::BufferEdited { .. } | project::Event::LanguageServerRemoved(_)
+                ) {
                     for saved in &mut this.baselines {
-                        saved.received.retain(|item| {
-                            if item.1 != server.0 {
-                                return true;
+                        saved.received.retain(|(item, original)| {
+                            let invalid = match event {
+                                project::Event::LanguageServerRemoved(server) => item.1 == server.0,
+                                _ => original.as_ref().is_some_and(|before| {
+                                    project.read(cx).get_open_buffer(&item.0, cx).is_none_or(
+                                        |buffer| {
+                                            let current = buffer.read(cx);
+                                            current.remote_id() != before.remote_id()
+                                                || &current.version() != before.version()
+                                        },
+                                    )
+                                }),
+                            };
+                            if invalid {
+                                saved.pending.insert(item.clone());
                             }
-                            saved.pending.insert(item.clone());
-                            false
+                            !invalid
                         });
                     }
                     cx.notify();
@@ -265,14 +303,14 @@ impl ProblemsPanel {
     fn attach_comparisons(&mut self, cx: &App) {
         let project = self.project.read(cx);
         for event in std::mem::take(&mut self.waiting) {
-            let Some(tree) = project
-                .worktrees(cx)
-                .find(|tree| tree.read(cx).abs_path().as_ref() == event.root.as_path())
-            else {
+            if !(event.checkout_current)() {
+                continue;
+            }
+            let Some(root) = project.project_path_for_absolute_path(&event.root, cx) else {
                 self.waiting.push(event);
                 continue;
             };
-            let tree = tree.read(cx).id();
+            let tree = root.worktree_id;
             let mut scopes: Vec<ProblemBaseline> = Vec::new();
             for source in event.problems {
                 let mut row = source.row;
@@ -281,7 +319,9 @@ impl ProblemsPanel {
                 };
                 let original_tree = path.worktree_id;
 
+                let relative = path.path.clone();
                 path.worktree_id = tree;
+                path.path = root.path.join(&relative).into();
                 let position = scopes.iter().position(|saved| {
                     saved.filter == source.filter
                         && saved.group == source.group
@@ -292,6 +332,7 @@ impl ProblemsPanel {
                     Some(scope) => scope,
                     None => {
                         scopes.push(ProblemBaseline {
+                            checkout_current: event.checkout_current.clone(),
                             task: event.task.clone(),
                             run: event.run,
                             root: event.root.clone(),
@@ -323,9 +364,9 @@ impl ProblemsPanel {
                     for mut prior in source.previous.iter().cloned() {
                         if let Some((old, ..)) = &mut prior.target
                             && old.worktree_id == original_tree
-                            && old.path == path.path
+                            && old.path == relative
                         {
-                            old.worktree_id = tree;
+                            *old = path.clone();
                             scope.previous.insert(prior);
                         }
                     }
@@ -381,6 +422,11 @@ impl Render for ProblemsPanel {
         for path in project
             .diagnostic_summaries(false, cx)
             .map(|(path, _, _)| path)
+            .chain(
+                self.baselines
+                    .iter()
+                    .flat_map(|saved| saved.files.iter().cloned()),
+            )
             .unique()
         {
             let Some(buffer) = project.get_open_buffer(&path, cx) else {
@@ -675,10 +721,8 @@ impl Render for ProblemsPanel {
                     && saved.warnings == warnings
                     && saved.files.iter().all(|path| {
                         project
-                            .worktree_for_id(path.worktree_id, cx)
-                            .is_some_and(|tree| {
-                                tree.read(cx).abs_path().as_ref() == saved.root.as_path()
-                            })
+                            .absolute_path(path, cx)
+                            .is_some_and(|file| file.starts_with(&saved.root))
                     })
                     && (self.filter != "Inspect Code"
                         || (self.scan.ready_for_comparison()
@@ -1126,9 +1170,12 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
     use workspace::ferron::{BuildOrigin, HubComparison, HubProblem};
     crate::diagnostics_tests::init_test(cx);
     let fs = project::FakeFs::new(cx.executor());
-    for root in [path!("/repo"), path!("/copy"), path!("/isolated")] {
-        fs.insert_tree(root, serde_json::json!({"main.rs":""}))
-            .await;
+    for root in [path!("/repo"), path!("/copy")] {
+        fs.insert_tree(
+            root,
+            serde_json::json!({"main.rs":"", ".agent-hub-worktrees":{"3":{"main.rs":""}}}),
+        )
+        .await;
     }
     let project =
         project::Project::test(fs, [path!("/repo").as_ref(), path!("/copy").as_ref()], cx).await;
@@ -1199,6 +1246,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         workspace.publish_build_problems(BuildProblems(Vec::new(), None), cx);
         assert!(!workspace.hub_problem_current(&selected, cx));
         cx.emit(HubComparison {
+            checkout_current: std::sync::Arc::new(|| true),
             task: "3".into(),
             run: 1,
             root: path!("/copy").into(),
@@ -1305,23 +1353,17 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
     };
     workspace.update(&mut cx, |_, cx| {
         cx.emit(HubComparison {
+            checkout_current: std::sync::Arc::new(|| true),
             task: "4".into(),
             run: 2,
-            root: path!("/isolated").into(),
+            root: path!("/repo/.agent-hub-worktrees/3").into(),
             problems: vec![inspection],
         });
     });
-    panel.read_with(&cx, |panel, _| assert_eq!(panel.waiting.len(), 1));
-    let checkout = project
-        .update(&mut cx, |project, cx| {
-            project.create_worktree(path!("/isolated"), true, cx)
-        })
-        .await
-        .expect("open isolated checkout");
-    let isolated = checkout.read_with(&cx, |tree, _| tree.id());
+    let isolated = original;
     for (root, pending) in [
         (path!("/repo/main.rs"), true),
-        (path!("/isolated/main.rs"), false),
+        (path!("/repo/.agent-hub-worktrees/3/main.rs"), false),
     ] {
         store.update(&mut cx, |store, cx| {
             store

@@ -255,6 +255,7 @@ pub struct HubProblem {
 }
 
 pub struct HubComparison {
+    pub checkout_current: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
     pub task: String,
     pub run: u32,
     pub root: std::path::PathBuf,

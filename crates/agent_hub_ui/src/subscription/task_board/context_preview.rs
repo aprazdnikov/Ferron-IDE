@@ -2418,7 +2418,10 @@ impl Board {
                 scope.completed = true;
                 if !scope.problems.is_empty() {
                     let owner = comparison_owner.clone();
+                    let checkout = scope.checkout.clone();
+                    let directory = scope.directory.clone();
                     let event = workspace::ferron::HubComparison {
+                        checkout_current: Arc::new(move || directory.matches(&checkout)),
                         task: scope.task.clone(),
                         run,
                         root: scope.checkout.clone(),

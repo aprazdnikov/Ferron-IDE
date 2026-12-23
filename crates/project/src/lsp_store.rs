@@ -13879,12 +13879,28 @@ impl LspStore {
                 if let Some((tree, path)) =
                     self.worktree_store.read(cx).find_worktree(&abs_path, cx)
                 {
+                    let path = ProjectPath {
+                        worktree_id: tree.read(cx).id(),
+                        path,
+                    };
+                    let current = update.diagnostics.version.is_none_or(|version| {
+                        let Some(buffer) = self.buffer_store.read(cx).get_by_path(&path) else {
+                            return false;
+                        };
+                        let buffer = buffer.read(cx);
+                        self.as_local()
+                            .and_then(|store| store.buffer_snapshots.get(&buffer.remote_id()))
+                            .and_then(|servers| servers.get(&update.server_id))
+                            .and_then(|history| history.last())
+                            .is_some_and(|last| {
+                                last.version == version
+                                    && last.snapshot.version() == &buffer.version()
+                            })
+                    });
                     publications.push(DiagnosticPublication {
                         server: update.server_id,
-                        path: ProjectPath {
-                            worktree_id: tree.read(cx).id(),
-                            path,
-                        },
+                        path,
+                        current,
                     });
                 }
                 Some(DocumentDiagnosticsUpdate {
@@ -16736,6 +16752,7 @@ impl EventEmitter<LspStoreEvent> for LspStore {}
 
 // Summary changes also fire on cleanup and can skip an empty first publication.
 pub struct DiagnosticPublication {
+    pub current: bool,
     pub server: LanguageServerId,
     pub path: ProjectPath,
 }
