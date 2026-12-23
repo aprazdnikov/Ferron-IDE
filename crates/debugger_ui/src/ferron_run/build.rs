@@ -1667,3 +1667,38 @@ fn on_task_branch(checkout: &std::path::Path, branch: &str) -> bool {
     std::fs::read_to_string(metadata.join("HEAD"))
         .is_ok_and(|head| head.trim_end() == format!("ref: refs/heads/{branch}"))
 }
+
+#[cfg(test)]
+#[gpui::test]
+async fn repeat_gate_observes_revoked_worktree_trust(cx: &mut gpui::TestAppContext) {
+    use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
+    use util::path;
+
+    crate::tests::init_test(cx);
+    cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
+    let fs = project::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/repo"), serde_json::json!({"module": {}}))
+        .await;
+    let project = project::Project::test(fs, [path!("/repo").as_ref()], cx).await;
+    let (store, tree) = project.read_with(cx, |project, cx| {
+        let tree = project.worktrees(cx).next().expect("test tree");
+        (project.worktree_store(), tree.read(cx).id())
+    });
+    let permissions = cx.update(|cx| TrustedWorktrees::try_get_global(cx).expect("trust store"));
+    permissions.update(cx, |permissions, cx| {
+        permissions.trust(
+            &store,
+            [PathTrust::Worktree(tree)].into_iter().collect(),
+            cx,
+        );
+    });
+    assert!(project.read_with(cx, sdk::trusted));
+    permissions.update(cx, |permissions, cx| {
+        permissions.restrict(
+            store.downgrade(),
+            [PathTrust::Worktree(tree)].into_iter().collect(),
+            cx,
+        );
+    });
+    assert!(!project.read_with(cx, sdk::trusted));
+}

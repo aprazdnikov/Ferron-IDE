@@ -2424,3 +2424,21 @@ impl Board {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn repeat_rejects_replaced_nested_module_even_if_checkout_matches() -> anyhow::Result<()> {
+    use agent_hub::memory::Directory;
+    let temporary = tempfile::tempdir()?;
+    let checkout = temporary.path().canonicalize()?;
+    let module = checkout.join("packages/module");
+    std::fs::create_dir_all(&module)?;
+    let root = Directory::capture(&checkout)?;
+    let target = Directory::capture(&module)?;
+    assert!(root.matches(&checkout) && target.matches(&module));
+    std::fs::rename(&module, checkout.join("original"))?;
+    std::fs::create_dir(&module)?;
+    assert!(root.matches(&checkout));
+    assert!(!target.matches(&module));
+    Ok(())
+}
