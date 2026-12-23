@@ -465,11 +465,9 @@ mod tests {
         let remote: hub_protocol::RpcError = serde_json::from_str(
             r#"{"code":-32000,"message":"Missing","data":{"kind":"outcome_unknown","reason":"result_evicted"}}"#,
         )?;
-        assert!(
-            failure(Error::Remote(remote))
-                .to_string()
-                .contains("result_evicted")
-        );
+        let error = failure(Error::Remote(remote));
+        assert!(error.is::<Evicted>());
+        assert!(format!("{error:#}").contains("result_evicted"));
         Ok(())
     }
 }

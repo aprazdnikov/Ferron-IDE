@@ -523,7 +523,7 @@ impl Board {
         })
     }
 
-    fn selection_fragment(&self, snapshot: &Snapshot, cx: &App) -> Option<Fragment> {
+    pub(super) fn selection_fragment(&self, snapshot: &Snapshot, cx: &App) -> Option<Fragment> {
         let stamp = self.selection_stamp(snapshot, cx)?;
         let editor = self.active_editor(cx)?;
         let text = editor.read(cx).buffer().read(cx).snapshot(cx);
@@ -575,41 +575,48 @@ impl Board {
     pub(super) fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
         self.contexts.entries.get(id).is_some_and(|items| {
             items.iter().all(|fields| {
-                let Some(fragment) = fields.original.as_ref() else {
-                    return true;
-                };
-                if let Some(stamp) = fragment.selection.as_ref() {
-                    return self.selection_stamp(snapshot, cx).as_ref() == Some(stamp);
-                }
-                if !fragment.path().is_empty() {
-                    let Some(source) = self.source.read(cx).path.as_ref() else {
-                        return false;
-                    };
-                    let Ok(relative) = util::rel_path::RelPath::from_unix_str(fragment.path())
-                    else {
-                        return false;
-                    };
-                    let path = project::ProjectPath {
-                        worktree_id: source.worktree_id,
-                        path: relative.into_arc(),
-                    };
-                    if let Some(crate::context::LocalSource::Problem(_, original)) = &fragment.local
-                    {
-                        let Some(current) = self.diagnostic_stamp(&path, cx) else {
-                            return false;
-                        };
-                        if current.inode != original.inode
-                            || current.modified != original.modified
-                            || (original.buffer.is_some() && current.buffer != original.buffer)
-                        {
-                            return false;
-                        }
-                    }
-                    return self.source_path(snapshot, &path, cx).is_some();
-                }
-                true
+                fields
+                    .original
+                    .as_ref()
+                    .is_none_or(|fragment| self.source_current(snapshot, fragment, cx))
             })
         })
+    }
+
+    pub(super) fn source_current(
+        &self,
+        snapshot: &Snapshot,
+        fragment: &Fragment,
+        cx: &App,
+    ) -> bool {
+        if let Some(stamp) = fragment.selection.as_ref() {
+            return self.selection_stamp(snapshot, cx).as_ref() == Some(stamp);
+        }
+        if !fragment.path().is_empty() {
+            let Some(source) = self.source.read(cx).path.as_ref() else {
+                return false;
+            };
+            let Ok(relative) = util::rel_path::RelPath::from_unix_str(fragment.path()) else {
+                return false;
+            };
+            let path = project::ProjectPath {
+                worktree_id: source.worktree_id,
+                path: relative.into_arc(),
+            };
+            if let Some(crate::context::LocalSource::Problem(_, original)) = &fragment.local {
+                let Some(current) = self.diagnostic_stamp(&path, cx) else {
+                    return false;
+                };
+                if current.inode != original.inode
+                    || current.modified != original.modified
+                    || (original.buffer.is_some() && current.buffer != original.buffer)
+                {
+                    return false;
+                }
+            }
+            return self.source_path(snapshot, &path, cx).is_some();
+        }
+        true
     }
 
     pub(super) fn has_context(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {

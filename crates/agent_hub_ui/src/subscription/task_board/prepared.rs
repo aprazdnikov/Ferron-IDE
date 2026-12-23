@@ -19,6 +19,7 @@ pub(super) enum Action {
     Lookup,
     EditSources,
     ToggleSelection,
+    ReplaceSelection,
     Exclude(usize),
     RemoveFrame(usize, usize),
     Exit,
@@ -468,19 +469,24 @@ impl Board {
             }
             return;
         }
-        let checking = matches!(
-            action,
-            Action::Lookup | Action::Status | Action::Reauthorize | Action::Refresh
-        );
-        let Some(choice) = self.contexts.choice.as_ref().filter(|choice| {
-            ((checking || self.contexts.omit_primary)
-                && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
-                || self.target_current(choice, snapshot, cx)
-        }) else {
-            self.message = Some("Context changed. Review again");
+        if action == Action::ReplaceSelection {
+            if let Some(fragment) = self.selection_fragment(snapshot, cx)
+                && let Some(choice) = &mut self.contexts.choice
+                && choice.scope == crate::context::DraftKey::new(&snapshot.project, "")
+                && let Some(flow) = &mut self.git
+                && flow.import_target(snapshot).is_some()
+            {
+                choice.fragment = fragment;
+                self.contexts.primary = None;
+                self.contexts.omit_primary = false;
+                flow.error = None;
+                self.message = None;
+            } else {
+                self.message = Some("Context changed. Review again");
+            }
             cx.notify();
             return;
-        };
+        }
         if let Action::RemoveFrame(index, frame) = action {
             if let Some(id) = self
                 .git
@@ -499,10 +505,32 @@ impl Board {
                 .and_then(|flow| flow.import_target(snapshot))
             {
                 self.exclude_git_source(&id, index);
+                if let Some(flow) = &mut self.git {
+                    flow.error = None;
+                }
                 cx.notify();
             }
             return;
         }
+        let checking = matches!(
+            action,
+            Action::Lookup | Action::Status | Action::Reauthorize | Action::Refresh
+        );
+        let Some(choice) = self.contexts.choice.as_ref().filter(|choice| {
+            ((checking || self.contexts.omit_primary)
+                && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
+                || self.target_current(choice, snapshot, cx)
+        }) else {
+            if let Some(flow) = &mut self.git {
+                if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
+                    flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                }
+                flow.error = Some("Context changed".into());
+            }
+            self.message = Some("Context changed. Review again");
+            cx.notify();
+            return;
+        };
         let mut draft = if checking || self.contexts.omit_primary {
             ContextDraft::default()
         } else {
@@ -519,19 +547,18 @@ impl Board {
         if !checking && let Some(id) = self.git.as_ref().and_then(Flow::sources_id) {
             let extras = self.contexts.input(id, cx);
             if !extras.fragments.is_empty() && !self.sources_current(snapshot, id, cx) {
+                let changed = extras
+                    .fragments
+                    .iter()
+                    .filter(|fragment| !self.source_current(snapshot, fragment, cx))
+                    .map(|fragment| fragment.path())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if let Some(flow) = &mut self.git {
                     if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
                         flow.stage = Stage::Ready(plan.clone(), ready.clone());
                     }
-                    flow.error = Some(format!(
-                        "Source changed: {}",
-                        extras
-                            .fragments
-                            .iter()
-                            .map(|f| f.path())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
+                    flow.error = Some(format!("Source changed: {changed}"));
                 }
                 self.message = Some("Context changed. Review again");
                 cx.notify();
@@ -980,6 +1007,16 @@ impl Board {
                     plan.branch,
                     ready.prepared_sha.as_deref().unwrap_or_default()
                 )));
+                if flow.error.as_deref() == Some("Context changed") {
+                    actions.push((
+                        Action::ReplaceSelection,
+                        if ru {
+                            "Заменить текущим выделением"
+                        } else {
+                            "Replace with current selection"
+                        },
+                    ));
+                }
                 let extras = self.contexts.input(&ready.task_id, cx);
                 let primary = self
                     .contexts
