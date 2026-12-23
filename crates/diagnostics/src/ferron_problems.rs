@@ -1095,7 +1095,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
     use workspace::ferron::{BuildOrigin, HubComparison, HubProblem};
     crate::diagnostics_tests::init_test(cx);
     let fs = project::FakeFs::new(cx.executor());
-    for root in [path!("/repo"), path!("/copy")] {
+    for root in [path!("/repo"), path!("/copy"), path!("/isolated")] {
         fs.insert_tree(root, serde_json::json!({"main.rs":""}))
             .await;
     }
@@ -1144,7 +1144,27 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             target: Some(((original, rel_path("main.rs")).into(), 0, 0)),
         },
     });
-    workspace.update(&mut cx, |_, cx| {
+    let [mut selected, mut unrelated] = problems.clone();
+    selected.server = None;
+    unrelated.server = None;
+    workspace.update(&mut cx, |workspace, cx| {
+        workspace.publish_build_problems(
+            BuildProblems(vec![selected.row.clone(), unrelated.row.clone()], None),
+            cx,
+        );
+        assert!(workspace.hub_problem_current(&selected, cx));
+        unrelated.row.message.push_str(" changed");
+        workspace.publish_build_problems(
+            BuildProblems(vec![selected.row.clone(), unrelated.row.clone()], None),
+            cx,
+        );
+        assert!(workspace.hub_problem_current(&selected, cx));
+        let mut edited = selected.row.clone();
+        edited.message.push_str(" changed");
+        workspace.publish_build_problems(BuildProblems(vec![edited], None), cx);
+        assert!(!workspace.hub_problem_current(&selected, cx));
+        workspace.publish_build_problems(BuildProblems(Vec::new(), None), cx);
+        assert!(!workspace.hub_problem_current(&selected, cx));
         cx.emit(HubComparison {
             task: "3".into(),
             run: 1,
@@ -1227,4 +1247,71 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         ))
     });
     assert_waiting(&cx, 0, 1);
+
+    let inspection = HubProblem {
+        server: Some(53),
+        category: Some(("Rust".into(), "clippy".into(), "demo".into())),
+        filter: "Inspect Code",
+        warnings: true,
+        group: None,
+        previous: Default::default(),
+        row: Problem {
+            source: "LSP",
+            build: None,
+            warning: true,
+            message: "only warning".into(),
+            diagnostic: Some(workspace::ferron::ProblemDiagnostic {
+                provider: "clippy".into(),
+                code: Some("demo".into()),
+                end: (0, 1),
+            }),
+            target: Some(((original, rel_path("main.rs")).into(), 0, 0)),
+        },
+    };
+    workspace.update(&mut cx, |_, cx| {
+        cx.emit(HubComparison {
+            task: "4".into(),
+            run: 2,
+            root: path!("/isolated").into(),
+            problems: vec![inspection],
+        });
+    });
+    panel.read_with(&cx, |panel, _| assert_eq!(panel.waiting.len(), 1));
+    let checkout = project
+        .update(&mut cx, |project, cx| {
+            project.create_worktree(path!("/isolated"), true, cx)
+        })
+        .await
+        .expect("open isolated checkout");
+    let isolated = checkout.read_with(&cx, |tree, _| tree.id());
+    for (root, pending) in [
+        (path!("/repo/main.rs"), true),
+        (path!("/isolated/main.rs"), false),
+    ] {
+        store.update(&mut cx, |store, cx| {
+            store
+                .update_diagnostics(
+                    lsp::LanguageServerId(53),
+                    lsp::PublishDiagnosticsParams {
+                        uri: lsp::Uri::from_file_path(root).expect("path"),
+                        diagnostics: Vec::new(),
+                        version: None,
+                    },
+                    None,
+                    language::DiagnosticSourceKind::Pushed,
+                    &[],
+                    cx,
+                )
+                .expect("empty Clippy publication");
+        });
+        panel.read_with(&cx, |panel, _| {
+            assert!(panel.waiting.is_empty());
+            let saved = panel.baselines.last().expect("inspection");
+            assert_eq!(saved.task, "4");
+            assert_eq!(saved.filter, "Inspect Code");
+            assert_eq!(saved.rows.len(), 1);
+            assert!(saved.files.iter().all(|path| path.worktree_id == isolated));
+            assert_eq!(saved.pending.is_empty(), !pending);
+        });
+    }
 }
