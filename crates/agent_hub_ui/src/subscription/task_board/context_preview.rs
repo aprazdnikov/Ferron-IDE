@@ -1948,8 +1948,14 @@ impl Board {
                     },
                     output,
                 ));
-                let previous = Arc::new(problems.clone());
-                for problem in problems {
+                // Redaction is many-to-one, so only the original row can establish freshness.
+                let previous = Arc::new(
+                    problems
+                        .iter()
+                        .map(|(row, _)| row.clone())
+                        .collect::<Vec<_>>(),
+                );
+                for (problem, cleaned) in problems {
                     let Some((path, line, _)) = problem.target.clone() else {
                         continue;
                     };
@@ -1966,7 +1972,7 @@ impl Board {
                             source: Some(system.clone()),
                             code: None,
                         },
-                        problem.message.clone(),
+                        cleaned,
                     ));
                     provenance.push(Some(crate::context::LocalSource::Problem(
                         workspace::ferron::HubProblem {

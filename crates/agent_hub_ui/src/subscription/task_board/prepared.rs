@@ -503,11 +503,15 @@ impl Board {
             return;
         }
         if action == Action::ReplaceSelection {
-            let fragment = self.selection_fragment(snapshot, cx);
-            if let Err(message) = &fragment {
-                self.message = Some(*message);
-            } else if let Ok(fragment) = fragment
-                && let Some(choice) = &mut self.contexts.choice
+            let fragment = match self.selection_fragment(snapshot, cx) {
+                Ok(fragment) => fragment,
+                Err(message) => {
+                    self.message = Some(message);
+                    cx.notify();
+                    return;
+                }
+            };
+            if let Some(choice) = &mut self.contexts.choice
                 && choice.scope == crate::context::DraftKey::new(&snapshot.project, "")
                 && let Some(flow) = &mut self.git
                 && flow.import_target(snapshot).is_some()

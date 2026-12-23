@@ -1197,10 +1197,14 @@ impl Render for Builds {
                                     problems.retain(|problem| {
                                         problem.target.is_some() && !problem.warning
                                     });
-                                    for problem in &mut problems {
-                                        problem.message =
-                                            hub_relative(&problem.message, &entry.spec.root);
-                                    }
+                                    let problems = problems
+                                        .into_iter()
+                                        .map(|problem| {
+                                            let cleaned =
+                                                hub_relative(&problem.message, &entry.spec.root);
+                                            (problem, cleaned)
+                                        })
+                                        .collect();
                                     let request = workspace::ferron::HubSources::Failure {
                                         problems,
                                         entry: id,

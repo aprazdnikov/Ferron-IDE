@@ -317,6 +317,7 @@ impl crate::Workspace {
                 let diagnostic = entry.diagnostic;
                 diagnostic.is_primary
                     && diagnostic.severity <= lsp::DiagnosticSeverity::WARNING
+                    && row.warning == (diagnostic.severity == lsp::DiagnosticSeverity::WARNING)
                     && entry.range.start == Point::new(*line, *column)
                     && (entry.range.end.row, entry.range.end.column) == detail.end
                     && diagnostic.source.as_deref().unwrap_or("LSP") == detail.provider
@@ -506,7 +507,7 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
 #[action(no_json, no_register)]
 pub enum HubSources {
     Failure {
-        problems: Vec<Problem>,
+        problems: Vec<(Problem, String)>,
         entry: usize,
         tree: project::WorktreeId,
         root: std::path::PathBuf,
