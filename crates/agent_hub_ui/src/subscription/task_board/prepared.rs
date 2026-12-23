@@ -24,7 +24,7 @@ pub(super) enum Action {
 }
 
 pub(super) struct Flow {
-    stand: Stand,
+    stand: Option<Stand>,
     title: String,
     prompt: String,
     rules: context::Rules,
@@ -82,11 +82,15 @@ impl Flow {
         home: &Path,
         operation: OperationId,
     ) -> Result<()> {
+        let stand = self
+            .stand
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Git request completed"))?;
         if action == Action::Reauthorize
             && self.reconnect
             && matches!(self.stage, Stage::Created(_) | Stage::Submitted(..))
         {
-            self.stand.renew(home, operation, || {})?;
+            stand.renew(home, operation, || {})?;
             self.reconnect = false;
             return self.perform(Action::Lookup, draft, home, OperationId(Uuid::new_v4()));
         }
@@ -96,8 +100,8 @@ impl Flow {
                 self.perform(Action::Refresh, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Refresh(plan), Action::Refresh) => {
-                let rules = self.stand.rules()?;
-                let refreshed = self.stand.preview(
+                let rules = stand.rules()?;
+                let refreshed = stand.preview(
                     plan.task_id.clone(),
                     rules.rules_revision,
                     plan.branch.clone(),
@@ -111,14 +115,13 @@ impl Flow {
                 self.stage = Stage::Review(refreshed);
             }
             (Stage::Choose, Action::Shared | Action::Isolated) => {
-                let rules = self.stand.rules()?;
+                let rules = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &rules) {
                     self.rules = rules;
                     anyhow::bail!("Rules changed");
                 }
                 self.stage = Stage::Created(operation.clone());
-                let receipt = self
-                    .stand
+                let receipt = stand
                     .create(
                         self.title.clone(),
                         self.prompt.clone(),
@@ -140,8 +143,8 @@ impl Flow {
             }
             (Stage::Accepted(receipt), Action::Refresh) => self.review(receipt.clone())?,
             (Stage::Created(id), Action::Lookup) => {
-                let first = self.stand.lookup(id.clone())?;
-                let receipt = self.stand.lookup(id.clone())?;
+                let first = stand.lookup(id.clone())?;
+                let receipt = stand.lookup(id.clone())?;
                 ensure!(first.task.task_id == receipt.task.task_id, "Wrong task");
                 self.review(receipt)?;
             }
@@ -152,18 +155,18 @@ impl Flow {
                 };
                 let plan = review.plan().clone();
                 self.stage = Stage::Refresh(plan.clone());
-                let request = self.stand.confirm(review, operation)?;
+                let request = stand.confirm(review, operation)?;
                 self.stage = Stage::Preparing(plan, request);
                 self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Preparing(plan, request), Action::Reauthorize) if self.reconnect => {
-                let request = self.stand.reauthorize(home, request, operation, || {})?;
+                let request = stand.reauthorize(home, request, operation, || {})?;
                 self.stage = Stage::Preparing(plan.clone(), request);
                 self.reconnect = false;
                 self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Preparing(plan, request), Action::Status) => {
-                let ready = self.stand.reconcile(request)?;
+                let ready = stand.reconcile(request)?;
                 if ready.state != git::State::Ready {
                     if matches!(ready.state, git::State::Failed | git::State::Interrupted) {
                         let mut plan = plan.clone();
@@ -179,7 +182,7 @@ impl Flow {
                 self.stage = Stage::Ready(plan.clone(), ready);
             }
             (Stage::Ready(plan, ready), Action::Preview(queue)) => {
-                let current = self.stand.rules()?;
+                let current = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &current) {
                     ensure!(
                         self.rules.git == current.git
@@ -202,13 +205,12 @@ impl Flow {
                         &self.prompt,
                     )
                     .map_err(anyhow::Error::msg)?;
-                let (query, result) =
-                    self.stand.prepared_preview(plan, ready, query, queue, || {
-                        if let Some(path) = draft.stale_file() {
-                            anyhow::bail!("Source changed: {path}")
-                        }
-                        Ok(())
-                    })?;
+                let (query, result) = stand.prepared_preview(plan, ready, query, queue, || {
+                    if let Some(path) = draft.stale_file() {
+                        anyhow::bail!("Source changed: {path}")
+                    }
+                    Ok(())
+                })?;
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
                 let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
                 ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
@@ -227,7 +229,7 @@ impl Flow {
                             .map_err(|_| anyhow::anyhow!("Invalid source"))?,
                     "Source changed"
                 );
-                let current = self.stand.rules()?;
+                let current = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &current) {
                     self.stage = Stage::Ready(git_plan.clone(), ready.clone());
                     anyhow::bail!("Rules changed");
@@ -242,7 +244,7 @@ impl Flow {
                 let refresh = Stage::Ready(git_plan.clone(), ready.clone());
                 let revision = query.expected_revision;
                 self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
-                let receipt = match self.stand.launch(query, &plan, queue, operation.clone()) {
+                let receipt = match stand.launch(query, &plan, queue, operation.clone()) {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
@@ -251,14 +253,12 @@ impl Flow {
                         return Err(error);
                     }
                 };
-                self.stand
-                    .verify_launch(&receipt, &task, &operation, revision, queue)?;
+                stand.verify_launch(&receipt, &task, &operation, revision, queue)?;
                 self.stage = Stage::Done(receipt, queue);
             }
             (Stage::Submitted(id, task, queue, revision), Action::Lookup) => {
-                let receipt = self.stand.lookup(id.clone())?;
-                self.stand
-                    .verify_launch(&receipt, task, id, *revision, *queue)?;
+                let receipt = stand.lookup(id.clone())?;
+                stand.verify_launch(&receipt, task, id, *revision, *queue)?;
                 self.stage = Stage::Done(receipt, *queue);
             }
             _ => anyhow::bail!("Review required"),
@@ -267,18 +267,22 @@ impl Flow {
     }
 
     fn review(&mut self, receipt: Receipt) -> Result<()> {
+        let stand = self
+            .stand
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("Git request completed"))?;
         ensure!(
             receipt.task.title == self.title && !receipt.task.archived,
             "Wrong creation"
         );
         self.stage = Stage::Accepted(receipt.clone());
-        let rules = self.stand.rules()?;
+        let rules = stand.rules()?;
         if !context_preview::same_rules(&self.rules, &rules) {
             self.rules = rules;
             anyhow::bail!("Rules changed");
         }
         let id = receipt.task.task_id;
-        let review = self.stand.preview(
+        let review = stand.preview(
             id.clone(),
             rules.rules_revision,
             format!("review/task-{id}"),
@@ -322,7 +326,10 @@ impl Board {
                 return;
             }
             if let Some(mut flow) = old.git.take()
-                && flow.stand.matches_checkout(&home)
+                && flow
+                    .stand
+                    .as_ref()
+                    .is_some_and(|stand| stand.matches_checkout(&home))
                 && let Some(mut choice) = old.contexts.choice.take()
             {
                 choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
@@ -514,7 +521,7 @@ impl Board {
             let mut stand = Stand::request(&home, OperationId(Uuid::new_v4()), || {})?;
             let rules = stand.rules()?;
             Ok::<_, anyhow::Error>(Flow {
-                stand,
+                stand: Some(stand),
                 rules,
                 title,
                 prompt,
@@ -529,9 +536,15 @@ impl Board {
                 this.busy = false;
                 this.git_in_flight = false;
                 match result {
-                    Ok(flow) => {
+                    Ok(mut flow) => {
                         if let Stage::Done(receipt, _) = &flow.stage {
                             this.accept_sources(receipt);
+                            if let Some(scope) = this.contexts.followup.iter_mut().find(|scope| {
+                                scope.operation == receipt.operation_id
+                                    && scope.task == receipt.task.task_id
+                            }) {
+                                scope.origin = flow.stand.take();
+                            }
                         }
                         this.git = Some(flow);
                     }

@@ -554,6 +554,37 @@ impl Stand {
             .map_err(failure)
     }
 
+    pub fn attempt_run(&mut self, task: &str, operation: &OperationId) -> Result<Option<u32>> {
+        self.check()?;
+        let project_id = self.project.project_id.clone();
+        let client = &mut self.connection.client;
+        client.subscribe(project_id.clone()).map_err(failure)?;
+        let reply = client
+            .call(GetTask {
+                project_id,
+                task_id: task.to_owned(),
+            })
+            .map_err(failure)?;
+        ensure!(reply.task.task_id == task, "Task changed");
+        let mut matches = reply.attempts.iter().filter(|attempt| {
+            attempt.task_id == task && attempt.operation_id.as_ref() == Some(operation)
+        });
+        let Some(attempt) = matches.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            matches.next().is_none()
+                && reply
+                    .attempts
+                    .iter()
+                    .filter(|other| other.run == attempt.run)
+                    .count()
+                    == 1,
+            "Ambiguous attempt"
+        );
+        Ok(Some(attempt.run.get()))
+    }
+
     pub fn prepared_preview(
         &mut self,
         plan: &Plan,

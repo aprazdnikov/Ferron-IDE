@@ -555,13 +555,20 @@ impl Board {
         })
     }
 
-    fn diagnostic_stamp(&self,path:&project::ProjectPath,cx:&App)->Option<crate::context::DiagnosticStamp>{
-        let project=self.source.read(cx).project.read(cx);
-        let tree=project.worktree_for_id(path.worktree_id,cx)?;
-        let entry=tree.read(cx).entry_for_path(&path.path)?;
+    fn diagnostic_stamp(
+        &self,
+        path: &project::ProjectPath,
+        cx: &App,
+    ) -> Option<crate::context::DiagnosticStamp> {
+        let project = self.source.read(cx).project.read(cx);
+        let tree = project.worktree_for_id(path.worktree_id, cx)?;
+        let entry = tree.read(cx).entry_for_path(&path.path)?;
         Some(crate::context::DiagnosticStamp {
-            inode:entry.inode,modified:entry.mtime.map(|mtime|mtime.timestamp_for_user()),
-            buffer:project.get_open_buffer(path,cx).map(|buffer|(buffer.entity_id(),buffer.read(cx).version())),
+            inode: entry.inode,
+            modified: entry.mtime.map(|mtime| mtime.timestamp_for_user()),
+            buffer: project
+                .get_open_buffer(path, cx)
+                .map(|buffer| (buffer.entity_id(), buffer.read(cx).version())),
         })
     }
 
@@ -586,9 +593,17 @@ impl Board {
                         worktree_id: source.worktree_id,
                         path: relative.into_arc(),
                     };
-                    if let Some(crate::context::LocalSource::Problem(_,original))=&fragment.local {
-                        let Some(current)=self.diagnostic_stamp(&path,cx) else {return false};
-                        if current.inode!=original.inode || current.modified!=original.modified || (original.buffer.is_some() && current.buffer!=original.buffer) {return false}
+                    if let Some(crate::context::LocalSource::Problem(_, original)) = &fragment.local
+                    {
+                        let Some(current) = self.diagnostic_stamp(&path, cx) else {
+                            return false;
+                        };
+                        if current.inode != original.inode
+                            || current.modified != original.modified
+                            || (original.buffer.is_some() && current.buffer != original.buffer)
+                        {
+                            return false;
+                        }
                     }
                     return self.source_path(snapshot, &path, cx).is_some();
                 }
@@ -1937,7 +1952,8 @@ impl Board {
                             row: problem,
                             category: None,
                             warnings: true,
-                        },self.diagnostic_stamp(&path,cx).ok_or(CHANGED)?,
+                        },
+                        self.diagnostic_stamp(&path, cx).ok_or(CHANGED)?,
                     )));
                 }
                 for (selector, test_name) in tests {
@@ -1970,7 +1986,10 @@ impl Board {
                 for item in rows {
                     let problem = item.row.clone();
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
-                    provenance.push(Some(crate::context::LocalSource::Problem(item,self.diagnostic_stamp(&path,cx).ok_or(CHANGED)?)));
+                    provenance.push(Some(crate::context::LocalSource::Problem(
+                        item,
+                        self.diagnostic_stamp(&path, cx).ok_or(CHANGED)?,
+                    )));
                     self.source_path(&snapshot, &path, cx)
                         .ok_or(INVALID_SELECTION)?;
                     let (source, code, end) = problem
@@ -2080,10 +2099,13 @@ impl Board {
 }
 
 pub(super) struct Followup {
+    #[cfg(feature = "git-context-test")]
+    pub(super) origin: Option<agent_hub::client::git_preview::Stand>,
+    proved_run: Option<u32>,
     project: agent_hub::memory::Directory,
     run: Option<u32>,
-    task: String,
-    operation: OperationId,
+    pub(super) task: String,
+    pub(super) operation: OperationId,
     checkout: std::path::PathBuf,
     directory: agent_hub::memory::Directory,
     problems: Vec<workspace::ferron::HubProblem>,
@@ -2119,7 +2141,7 @@ impl Board {
         )> = Vec::new();
         for fragment in &draft.fragments {
             match &fragment.local {
-                Some(crate::context::LocalSource::Problem(problem,_)) => {
+                Some(crate::context::LocalSource::Problem(problem, _)) => {
                     let mut problem = problem.clone();
                     problem.row.message = fragment.source.text.clone();
                     problems.push(problem);
@@ -2153,6 +2175,9 @@ impl Board {
         }
         if !problems.is_empty() || !tests.is_empty() {
             self.contexts.followup.push(Followup {
+                #[cfg(feature = "git-context-test")]
+                origin: None,
+                proved_run: None,
                 project,
                 run: None,
                 task: id.to_owned(),
@@ -2221,9 +2246,38 @@ impl Board {
                 continue;
             };
             let run = entry.run.get();
-            if scope.run != Some(run)
+            if scope.run.is_some_and(|expected| expected != run)
                 || !matches!(entry.state, RunState::Completed | RunState::Failed)
             {
+                continue;
+            }
+            #[cfg(feature = "git-context-test")]
+            if let Some(mut stand) = scope.origin.take() {
+                let task = scope.task.clone();
+                let operation = scope.operation.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn({
+                            let operation = operation.clone();
+                            async move { stand.attempt_run(&task, &operation) }
+                        })
+                        .await;
+                    this.update(cx, |board, cx| {
+                        if let Some(scope) = board
+                            .contexts
+                            .followup
+                            .iter_mut()
+                            .find(|scope| scope.operation == operation)
+                        {
+                            scope.proved_run = result.log_err().flatten();
+                            cx.notify();
+                        }
+                    })
+                    .log_err();
+                })
+                .detach();
+            }
+            if scope.proved_run != Some(run) {
                 continue;
             }
             if !scope.completed {
