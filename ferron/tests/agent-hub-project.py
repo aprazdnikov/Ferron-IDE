@@ -1552,7 +1552,7 @@ def write_scenario(stack, env, data):
         original = launch(stack, [hub, "--service"], env)
         wait_for(lambda: (data / "run/ferron.sock").is_socket(), "first owner")
     if git_case:
-        launch(stack, [hub, "--service"], env)
+        git_owner = launch(stack, [hub, "--service"], env)
         wait_for(lambda: (data / "run/ferron.sock").is_socket(), "Git owner")
     desktop_process = launch(stack, [desktop_program], env)
     desktop = open_desktop_window()
@@ -1778,6 +1778,16 @@ def write_scenario(stack, env, data):
             time.sleep(2)
             focus(window)
             capture("git-mode")
+            variant = os.getenv("F04_GIT_STATE")
+            if variant=="dirty":
+                (project / "local-note").write_text("local")
+            if variant=="kill":
+                marker=profile/"fetching"
+                delay=profile/"slow"
+                delay.write_text(f'#!/bin/sh\ntouch "{marker}"\nsleep 4\nexec git-upload-pack "$@"\n')
+                delay.chmod(0o700)
+                subprocess.run(["git","config","remote.origin.uploadpack",delay], cwd=project,env=env,check=True)
+
             keys("Tab")
             if git_case.startswith("shared"):
                 keys("Tab")
@@ -1819,6 +1829,76 @@ def write_scenario(stack, env, data):
                 print("PASS recovery check", fault, submitted["operation_id"])
 
             capture("git-review")
+            def methods(): return [q["method"] for q in frames if q["method"]!="access.status"]
+            if variant=="replace":
+                project.rename(profile/"old-repo")
+                project.mkdir()
+                time.sleep(1)
+                keys("Tab","Return")
+                time.sleep(2)
+                capture("replaced")
+                print("After change",methods(),flush=True)
+                assert methods().count('access.request')==1 and 'operations.get' not in methods()
+                assert methods().count('tasks.create')==1 and 'tasks.preview' not in methods()
+                print("PASS no recovery on replacement")
+                return
+            if variant=="dirty":
+                print("Dirty",replies.get("git.preview"),flush=True)
+                (project/"local-note").unlink()
+                capture("clean")
+                keys("Tab","Return")
+                time.sleep(2)
+                capture("clean-after")
+                print("After clean",methods(),flush=True)
+                assert methods().count("git.preview")==2 and methods().count("tasks.create")==1 and "git.prepare" not in methods()
+                print("PASS refreshed clean tree")
+                return
+            if variant=="kill":
+                keys("Tab","Return")
+                wait_for(marker.exists,"fetch started")
+                assert task()["git"]["state"].lower()=="preparing"
+                before, = [f["params"] for f in frames if f["method"]=="git.prepare"]
+                print("fetch",before,flush=True)
+                git_owner.kill()
+                git_owner.wait(timeout=6)
+                desktop_process.terminate()
+                desktop_process.wait(timeout=6)
+                new_owner=launch(stack,[hub,"--service"],env)
+                wait_for(lambda: task()["git"]["state"].lower()=="interrupted","interrupted")
+                launch(stack,[hub],env)
+                new_desktop=open_desktop_window()
+                time.sleep(2)
+                focus(window)
+                capture("interrupted")
+                keys("Tab","Return")
+                time.sleep(2)
+                capture("attempted")
+                print("After restart",methods(),flush=True)
+                rows=permissions(new_desktop,"grant2",["pending"])
+                click(180,rows[-1])
+                time.sleep(3)
+                focus(window)
+                capture("found")
+                keys("Tab","Return")
+                time.sleep(2)
+                capture("git-access-again")
+                rows=permissions(new_desktop,"grant3",["granted","pending"])
+                click(180,rows[-1])
+                time.sleep(3)
+                focus(window)
+                capture("git-interrupted")
+                print("After grant",methods(),replies.get('git.status'),flush=True)
+                assert methods().count("git.prepare")==1 and not task().get('runs')
+                assert replies["git.status"]["state"]=="Interrupted"
+                assert replies["git.status"]["operation_id"]==before["operation_id"] and replies["git.status"]["project_id"]!=before["project_id"]
+                keys("Tab","Return")
+                time.sleep(2)
+                capture("again")
+                print("Refresh",methods(),flush=True)
+                assert methods().count("git.preview") == 2 and methods().count("git.prepare") == 1
+                assert not task().get("runs")
+                print("PASS interrupted and original UUID")
+                return
             if fault == "tasks.create":
                 recover()
                 return

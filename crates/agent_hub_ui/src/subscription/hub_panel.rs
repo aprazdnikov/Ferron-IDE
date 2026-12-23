@@ -558,14 +558,14 @@ impl Render for HubPanel {
             Err(reason) => {
                 let state = source.session.as_ref().map(|session| session.state());
                 #[cfg(feature = "git-context-test")]
+                // Owner replacement also reports Revoked. Keep the opaque operation until
+                // both access grants are renewed against the original physical checkout.
                 if !enabled(cx)
                     || source.permission(cx).is_none()
                     || matches!(
                         state.as_ref().map(|state| state.phase),
                         Some(
-                            Phase::Denied
-                                | Phase::Revoked
-                                | Phase::ProfileChanged
+                            Phase::ProfileChanged
                                 | Phase::ProjectMismatch
                                 | Phase::Forgetting
                                 | Phase::RevokeFailed
