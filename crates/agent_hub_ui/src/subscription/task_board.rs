@@ -1664,8 +1664,10 @@ impl Form<Control> for Board {
         {
             return;
         }
-        if let Control::Context(context_preview::ButtonAction::RepeatTests(index)) = control {
-            self.repeat_selected(index, &snapshot, window, cx);
+        if let Control::Context(context_preview::ButtonAction::RepeatTests(operation, index)) =
+            control
+        {
+            self.repeat_selected(operation, index, &snapshot, window, cx);
             return;
         }
         self.message = None;
@@ -2080,10 +2082,10 @@ impl Render for Board {
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
         }
-        for (index, tests) in completed_sources.into_iter().enumerate() {
+        for (position, (operation, index, tests)) in completed_sources.into_iter().enumerate() {
             body = body.child(Label::new(tests)).child(route.button(
-                Control::Context(context_preview::ButtonAction::RepeatTests(index)),
-                Button::new(("hub-repeat", index), label("Run failed tests")),
+                Control::Context(context_preview::ButtonAction::RepeatTests(operation, index)),
+                Button::new(("hub-repeat", position), label("Run failed tests")),
                 window,
                 cx,
             ));

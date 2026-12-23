@@ -282,7 +282,7 @@ impl Board {
                 choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
                 flow.reconnect = true;
                 flow.error = None;
-                self.contexts.followup = old.contexts.followup.take();
+                self.contexts.followup = std::mem::take(&mut old.contexts.followup);
                 self.git = Some(flow);
                 self.contexts.choice = Some(choice);
                 self.editing = true;
@@ -387,7 +387,19 @@ impl Board {
         {
             let id = query.task_id.clone();
             let root = plan.context.target.actual_root.clone();
-            self.track_sources(&draft, &id, &root, Some(operation.clone()));
+            let branch = plan.context.target.branch.clone();
+            if let Err(message) = self.track_sources(
+                &draft,
+                &id,
+                &root,
+                branch,
+                Some(operation.clone()),
+                snapshot,
+            ) {
+                self.message = Some(message);
+                cx.notify();
+                return;
+            }
         }
         let state = self.git.take();
         self.git_in_flight = state.is_some();
