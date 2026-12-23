@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub(super) enum Action {
     Access,
     VerifyOrigin(usize),
+    ForgetOrigin(usize),
     Shared,
     Isolated,
     Prepare,
@@ -38,6 +39,7 @@ pub(super) struct Flow {
 
 enum Stage {
     Choose,
+    Outdated,
     Created(OperationId),
     Accepted(Receipt),
     Review(Review),
@@ -433,6 +435,18 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Action::ForgetOrigin(index) = action {
+            if self
+                .contexts
+                .followup
+                .get(index)
+                .is_some_and(|scope| scope.retry)
+            {
+                self.contexts.followup.remove(index);
+                cx.notify();
+            }
+            return;
+        }
         if let Action::VerifyOrigin(index) = action {
             if let Some(scope) = self.contexts.followup.get_mut(index)
                 && scope.retry
@@ -603,28 +617,6 @@ impl Board {
         }
         let scope = choice.scope.clone();
         let operation = OperationId(Uuid::new_v4());
-        if let Action::Confirm(_) = action
-            && let Some(Flow {
-                stage: Stage::Preview(query, plan, ..),
-                ..
-            }) = &self.git
-        {
-            let id = query.task_id.clone();
-            let root = plan.context.target.actual_root.clone();
-            let branch = plan.context.target.branch.clone();
-            if let Err(message) = self.track_sources(
-                &draft,
-                &id,
-                &root,
-                branch,
-                Some(operation.clone()),
-                snapshot,
-            ) {
-                self.message = Some(message);
-                cx.notify();
-                return;
-            }
-        }
         let (sender, receiver) =
             futures::channel::oneshot::channel::<std::sync::mpsc::SyncSender<bool>>();
         if matches!(action, Action::Preview(_) | Action::Confirm(_)) {
@@ -633,10 +625,36 @@ impl Board {
                 .as_ref()
                 .and_then(|flow| flow.import_target(snapshot))
             else {
+                if let Some(flow) = &mut self.git {
+                    flow.stage = Stage::Outdated;
+                    flow.error = Some("Context changed".into());
+                }
                 self.message = Some("Context changed. Review again");
                 cx.notify();
                 return;
             };
+            if let Action::Confirm(_) = action
+                && let Some(Flow {
+                    stage: Stage::Preview(query, plan, ..),
+                    ..
+                }) = &self.git
+            {
+                let id = query.task_id.clone();
+                let root = plan.context.target.actual_root.clone();
+                let branch = plan.context.target.branch.clone();
+                if let Err(message) = self.track_sources(
+                    &draft,
+                    &id,
+                    &root,
+                    branch,
+                    Some(operation.clone()),
+                    snapshot,
+                ) {
+                    self.message = Some(message);
+                    cx.notify();
+                    return;
+                }
+            }
             let revision = snapshot
                 .view
                 .tasks
@@ -912,6 +930,13 @@ impl Board {
                 ));
         }
         match &flow.stage {
+            Stage::Outdated => {
+                body = body.child(Label::new(if ru {
+                    "Редакция задачи изменилась. Откройте актуальную карточку."
+                } else {
+                    "The task revision changed. Open the current task card."
+                }));
+            }
             Stage::Choose => {
                 body = body.child(Label::new(format!(
                     "{} · {}",

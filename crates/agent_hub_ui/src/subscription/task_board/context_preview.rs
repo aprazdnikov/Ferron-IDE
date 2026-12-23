@@ -2144,6 +2144,7 @@ pub(super) struct Followup {
         agent_hub::memory::Directory,
     )>,
     pub(super) accepted: bool,
+    observed_queued: bool,
     completed: bool,
 }
 
@@ -2220,6 +2221,7 @@ impl Board {
                 problems,
                 tests,
                 accepted: false,
+                observed_queued: false,
                 completed: false,
             });
         }
@@ -2251,6 +2253,31 @@ impl Board {
         let comparison_owner = subscription.owner.clone();
         #[cfg(feature = "git-context-test")]
         let home = self.git_home(cx);
+        self.contexts.followup.retain_mut(|scope| {
+            if !scope.accepted {
+                return true;
+            }
+            if snapshot
+                .view
+                .queue
+                .iter()
+                .any(|entry| entry.task_id == scope.task)
+            {
+                scope.observed_queued = true;
+                return true;
+            }
+            !scope.observed_queued
+                || snapshot
+                    .view
+                    .active
+                    .iter()
+                    .any(|entry| entry.task_id == scope.task)
+                || snapshot
+                    .view
+                    .results
+                    .iter()
+                    .any(|entry| entry.task_id == scope.task)
+        });
         let mut actions = Vec::new();
         for scope in &mut self.contexts.followup {
             if !scope.accepted

@@ -2110,6 +2110,12 @@ impl Render for Board {
                     Button::new(("verify-origin", index), action),
                     window,
                     cx,
+                ))
+                .child(route.button(
+                    Control::Git(prepared::Action::ForgetOrigin(index)),
+                    Button::new(("forget-origin", index), label("Finish manual review")),
+                    window,
+                    cx,
                 ));
         }
         for (position, (operation, index, tests)) in completed_sources.into_iter().enumerate() {
