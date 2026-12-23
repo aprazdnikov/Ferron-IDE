@@ -43,7 +43,8 @@ struct ProblemBaseline {
     root: std::path::PathBuf,
     pending: BTreeSet<(ProjectPath, usize, Option<String>)>,
     previous: std::collections::HashSet<Problem>,
-    pending_build: bool,
+    pending_build: BTreeSet<(project::WorktreeId, workspace::ferron::BuildOrigin)>,
+    group: Option<(String, Option<String>)>,
     filter: &'static str,
     category: Option<(String, String, String)>,
     files: BTreeSet<ProjectPath>,
@@ -83,16 +84,9 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             &owner,
             |this: &mut ProblemsPanel, _, event: &BuildProblems, cx| {
                 this.builds = event.0.clone();
-                if let Some((tree, module)) = &event.1 {
+                if let Some(completed) = &event.1 {
                     for saved in &mut this.baselines {
-                        if module.starts_with(&saved.root)
-                            && saved.files.iter().all(|path| {
-                                path.worktree_id == *tree
-                                    && saved.root.join(path.path.as_unix_str()).starts_with(module)
-                            })
-                        {
-                            saved.pending_build = false;
-                        }
+                        saved.pending_build.remove(completed);
                     }
                 }
                 cx.notify();
@@ -244,6 +238,7 @@ impl ProblemsPanel {
                 path.worktree_id = tree;
                 let position = scopes.iter().position(|saved| {
                     saved.filter == source.filter
+                        && saved.group == source.group
                         && saved.category == source.category
                         && saved.warnings == source.warnings
                 });
@@ -258,7 +253,8 @@ impl ProblemsPanel {
                             category: source.category,
                             warnings: source.warnings,
                             pending: Default::default(),
-                            pending_build: false,
+                            pending_build: Default::default(),
+                            group: source.group.clone(),
                             previous: Default::default(),
                             rows: Default::default(),
                             files: Default::default(),
@@ -282,7 +278,9 @@ impl ProblemsPanel {
                     };
                     scope.pending.insert((path.clone(), server, other_tree));
                 }
-                scope.pending_build |= row.source.contains("Build") || row.source == "Tests";
+                if let Some(origin) = row.build.as_ref() {
+                    scope.pending_build.insert((tree, origin.clone()));
+                }
                 if scope.files.insert(path.clone()) {
                     for mut prior in source.previous.iter().cloned() {
                         if let Some((old, ..)) = &mut prior.target
@@ -365,6 +363,7 @@ impl Render for ProblemsPanel {
                 };
                 let point = entry.range.start;
                 let problem = Problem {
+                    build: None,
                     source: "LSP",
                     message: diagnostic.message.to_string(),
                     diagnostic: Some(workspace::ferron::ProblemDiagnostic {
@@ -460,7 +459,19 @@ impl Render for ProblemsPanel {
                         let sources = sources
                             .iter()
                             .map(|row| workspace::ferron::HubProblem {
-                                server: servers.get(row).copied(),
+                                group: row
+                                    .diagnostic
+                                    .as_ref()
+                                    .filter(|_| id == "hub-code")
+                                    .map(|detail| (detail.provider.clone(), detail.code.clone())),
+                                server: servers
+                                    .get(row)
+                                    .or_else(|| {
+                                        let mut key = row.clone();
+                                        key.build = None;
+                                        servers.get(&key)
+                                    })
+                                    .copied(),
                                 previous: previous.clone(),
                                 row: row.clone(),
                                 filter: this.filter,
@@ -569,6 +580,19 @@ impl Render for ProblemsPanel {
                     marked,
                 ));
             }
+            for waiting in &self.waiting {
+                let text = if russian {
+                    "Откройте копию в этом окне для сравнения"
+                } else {
+                    "Open this copy in this window to compare"
+                };
+                toolbar = toolbar.child(Label::new(format!(
+                    "#{} · {} · {text} · {}",
+                    waiting.task,
+                    waiting.run,
+                    waiting.root.display()
+                )));
+            }
             for saved in &self.baselines {
                 if saved.filter == self.filter
                     && saved.warnings == warnings
@@ -595,7 +619,7 @@ impl Render for ProblemsPanel {
                 {
                     let caption =
                         format!("#{} · {} · {}", saved.task, saved.run, saved.root.display());
-                    if !saved.pending.is_empty() || saved.pending_build {
+                    if !saved.pending.is_empty() || !saved.pending_build.is_empty() {
                         toolbar = toolbar.child(Label::new(format!(
                             "{caption} · {}",
                             if russian {
@@ -613,7 +637,11 @@ impl Render for ProblemsPanel {
                                 saved.category.is_none() || self.scan.selected_category().is_some()
                             })
                             .filter(|row| {
-                                (baseline.contains(row) || !saved.previous.contains(row))
+                                saved.group.as_ref().is_none_or(|(provider, code)| {
+                                    row.diagnostic.as_ref().is_some_and(|detail| {
+                                        detail.provider == *provider && detail.code == *code
+                                    })
+                                }) && (baseline.contains(row) || !saved.previous.contains(row))
                                     && row
                                         .target
                                         .as_ref()
@@ -937,6 +965,7 @@ fn cycles_over_locations_and_skips_unlocated_failures() -> anyhow::Result<()> {
     )
         .into();
     let problem = |line: Option<u32>| Problem {
+        build: None,
         diagnostic: None,
         source: "Tests",
         message: "test".into(),
@@ -1010,7 +1039,9 @@ fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
                             }))
                 });
             if let Some(build) = duplicate {
+                let origin = build.build.clone();
                 *build = row.clone();
+                build.build = origin;
                 build.source = "LSP + Build";
                 continue;
             }

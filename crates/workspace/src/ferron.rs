@@ -232,6 +232,7 @@ pub struct ProblemDiagnostic {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Problem {
+    pub build: Option<BuildOrigin>,
     pub diagnostic: Option<ProblemDiagnostic>,
     pub source: &'static str,
     pub message: String,
@@ -241,6 +242,7 @@ pub struct Problem {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct HubProblem {
+    pub group: Option<(String, Option<String>)>,
     pub previous: std::sync::Arc<Vec<Problem>>,
     pub server: Option<usize>,
     pub row: Problem,
@@ -257,9 +259,16 @@ pub struct HubComparison {
 }
 impl gpui::EventEmitter<HubComparison> for crate::Workspace {}
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BuildOrigin {
+    pub module: String,
+    pub system: String,
+    pub mode: String,
+}
+
 pub struct BuildProblems(
     pub Vec<Problem>,
-    pub Option<(project::WorktreeId, std::path::PathBuf)>,
+    pub Option<(project::WorktreeId, BuildOrigin)>,
 );
 impl gpui::EventEmitter<BuildProblems> for crate::Workspace {}
 

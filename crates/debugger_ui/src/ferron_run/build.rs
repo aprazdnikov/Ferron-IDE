@@ -607,7 +607,7 @@ impl Builds {
                                         entry.spec.mode,
                                         Mode::Test | Mode::Build | Mode::Coverage
                                     ))
-                                .then(|| (entry.tree, entry.spec.root.clone()));
+                                .then(|| (entry.tree, entry.build_origin()));
                                 this.publish_problems(completed, cx);
                             }
                             cx.notify();
@@ -1379,7 +1379,7 @@ fn hides_registry_credentials() {
 impl Builds {
     fn publish_problems(
         &self,
-        completed: Option<(WorktreeId, std::path::PathBuf)>,
+        completed: Option<(WorktreeId, workspace::ferron::BuildOrigin)>,
         cx: &mut Context<Self>,
     ) {
         let mut scopes = Vec::new();
@@ -1435,6 +1435,14 @@ impl Entry {
             selected_path: None,
         }
     }
+    fn build_origin(&self) -> workspace::ferron::BuildOrigin {
+        workspace::ferron::BuildOrigin {
+            module: self.spec.module.clone(),
+            system: self.spec.system.program().to_owned(),
+            mode: self.spec.mode.title().to_string(),
+        }
+    }
+
     fn collect_problems(&self, problems: &mut Vec<Problem>) {
         let target = |location: &model::Location| {
             let path = self.relative(&location.file);
@@ -1452,6 +1460,7 @@ impl Entry {
                         .and_then(|(_, location)| location.as_ref())
                         .and_then(target);
                     problems.push(Problem {
+                        build: Some(self.build_origin()),
                         diagnostic: None,
                         source: "Tests",
                         message,
@@ -1490,6 +1499,7 @@ impl Entry {
                     message
                 };
                 problems.push(Problem {
+                    build: Some(self.build_origin()),
                     diagnostic: None,
                     source: "Build",
                     message: message.to_owned(),
@@ -1500,6 +1510,7 @@ impl Entry {
         }
         if self.status == "Failed" && problems.iter().skip(start).all(|problem| problem.warning) {
             problems.push(Problem {
+                build: Some(self.build_origin()),
                 diagnostic: None,
                 source: if self.spec.mode == Mode::Test {
                     "Tests"

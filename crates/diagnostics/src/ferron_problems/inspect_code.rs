@@ -836,6 +836,7 @@ mod tests {
             )
                 .into();
             groups.0.entry(category.clone()).or_default().push(Problem {
+                build: None,
                 target: Some((path, 4, 2)),
                 warning: true,
                 source: "LSP",
@@ -868,6 +869,7 @@ mod tests {
             groups.0.insert(
                 category.clone(),
                 vec![Problem {
+                    build: None,
                     diagnostic: None,
                     source: "LSP",
                     message: category.1,
