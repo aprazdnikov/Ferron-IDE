@@ -420,7 +420,7 @@ impl Command {
                 match client.call(lookup) {
                     Ok(found)
                         if receipt.task.task_id == found.task.task_id
-                            && receipt.task.revision == found.task.revision
+                            && receipt.task.revision.0 == found.task.revision.0
                             && receipt.task.title == found.task.title =>
                     {
                         Ok(found)
