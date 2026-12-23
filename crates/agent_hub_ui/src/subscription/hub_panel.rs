@@ -298,6 +298,22 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
         attach_selection(workspace, SelectionAction::Add, window, cx);
     });
+    workspace.register_action(|workspace, _: &editor::ExplainCurrentLine, window, cx| {
+        if enabled(cx)
+            && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
+            && editor.update(cx, |editor, cx| editor.select_hub_source(false, window, cx))
+        {
+            attach_selection(workspace, SelectionAction::Explain, window, cx);
+        }
+    });
+    workspace.register_action(|workspace, _: &editor::ExplainCurrentSymbol, window, cx| {
+        if enabled(cx)
+            && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
+            && editor.update(cx, |editor, cx| editor.select_hub_source(true, window, cx))
+        {
+            attach_selection(workspace, SelectionAction::Explain, window, cx);
+        }
+    });
     workspace.register_action(|workspace, _: &editor::ExplainSelection, window, cx| {
         attach_selection(workspace, SelectionAction::Explain, window, cx);
     });

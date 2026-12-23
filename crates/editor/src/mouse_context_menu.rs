@@ -273,8 +273,7 @@ pub fn deploy_context_menu(
             cx,
         );
 
-        let hub_selection = !disable_ai
-            && has_selections
+        let hub_enabled = !disable_ai
             && cx
                 .global::<settings::SettingsStore>()
                 .merged_settings()
@@ -362,7 +361,17 @@ pub fn deploy_context_menu(
                         quick_launch: false,
                     }),
                 )
-                .when(hub_selection, |menu| {
+                .when(hub_enabled && !has_selections, |menu| {
+                    menu.action(
+                        label("Agent Hub: Explain Current Line"),
+                        Box::new(crate::ExplainCurrentLine),
+                    )
+                    .action(
+                        label("Agent Hub: Explain Current Symbol"),
+                        Box::new(crate::ExplainCurrentSymbol),
+                    )
+                })
+                .when(hub_enabled && has_selections, |menu| {
                     menu.action(
                         label("Agent Hub: Add Selection to Selected Task"),
                         Box::new(crate::AddSelectionToTask),

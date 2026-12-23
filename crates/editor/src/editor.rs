@@ -50,6 +50,8 @@ gpui::actions!(
     [
         AddSelectionToTask,
         ExplainSelection,
+        ExplainCurrentLine,
+        ExplainCurrentSymbol,
         FindErrorsInSelection,
         RefactorSelection,
         TestSelection,

@@ -255,6 +255,8 @@
   "ui-hub-review-selection": "Agent Hub: Review",
   "ui-hub-review-instructions": "Review the selected code. Prioritize correctness, risks and missing tests.",
   "ui-hub-target-choice": "Choose a planned task or create a new task",
+  "ui-hub-line-action": "Agent Hub: Explain Current Line",
+  "ui-hub-symbol-action": "Agent Hub: Explain Current Symbol",
   "ui-hub-explain-action": "Agent Hub: Explain Selection",
   "ui-hub-explain-prompt": "Explain the selected code. Describe its purpose, inputs and result.",
   "ui-hub-explain-save": "Save instructions to this task",

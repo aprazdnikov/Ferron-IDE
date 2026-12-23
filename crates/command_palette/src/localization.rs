@@ -60,6 +60,8 @@ impl MenuIndex {
                 "agent_hub::TestSelection" => "Agent Hub: Tests",
                 "agent_hub::DocumentSelection" => "Agent Hub: Documentation",
                 "agent_hub::ReviewSelection" => "Agent Hub: Review",
+                "agent_hub::ExplainCurrentLine" => "Agent Hub: Explain Current Line",
+                "agent_hub::ExplainCurrentSymbol" => "Agent Hub: Explain Current Symbol",
                 "agent_hub::ExplainSelection" => "Agent Hub: Explain Selection",
                 "agent_hub::AddSelectionToTask" => "Agent Hub: Add Selection to Selected Task",
                 "agent_hub::TogglePanel" => "Agent Hub: Toggle Panel",

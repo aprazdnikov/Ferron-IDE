@@ -2054,6 +2054,7 @@ pub struct AvailableCodeAction {
 
 #[derive(Clone)]
 pub struct CodeActionContents {
+    pub(crate) hub_actions: Vec<CodeActionsItem>,
     tasks: Option<Rc<ResolvedTasks>>,
     actions: Option<Rc<[AvailableCodeAction]>>,
     debug_scenarios: Vec<DebugScenario>,
@@ -2068,6 +2069,7 @@ impl CodeActionContents {
         context: TaskContext,
     ) -> Self {
         Self {
+            hub_actions: Vec::new(),
             tasks: tasks.map(Rc::new),
             actions,
             debug_scenarios,
@@ -2082,7 +2084,7 @@ impl CodeActionContents {
     fn len(&self) -> usize {
         let tasks_len = self.tasks.as_ref().map_or(0, |tasks| tasks.templates.len());
         let code_actions_len = self.actions.as_ref().map_or(0, |actions| actions.len());
-        tasks_len + code_actions_len + self.debug_scenarios.len()
+        tasks_len + code_actions_len + self.debug_scenarios.len() + self.hub_actions.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2110,6 +2112,7 @@ impl CodeActionContents {
                     .cloned()
                     .map(CodeActionsItem::DebugScenario),
             )
+            .chain(self.hub_actions.iter().cloned())
     }
 
     pub fn get(&self, mut index: usize) -> Option<CodeActionsItem> {
@@ -2131,6 +2134,12 @@ impl CodeActionContents {
             }
         }
 
+        if index >= self.debug_scenarios.len() {
+            return self
+                .hub_actions
+                .get(index - self.debug_scenarios.len())
+                .cloned();
+        }
         self.debug_scenarios
             .get(index)
             .cloned()
@@ -2140,6 +2149,7 @@ impl CodeActionContents {
 
 #[derive(Clone)]
 pub enum CodeActionsItem {
+    Hub(&'static str, fn() -> Box<dyn gpui::Action>),
     Task(TaskSourceKind, ResolvedTask),
     CodeAction {
         action: CodeAction,
@@ -2151,6 +2161,7 @@ pub enum CodeActionsItem {
 impl CodeActionsItem {
     pub fn label(&self) -> String {
         match self {
+            Self::Hub(label, _) => label.to_string(),
             Self::CodeAction { action, .. } => action.lsp_action.title().to_owned(),
             Self::Task(_, task) => task.resolved_label.clone(),
             Self::DebugScenario(scenario) => scenario.label.to_string(),
@@ -2159,6 +2170,7 @@ impl CodeActionsItem {
 
     pub fn menu_label(&self) -> String {
         match self {
+            Self::Hub(label, _) => label.to_string(),
             Self::CodeAction { action, .. } => action.lsp_action.title().replace("\n", ""),
             Self::Task(_, task) => task.resolved_label.replace("\n", ""),
             Self::DebugScenario(scenario) => format!("debug: {}", scenario.label),
@@ -2317,6 +2329,7 @@ impl CodeActionsMenu {
                 .iter()
                 .enumerate()
                 .max_by_key(|(_, action)| match action {
+                    CodeActionsItem::Hub(label, _) => label.chars().count(),
                     CodeActionsItem::Task(_, task) => task.resolved_label.chars().count(),
                     CodeActionsItem::CodeAction { action, .. } => {
                         action.lsp_action.title().chars().count()

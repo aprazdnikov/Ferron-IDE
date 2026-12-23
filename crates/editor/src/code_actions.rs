@@ -1,6 +1,43 @@
 use super::*;
 
 impl Editor {
+    pub fn select_hub_source(
+        &mut self,
+        symbol: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(buffer) = self.buffer.read(cx).as_singleton() else {
+            return false;
+        };
+        if self.selections.count() != 1
+            || project::DisableAiSettings::is_ai_disabled_for_buffer(Some(&buffer), cx)
+        {
+            return false;
+        }
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let cursor = self.selections.newest_anchor().head();
+        let range = if symbol {
+            let Some((_, symbols)) = snapshot.symbols_containing(cursor, None) else {
+                return false;
+            };
+            let Some(symbol) = symbols.last() else {
+                return false;
+            };
+            symbol.range.start.to_point(&snapshot)..symbol.range.end.to_point(&snapshot)
+        } else {
+            let row = cursor.to_point(&snapshot).row;
+            Point::new(row, 0)..Point::new(row, snapshot.line_len(MultiBufferRow(row)))
+        };
+        if range.is_empty() {
+            return false;
+        }
+        self.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([range])
+        });
+        true
+    }
+
     /// Toggles an action selection menu for the latest selection.
     /// May show LSP code actions, code lens' command, runnables and potentially more entities applicable as actions.
     /// Previous menu toggled with this method will be closed.
@@ -174,13 +211,64 @@ impl Editor {
                     && debug_scenarios.is_empty();
 
                 crate::hover_popover::hide_hover(editor, cx);
-                let actions = CodeActionContents::new(
+                let mut actions = CodeActionContents::new(
                     resolved_tasks,
                     code_actions,
                     debug_scenarios,
                     task_context.unwrap_or_default(),
                 );
 
+                if deployed_from.is_none()
+                    && !quick_launch
+                    && cx
+                        .global::<settings::SettingsStore>()
+                        .merged_settings()
+                        .agent_hub
+                        .as_ref()
+                        .is_some_and(|settings| settings.enabled == Some(true))
+                    && window.is_action_available(&crate::AddSelectionToTask, cx)
+                    && !project::DisableAiSettings::is_ai_disabled_for_buffer(Some(&buffer), cx)
+                    && editor.selections.count() == 1
+                    && *editor.selections.newest_anchor() == selection
+                {
+                    let empty = editor
+                        .selections
+                        .newest::<Point>(&editor.snapshot(window, cx))
+                        .is_empty();
+                    let label = |text| settings::UiLanguage::label(cx, text);
+                    actions.hub_actions = if empty {
+                        vec![
+                            CodeActionsItem::Hub(label("Agent Hub: Explain Current Line"), || {
+                                Box::new(crate::ExplainCurrentLine)
+                            }),
+                            CodeActionsItem::Hub(
+                                label("Agent Hub: Explain Current Symbol"),
+                                || Box::new(crate::ExplainCurrentSymbol),
+                            ),
+                        ]
+                    } else {
+                        vec![
+                            CodeActionsItem::Hub(label("Agent Hub: Explain Selection"), || {
+                                Box::new(crate::ExplainSelection)
+                            }),
+                            CodeActionsItem::Hub(label("Agent Hub: Find Errors"), || {
+                                Box::new(crate::FindErrorsInSelection)
+                            }),
+                            CodeActionsItem::Hub(label("Agent Hub: Refactoring"), || {
+                                Box::new(crate::RefactorSelection)
+                            }),
+                            CodeActionsItem::Hub(label("Agent Hub: Tests"), || {
+                                Box::new(crate::TestSelection)
+                            }),
+                            CodeActionsItem::Hub(label("Agent Hub: Documentation"), || {
+                                Box::new(crate::DocumentSelection)
+                            }),
+                            CodeActionsItem::Hub(label("Agent Hub: Review"), || {
+                                Box::new(crate::ReviewSelection)
+                            }),
+                        ]
+                    };
+                }
                 // Don't show the menu if there are no actions available
                 if actions.is_empty() {
                     cx.notify();
@@ -291,6 +379,10 @@ impl Editor {
         let workspace = self.workspace()?;
 
         match action {
+            CodeActionsItem::Hub(_, action) => {
+                window.dispatch_action(action(), cx);
+                None
+            }
             CodeActionsItem::Task(task_source_kind, resolved_task) => {
                 if let Some((buffer_id, buffer_row)) = runnable_task_key {
                     self.set_runnable_task_status(
