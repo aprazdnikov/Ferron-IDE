@@ -130,6 +130,10 @@ impl Stand {
         })
     }
 
+    pub fn matches_checkout(&self, home: &Path) -> bool {
+        self.profile.matches(home) && self.directory.matches(&home.join("repo"))
+    }
+
     fn check(&self) -> Result<()> {
         self.endpoint.validate()?;
         ensure!(

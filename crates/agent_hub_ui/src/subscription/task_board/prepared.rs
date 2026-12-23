@@ -59,6 +59,10 @@ impl Flow {
             return self.perform(Action::Lookup, draft, home);
         }
         match (&self.stage, action) {
+            (Stage::Review(review), Action::Refresh) => {
+                self.stage = Stage::Refresh(review.plan().clone());
+                self.perform(Action::Refresh, draft, home)?;
+            }
             (Stage::Refresh(plan), Action::Refresh) => {
                 let rules = self.stand.rules()?;
                 let refreshed = self.stand.preview(
@@ -71,6 +75,7 @@ impl Flow {
                         && refreshed.plan().expected_revision.0 == plan.expected_revision.0,
                     "Task changed"
                 );
+                self.rules = rules;
                 self.stage = Stage::Review(refreshed);
             }
             (Stage::Choose, Action::Shared | Action::Isolated) => {
@@ -203,6 +208,48 @@ impl Flow {
 }
 
 impl Board {
+    pub(in crate::subscription) fn git_pending(&self) -> bool {
+        self.git_in_flight
+            || self.git.as_ref().is_some_and(|flow| {
+                matches!(
+                    flow.stage,
+                    Stage::Created(_) | Stage::Preparing(..) | Stage::Submitted(..)
+                )
+            })
+    }
+
+    pub(in crate::subscription) fn restore_git(
+        &mut self,
+        previous: &Entity<Self>,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(home) = self.git_home(cx) else {
+            return;
+        };
+        if Path::new(&snapshot.project.actual_root) != home.join("repo")
+            || !snapshot.project.confirmed
+        {
+            return;
+        }
+        previous.update(cx, |old, _| {
+            if !old.git_pending() {
+                return;
+            }
+            if let Some(mut flow) = old.git.take()
+                && flow.stand.matches_checkout(&home)
+                && let Some(mut choice) = old.contexts.choice.take()
+            {
+                choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
+                flow.reconnect = true;
+                flow.error = None;
+                self.git = Some(flow);
+                self.contexts.choice = Some(choice);
+                self.editing = true;
+            }
+        });
+    }
+
     pub(super) fn git_home(&self, cx: &App) -> Option<PathBuf> {
         let (selection, _) = self.source.read(cx).permission(cx)?;
         let home = Path::new(&selection.profile);
@@ -258,6 +305,7 @@ impl Board {
             return;
         }
         let state = self.git.take();
+        self.git_in_flight = state.is_some();
         self.busy = true;
         self.route.scroll.set_offset(Default::default());
         let job = cx.background_spawn(async move {
@@ -286,6 +334,7 @@ impl Board {
             let result = job.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                this.git_in_flight = false;
                 match result {
                     Ok(flow) => this.git = Some(flow),
                     Err(error) => {
@@ -314,7 +363,44 @@ impl Board {
             .child(Label::new(flow.title.clone()))
             .child(Label::new(flow.prompt.clone()));
         if let Some(error) = &flow.error {
-            body = body.child(Label::new(error.clone()).color(Color::Error));
+            let message = if error.contains("Interrupted") {
+                if ru {
+                    "Подготовка прервана. Обновите просмотр Git."
+                } else {
+                    "Preparation interrupted. Refresh the Git preview."
+                }
+            } else if error.contains("Evicted") || error.contains("result_evicted") {
+                if ru {
+                    "Квитанция больше не хранится. Вернитесь к списку и проверьте задачу."
+                } else {
+                    "Receipt expired. Return to the list and check the task."
+                }
+            } else if error.contains("fetch_failed") {
+                if ru {
+                    "Не удалось получить изменения. Проверьте доступ к репозиторию."
+                } else {
+                    "Fetch failed. Check repository access."
+                }
+            } else if flow.reconnect {
+                if ru {
+                    "Связь потеряна. Для сверки нужен новый доступ."
+                } else {
+                    "Connection lost. Grant access again to check the receipt."
+                }
+            } else if matches!(flow.stage, Stage::Ready(..) | Stage::Refresh(_)) {
+                if ru {
+                    "Данные изменились. Обновите просмотр задачи."
+                } else {
+                    "Data changed. Refresh the task preview."
+                }
+            } else {
+                if ru {
+                    "Результат не подтверждён. Проверьте доступ и состояние задачи."
+                } else {
+                    "Result unconfirmed. Check access and task status."
+                }
+            };
+            body = body.child(Label::new(message).color(Color::Error));
         }
         match &flow.stage {
             Stage::Choose => {
@@ -371,6 +457,15 @@ impl Board {
                             "Подтвердить подготовку Git"
                         } else {
                             "Confirm Git preparation"
+                        },
+                    ));
+                } else {
+                    actions.push((
+                        Action::Refresh,
+                        if ru {
+                            "Обновить просмотр Git"
+                        } else {
+                            "Refresh Git preview"
                         },
                     ));
                 }

@@ -262,6 +262,8 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             decision_grant: cx.focus_handle(),
             _keys: cx.intercept_keystrokes(keys),
             live: None,
+            #[cfg(feature = "git-context-test")]
+            suspended: None,
             overview: false,
             #[cfg(feature = "test-client")]
             board: (std::env::var("FERRON_HUB_TEST_CLIENT").as_deref() == Ok("1"))
@@ -371,6 +373,8 @@ struct HubPanel {
     decision_grant: FocusHandle,
     _keys: gpui::Subscription,
     overview: bool,
+    #[cfg(feature = "git-context-test")]
+    suspended: Option<Entity<super::task_board::Board>>,
     live: Option<(uuid::Uuid, Entity<super::task_board::Board>)>,
     #[cfg(feature = "test-client")]
     board: Option<Entity<crate::task::Board>>,
@@ -553,6 +557,30 @@ impl Render for HubPanel {
             Ok(snapshot) => snapshot,
             Err(reason) => {
                 let state = source.session.as_ref().map(|session| session.state());
+                #[cfg(feature = "git-context-test")]
+                if !enabled(cx)
+                    || source.permission(cx).is_none()
+                    || matches!(
+                        state.as_ref().map(|state| state.phase),
+                        Some(
+                            Phase::Denied
+                                | Phase::Revoked
+                                | Phase::ProfileChanged
+                                | Phase::ProjectMismatch
+                                | Phase::Forgetting
+                                | Phase::RevokeFailed
+                        )
+                    )
+                {
+                    self.suspended = None;
+                    self.live = None;
+                } else if self
+                    .live
+                    .as_ref()
+                    .is_some_and(|(_, board)| board.read(cx).git_pending())
+                {
+                    self.suspended = self.live.take().map(|(_, board)| board);
+                }
                 if !matches!(
                     state.as_ref().map(|state| state.phase),
                     Some(
@@ -620,6 +648,17 @@ impl Render for HubPanel {
                 .as_ref()
                 .is_none_or(|(id, _)| *id != snapshot.session_id)
             {
+                #[cfg(feature = "git-context-test")]
+                let prior = self
+                    .suspended
+                    .take()
+                    .or_else(|| self.live.take().map(|(_, board)| board));
+                #[cfg(feature = "git-context-test")]
+                if let Some(board) = prior.as_ref().filter(|board| board.read(cx).git_in_flight) {
+                    cx.observe(board, |_, _, cx| cx.notify()).detach();
+                    self.suspended = prior;
+                    return body;
+                }
                 let board = cx.new(|cx| {
                     super::task_board::Board::new(
                         self.source.clone(),
@@ -629,6 +668,10 @@ impl Render for HubPanel {
                         cx,
                     )
                 });
+                #[cfg(feature = "git-context-test")]
+                if let Some(prior) = prior {
+                    board.update(cx, |board, cx| board.restore_git(&prior, &snapshot, cx));
+                }
                 self.live = Some((snapshot.session_id, board));
             }
             if !self.overview
@@ -637,6 +680,14 @@ impl Render for HubPanel {
                 return body.child(board.clone());
             }
         } else {
+            #[cfg(feature = "git-context-test")]
+            if self
+                .live
+                .as_ref()
+                .is_some_and(|(_, board)| board.read(cx).git_pending())
+            {
+                self.suspended = self.live.take().map(|(_, board)| board);
+            }
             self.live = None;
             self.overview = false;
         }

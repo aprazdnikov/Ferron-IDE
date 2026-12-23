@@ -364,6 +364,8 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 pub(super) struct Board {
     #[cfg(feature = "git-context-test")]
     git: Option<prepared::Flow>,
+    #[cfg(feature = "git-context-test")]
+    pub(super) git_in_flight: bool,
     contexts: context_preview::Drafts,
     inbox: Option<inbox::FormState>,
     queues: queues::Queues,
@@ -503,6 +505,8 @@ impl Board {
         Self {
             #[cfg(feature = "git-context-test")]
             git: None,
+            #[cfg(feature = "git-context-test")]
+            git_in_flight: false,
             contexts: Default::default(),
             inbox: None,
             queues: Default::default(),
