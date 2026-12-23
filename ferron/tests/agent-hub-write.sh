@@ -5,6 +5,18 @@ cd "$(dirname "$0")/../.."
 test -x "$FERRON_TEST_HUB"
 sha256sum "$FERRON_TEST_HUB"
 case "${1:-all}" in
+    run42)
+        shift
+        if (( $# == 0 )); then echo 'Provide at least one editor scenario' >&2; exit 2; fi
+        scenarios=()
+        for mode in "$@"; do
+            case "$mode" in
+                create-newer|create-identical-recovered|create-race-recovered|refactor-create-resubmit|refactor-create-scope)
+                    scenarios+=("explain-$mode") ;;
+                *) echo "Unknown editor scenario $mode" >&2; exit 2 ;;
+            esac
+        done ;;
+    editor-import) scenarios=(explain-closed-files explain-alt-enter) ;;
     editor-creation) scenarios=(explain-create-race-recovered explain-create-identical-recovered explain-create-race explain-create-identical explain-create-newer explain-refactor-create-resubmit explain-create-existing explain-create-equal explain-create-lookup
         explain-refactor-create-changed explain-refactor-create-untouched explain-refactor-create-scope explain-edit-primary
         explain-restart explain-restart-{denied,replaced,unknown,drop,stale}) ;;
@@ -60,7 +72,7 @@ case "${1:-all}" in
     context-checks) scenarios=(context context-rules context-policy context-isolate context-late context-stale_rules context-1.0 context-1.1 context-revoke context-ascii context-utf8 context-limit_exceeded context-source context-options context-checkout context-preview-wrong context-rules-wrong context-rules-project context-final-rules context-replace-root context-instructions context-rules-instructions context-rules-ascii context-rules-utf8 context-access-extra context-verification context-workflow) ;;
     all) scenarios=(context queues archive-receipt pause preflight allow deny decision-receipt questions windows answer-revision race cycle conflict started legacy partial dual-draft short-lease lease-aba lease-denied lease-reverse lease-restricted claim message-claim message-late reservation review-status queue-edge edge limit31 limit32 step visit replace stale_revision outcome_unknown operation_conflict) ;;
     legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict) scenarios=("$1") ;;
-    *) echo "Usage: $0 [editor-creation|editor-targets|editor-actions|editor-repeat-confirm|explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [run42|editor-import|editor-creation|editor-targets|editor-actions|editor-repeat-confirm|explain-selection|explain-confirm|legacy-owner|context|telegram|ide-first|telegram-race|slots|queues|archive-receipt|pause|preflight|allow|deny|decision-receipt|questions|windows|answer-revision|race|cycle|conflict|started|legacy|partial|dual-draft|short-lease|lease-aba|lease-denied|lease-reverse|lease-restricted|claim|message-claim|message-late|reservation|review-status|queue-edge|edge|limit31|limit32|step|visit|replace|stale_revision|outcome_unknown|operation_conflict|context-checks|selection-checks|panel-confirm|panel-refusals|panel-receipts|step-drafts|panel-revisions|panel-drafts|panel-options|panel-regrant|panel-restart|panel-preview|panel-editor|panel-enqueue|panel-normal|all]" >&2; exit 2 ;;
 esac
 jobs_limit=${FERRON_TEST_JOBS:-1}
 workers=()
@@ -82,6 +94,8 @@ for scenario in "${scenarios[@]}"; do
                     panel=editor
                     if [[ $action == *-queue ]]; then panel=enqueue-live; fi
                     flags+=(-e "F04_EXPLAIN=${action%-*}" -e "F04_PANEL_CASE=$panel") ;;
+                explain-alt-enter) flags+=(-e F04_ALT_ENTER=1 -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal) ;;
+                explain-closed-files) flags+=(-e F04_CLOSED_FILES=1 -e F04_EXPLAIN=create -e F04_PANEL_CASE=normal) ;;
                 explain-restart*) flags+=(-e F04_EXPLAIN=create-lost -e "F04_PANEL_CASE=${scenario#explain-}") ;;
                 explain-find-start) flags+=(-e F04_EXPLAIN=find-palette -e F04_PANEL_CASE=editor) ;;
                 explain-find-queue) flags+=(-e F04_EXPLAIN=find-menu -e F04_PANEL_CASE=enqueue-live) ;;

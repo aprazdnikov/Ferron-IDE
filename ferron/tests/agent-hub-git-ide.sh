@@ -5,7 +5,18 @@ cd "$(dirname "$0")/../.."
 run_case() {
     local mode=$1 fault=${2:-} change=${3:-} directory
     local -a flags=()
-    if [[ $change == kill || $change == dirty || $change == replace ]]; then flags+=(-e F04_GIT_STATE="$change"); fi
+    case "$change" in
+        kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
+        build) flags+=(-e F04_BUILD_ONLY=1) ;;
+        subset|history) flags+=(-e F04_SUBSET="$change") ;;
+    esac
+    if [[ $change == mixed || $change == build || $change == subset || $change == history ]]; then
+        flags+=(-e F04_GIT_FILES=1 -e F04_GIT_TESTS=1
+            -v "$(rustc --print sysroot):/rust:ro"
+            -v /usr/libexec:/usr/libexec:ro -v /usr/include:/usr/include:ro
+            -v /etc/alternatives:/etc/alternatives:ro
+            -e PATH=/rust/bin:/tools:/deps/bin:/usr/bin:/bin)
+    fi
     if [[ $change == edited ]]; then flags+=(-e F04_EDIT_BEFORE_LOOKUP=1); fi
     if [[ $change == revision ]]; then flags+=(-e F04_BAD_REVISION=1); fi
     directory=$(mktemp -d "$PWD/target/git-$language-$mode-$fault-$change.XXXXXXXX")
@@ -23,10 +34,20 @@ run_case() {
 for language in ru-RU en-US; do
     case ${1:-normal} in
         normal) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode"; done ;;
+        mixed) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode" "" mixed; done ;;
+        failures)
+            run_case isolated "" build
+            run_case shared "" subset
+            run_case isolated "" history ;;
         restart)
+            run_case shared "" staged
+            run_case shared "" modified
             run_case isolated "" kill
+            for fault in tasks.create git.prepare tasks.start; do run_case isolated "$fault" restart; done
+            run_case isolated-queue queue.enqueue restart
             run_case shared "" dirty
-            run_case isolated tasks.create replace ;;
+            run_case isolated tasks.create replace
+            run_case isolated tasks.create evicted ;;
         recovery)
             for fault in tasks.create git.prepare tasks.start absent-action; do run_case isolated "$fault"; done
             run_case isolated-queue queue.enqueue
@@ -37,6 +58,6 @@ for language in ru-RU en-US; do
             run_case isolated-queue queue.enqueue revision
             run_case isolated stale-start
             run_case isolated fetch-failed ;;
-        *) echo "Usage: $0 [normal|recovery|extended|restart]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [normal|recovery|extended|restart|mixed|failures]" >&2; exit 2 ;;
     esac
 done

@@ -283,6 +283,8 @@ def open_project(stack, name, project, neighbor=None):
     )))
     (config / "keymap.json").write_text(json.dumps([{"bindings": {
         "ctrl-alt-q": "zed::Quit",
+        "ctrl-alt-t": "ferron::RunProjectTests",
+        "ctrl-alt-n": "ferron::BuildProject",
         "ctrl-alt-j": "agent_hub::ConnectProject",
         "ctrl-alt-h": ["zed::OpenSettingsAt", {"path": "agent_hub", "target": "user"}],
     }}]))
@@ -298,6 +300,8 @@ def open_project(stack, name, project, neighbor=None):
         source.write_text("ответ = 42\n")
     else:
         source.write_text("переключить панель" if "F03_PALETTE" in os.environ else "answer = 42\n")
+    if os.getenv("F04_CLOSED_FILES"):
+        (project / "Neighbor.py").write_text("another = 43\n")
     if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
         (project / "Sibling.py").write_text("draft = 71")
     env = dict(os.environ, HOME=str(home), SHELL="/bin/bash", LANG="C.UTF-8")
@@ -1479,6 +1483,12 @@ def git_trace(stack, data):
                                 if fault == method:
                                     print("Dropped", method, frame["result"]["operation_id"], flush=True)
                                     return
+                                if method == "operations.get" and os.getenv("F04_GIT_STATE") == "evicted":
+                                    frame.pop("result")
+                                    frame["error"] = {"code": -32000, "message": "Request rejected",
+                                                      "data": {"kind": "outcome_unknown", "reason": "result_evicted"}}
+                                    line = json.dumps(frame).encode()
+                                    print("Injected result_evicted", flush=True)
                                 if method == "operations.get" and os.getenv("F04_BAD_REVISION") and "queue.enqueue" in responses and frame["result"]["operation_id"] == responses["queue.enqueue"]["operation_id"]:
                                     card = frame["result"]["task"]
                                     print("Rejected revision probe", card["revision"], flush=True)
@@ -1513,6 +1523,29 @@ def write_scenario(stack, env, data):
         profile.rmdir()
         subprocess.run(["bash","/opt/scripts/ferron-git-stand.sh",str(profile)],check=True)
         (project / "Main-example.py").write_text("answer = 42\n")
+        if os.getenv("F04_GIT_TESTS"):
+            (project / "Cargo.toml").write_text("[package]\nname='review'\nversion='1.0.0'\nedition='2021'\n")
+            (project / "src").mkdir(exist_ok=True)
+            (project / "src/lib.rs").write_text(
+                '#[test] fn check_result(){std::fs::write("target/observed-test",std::env::current_dir().unwrap().display().to_string()).unwrap();assert_eq!(1,2); }\n'
+            )
+            if os.getenv("F04_BUILD_ONLY"):
+                (project / "src/lib.rs").write_text("pub fn broken(){missing();}\n")
+            if os.getenv("F04_SUBSET") == "history":
+                (project / "src/lib.rs").write_text(
+                    '#[test] fn check_result(){if !std::path::Path::new("target/round-b").exists(){'
+                    'std::fs::write("target/observed-test",std::env::current_dir().unwrap().display().to_string()).unwrap();assert!(false);}}\n'
+                    '#[test] fn z_omit(){std::fs::write("target/unselected","x").unwrap();'
+                    'assert!(!std::path::Path::new("target/round-b").exists());}\n'
+                )
+            elif os.getenv("F04_SUBSET"):
+                with (project / "src/lib.rs").open("a") as source:
+                    source.write('#[test] fn z_omit(){std::fs::write("target/unselected","x").unwrap();assert!(false); }\n')
+            (project / ".gitignore").open("a").write("\ntarget/\nCargo.lock\n")
+            subprocess.run(["git","add","Cargo.toml","src/lib.rs",".gitignore"],cwd=project,env=env,check=True)
+        if os.getenv("F04_GIT_FILES"):
+            (project / "Neighbor.py").write_text("another = 43\n")
+            subprocess.run(["git","add","Neighbor.py"],cwd=project,env=env,check=True)
         subprocess.run(["git","add","Main-example.py"],cwd=project,env=env,check=True)
         subprocess.run(["git","-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture"],cwd=project,env=env,check=True)
         subprocess.run(["git","push","origin","main"],cwd=project,env=env,check=True)
@@ -1779,7 +1812,13 @@ def write_scenario(stack, env, data):
             focus(window)
             capture("git-mode")
             variant = os.getenv("F04_GIT_STATE")
-            if variant=="dirty":
+            if variant in ("staged", "modified"):
+                tracked = project / "Main-example.py"
+                saved = tracked.read_bytes()
+                tracked.write_text("answer = 99\n")
+                if variant == "staged":
+                    subprocess.run(["git", "add", tracked.name], cwd=project, env=env, check=True)
+            if variant == "dirty":
                 (project / "local-note").write_text("local")
             if variant=="kill":
                 marker=profile/"fetching"
@@ -1795,8 +1834,32 @@ def write_scenario(stack, env, data):
             time.sleep(2)
             fault = os.getenv("F04_GIT_FAULT")
 
+            def restart_and_grant():
+                git_owner.kill()
+                git_owner.wait(timeout=6)
+                desktop_process.terminate()
+                desktop_process.wait(timeout=6)
+                launch(stack, [hub, "--service"], env)
+                time.sleep(1)
+                launch(stack, [hub], env)
+                replacement = open_desktop_window()
+                time.sleep(2)
+                focus(window)
+                capture("interrupted")
+                for name, states in [("project", ["pending"]), ("git", ["granted", "pending"])]:
+                    keys("Tab", "Return")
+                    time.sleep(2)
+                    capture(name + "-access-again")
+                    rows = permissions(replacement, name + "-grant-again", states)
+                    click(180, rows[-1])
+                    time.sleep(3)
+                    focus(window)
+                    capture(name + "-recovered")
+
             def recover():
-                if os.getenv("F04_EDIT_BEFORE_LOOKUP"):
+                if variant == "restart":
+                    restart_and_grant()
+                elif os.getenv("F04_EDIT_BEFORE_LOOKUP"):
                     click(555, 145)
                     keys("ctrl+End")
                     type_text(" changed")
@@ -1805,14 +1868,27 @@ def write_scenario(stack, env, data):
                     click(1120, 243)
                 else:
                     keys("Tab", "Return")
-                time.sleep(1)
-                rows = permissions(desktop, "git-regrant", ["granted", "granted", "pending"])
-                click(180, rows[-1])
-                time.sleep(3)
-                focus(window)
+                if variant != "restart":
+                    time.sleep(1)
+                    rows = permissions(desktop, "git-regrant", ["granted", "granted", "pending"])
+                    click(180, rows[-1])
+                    time.sleep(3)
+                    focus(window)
                 capture("git-recovered")
                 submitted, = [item["params"] for item in frames if item["method"] == fault]
+                if variant == "evicted":
+                    checked, = [item["params"] for item in frames if item["method"] == "operations.get"]
+                    assert submitted["operation_id"] == checked["operation_id"]
+                    keys("Tab", "Return")
+                    time.sleep(1)
+                    capture("finish-evicted")
+                    assert methods().count("operations.get") == 1
+                    assert not {"git.preview", "tasks.preview", "git.prepare"}.intersection(methods())
+                    print("PASS evicted receipt", checked["operation_id"])
+                    return
                 receipt = replies["operations.get"]
+                if variant == "restart":
+                    assert receipt["project_id"] != submitted["project_id"]
                 assert submitted["operation_id"] == receipt["operation_id"]
                 assert receipt["task"]["task_id"] == "3"
                 assert len(task().get("runs", [])) == int(fault in ("tasks.start", "queue.enqueue"))
@@ -1842,9 +1918,14 @@ def write_scenario(stack, env, data):
                 assert methods().count('tasks.create')==1 and 'tasks.preview' not in methods()
                 print("PASS no recovery on replacement")
                 return
-            if variant=="dirty":
-                print("Dirty",replies.get("git.preview"),flush=True)
-                (project/"local-note").unlink()
+            if variant in ("dirty", "staged", "modified"):
+                print("Dirty", replies.get("git.preview"), flush=True)
+                if variant == "dirty":
+                    (project / "local-note").unlink()
+                else:
+                    tracked.write_bytes(saved)
+                    if variant == "staged":
+                        subprocess.run(["git", "add", tracked.name], cwd=project, env=env, check=True)
                 capture("clean")
                 keys("Tab","Return")
                 time.sleep(2)
@@ -1859,34 +1940,8 @@ def write_scenario(stack, env, data):
                 assert task()["git"]["state"].lower()=="preparing"
                 before, = [f["params"] for f in frames if f["method"]=="git.prepare"]
                 print("fetch",before,flush=True)
-                git_owner.kill()
-                git_owner.wait(timeout=6)
-                desktop_process.terminate()
-                desktop_process.wait(timeout=6)
-                new_owner=launch(stack,[hub,"--service"],env)
-                wait_for(lambda: task()["git"]["state"].lower()=="interrupted","interrupted")
-                launch(stack,[hub],env)
-                new_desktop=open_desktop_window()
-                time.sleep(2)
-                focus(window)
-                capture("interrupted")
-                keys("Tab","Return")
-                time.sleep(2)
-                capture("attempted")
-                print("After restart",methods(),flush=True)
-                rows=permissions(new_desktop,"grant2",["pending"])
-                click(180,rows[-1])
-                time.sleep(3)
-                focus(window)
-                capture("found")
-                keys("Tab","Return")
-                time.sleep(2)
-                capture("git-access-again")
-                rows=permissions(new_desktop,"grant3",["granted","pending"])
-                click(180,rows[-1])
-                time.sleep(3)
-                focus(window)
-                capture("git-interrupted")
+                restart_and_grant()
+                assert task()["git"]["state"].lower()=="interrupted"
                 print("After grant",methods(),replies.get('git.status'),flush=True)
                 assert methods().count("git.prepare")==1 and not task().get('runs')
                 assert replies["git.status"]["state"]=="Interrupted"
@@ -1926,10 +1981,58 @@ def write_scenario(stack, env, data):
                 return
             print("book",task(),flush=True)
             assert not task().get("runs") and task()["git"]["state"].lower()=="ready"
-            keys("Tab")
-            if git_case.endswith("queue"):
+            if os.getenv("F04_GIT_FILES"):
+                keys("alt+1")
+                time.sleep(1)
+                keys("shift+Down","Menu")
+                capture("files-menu")
+                menu_y = 605 if git_case.startswith("isolated") else 579
+                click(1215, menu_y + (78 if os.getenv("F04_GIT_TESTS") else 0))
+                time.sleep(2)
+                capture("file-added")
+                assert not any(item["method"] == "tasks.preview" for item in frames)
+                if not os.getenv("F04_GIT_TESTS"):
+                    keys("Tab","Tab")
+            if os.getenv("F04_GIT_TESTS"):
+                keys("ctrl+alt+n" if os.getenv("F04_BUILD_ONLY") else "ctrl+alt+t")
+                time.sleep(6)
+                capture("failed-tests")
+                click(960 if os.getenv("F04_BUILD_ONLY") else (854 if english else 823), 635)
+                time.sleep(2)
+                capture("tests-added")
+                if os.getenv("F04_SUBSET") == "history":
+                    toggle = project / "target/round-b"
+                    toggle.touch()
+                    keys("ctrl+alt+t")
+                    time.sleep(6)
+                    capture("second-failure")
+                    click(854 if english else 823, 635)
+                    time.sleep(2)
+                    toggle.unlink()
+                    capture("second-added")
+                if os.getenv("F04_SUBSET"):
+                    keys(*(["shift+Tab"] * 4))
+                    capture("to-remove")
+                    keys("Return")
+                    if os.getenv("F04_SUBSET") == "history":
+                        for name in ("diagnostic", "command"):
+                            time.sleep(0.7)
+                            click(1100, 806)
+                            capture("excluded-" + name)
+                    capture("removed")
+                assert not any(item["method"] == "tasks.preview" for item in frames)
+            if os.getenv("F04_SUBSET"):
+                click(1110, 870 if git_case.endswith("queue") else 839)
+            elif os.getenv("F04_GIT_TESTS"):
+                keys("shift+Tab","shift+Tab")
+                if not git_case.endswith("queue"):
+                    keys("shift+Tab")
+            else:
                 keys("Tab")
-            keys("Return")
+                if git_case.endswith("queue"):
+                    keys("Tab")
+            if not os.getenv("F04_SUBSET"):
+                keys("Return")
             time.sleep(2)
             capture("git-plan")
             if fault == "stale-start":
@@ -1972,6 +2075,51 @@ def write_scenario(stack, env, data):
             target = plan["context"]["target"]
             actual = json.loads(line)
             assert actual == dict(cwd=target["actual_root"], branch=target["branch"], sha=target["sha"], prompt=plan["prompt"])
+            if os.getenv("F04_GIT_FILES"):
+                assert "another = 43" in actual["prompt"] and "answer = 42" in actual["prompt"]
+            if os.getenv("F04_BUILD_ONLY"):
+                sources, = [frame["params"]["sources"] for frame in frames if frame["method"] == "tasks.preview"]
+                command, = [item for item in sources if item["kind"] == "command"]
+                assert "Module: ." in command["text"] and "cargo" in command["command"]
+                assert "missing" in command["text"] and "/tmp/" not in command["text"]
+                assert any(item["kind"] == "diagnostic" and item["path"] == "src/lib.rs" for item in sources)
+                assert all(item["kind"] != "test" for item in sources)
+            elif os.getenv("F04_GIT_TESTS"):
+                assert "check_result" in actual["prompt"]
+                assert '"kind":"diagnostic"' in actual["prompt"]
+                import uuid
+                call = ipc_caller(stack, data)
+                call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+                grant = call("access.request", root=str(project), actions=["tasks.read", "interactions"])
+                time.sleep(1)
+                rows = permissions(desktop, "completion-consent", ["granted", "granted", "pending"])
+                click(180, rows[-1])
+                time.sleep(1)
+                scope = call("access.status", request_id=grant["request_id"])["project_id"]
+                call("events.subscribe", project_id=scope)
+                pending, = call("approvals.list", project_id=scope)["pending"]
+                assert pending["task_id"] == "3"
+                call("approvals.respond", project_id=scope, task_id="3", expected_revision=pending["revision"],
+                     run_token=pending["run_token"], request_id=pending["request_id"],
+                     operation_id=str(uuid.uuid4()), allow=True)
+                focus(window)
+                marker = Path(actual["cwd"]) / "target/observed-test"
+                unselected = marker.with_name("unselected")
+                unselected.unlink(missing_ok=True)
+                marker.unlink(missing_ok=True)
+                time.sleep(4)
+                capture("repeat-prompt")
+                print("Attempt before rerun", task()["runs"][0].get("status"), flush=True)
+                keys("Tab", "Return")
+                time.sleep(4)
+                capture("repeat-result")
+                assert marker.read_text() == actual["cwd"]
+                if os.getenv("F04_SUBSET"):
+                    sent, = [frame["params"]["sources"] for frame in frames if frame["method"] == "tasks.preview"]
+                    assert [source["test_name"] for source in sent if source["kind"] == "test"] == ["check_result"]
+                    assert not unselected.exists()
+                assert len(task()["runs"]) == 1
+                assert all(kind in actual["prompt"] for kind in ('"kind":"command"', '"kind":"test"'))
             assert actual["cwd"] == (str(project) if git_case.startswith("shared") else str(project / ".agent-hub-worktrees/3"))
             assert "draft = 71" in actual["prompt"] and (project / "Main-example.py").read_text() == original_file
             assert subprocess.check_output(["git", "branch", "--show-current"], cwd=project, text=True).strip() == (
