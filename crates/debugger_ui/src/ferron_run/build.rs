@@ -1367,6 +1367,7 @@ impl Entry {
                         .and_then(|(_, location)| location.as_ref())
                         .and_then(target);
                     problems.push(Problem {
+                        diagnostic: None,
                         source: "Tests",
                         message,
                         warning: false,
@@ -1404,6 +1405,7 @@ impl Entry {
                     message
                 };
                 problems.push(Problem {
+                    diagnostic: None,
                     source: "Build",
                     message: message.to_owned(),
                     warning,
@@ -1413,6 +1415,7 @@ impl Entry {
         }
         if self.status == "Failed" && problems.iter().skip(start).all(|problem| problem.warning) {
             problems.push(Problem {
+                diagnostic: None,
                 source: if self.spec.mode == Mode::Test {
                     "Tests"
                 } else {

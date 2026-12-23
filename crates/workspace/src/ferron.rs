@@ -224,7 +224,15 @@ impl FolderRole {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProblemDiagnostic {
+    pub provider: String,
+    pub code: Option<String>,
+    pub end: (u32, u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Problem {
+    pub diagnostic: Option<ProblemDiagnostic>,
     pub source: &'static str,
     pub message: String,
     pub warning: bool,

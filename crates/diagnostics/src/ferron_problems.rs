@@ -188,7 +188,7 @@ impl Render for ProblemsPanel {
             .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
-        let mut details = std::collections::HashMap::new();
+
         let project = self.project.read(cx);
         for path in project
             .diagnostic_summaries(false, cx)
@@ -220,25 +220,15 @@ impl Render for ProblemsPanel {
                 let point = entry.range.start;
                 let problem = Problem {
                     source: "LSP",
-                    message: diagnostic
-                        .message
-                        .as_str()
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
+                    message: diagnostic.message.to_string(),
+                    diagnostic: Some(workspace::ferron::ProblemDiagnostic {
+                        provider: diagnostic.source.as_deref().unwrap_or("LSP").to_owned(),
+                        code: diagnostic.code.as_ref().map(ToString::to_string),
+                        end: (entry.range.end.row, entry.range.end.column),
+                    }),
                     warning,
                     target: Some((path.clone(), point.row, point.column)),
                 };
-                details.insert(
-                    problem.clone(),
-                    (
-                        diagnostic.source.as_deref().unwrap_or("LSP").to_owned(),
-                        diagnostic.code.as_ref().map(ToString::to_string),
-                        entry.range.end.row,
-                        diagnostic.message.to_string(),
-                    ),
-                );
                 if self.filter == "Inspect Code"
                     && self.scan.includes(&path)
                     && (!warning || diagnostics.include_warnings)
@@ -311,13 +301,14 @@ impl Render for ProblemsPanel {
                     .iter()
                     .filter_map(|row| {
                         let (_, start, _) = row.target.as_ref()?;
-                        let mut problem = row.clone();
-                        let (source, code, end, message) =
-                            details.get(row).cloned().unwrap_or_else(|| {
-                                (row.source.to_string(), None, *start, row.message.clone())
-                            });
-                        problem.message = message;
-                        Some((problem, source, code, end))
+                        let (source, code, end) = row
+                            .diagnostic
+                            .as_ref()
+                            .map(|detail| {
+                                (detail.provider.clone(), detail.code.clone(), detail.end.0)
+                            })
+                            .unwrap_or_else(|| (row.source.to_string(), None, *start));
+                        Some((row.clone(), source, code, end))
                     })
                     .collect::<Vec<_>>();
                 Button::new(id, label)
@@ -393,7 +384,9 @@ impl Render for ProblemsPanel {
                             .cloned()
                             .collect(),
                     ));
-                if let Some((source, Some(code), _, _)) = details.get(row) {
+                if let Some(detail) = &row.diagnostic
+                    && detail.code.is_some()
+                {
                     toolbar = toolbar.child(add(
                         "hub-code",
                         if russian {
@@ -404,8 +397,9 @@ impl Render for ProblemsPanel {
                         self.rows
                             .iter()
                             .filter(|other| {
-                                details.get(*other).is_some_and(|(name, key, _, _)| {
-                                    name == source && key.as_ref() == Some(code)
+                                other.diagnostic.as_ref().is_some_and(|candidate| {
+                                    candidate.provider == detail.provider
+                                        && candidate.code == detail.code
                                 })
                             })
                             .cloned()
@@ -768,6 +762,7 @@ fn cycles_over_locations_and_skips_unlocated_failures() -> anyhow::Result<()> {
     )
         .into();
     let problem = |line: Option<u32>| Problem {
+        diagnostic: None,
         source: "Tests",
         message: "test".into(),
         warning: false,
@@ -779,7 +774,27 @@ fn cycles_over_locations_and_skips_unlocated_failures() -> anyhow::Result<()> {
     let mut lsp = problem(Some(3));
     lsp.source = "LSP";
     lsp.message = "missing".into();
-    assert_eq!(combined_rows(&[build.clone(), lsp.clone()]).len(), 1);
+    lsp.diagnostic = Some(workspace::ferron::ProblemDiagnostic {
+        provider: "rustc".into(),
+        code: Some("E0425".into()),
+        end: (4, 8),
+    });
+    let mut second = lsp.clone();
+    second.message.push_str("\ndetail");
+    let mut third = lsp.clone();
+    if let Some(detail) = &mut third.diagnostic {
+        detail.end.1 += 1;
+    }
+    let merged = combined_rows(&[build.clone(), lsp.clone(), second.clone(), third.clone()]);
+    assert_eq!(merged.len(), 3);
+    assert_eq!(
+        merged.first().and_then(|item| item.diagnostic.as_ref()),
+        lsp.diagnostic.as_ref()
+    );
+    assert_eq!(
+        std::collections::HashSet::from([lsp.clone(), second, third]).len(),
+        3
+    );
     lsp.message = "another error".into();
     assert_eq!(combined_rows(&[build, lsp]).len(), 2);
     let rows = [
@@ -820,6 +835,7 @@ fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
                             }))
                 });
             if let Some(build) = duplicate {
+                *build = row.clone();
                 build.source = "LSP + Build";
                 continue;
             }

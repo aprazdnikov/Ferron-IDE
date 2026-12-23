@@ -819,6 +819,7 @@ mod tests {
             groups.0.insert(
                 category.clone(),
                 vec![Problem {
+                    diagnostic: None,
                     source: "LSP",
                     message: category.1,
                     warning: true,
