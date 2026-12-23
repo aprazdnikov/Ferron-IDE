@@ -1611,6 +1611,20 @@ fn hub_line(line: &str) -> String {
 
 #[test]
 fn filters_private_build_lines_before_drafting() {
+    for quote in ['`', '"', '\''] {
+        let message = format!(
+            "src/lib.rs:3: couldn't read {quote}/opt/example/Team Green/private.h{quote} missing"
+        );
+        assert_eq!(
+            hub_relative(&message, std::path::Path::new("/repo")),
+            "src/lib.rs:3: couldn't read [••••] missing"
+        );
+        let relative = format!("see {quote}src/Team Green/public.h{quote}");
+        assert_eq!(
+            hub_relative(&relative, std::path::Path::new("/repo")),
+            relative
+        );
+    }
     for message in [
         "could not read `/opt/example/missing.rs`",
         "missing header /opt/example/problem.h",

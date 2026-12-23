@@ -559,7 +559,9 @@ pub fn private_hub_path(line: &str) -> bool {
     line.contains(['\\', '~'])
         || line.contains("://")
         || line
-            .split(|c: char| c.is_whitespace() || "`=<>:()[],@;|{}'\"".contains(c))
+            .split(|character: char| {
+                character.is_whitespace() || "`=<>:()[],@;|{}'\"".contains(character)
+            })
             .any(|word| {
                 word.starts_with('/')
                     || (word.starts_with('-')
@@ -583,8 +585,21 @@ pub fn private_hub_path(line: &str) -> bool {
 }
 
 pub fn clean_hub_message(message: &str) -> String {
+    let mut quote = None;
+    let mut previous = None;
     message
-        .split_inclusive(char::is_whitespace)
+        .split_inclusive(|character: char| {
+            if quote == Some(character) {
+                quote = None;
+            } else if quote.is_none()
+                && (matches!(character, '"' | '`')
+                    || (character == '\'' && !previous.is_some_and(char::is_alphanumeric)))
+            {
+                quote = Some(character);
+            }
+            previous = Some(character);
+            quote.is_none() && character.is_whitespace()
+        })
         .map(|part| {
             if private_hub_path(part) {
                 format!("[••••]{}", &part[part.trim_end().len()..])
