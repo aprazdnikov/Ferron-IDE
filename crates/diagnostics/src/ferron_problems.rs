@@ -41,7 +41,7 @@ struct ProblemBaseline {
     task: String,
     run: u32,
     root: std::path::PathBuf,
-    pending: BTreeSet<(ProjectPath, usize)>,
+    pending: BTreeSet<(ProjectPath, usize, Option<String>)>,
     previous: std::collections::HashSet<Problem>,
     pending_build: bool,
     filter: &'static str,
@@ -125,10 +125,26 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
                     language_server_id,
                 } = event
                 {
+                    let store = project.read(cx).lsp_store();
+                    let status = store
+                        .read(cx)
+                        .language_server_statuses()
+                        .find(|(id, _)| id == language_server_id)
+                        .map(|(_, status)| status);
                     for saved in &mut this.baselines {
-                        for path in paths {
-                            saved.pending.remove(&(path.clone(), language_server_id.0));
-                        }
+                        saved.pending.retain(|(path, original, other_tree)| {
+                            if !paths.contains(path) {
+                                return true;
+                            }
+                            if let Some(name) = other_tree {
+                                !status.is_some_and(|current| {
+                                    current.name.0.as_ref() == name.as_str()
+                                        && current.worktree == Some(path.worktree_id)
+                                })
+                            } else {
+                                *original != language_server_id.0
+                            }
+                        });
                     }
                     cx.notify();
                     let project = project.read(cx);
@@ -223,6 +239,8 @@ impl ProblemsPanel {
                 let Some((path, ..)) = &mut row.target else {
                     continue;
                 };
+                let original_tree = path.worktree_id;
+                let changed_tree = original_tree != tree;
                 path.worktree_id = tree;
                 let position = scopes.iter().position(|saved| {
                     saved.filter == source.filter
@@ -252,12 +270,23 @@ impl ProblemsPanel {
                     }
                 };
                 if let Some(server) = source.server {
-                    scope.pending.insert((path.clone(), server));
+                    let other_tree = if changed_tree {
+                        let store = project.lsp_store();
+                        store
+                            .read(cx)
+                            .language_server_statuses()
+                            .find(|(id, _)| id.0 == server)
+                            .map(|(_, status)| status.name.0.to_string())
+                    } else {
+                        None
+                    };
+                    scope.pending.insert((path.clone(), server, other_tree));
                 }
                 scope.pending_build |= row.source.contains("Build") || row.source == "Tests";
                 if scope.files.insert(path.clone()) {
                     for mut prior in source.previous.iter().cloned() {
                         if let Some((old, ..)) = &mut prior.target
+                            && old.worktree_id == original_tree
                             && old.path == path.path
                         {
                             old.worktree_id = tree;
@@ -347,6 +376,9 @@ impl Render for ProblemsPanel {
                     target: Some((path.clone(), point.row, point.column)),
                 };
                 servers.insert(problem.clone(), server.0);
+                let mut merged = problem.clone();
+                merged.source = "LSP + Build";
+                servers.insert(merged, server.0);
                 if self.filter == "Inspect Code"
                     && self.scan.includes(&path)
                     && (!warning || diagnostics.include_warnings)
