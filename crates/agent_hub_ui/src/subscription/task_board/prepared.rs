@@ -10,6 +10,7 @@ pub(super) enum Action {
     Shared,
     Isolated,
     Prepare,
+    Refresh,
     Status,
     Reauthorize,
     Preview(bool),
@@ -32,17 +33,40 @@ enum Stage {
     Choose,
     Created(OperationId),
     Review(Review),
+    Refresh(git::Plan),
     Preparing(git::Plan, git::Prepare),
     Ready(git::Plan, git::Outcome),
     Preview(context::ContextPreview, context::ContextPlan, bool),
-    Submitted(OperationId, String),
-    Done(Receipt),
+    Submitted(OperationId, String, bool),
+    Done(Receipt, bool),
 }
 
 impl Flow {
     fn perform(&mut self, action: Action, draft: &ContextDraft, home: &Path) -> Result<()> {
         let operation = OperationId(Uuid::new_v4());
+        if action == Action::Reauthorize
+            && self.reconnect
+            && matches!(self.stage, Stage::Created(_) | Stage::Submitted(..))
+        {
+            self.stand.renew(home, operation, || {})?;
+            self.reconnect = false;
+            return self.perform(Action::Lookup, draft, home);
+        }
         match (&self.stage, action) {
+            (Stage::Refresh(plan), Action::Refresh) => {
+                let rules = self.stand.rules()?;
+                let refreshed = self.stand.preview(
+                    plan.task_id.clone(),
+                    rules.rules_revision,
+                    plan.branch.clone(),
+                )?;
+                ensure!(
+                    refreshed.plan().mode == plan.mode
+                        && refreshed.plan().expected_revision.0 == plan.expected_revision.0,
+                    "Task changed"
+                );
+                self.stage = Stage::Review(refreshed);
+            }
             (Stage::Choose, Action::Shared | Action::Isolated) => {
                 self.stage = Stage::Created(operation.clone());
                 let receipt = self.stand.create(
@@ -70,6 +94,7 @@ impl Flow {
                     anyhow::bail!("Review required")
                 };
                 let plan = review.plan().clone();
+                self.stage = Stage::Refresh(plan.clone());
                 let request = self.stand.confirm(review, operation)?;
                 self.stage = Stage::Preparing(plan, request);
                 self.perform(Action::Status, draft, home)?;
@@ -111,15 +136,15 @@ impl Flow {
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
-                self.stage = Stage::Submitted(operation.clone(), task.clone());
+                self.stage = Stage::Submitted(operation.clone(), task.clone(), queue);
                 let receipt = self.stand.launch(query, &plan, queue, operation)?;
                 ensure!(receipt.task.task_id == task, "Wrong task");
-                self.stage = Stage::Done(receipt);
+                self.stage = Stage::Done(receipt, queue);
             }
-            (Stage::Submitted(id, task), Action::Lookup) => {
+            (Stage::Submitted(id, task, queue), Action::Lookup) => {
                 let receipt = self.stand.lookup(id.clone())?;
                 ensure!(receipt.task.task_id == *task, "Wrong task");
-                self.stage = Stage::Done(receipt);
+                self.stage = Stage::Done(receipt, *queue);
             }
             _ => anyhow::bail!("Review required"),
         }
@@ -278,9 +303,31 @@ impl Board {
                     },
                 ));
             }
-            Stage::Created(id) | Stage::Submitted(id, _) => {
+            Stage::Created(id) | Stage::Submitted(id, _, _) => {
                 body = body.child(Label::new(id.0.to_string()));
-                actions.push((Action::Lookup, UiLanguage::label(cx, "Check receipt")));
+                if flow.reconnect {
+                    actions.push((
+                        Action::Reauthorize,
+                        if ru {
+                            "Запросить доступ и проверить квитанцию"
+                        } else {
+                            "Request access and check receipt"
+                        },
+                    ));
+                } else {
+                    actions.push((Action::Lookup, UiLanguage::label(cx, "Check receipt")));
+                }
+            }
+            Stage::Refresh(plan) => {
+                body = body.child(Label::new(format!("#{} · {}", plan.task_id, plan.branch)));
+                actions.push((
+                    Action::Refresh,
+                    if ru {
+                        "Обновить просмотр Git"
+                    } else {
+                        "Refresh Git preview"
+                    },
+                ));
             }
             Stage::Review(review) => {
                 let plan = review.plan();
@@ -310,7 +357,7 @@ impl Board {
                         .color(Color::Warning),
                     )
                     .child(Label::new(format!(
-                        "{} · {}\n{} → {}\nHEAD {}\n{} / {}\n{:?} → {}\n{}\n{:?}\n{:?}",
+                        "{} · {}\n{} → {}\nHEAD {}\n{} / {}\n{} → {}\n{}\n{} · {} · {}\n{} · {} · {}",
                         plan.repository_id,
                         plan.actual_root,
                         plan.current_branch,
@@ -318,11 +365,11 @@ impl Board {
                         plan.head,
                         plan.base.remote,
                         plan.base.branch,
-                        plan.base.local_sha,
+                        plan.base.local_sha.as_deref().unwrap_or("—"),
                         plan.base.cached_sha,
                         plan.execution_dir,
-                        plan.changes,
-                        plan.tree
+                        if ru {"Изменения"}else{"Changes"}, plan.changes.total,plan.changes.sample.join(", "),
+                        if ru {"Файлы"}else{"Files"},plan.tree.total,plan.tree.sample.join(", ")
                     )));
             }
             Stage::Preparing(_, request) => {
@@ -369,6 +416,26 @@ impl Board {
             }
             Stage::Preview(_, plan, queue) => {
                 let target = &plan.context.target;
+                let disk = match plan
+                    .context
+                    .sources
+                    .first()
+                    .map(|source| source.disk.as_str())
+                {
+                    Some("matches") => "Matches disk",
+                    Some("differs") => "Differs from disk",
+                    _ => "Disk comparison unavailable",
+                };
+                body = body.child(Label::new(format!(
+                    "IDE · {} · {}",
+                    UiLanguage::label(cx, disk),
+                    match (*queue, ru) {
+                        (true, true) => "Очередь",
+                        (true, false) => "Queue",
+                        (false, true) => "Запуск",
+                        (false, false) => "Launch",
+                    }
+                )));
                 body = body.child(Label::new(format!(
                     "{} · {}\n{}\n{}",
                     target.actual_root,
@@ -386,7 +453,13 @@ impl Board {
                     },
                 ));
             }
-            Stage::Done(receipt) => {
+            Stage::Done(receipt, queue) => {
+                body = body.child(Label::new(match (*queue, ru) {
+                    (true, true) => "Постановка подтверждена",
+                    (true, false) => "Enqueue confirmed",
+                    (false, true) => "Запуск подтверждён",
+                    (false, false) => "Launch confirmed",
+                }));
                 body = body.child(Label::new(format!(
                     "#{} · {}",
                     receipt.task.task_id, receipt.operation_id.0

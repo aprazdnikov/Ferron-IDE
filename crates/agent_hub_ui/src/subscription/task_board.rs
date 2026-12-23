@@ -2127,7 +2127,11 @@ impl Render for Board {
                     cx,
                 ));
         }
-        if let Some(choice) = &self.contexts.choice {
+        #[cfg(feature = "git-context-test")]
+        let local_hint = self.git.is_none();
+        #[cfg(not(feature = "git-context-test"))]
+        let local_hint = true;
+        if local_hint && let Some(choice) = &self.contexts.choice {
             body = body
                 .child(Label::new(label(if self.editing {
                     "The selection stays local until you request a preview."

@@ -265,6 +265,22 @@ impl Stand {
             request.project_id == self.project.project_id && access != request.operation_id,
             "Wrong recovery scope"
         );
+        self.renew(home, access, pending)?;
+        let mut lookup = request.clone();
+        lookup.project_id = self.project.project_id.clone();
+        Ok(lookup)
+    }
+
+    pub fn renew(
+        &mut self,
+        home: &Path,
+        access: OperationId,
+        pending: impl FnOnce(),
+    ) -> Result<()> {
+        ensure!(
+            self.profile.matches(home) && self.directory.matches(&home.join("repo")),
+            "Profile or root replaced"
+        );
         let replacement = Self::request(home, access, pending)?;
         ensure!(
             self.profile.matches(home)
@@ -273,10 +289,8 @@ impl Stand {
                     .matches(Path::new(&replacement.project.actual_root)),
             "Root changed during grant"
         );
-        let mut lookup = request.clone();
-        lookup.project_id = replacement.project.project_id.clone();
         *self = replacement;
-        Ok(lookup)
+        Ok(())
     }
 
     pub fn reconcile(&mut self, request: &Prepare) -> Result<Outcome> {
@@ -536,6 +550,22 @@ impl Stand {
             Mode::Shared => "shared",
         }
         .into();
+        let allowed = |actions: &[String]| {
+            actions.iter().any(|name| name == "tasks.preview")
+                && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
+        };
+        ensure!(
+            self.connection
+                .client
+                .view()
+                .is_some_and(
+                    |view| view.tasks.iter().any(|card| card.task_id == query.task_id
+                        && card.revision.0 == ready.revision.0
+                        && !card.archived
+                        && allowed(&card.allowed_actions))
+                ),
+            "Task preview unavailable"
+        );
         let card = self
             .connection
             .client
@@ -546,7 +576,7 @@ impl Stand {
             .map_err(failure)?
             .task;
         ensure!(
-            card.revision.0 == ready.revision.0 && !card.archived,
+            card.revision.0 == ready.revision.0 && !card.archived && allowed(&card.allowed_actions),
             "Task changed"
         );
         let result = if queue {
