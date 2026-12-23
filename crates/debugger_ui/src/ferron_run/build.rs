@@ -1571,9 +1571,13 @@ fn hub_line(line: &str) -> String {
         || line.contains(['\\', '~'])
         || line.contains("://")
         || line
-            .split(|c: char| c.is_whitespace() || "=:()[]'\"".contains(c))
+            .split(|c: char| c.is_whitespace() || "=<>:()[]'\"".contains(c))
             .any(|word| {
                 word.starts_with('/')
+                    || word.contains("-I/")
+                    || word.contains("-L/")
+                    || word.contains("-isystem/")
+                    || word.contains("-iquote/")
                     || word.split('/').any(|part| {
                         part == ".."
                             || part.starts_with(".env")
@@ -1606,6 +1610,12 @@ fn hub_line(line: &str) -> String {
 
 #[test]
 fn filters_private_build_lines_before_drafting() {
+    assert_eq!(hub_line("clang -I/home/example/sdk/include"), "[••••]");
+    assert_eq!(hub_line("included from </opt/example/tool.h>"), "[••••]");
+    assert_eq!(
+        hub_line("clang -Isrc/include src/module.c"),
+        "clang -Isrc/include src/module.c"
+    );
     for line in [
         "at /home/test/file",
         "C:\\users\\test",
