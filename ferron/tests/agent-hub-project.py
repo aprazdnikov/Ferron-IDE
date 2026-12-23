@@ -1499,7 +1499,7 @@ def git_trace(stack, data):
                                 fault = os.getenv("F04_GIT_FAULT")
                                 variant = os.getenv("F04_GIT_STATE")
                                 if variant == "dequeued" and method == "queue.enqueue" and os.getenv("F04_DELAY_ACK"):
-                                    wait_for(lambda: Path("/screens/release").exists(), "dequeued before ack")
+                                    wait_for(lambda: Path("/screens/release").exists(), "dequeued before ack", timeout=45)
                                 if variant == "badack" and method in ("tasks.start", "queue.enqueue"):
                                     line = json.dumps({**frame, "result": {**frame["result"], "project_id": "foreign"}}).encode()
                                     print("Rejected acknowledgement", method, flush=True)
@@ -1597,7 +1597,7 @@ def write_scenario(stack, env, data):
                 '#[test] fn check_result(){std::fs::write("target/observed-test",std::env::current_dir().unwrap().display().to_string()).unwrap();assert_eq!(1,2); }\n'
             )
             if os.getenv("F04_BUILD_ONLY"):
-                broken = 'pub const BROKEN: &str = include_str!("/opt/example/missing.rs");' if os.getenv("F04_RUSTC_PATH") else "pub fn broken(){missing();}"
+                broken = 'pub const BROKEN: &str = include_str!("/opt/example/Team Green/private.h");' if os.getenv("F04_RUSTC_PATH") else "pub fn broken(){missing();}"
                 (project / "src/lib.rs").write_text(broken + "\n")
             if os.getenv("F04_SUBSET") == "history":
                 (project / "src/lib.rs").write_text(
@@ -2435,6 +2435,31 @@ def write_scenario(stack, env, data):
                 print("PASS missing permission")
                 return
             with subprocess.Popen(["python3","-I","/opt/scripts/ferron-observe-input.py",str(profile)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as observer_input:
+                def request_decision_access():
+                    import uuid
+                    call = ipc_caller(stack, data)
+                    call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
+                    grant = call("access.request", root=str(project), actions=["tasks.read", "interactions"])
+                    time.sleep(1)
+                    rows = permissions(desktop, "completion-consent", ["granted", "granted", "pending"])
+                    click(180, rows[-1])
+                    time.sleep(1)
+                    scope = call("access.status", request_id=grant["request_id"])["project_id"]
+                    call("events.subscribe", project_id=scope)
+                    return call, scope
+
+                def complete_attempt():
+                    import uuid
+                    call, scope = decision_access or request_decision_access()
+                    pending, = wait_for(lambda: call("approvals.list", project_id=scope)["pending"], "pending approval")
+                    assert pending["task_id"] == "3"
+                    call("approvals.respond", project_id=scope, task_id="3", expected_revision=pending["revision"],
+                         run_token=pending["run_token"], request_id=pending["request_id"],
+                         operation_id=str(uuid.uuid4()), allow=True)
+
+                decision_access = request_decision_access() if os.getenv("F04_FOREIGN") == "completed" else None
+                if decision_access:
+                    focus(window)
                 try:
                     assert "Waiting for one fixture input" in observer_input.stderr.readline()
                     if variant in ("dequeued", "forged"):
@@ -2459,7 +2484,7 @@ def write_scenario(stack, env, data):
                         (profile / "hold-slot").unlink()
                         card = peer("tasks.get", **detail)
                         assert not card.get("attempts")
-                        if os.getenv("F04_DELAY_ACK"):
+                        if os.getenv("F04_DELAY_ACK") and not os.getenv("F04_FOREIGN"):
                             held = counts()
                             Path("/screens/release").touch()
                             time.sleep(3)
@@ -2496,7 +2521,8 @@ def write_scenario(stack, env, data):
             actual = json.loads(line)
             assert actual == dict(cwd=target["actual_root"], branch=target["branch"], sha=target["sha"], prompt=plan["prompt"])
             if os.getenv("F04_RUSTC_PATH") or os.getenv("F04_LSP_PATH"):
-                assert "/opt/example" not in actual["prompt"] and "/opt/example" not in str(frames)
+                for private in ["/opt/example", "Green/private.h"]:
+                    assert private not in actual["prompt"] and private not in str(frames)
             if os.getenv("F04_GIT_FILES"):
                 assert "another = 43" in actual["prompt"] and "answer = 42" in actual["prompt"]
             if os.getenv("F04_BUILD_ONLY"):
@@ -2534,21 +2560,33 @@ def write_scenario(stack, env, data):
                     keys("ctrl+alt+m")
                     time.sleep(3)
                     capture("stopped-lsp-before")
-                import uuid
-                call = ipc_caller(stack, data)
-                call("system.hello", client="ferron", min_version="1.0", max_version="1.1")
-                grant = call("access.request", root=str(project), actions=["tasks.read", "interactions"])
-                time.sleep(1)
-                rows = permissions(desktop, "completion-consent", ["granted", "granted", "pending"])
-                click(180, rows[-1])
-                time.sleep(1)
-                scope = call("access.status", request_id=grant["request_id"])["project_id"]
-                call("events.subscribe", project_id=scope)
-                pending, = call("approvals.list", project_id=scope)["pending"]
-                assert pending["task_id"] == "3"
-                call("approvals.respond", project_id=scope, task_id="3", expected_revision=pending["revision"],
-                     run_token=pending["run_token"], request_id=pending["request_id"],
-                     operation_id=str(uuid.uuid4()), allow=True)
+                if terminal := os.getenv("F04_FOREIGN"):
+                    (Path(actual["cwd"]) / "target/observed-test").unlink(missing_ok=True)
+                    if terminal == "interrupted":
+                        active, = peer("events.subscribe", project_id=detail["project_id"])["active"]
+                        peer("tasks.stop", **detail, operation_id=str(uuid.uuid4()),
+                             expected_revision=str(task()["revision"]), run_token=active["run_token"])
+                    else:
+                        complete_attempt()
+                    wait_for(lambda: peer("tasks.get", **detail)["attempts"][0]["state"] == terminal,
+                             "foreign terminal attempt")
+                    attempt, = peer("tasks.get", **detail)["attempts"]
+                    assert attempt["operation_id"] == command["operation_id"] != first["operation_id"]
+                    held = counts()
+                    Path("/screens/release").touch()
+                    focus(window)
+                    time.sleep(3)
+                    capture("arrival")
+                    keys("Tab", "Return")
+                    time.sleep(4)
+                    capture("back")
+                    after = counts()
+                    assert held[1] > before[1] >= after[1] and after[0] <= before[0]
+                    assert methods().count("queue.enqueue") == 1 and not methods().count("tasks.start")
+                    assert not (Path(actual["cwd"]) / "target/observed-test").exists()
+                    print("PASS retired queue origin", terminal, first["operation_id"], attempt)
+                    return
+                complete_attempt()
                 focus(window)
                 if variant in ("comparison", "by-type"):
                     time.sleep(4)
@@ -2595,11 +2633,17 @@ def write_scenario(stack, env, data):
                             time.sleep(1)
                             capture("outdated")
                             digest = hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16]
-                            assert digest == ("4aec495b458e8412" if english else "436fa5d4c36d1fa4"), digest
+                            assert digest == ("92f49a371a6f0bc9" if english else "f29996e88fc2407b"), digest
                         restored = "49ad88354d09c941" if english else "79ae598a1563df36"
                         wait_for(lambda: hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16] == restored,
                                  "original diagnostic in the new publication")
                         capture("current-lsp")
+                        if os.getenv("F04_STALE_VERSION"):
+                            (profile / "send-older").touch()
+                            wait_for((profile / "older-sent").exists, "late publication after current")
+                            time.sleep(2)
+                            capture("after-good")
+                            assert hashlib.sha256(panel_rows(625, 697, 42, 1010)).hexdigest()[:16] == restored
                         assert len(task()["runs"]) == 1
                         print("PASS comparison from current server and version")
                         return
@@ -2635,7 +2679,7 @@ def write_scenario(stack, env, data):
                     }
                     digest = hashlib.sha256(panel_rows(625, 725, 42, 1010)).hexdigest()[:16]
                     if os.getenv("F04_LSP_PATH"):
-                        expected["by-type"] = ("0c4eba0ade039d70", "7292aef4b1492e72")
+                        expected["by-type"] = ("bdd6166e2970f7e1", "2385f5d751a2be5d")
                     assert digest == expected[variant][0 if english else 1], (variant, digest)
                     assert len(task()["runs"]) == 1
                     print("PASS comparison fixture after one attempt")

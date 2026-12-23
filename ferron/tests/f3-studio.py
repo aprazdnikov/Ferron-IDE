@@ -99,6 +99,13 @@ def symbols(project):
                     else:
                         unchanged = rows
                     send_issues(unchanged, version=document["version"])
+                    if (project / "fixed").exists():
+                        for _ in range(240):
+                            if (project / "send-older").exists():
+                                send_issues([], version=document["version"] - 1)
+                                (project / "older-sent").touch()
+                                break
+                            time.sleep(0.05)
                 else:
                     send_issues(rows)
                 if os.getenv("F04_REFRESH") and not (project / "armed").exists():
