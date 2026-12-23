@@ -1611,6 +1611,22 @@ fn hub_line(line: &str) -> String {
 
 #[test]
 fn filters_private_build_lines_before_drafting() {
+    for line in [
+        "fatal error: /opt/example/Team Green/private.h: No such file or directory",
+        "extern location for library does not exist: /opt/example/Team Green/liblibrary.rlib",
+        "--extern library=/opt/example/Team Green/liblibrary.rlib",
+    ] {
+        let cleaned = hub_relative(line, std::path::Path::new("/repo"));
+        assert!(cleaned.ends_with("[••••]"));
+        assert!(!cleaned.contains("Green"));
+        assert!(cleaned.starts_with(line.split_whitespace().next().expect("message")));
+    }
+    assert_eq!(
+        workspace::ferron::clean_hub_message(
+            "src/main.rs: error /opt/Team Green/private.h\nsee src/lib.rs:3"
+        ),
+        "src/main.rs: error [••••]\nsee src/lib.rs:3"
+    );
     for quote in ['`', '"', '\''] {
         let message = format!(
             "src/lib.rs:3: couldn't read {quote}/opt/example/Team Green/private.h{quote} missing"

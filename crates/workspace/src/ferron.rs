@@ -585,27 +585,43 @@ pub fn private_hub_path(line: &str) -> bool {
 }
 
 pub fn clean_hub_message(message: &str) -> String {
+    message.split_inclusive('\n').map(clean_hub_line).collect()
+}
+
+fn clean_hub_line(message: &str) -> String {
     let mut quote = None;
     let mut previous = None;
-    message
-        .split_inclusive(|character: char| {
-            if quote == Some(character) {
-                quote = None;
-            } else if quote.is_none()
-                && (matches!(character, '"' | '`')
-                    || (character == '\'' && !previous.is_some_and(char::is_alphanumeric)))
-            {
-                quote = Some(character);
+    let mut cleaned = String::new();
+    for part in message.split_inclusive(|character: char| {
+        if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none()
+            && (matches!(character, '"' | '`')
+                || (character == '\'' && !previous.is_some_and(char::is_alphanumeric)))
+        {
+            quote = Some(character);
+        }
+        previous = Some(character);
+        quote.is_none() && character.is_whitespace()
+    }) {
+        if private_hub_path(part) {
+            cleaned.push_str("[••••]");
+            // A compiler may print an unquoted path containing arbitrary spaces.
+            let token = part.trim_end();
+            if !['"', '\'', '`'].iter().any(|quote| {
+                token
+                    .strip_prefix(*quote)
+                    .is_some_and(|rest| rest.ends_with(*quote))
+            }) {
+                if message.ends_with('\n') {
+                    cleaned.push('\n');
+                }
+                break;
             }
-            previous = Some(character);
-            quote.is_none() && character.is_whitespace()
-        })
-        .map(|part| {
-            if private_hub_path(part) {
-                format!("[••••]{}", &part[part.trim_end().len()..])
-            } else {
-                part.to_owned()
-            }
-        })
-        .collect()
+            cleaned.push_str(&part[token.len()..]);
+        } else {
+            cleaned.push_str(part);
+        }
+    }
+    cleaned
 }
