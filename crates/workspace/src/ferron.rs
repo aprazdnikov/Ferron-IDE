@@ -248,6 +248,7 @@ pub struct HubProblem {
     pub server: Option<usize>,
     pub server_name: Option<String>,
     pub original_warning: Option<bool>,
+    pub merged_build: Option<Problem>,
     pub row: Problem,
     pub filter: &'static str,
     pub category: Option<(String, String, String)>,
@@ -283,19 +284,10 @@ impl crate::Workspace {
             return false;
         };
         if row.build.is_some()
-            && !self.studio.build_problems.iter().any(|entry| {
-                entry.build == row.build
-                    && entry.target == row.target
-                    && entry.warning == row.warning
-                    && (entry.message == row.message
-                        || (row.source == "LSP + Build"
-                            && entry.message.split_once(": ").is_some_and(|(_, text)| {
-                                text == row.message
-                                    || text
-                                        .strip_prefix(&row.message)
-                                        .is_some_and(|suffix| suffix.starts_with(": "))
-                            })))
-            })
+            && !self
+                .studio
+                .build_problems
+                .contains(problem.merged_build.as_ref().unwrap_or(row))
         {
             return false;
         }

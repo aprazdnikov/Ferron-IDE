@@ -48,6 +48,7 @@ struct ProblemBaseline {
         Option<(text::BufferId, clock::Global)>,
     )>,
     previous: std::collections::HashSet<Problem>,
+    pairs: std::collections::HashMap<Problem, Problem>,
     pending_build: BTreeSet<(project::WorktreeId, workspace::ferron::BuildOrigin)>,
     group: Option<(String, Option<String>)>,
     filter: &'static str,
@@ -77,43 +78,35 @@ impl ProblemBaseline {
         })
     }
 
-    fn merges_sources(&self) -> bool {
-        self.filter == "All" && self.rows.iter().any(|row| row.source == "LSP + Build")
-    }
-
-    fn align_previous(&mut self) {
-        if self.merges_sources() {
-            let mut rows = self
-                .previous
-                .iter()
-                .filter(|row| self.relevant(row))
-                .cloned()
-                .collect::<Vec<_>>();
-            rows.sort_by(|left, right| {
-                (left.warning, &left.target, left.source, &left.message).cmp(&(
-                    right.warning,
-                    &right.target,
-                    right.source,
-                    &right.message,
-                ))
-            });
-            self.previous = combined_rows(&rows).into_iter().collect();
-        }
-    }
-
     fn current(&self, rows: &[Problem]) -> std::collections::HashSet<Problem> {
-        let mut relevant = rows
+        let mut current = rows
             .iter()
             .filter(|row| self.relevant(row))
             .cloned()
-            .collect::<Vec<_>>();
-        if self.merges_sources() {
-            relevant = combined_rows(&relevant);
+            .collect::<std::collections::HashSet<_>>();
+        let mut result = std::collections::HashSet::new();
+        // Only a selected visual pair represents one issue. Other rows retain their raw identity.
+        for (selected, build) in &self.pairs {
+            let mut diagnostic = selected.clone();
+            diagnostic.source = "LSP";
+            diagnostic.build = None;
+            let has_diagnostic = current.remove(&diagnostic);
+            let has_build = current.remove(build);
+            match (has_diagnostic, has_build) {
+                (true, true) => {
+                    result.insert(selected.clone());
+                }
+                (true, false) => {
+                    result.insert(diagnostic);
+                }
+                (false, true) => {
+                    result.insert(build.clone());
+                }
+                (false, false) => {}
+            }
         }
-        relevant
-            .into_iter()
-            .filter(|row| self.includes(row))
-            .collect()
+        result.extend(current.into_iter().filter(|row| self.includes(row)));
+        result
     }
 
     fn includes(&self, row: &Problem) -> bool {
@@ -405,6 +398,7 @@ impl ProblemsPanel {
                             received: Vec::new(),
                             group: source.group.clone(),
                             previous: Default::default(),
+                            pairs: Default::default(),
                             rows: Default::default(),
                             files: Default::default(),
                         });
@@ -433,10 +427,12 @@ impl ProblemsPanel {
                         }
                     }
                 }
+                if let Some(mut build) = source.merged_build {
+                    build.target.clone_from(&row.target);
+                    build.build.clone_from(&row.build);
+                    scope.pairs.insert(row.clone(), build);
+                }
                 scope.rows.insert(row);
-            }
-            for scope in &mut scopes {
-                scope.align_previous();
             }
             self.baselines.extend(scopes);
         }
@@ -573,7 +569,12 @@ impl Render for ProblemsPanel {
             });
             raw.dedup();
         }
-        let combined = combined_rows(&rows);
+        let mut pairs = std::collections::HashMap::new();
+        let combined = combine_with_origins(&rows, |merged, build| {
+            if hub_enabled {
+                pairs.insert(merged.clone(), build);
+            }
+        });
         let mut toolbar = h_flex()
             .flex_wrap()
             .gap_1()
@@ -638,6 +639,7 @@ impl Render for ProblemsPanel {
             let russian = matches!(language, UiLanguage::Russian);
             let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
             let warnings = diagnostics.include_warnings;
+            let pairs = std::sync::Arc::new(pairs);
             let servers = std::sync::Arc::new(servers);
             let server_names = std::sync::Arc::new(server_names);
             let add = |id: &'static str, label: &'static str, rows: Vec<Problem>| {
@@ -648,6 +650,7 @@ impl Render for ProblemsPanel {
                 let servers = servers.clone();
                 let names = server_names.clone();
                 let previous = previous.clone();
+                let pairs = pairs.clone();
                 Button::new(id, label)
                     .disabled(sources.is_empty())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -667,6 +670,7 @@ impl Render for ProblemsPanel {
                                         }),
                                     server: identity.map(|entry| entry.0),
                                     original_warning: identity.map(|entry| entry.1),
+                                    merged_build: pairs.get(row).cloned(),
                                     server_name: identity
                                         .and_then(|entry| names.get(&entry.0))
                                         .cloned(),
@@ -1204,7 +1208,15 @@ fn cycles_over_locations_and_skips_unlocated_failures() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
+    combine_with_origins(rows, |_, _| {})
+}
+
+fn combine_with_origins(
+    rows: &[Problem],
+    mut paired: impl FnMut(&Problem, Problem),
+) -> Vec<Problem> {
     let mut result = Vec::new();
     for row in rows {
         if row.source == "LSP" && row.target.is_some() {
@@ -1225,10 +1237,10 @@ fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
                             }))
                 });
             if let Some(build) = duplicate {
-                let origin = build.build.clone();
-                *build = row.clone();
-                build.build = origin;
+                let original = std::mem::replace(build, row.clone());
+                build.build.clone_from(&original.build);
                 build.source = "LSP + Build";
+                paired(build, original);
                 continue;
             }
         }
@@ -1286,6 +1298,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         server: Some(47),
         server_name: None,
         original_warning: None,
+        merged_build: None,
         filter: "All",
         category: None,
         warnings: true,
@@ -1407,6 +1420,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         server: Some(53),
         server_name: None,
         original_warning: None,
+        merged_build: None,
         category: Some(("Rust".into(), "clippy".into(), "demo".into())),
         filter: "Inspect Code",
         warnings: true,
@@ -1565,9 +1579,12 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         added.message = "new issue C".into();
         raw.push(added.clone());
         assert_eq!(baseline.current(&raw), [diagnostic.clone(), added].into());
-        baseline.rows = combined_rows(&both).into_iter().collect();
+        baseline.rows = combine_with_origins(&both, |merged, original| {
+            baseline.pairs.insert(merged.clone(), original);
+        })
+        .into_iter()
+        .collect();
         baseline.previous.extend(both);
-        baseline.align_previous();
         assert_eq!(
             baseline.current(&[build.clone(), diagnostic.clone(), neighbor, other.clone()]),
             baseline.rows

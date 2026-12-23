@@ -1981,6 +1981,7 @@ impl Board {
                             server: None,
                             server_name: None,
                             original_warning: None,
+                            merged_build: None,
                             filter: problem.source,
                             row: problem,
                             category: None,
