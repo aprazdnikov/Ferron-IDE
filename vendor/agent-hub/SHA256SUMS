@@ -6,4 +6,4 @@
 505809e9b035f4fcb5844eee98c45b545b3fc60d854df48c4789fe93254c1933  crates/hub-client/src/lib.rs
 308e017942dcc39c2dec78e9b7245cc926e14c2a6cca496cf8374904687bcd12  crates/hub-protocol/src/context.rs
 8dbe8ea0f585fa3e8949ebb46e81366fa28cc72c42100a3e6d5ca9bf3cd22712  crates/hub-protocol/src/git.rs
-e2c20d9910519b5236dcd55799c7aa7ddd33afa334dc256a81f8f46c0346d9f4  crates/hub-protocol/src/lib.rs
+4d67e1b14b7d080331f2e57d8b85735480c2e4861ccd7bf5625f9af85e6d16bf  crates/hub-protocol/src/lib.rs

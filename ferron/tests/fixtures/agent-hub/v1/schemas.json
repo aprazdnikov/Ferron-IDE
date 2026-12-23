@@ -111,6 +111,17 @@
       },
       "Attempt": {
         "properties": {
+          "operation_id": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OperationId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original confirmed context operation. Never inferred for legacy runs."
+          },
           "retry_of": {
             "format": "uint32",
             "minimum": 1,
@@ -254,6 +265,10 @@
           "stale_result",
           "unknown"
         ],
+        "type": "string"
+      },
+      "OperationId": {
+        "format": "uuid",
         "type": "string"
       },
       "Pending": {
@@ -1829,6 +1844,17 @@
           },
           "Attempt": {
             "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Original confirmed context operation. Never inferred for legacy runs."
+              },
               "retry_of": {
                 "format": "uint32",
                 "minimum": 1,
@@ -1966,6 +1992,10 @@
               "stale_result",
               "unknown"
             ],
+            "type": "string"
+          },
+          "OperationId": {
+            "format": "uuid",
             "type": "string"
           },
           "Pending": {
@@ -5451,6 +5481,17 @@
         "$defs": {
           "Attempt": {
             "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Original confirmed context operation. Never inferred for legacy runs."
+              },
               "retry_of": {
                 "format": "uint32",
                 "minimum": 1,
@@ -5491,6 +5532,10 @@
               "state"
             ],
             "type": "object"
+          },
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
           },
           "ProjectId": {
             "type": "string"
@@ -6525,6 +6570,60 @@
       },
       "response": {
         "$defs": {
+          "Attempt": {
+            "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OperationId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Original confirmed context operation. Never inferred for legacy runs."
+              },
+              "retry_of": {
+                "format": "uint32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rework_of": {
+                "format": "uint32",
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "run": {
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "state": {
+                "$ref": "#/$defs/RunState"
+              },
+              "step": {
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "task_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "run",
+              "step",
+              "state"
+            ],
+            "type": "object"
+          },
           "Card": {
             "properties": {
               "allowed_actions": {
@@ -6566,6 +6665,12 @@
           },
           "GetTaskReply": {
             "properties": {
+              "attempts": {
+                "items": {
+                  "$ref": "#/$defs/Attempt"
+                },
+                "type": "array"
+              },
               "options": {
                 "anyOf": [
                   {
@@ -6595,12 +6700,26 @@
             ],
             "type": "object"
           },
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "ProjectId": {
             "type": "string"
           },
           "Rpc": {
             "enum": [
               "2.0"
+            ],
+            "type": "string"
+          },
+          "RunState": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "interrupted",
+              "unknown"
             ],
             "type": "string"
           },

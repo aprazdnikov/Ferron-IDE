@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":"301","method":"events.subscribe","params":{"project_id":"p1"}}
+{"jsonrpc":"2.0","id":"301","result":{"project_id":"p1","tasks":[{"task_id":"t","title":"Edit","status":"needs_review","revision":"3","archived":false,"allowed_actions":["tasks.rework"]}],"active":[],"pending":[],"queue":[],"results":[{"task_id":"t","step":1,"run":1,"state":"completed","retry_of":null,"rework_of":null,"operation_id":"00000000-0000-4000-8000-000000000031"}],"cursor":{"epoch":"boot","seq":"5"}}}
+{"jsonrpc":"2.0","id":"302","method":"tasks.get","params":{"project_id":"p1","task_id":"t"}}
+{"jsonrpc":"2.0","id":"302","result":{"project_id":"p1","task":{"task_id":"t","title":"Edit","status":"needs_review","revision":"3","archived":false,"allowed_actions":["tasks.rework"]},"attempts":[{"task_id":"t","step":1,"run":1,"state":"completed","retry_of":null,"rework_of":null,"operation_id":"00000000-0000-4000-8000-000000000031"}]}}

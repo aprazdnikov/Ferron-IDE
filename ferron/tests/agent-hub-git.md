@@ -1,10 +1,10 @@
 # Подготовка копии в одноразовом профиле
 
 Для проверки нужен Linux с Bubblewrap, Xvfb, xdotool и поставкой Hub
-`024d7beebe1e1c727460ac3ae27aef04e5800d1f`. Из корня Ferron выполните
+`0ce164b7a4343689c5ebac6b8d448da558c4ab36`. Из корня Ferron выполните
 
 ```bash
-export HUB_PACKAGE=/path/to/ferron-024d7beebe1e1c727460ac3ae27aef04e5800d1f
+export HUB_PACKAGE=/path/to/ferron-0ce164b7a4343689c5ebac6b8d448da558c4ab36
 export OLD_HUB_PACKAGE=/path/to/ferron-cc1b6fb23f0525ee3395599bd1c84f30b6025353
 # Если X11 установлен отдельно, укажите каталог usr в G03_X11_PREFIX.
 cargo test --locked --offline -p agent_hub --features git-ipc-test --lib git_preview

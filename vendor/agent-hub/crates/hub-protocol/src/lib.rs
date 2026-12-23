@@ -356,6 +356,9 @@ pub struct Queued {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Attempt {
+    /// Original confirmed context operation. Never inferred for legacy runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<OperationId>,
     pub task_id: String,
     pub run: NonZeroU32,
     pub step: NonZeroU32,
@@ -851,6 +854,8 @@ pub struct GetTask {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetTaskReply {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1021,7 +1026,7 @@ Health => HealthReply, "system.health", "";
 Projects => ProjectsReply, "projects.list", "tasks.read";
 Agents => AgentsReply, "agents.list", "tasks.read", project_id;
 Tasks => TasksReply, "tasks.list", "tasks.read", project_id;
-GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id => |q:&GetTask,r:&GetTaskReply| correlate(q.task_id==r.task.task_id,Kind::WrongProject);
+GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id => |q:&GetTask,r:&GetTaskReply| correlate(q.task_id==r.task.task_id && r.attempts.iter().all(|a| a.task_id == q.task_id),Kind::WrongProject);
 Queue => QueueReply, "queue.list", "tasks.read", project_id;
 Worktrees => WorktreesReply, "worktrees.list", "tasks.read", project_id => |q:&Worktrees,r:&WorktreesReply| correlate(r.worktrees.iter().all(|w|w.confirmed && w.project_id==q.project_id),Kind::WrongProject);
 Hello => Welcome, "system.hello", "";
