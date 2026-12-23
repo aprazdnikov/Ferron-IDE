@@ -695,6 +695,7 @@ impl Worker {
             _ => None,
         };
         let editor_create = matches!(command, Command::CreateFromEditor(_));
+        let verify_creation = matches!(command, Command::LookupCreation(_));
         let response = command.execute(connection);
         let untrusted_enqueue = enqueue
             && matches!(
@@ -705,6 +706,9 @@ impl Worker {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::OutcomeUnknown)) => Err(Kind::OutcomeUnknown),
+            Err(hub_client::Error::Protocol(Kind::WrongProject)) if verify_creation => {
+                Err(Kind::OutcomeUnknown)
+            }
             Err(hub_client::Error::Protocol(_)) if task_change => Err(Kind::OutcomeUnknown),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
                 Err(Kind::WrongProject)

@@ -1144,7 +1144,10 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                     if (explain in ("create-race", "create-identical", "create-existing", "create-equal", "create-lookup")
                                             and card.get("task_id") == "4" and not connection.get("swapped")
                                             and ((not lost_creation and explain != "create-lookup") or lookup == message.get("id"))):
-                                        card["task_id"] = "3"
+                                        if os.getenv("F04_CHANGE_PROJECT") == "1":
+                                            message["result"]["project_id"] = "ab71e52d-294a-4776-90db-5f40078e69fe"
+                                        else:
+                                            card["task_id"] = "3"
                                         connection["swapped"] = True
                                         line = json.dumps(message).encode()
                                     if edit_loss == "primary" and card.get("revision") == "2" and not lookup:
@@ -1848,6 +1851,8 @@ def write_scenario(stack, env, data):
         evidence()
         if not restart_case:
             count = {"create": 1, "create-lost": 2, "create-newer": 2, "create-lookup": 4}.get(explain, 4 if lost_creation else 3)
+            if os.getenv("F04_CHANGE_PROJECT") == "1":
+                count = 3
             assert checks == [create["operation_id"]] * count
         if explain == "create-newer":
             assert task()["prompt"] == "Other client edited" and not previews
