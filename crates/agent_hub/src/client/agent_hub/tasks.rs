@@ -418,9 +418,13 @@ impl Command {
                 let receipt = client.call(value)?;
                 // A concurrent client can create an identical card after our last snapshot.
                 match client.call(lookup) {
-                    Ok(found) if receipt.task.task_id == found.task.task_id
-                        && receipt.task.revision == found.task.revision
-                        && receipt.task.title == found.task.title => Ok(found),
+                    Ok(found)
+                        if receipt.task.task_id == found.task.task_id
+                            && receipt.task.revision == found.task.revision
+                            && receipt.task.title == found.task.title =>
+                    {
+                        Ok(found)
+                    }
                     Err(error @ hub_client::Error::Io(_)) => Err(error),
                     _ => Err(hub_client::Error::Protocol(Kind::OutcomeUnknown)),
                 }
@@ -665,7 +669,10 @@ impl Worker {
         );
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
-        let task_change = matches!(command, Command::Edit(_) | Command::Create(_) | Command::CreateFromEditor(_));
+        let task_change = matches!(
+            command,
+            Command::Edit(_) | Command::Create(_) | Command::CreateFromEditor(_)
+        );
         let lookup = match &command {
             Command::Lookup(query) => Some(query.operation_id.clone()),
             _ => None,

@@ -1182,7 +1182,10 @@ impl Board {
                         .tasks
                         .iter()
                         .find(|card| card.task_id == receipt.task.task_id)
-                        .is_none_or(|card| card.revision.0 > receipt.task.revision.0 || (card.title == created.title && card.revision.0 == 1))
+                        .is_none_or(|card| {
+                            card.revision.0 > receipt.task.revision.0
+                                || (card.title == created.title && card.revision.0 == 1)
+                        })
             })
     }
 
@@ -1196,6 +1199,18 @@ impl Board {
     ) -> Result<(), &'static str> {
         let form = self.prompt.entity_id();
         if let Command::Create(created) = &command {
+            if let Some(choice) = self.contexts.choice.clone() {
+                self.contexts.save_target(
+                    choice,
+                    Some(Arc::new(Draft {
+                        title: created.title.clone(),
+                        text: created.prompt.clone(),
+                        action: self.action,
+                        revision: None,
+                        options: self.values(cx),
+                    })),
+                );
+            }
             self.source.update(cx, |source, _| {
                 source.pending_creation = Some(PendingCreation {
                     command: created.clone(),
@@ -1233,10 +1248,15 @@ impl Board {
             .session
             .as_ref()
             .ok_or("No write access")?
-            .submit(snapshot.clone(), match &command {
-                Command::Create(create) if self.contexts.choice.is_some() => Command::CreateFromEditor(create.clone()),
-                _ => command.clone(),
-            });
+            .submit(
+                snapshot.clone(),
+                match &command {
+                    Command::Create(create) if self.contexts.choice.is_some() => {
+                        Command::CreateFromEditor(create.clone())
+                    }
+                    _ => command.clone(),
+                },
+            );
         self.confirmation = None;
         self.busy = true;
         cx.spawn(async move |this, cx| {
