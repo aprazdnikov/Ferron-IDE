@@ -43,6 +43,9 @@ else:
     intent = "explain"
 palette_command, menu_position = editor_commands[intent]
 find_errors = intent == "find"
+lost_creation = explain.endswith("-recovered")
+if lost_creation:
+    explain = explain.removesuffix("-recovered")
 creation = explain.startswith("create")
 return_case = explain in ("edit-busy-list", "edit-busy-newer")
 edit_loss = explain.removeprefix("edit-") if explain.startswith("edit-") else ""
@@ -247,6 +250,16 @@ def launch(stack, args, env):
     return child
 
 
+def activate_source(window, name):
+    # Startup file opens can finish in either order. Verify the active tab before typing.
+    for position in (110, 305):
+        if name in xdo("getwindowname", window).decode():
+            return
+        click(position, 60)
+        time.sleep(0.5)
+    assert name in xdo("getwindowname", window).decode(), xdo("getwindowname", window)
+
+
 def open_project(stack, name, project, neighbor=None):
     home = Path("/tmp/ide-" + name)
     config = home / ".config/ferron"
@@ -296,14 +309,14 @@ def open_project(stack, name, project, neighbor=None):
     launch(stack, ["target/debug/ferron", *roots, source], env)
     if name == "Other" and os.getenv("F04_PROBE") == "selection-neighbor":
         window = wait_for(lambda: next((item for item in xdo("search", "--onlyvisible", "--name", source.name, check=False).splitlines() if item not in previous_windows), None), "second editor").decode()
+    elif os.getenv("F04_EXPLAIN") == "refactor-create-scope":
+        window = find("Main-example.py|Sibling.py")
     else:
         window = find(source.name)
     focus(window)
     time.sleep(1)
     if os.getenv("F04_EXPLAIN") == "refactor-create-scope":
-        if "Sibling.py" in xdo("getwindowname", window).decode():
-            xdo("key", "ctrl+Page_Up")
-        find(source.name)
+        activate_source(window, source.name)
     if "F03_WRITE" in os.environ or keyboard or "F03_PALETTE" in os.environ or "FERRON_HUB_TEST_CLIENT" in os.environ:
         return window
     xdo("key", "ctrl+alt+j")
@@ -1095,7 +1108,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
         lose_enqueue = (temporary_lookup or edit_after_enqueue or damaged_lookup or (enqueue_case and restart_case)
                         or enqueue_case in ("live", "manual", "foreign", "bad-revision"))
         drop_method = "queue.enqueue" if lose_enqueue else "tasks.start"
-    if creation and explain in ("create-lost", "create-busy", "create-lookup", "create-newer"):
+    if lost_creation or creation and explain in ("create-lost", "create-busy", "create-lookup", "create-newer"):
         drop_method = "tasks.create"
     if edit_loss and edit_loss not in ("refused", "primary"):
         drop_method = "tasks.edit"
@@ -1130,7 +1143,7 @@ def queue_proxy(stack, data, on_decision, trace=None, connection=None):
                                     card = message["result"].get("task", {})
                                     if (explain in ("create-race", "create-identical", "create-existing", "create-equal", "create-lookup")
                                             and card.get("task_id") == "4" and not connection.get("swapped")
-                                            and (explain != "create-lookup" or lookup == message.get("id"))):
+                                            and ((not lost_creation and explain != "create-lookup") or lookup == message.get("id"))):
                                         card["task_id"] = "3"
                                         connection["swapped"] = True
                                         line = json.dumps(message).encode()
@@ -1634,8 +1647,7 @@ def write_scenario(stack, env, data):
                     if scope == "range":
                         keys("ctrl+Home", "shift+Right", "shift+Right", "shift+Right")
                     else:
-                        keys("ctrl+Page_Up")
-                        find("Sibling.py")
+                        activate_source(window, "Sibling.py")
                         keys("ctrl+a")
                     capture("scope-" + scope)
                     keys("ctrl+shift+a")
@@ -1695,7 +1707,7 @@ def write_scenario(stack, env, data):
                 time.sleep(1.5)
                 capture("target-checked")
                 evidence()
-            assert checks == [create["operation_id"]] * (2 if panel_case in ("restart-unknown", "restart-drop") else 1)
+            assert checks == [create["operation_id"]] * (3 if panel_case in ("restart-unknown", "restart-drop") else 2)
             if panel_case == "restart-stale":
                 click(555, 145)
                 keys("ctrl+End")
@@ -1713,12 +1725,25 @@ def write_scenario(stack, env, data):
             capture("target-checked")
         evidence()
         if not restart_case:
-            count = 1 if explain in ("create", "create-lost", "create-newer") else 2
+            count = {"create": 1, "create-lost": 2, "create-newer": 2, "create-lookup": 4}.get(explain, 4 if lost_creation else 3)
             assert checks == [create["operation_id"]] * count
         if explain == "create-newer":
             assert task()["prompt"] == "Other client edited" and not previews
             assert len(requests("tasks.create")) == 1 and not requests("tasks.edit")
             capture("newer-response")
+            click(1110, 330)
+            time.sleep(1)
+            capture("newer-opened")
+            click(1104, 304)
+            time.sleep(1)
+            capture("newer-local")
+            keys("shift+Tab", "Return")
+            time.sleep(1)
+            capture("newer-preview")
+            evidence()
+            preview, = previews
+            assert preview["task_id"] == "3" and preview["expected_revision"] == "2"
+            assert any(not out and "Other client edited" in frame.get("result", {}).get("prompt", "") and "context" in frame["result"] for out, frame in trace)
             print("PASS historical receipt retained", checks)
             return
         assert task()["title"] == create["title"] == "New example"

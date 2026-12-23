@@ -952,15 +952,31 @@ impl Board {
         let mut preview = None;
         let command = match control {
             Control::Copies => Command::Copies(Worktrees { project_id }),
-            Control::Check => Command::Lookup(OperationGet {
-                project_id,
-                operation_id: self
-                    .recovery
+            Control::Check => {
+                let query = OperationGet {
+                    project_id,
+                    operation_id: self
+                        .recovery
+                        .as_ref()
+                        .filter(|pending| pending.command.receipt_permitted(&snapshot))
+                        .and_then(|pending| pending.command.operation())
+                        .ok_or("Task action unavailable")?,
+                };
+                if self
+                    .source
+                    .read(cx)
+                    .pending_creation
                     .as_ref()
-                    .filter(|pending| pending.command.receipt_permitted(&snapshot))
-                    .and_then(|pending| pending.command.operation())
-                    .ok_or("Task action unavailable")?,
-            }),
+                    .is_some_and(|pending| {
+                        pending.choice.is_some()
+                            && pending.command.operation_id == query.operation_id
+                    })
+                {
+                    Command::LookupCreation(query)
+                } else {
+                    Command::Lookup(query)
+                }
+            }
             Control::SaveOptions | Control::OptionField(_) => {
                 let card = card
                     .filter(|card| allowed(card, "tasks.edit"))

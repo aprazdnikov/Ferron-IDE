@@ -32,6 +32,7 @@ pub enum Command {
     Retry(Retry),
     Resume(Resume),
     Lookup(OperationGet),
+    LookupCreation(OperationGet),
 }
 
 pub enum Response {
@@ -73,7 +74,8 @@ impl Command {
             | Self::Get(_)
             | Self::Copies(_)
             | Self::Preview(_)
-            | Self::Lookup(_) => None,
+            | Self::Lookup(_)
+            | Self::LookupCreation(_) => None,
             Self::Create(value) | Self::CreateFromEditor(value) => Some(value.operation_id.clone()),
             Self::Edit(value) => Some(value.operation_id.clone()),
             Self::QueueSelection(value) => Some(value.enqueue.operation_id.clone()),
@@ -177,7 +179,9 @@ impl Command {
                 });
         }
         let (id, revision, method, project) = match self {
-            Self::Lookup(query) => return query.project_id == snapshot.view.project_id,
+            Self::Lookup(query) | Self::LookupCreation(query) => {
+                return query.project_id == snapshot.view.project_id;
+            }
             Self::Rules(request) => {
                 return snapshot.writable
                     && snapshot.context
@@ -434,6 +438,17 @@ impl Command {
             Self::Start(value) => client.call(value),
             Self::Retry(value) => client.call(value),
             Self::Resume(value) => client.call(value),
+            Self::LookupCreation(value) => {
+                let first = client.call(value.clone())?;
+                let second = client.call(value)?;
+                if first.task.task_id != second.task.task_id
+                    || first.task.revision.0 != second.task.revision.0
+                    || first.task.title != second.task.title
+                {
+                    return Err(hub_client::Error::Protocol(Kind::OutcomeUnknown));
+                }
+                Ok(second)
+            }
             Self::Lookup(value) => client.call(value),
         }
         .map(Response::Receipt)
@@ -649,7 +664,7 @@ impl Worker {
         }
         self.check()?;
         let mut command = command;
-        if automatic && let Command::Lookup(query) = &mut command {
+        if automatic && let Command::Lookup(query) | Command::LookupCreation(query) = &mut command {
             query.project_id = project.project_id.clone();
         }
         let selection_task = match &command {
@@ -674,9 +689,12 @@ impl Worker {
             Command::Edit(_) | Command::Create(_) | Command::CreateFromEditor(_)
         );
         let lookup = match &command {
-            Command::Lookup(query) => Some(query.operation_id.clone()),
+            Command::Lookup(query) | Command::LookupCreation(query) => {
+                Some(query.operation_id.clone())
+            }
             _ => None,
         };
+        let editor_create = matches!(command, Command::CreateFromEditor(_));
         let response = command.execute(connection);
         let untrusted_enqueue = enqueue
             && matches!(
@@ -686,6 +704,7 @@ impl Worker {
         let mut result = match response {
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
+            Err(hub_client::Error::Protocol(Kind::OutcomeUnknown)) => Err(Kind::OutcomeUnknown),
             Err(hub_client::Error::Protocol(_)) if task_change => Err(Kind::OutcomeUnknown),
             Err(hub_client::Error::Protocol(Kind::WrongProject)) if context_request => {
                 Err(Kind::WrongProject)
@@ -715,12 +734,17 @@ impl Worker {
                             operation: operation_id.clone(),
                         });
                     }
+                    let query = OperationGet {
+                        project_id: project.project_id.clone(),
+                        operation_id,
+                    };
                     shared.tasks.pending = Some(Request {
                         snapshot: None,
-                        command: Command::Lookup(OperationGet {
-                            project_id: project.project_id.clone(),
-                            operation_id,
-                        }),
+                        command: if editor_create {
+                            Command::LookupCreation(query)
+                        } else {
+                            Command::Lookup(query)
+                        },
                         reply,
                     });
                 }
