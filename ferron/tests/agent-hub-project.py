@@ -2564,7 +2564,6 @@ def write_scenario(stack, env, data):
             print("PASS renewed")
             return
         if trace is not None:
-            import hashlib
 
             before = task()
             if enqueue_case:
@@ -3659,7 +3658,6 @@ def write_scenario(stack, env, data):
                     assert source["end_line"] == (2 if probe == "selection-multi" else 1)
                     assert source["unsaved"] == (not saved)
                     assert source["text"] == expected_text, source
-                    import hashlib
                     assert source["sha256"] == hashlib.sha256(expected_text.encode()).hexdigest()
                     context, = [frame["result"]["context"] for out, frame in trace
                                 if not out and "context" in frame.get("result", {})]
