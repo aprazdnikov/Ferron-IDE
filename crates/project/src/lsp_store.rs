@@ -3331,6 +3331,7 @@ impl LocalLspStore {
             });
 
             let snapshot = LspBufferSnapshot {
+                last_push: None,
                 version: 0,
                 snapshot: initial_snapshot.clone(),
             };
@@ -10218,6 +10219,7 @@ impl LspStore {
 
             let next_version = previous_snapshot.version + 1;
             buffer_snapshots.push(LspBufferSnapshot {
+                last_push: previous_snapshot.last_push,
                 version: next_version,
                 snapshot: next_snapshot.clone(),
             });
@@ -13883,25 +13885,28 @@ impl LspStore {
                         worktree_id: tree.read(cx).id(),
                         path,
                     };
-                    let mut obsolete = false;
-                    let current = update.diagnostics.version.is_none_or(|version| {
-                        let Some(buffer) = self.buffer_store.read(cx).get_by_path(&path) else {
-                            return false;
-                        };
-                        let buffer = buffer.read(cx);
-                        self.as_local()
-                            .and_then(|store| store.buffer_snapshots.get(&buffer.remote_id()))
-                            .and_then(|servers| servers.get(&update.server_id))
-                            .and_then(|history| history.last())
-                            .is_some_and(|last| {
-                                obsolete = version < last.version;
-                                last.version == version
-                                    && last.snapshot.version() == &buffer.version()
+                    let mut current = update.diagnostics.version.is_none();
+                    if let Some(version) = update.diagnostics.version
+                        && let Some(buffer) = self.buffer_store.read(cx).get_by_path(&path)
+                        && let Some(last) = self
+                            .as_local_mut()
+                            .and_then(|store| {
+                                store.buffer_snapshots.get_mut(&buffer.read(cx).remote_id())
                             })
-                    });
-                    // A late push must not replace diagnostics already published for the new version.
-                    if obsolete && matches!(source_kind, DiagnosticSourceKind::Pushed) {
-                        return None;
+                            .and_then(|servers| servers.get_mut(&update.server_id))
+                            .and_then(|history| history.last_mut())
+                    {
+                        // An older first push still supplies ranges the editor can transform.
+                        if matches!(source_kind, DiagnosticSourceKind::Pushed) {
+                            if last.last_push.is_some_and(|accepted| version < accepted) {
+                                return None;
+                            }
+                            if version <= last.version {
+                                last.last_push = Some(version);
+                            }
+                        }
+                        current = last.version == version
+                            && last.snapshot.version() == &buffer.read(cx).version();
                     }
                     publications.push(DiagnosticPublication {
                         server: update.server_id,
@@ -14296,6 +14301,7 @@ impl LspStore {
                         })
                         .or_insert_with(|| {
                             vec![LspBufferSnapshot {
+                                last_push: None,
                                 version: 0,
                                 snapshot: buffer.text_snapshot(),
                             }]
@@ -17074,6 +17080,7 @@ impl LanguageServerWatchedPaths {
 }
 
 struct LspBufferSnapshot {
+    last_push: Option<i32>,
     version: i32,
     snapshot: TextBufferSnapshot,
 }
