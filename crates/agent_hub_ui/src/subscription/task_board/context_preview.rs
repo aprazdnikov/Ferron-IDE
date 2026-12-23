@@ -555,6 +555,16 @@ impl Board {
         })
     }
 
+    fn diagnostic_stamp(&self,path:&project::ProjectPath,cx:&App)->Option<crate::context::DiagnosticStamp>{
+        let project=self.source.read(cx).project.read(cx);
+        let tree=project.worktree_for_id(path.worktree_id,cx)?;
+        let entry=tree.read(cx).entry_for_path(&path.path)?;
+        Some(crate::context::DiagnosticStamp {
+            inode:entry.inode,modified:entry.mtime.map(|mtime|mtime.timestamp_for_user()),
+            buffer:project.get_open_buffer(path,cx).map(|buffer|(buffer.entity_id(),buffer.read(cx).version())),
+        })
+    }
+
     pub(super) fn sources_current(&self, snapshot: &Snapshot, id: &str, cx: &App) -> bool {
         self.contexts.entries.get(id).is_some_and(|items| {
             items.iter().all(|fields| {
@@ -576,6 +586,10 @@ impl Board {
                         worktree_id: source.worktree_id,
                         path: relative.into_arc(),
                     };
+                    if let Some(crate::context::LocalSource::Problem(_,original))=&fragment.local {
+                        let Some(current)=self.diagnostic_stamp(&path,cx) else {return false};
+                        if current.inode!=original.inode || current.modified!=original.modified || (original.buffer.is_some() && current.buffer!=original.buffer) {return false}
+                    }
                     return self.source_path(snapshot, &path, cx).is_some();
                 }
                 true
@@ -1923,7 +1937,7 @@ impl Board {
                             row: problem,
                             category: None,
                             warnings: true,
-                        },
+                        },self.diagnostic_stamp(&path,cx).ok_or(CHANGED)?,
                     )));
                 }
                 for (selector, test_name) in tests {
@@ -1955,8 +1969,8 @@ impl Board {
             HubSources::Problems(rows) => {
                 for item in rows {
                     let problem = item.row.clone();
-                    provenance.push(Some(crate::context::LocalSource::Problem(item)));
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
+                    provenance.push(Some(crate::context::LocalSource::Problem(item,self.diagnostic_stamp(&path,cx).ok_or(CHANGED)?)));
                     self.source_path(&snapshot, &path, cx)
                         .ok_or(INVALID_SELECTION)?;
                     let (source, code, end) = problem
@@ -2105,7 +2119,7 @@ impl Board {
         )> = Vec::new();
         for fragment in &draft.fragments {
             match &fragment.local {
-                Some(crate::context::LocalSource::Problem(problem)) => {
+                Some(crate::context::LocalSource::Problem(problem,_)) => {
                     let mut problem = problem.clone();
                     problem.row.message = fragment.source.text.clone();
                     problems.push(problem);

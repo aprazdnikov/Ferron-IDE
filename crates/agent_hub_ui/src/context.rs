@@ -59,10 +59,17 @@ pub(crate) struct SelectionStamp {
     pub unsaved: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct DiagnosticStamp {
+    pub inode:u64,
+    pub modified:Option<std::time::SystemTime>,
+    pub buffer:Option<(gpui::EntityId,clock::Global)>,
+}
+
 #[derive(Clone)]
 pub(crate) enum LocalSource {
     File(agent_hub::memory::ImportedFile),
-    Problem(workspace::ferron::HubProblem),
+    Problem(workspace::ferron::HubProblem, DiagnosticStamp),
     Test(
         workspace::ferron::RepeatHubTests,
         agent_hub::memory::Directory,
