@@ -13871,10 +13871,22 @@ impl LspStore {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         anyhow::ensure!(self.mode.is_local(), "called update_diagnostics on remote");
+        let mut publications = Vec::new();
         let updates = lsp_diagnostics
             .into_iter()
             .filter_map(|update| {
                 let abs_path = update.diagnostics.uri.to_file_path().ok()?;
+                if let Some((tree, path)) =
+                    self.worktree_store.read(cx).find_worktree(&abs_path, cx)
+                {
+                    publications.push(DiagnosticPublication {
+                        server: update.server_id,
+                        path: ProjectPath {
+                            worktree_id: tree.read(cx).id(),
+                            path,
+                        },
+                    });
+                }
                 Some(DocumentDiagnosticsUpdate {
                     diagnostics: self.lsp_to_document_diagnostics(
                         abs_path,
@@ -13892,6 +13904,9 @@ impl LspStore {
             })
             .collect();
         self.merge_diagnostic_entries(updates, merge, cx)?;
+        for publication in publications {
+            cx.emit(publication);
+        }
         Ok(())
     }
 
@@ -16718,6 +16733,13 @@ fn resolve_word_completion(snapshot: &BufferSnapshot, completion: &mut Completio
 }
 
 impl EventEmitter<LspStoreEvent> for LspStore {}
+
+// Summary changes also fire on cleanup and can skip an empty first publication.
+pub struct DiagnosticPublication {
+    pub server: LanguageServerId,
+    pub path: ProjectPath,
+}
+impl EventEmitter<DiagnosticPublication> for LspStore {}
 
 fn remove_empty_hover_blocks(mut hover: Hover) -> Option<Hover> {
     hover

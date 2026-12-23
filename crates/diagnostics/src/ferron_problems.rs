@@ -42,6 +42,7 @@ struct ProblemBaseline {
     run: u32,
     root: std::path::PathBuf,
     pending: BTreeSet<(ProjectPath, usize, Option<String>)>,
+    received: Vec<(ProjectPath, usize, Option<String>)>,
     previous: std::collections::HashSet<Problem>,
     pending_build: BTreeSet<(project::WorktreeId, workspace::ferron::BuildOrigin)>,
     group: Option<(String, Option<String>)>,
@@ -108,38 +109,60 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         )
         .detach();
         cx.subscribe(
+            &workspace.project().read(cx).lsp_store(),
+            |this: &mut ProblemsPanel,
+             store,
+             event: &project::lsp_store::DiagnosticPublication,
+             cx| {
+                let status = store
+                    .read(cx)
+                    .language_server_statuses()
+                    .find(|(id, _)| *id == event.server)
+                    .map(|(_, status)| status);
+                for saved in &mut this.baselines {
+                    saved.pending.retain(|(path, original, name)| {
+                        if *path != event.path {
+                            return true;
+                        }
+                        let matches = match name {
+                            Some(name) => status.is_some_and(|current| {
+                                current.name.0.as_ref() == name.as_str()
+                                    && current.worktree == Some(path.worktree_id)
+                            }),
+                            None => *original == event.server.0,
+                        };
+                        if matches {
+                            saved
+                                .received
+                                .push((path.clone(), event.server.0, name.clone()));
+                        }
+                        !matches
+                    });
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe(
             workspace.project(),
             |this: &mut ProblemsPanel, project, event: &project::Event, cx| {
                 if !this.waiting.is_empty() {
                     this.attach_comparisons(cx);
                     cx.notify();
                 }
-                if let project::Event::DiagnosticsUpdated {
-                    paths,
-                    language_server_id,
-                } = event
-                {
-                    let store = project.read(cx).lsp_store();
-                    let status = store
-                        .read(cx)
-                        .language_server_statuses()
-                        .find(|(id, _)| id == language_server_id)
-                        .map(|(_, status)| status);
+                if let project::Event::LanguageServerRemoved(server) = event {
                     for saved in &mut this.baselines {
-                        saved.pending.retain(|(path, original, other_tree)| {
-                            if !paths.contains(path) {
+                        saved.received.retain(|item| {
+                            if item.1 != server.0 {
                                 return true;
                             }
-                            if let Some(name) = other_tree {
-                                !status.is_some_and(|current| {
-                                    current.name.0.as_ref() == name.as_str()
-                                        && current.worktree == Some(path.worktree_id)
-                                })
-                            } else {
-                                *original != language_server_id.0
-                            }
+                            saved.pending.insert(item.clone());
+                            false
                         });
                     }
+                    cx.notify();
+                }
+                if let project::Event::DiagnosticsUpdated { paths, .. } = event {
                     cx.notify();
                     let project = project.read(cx);
                     let before = this.detected.len();
@@ -234,7 +257,7 @@ impl ProblemsPanel {
                     continue;
                 };
                 let original_tree = path.worktree_id;
-                let changed_tree = original_tree != tree;
+
                 path.worktree_id = tree;
                 let position = scopes.iter().position(|saved| {
                     saved.filter == source.filter
@@ -254,6 +277,7 @@ impl ProblemsPanel {
                             warnings: source.warnings,
                             pending: Default::default(),
                             pending_build: Default::default(),
+                            received: Vec::new(),
                             group: source.group.clone(),
                             previous: Default::default(),
                             rows: Default::default(),
@@ -266,17 +290,15 @@ impl ProblemsPanel {
                     }
                 };
                 if let Some(server) = source.server {
-                    let other_tree = if changed_tree {
+                    let server_name = {
                         let store = project.lsp_store();
                         store
                             .read(cx)
                             .language_server_statuses()
                             .find(|(id, _)| id.0 == server)
                             .map(|(_, status)| status.name.0.to_string())
-                    } else {
-                        None
                     };
-                    scope.pending.insert((path.clone(), server, other_tree));
+                    scope.pending.insert((path.clone(), server, server_name));
                 }
                 if let Some(origin) = row.build.as_ref() {
                     scope.pending_build.insert((tree, origin.clone()));
@@ -1139,13 +1161,41 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         });
         assert_waiting(&cx, count, 1);
     }
-    for (tree, server, count) in [(original, 47, 1), (copy, 55, 1), (copy, 47, 0)] {
-        project.update(&mut cx, |_, cx| {
-            cx.emit(project::Event::DiagnosticsUpdated {
-                paths: vec![(tree, rel_path("main.rs")).into()],
-                language_server_id: lsp::LanguageServerId(server),
-            })
+    project.update(&mut cx, |_, cx| {
+        cx.emit(project::Event::DiagnosticsUpdated {
+            paths: vec![(copy, rel_path("main.rs")).into()],
+            language_server_id: lsp::LanguageServerId(47),
+        });
+    });
+    assert_waiting(&cx, 0, 1);
+    let store = project.read_with(&cx, |project, _| project.lsp_store());
+    for (root, server, count) in [
+        (path!("/repo/main.rs"), 47, 1),
+        (path!("/copy/main.rs"), 55, 1),
+        (path!("/copy/main.rs"), 47, 0),
+    ] {
+        store.update(&mut cx, |store, cx| {
+            store
+                .update_diagnostics(
+                    lsp::LanguageServerId(server),
+                    lsp::PublishDiagnosticsParams {
+                        uri: lsp::Uri::from_file_path(root).expect("test path"),
+                        diagnostics: Vec::new(),
+                        version: None,
+                    },
+                    None,
+                    language::DiagnosticSourceKind::Pushed,
+                    &[],
+                    cx,
+                )
+                .expect("empty publication");
         });
         assert_waiting(&cx, 0, count);
     }
+    project.update(&mut cx, |_, cx| {
+        cx.emit(project::Event::LanguageServerRemoved(
+            lsp::LanguageServerId(47),
+        ))
+    });
+    assert_waiting(&cx, 0, 1);
 }
