@@ -104,6 +104,25 @@ impl Flow {
                 validate,
             );
         }
+        if action == Action::Reauthorize
+            && self.reconnect
+            && !matches!(self.stage, Stage::Preparing(..))
+        {
+            stand.renew(home, operation, || {})?;
+            self.rules = stand.rules()?;
+            self.stage = match &self.stage {
+                Stage::Ready(plan, ready) | Stage::Preview(_, _, _, plan, ready) => {
+                    Stage::Ready(plan.clone(), ready.clone())
+                }
+                Stage::Review(review) => Stage::Refresh(review.plan().clone()),
+                _ => {
+                    self.reconnect = false;
+                    return Ok(());
+                }
+            };
+            self.reconnect = false;
+            return Ok(());
+        }
         match (&self.stage, action) {
             (Stage::Review(review), Action::Refresh) => {
                 self.stage = Stage::Refresh(review.plan().clone());
@@ -703,7 +722,7 @@ impl Board {
                     .is_some_and(|error| error.is::<agent_hub::client::git_preview::Evicted>());
                 flow.reconnect |= error
                     .as_ref()
-                    .is_some_and(|error| error.is::<std::io::Error>());
+                    .is_some_and(agent_hub::client::git_preview::needs_access);
                 flow.error = error.map(|error| format!("{error:#}"));
                 return Ok(flow);
             }
@@ -866,6 +885,31 @@ impl Board {
                 window,
                 cx,
             ));
+        }
+        if flow.reconnect
+            && !matches!(
+                flow.stage,
+                Stage::Created(_) | Stage::Submitted(..) | Stage::Preparing(..)
+            )
+        {
+            let name = if ru {
+                "Запросить доступ Git заново"
+            } else {
+                "Request Git access again"
+            };
+            return body
+                .child(route.button(
+                    Control::Git(Action::Reauthorize),
+                    Button::new("renew-git", name),
+                    window,
+                    cx,
+                ))
+                .child(route.button(
+                    Control::Git(Action::Exit),
+                    Button::new("exit-git", UiLanguage::label(cx, "Back to tasks")),
+                    window,
+                    cx,
+                ));
         }
         match &flow.stage {
             Stage::Choose => {

@@ -20,8 +20,28 @@ impl std::fmt::Display for Evicted {
     }
 }
 
+#[derive(Debug)]
+struct AccessReset;
+impl std::fmt::Display for AccessReset {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Git access required")
+    }
+}
+
+pub fn needs_access(error: &anyhow::Error) -> bool {
+    error.is::<AccessReset>() || error.is::<std::io::Error>()
+}
+
 fn failure(error: Error) -> anyhow::Error {
-    match error {
+    let reset = match &error {
+        Error::Remote(remote) => matches!(
+            remote.data.kind,
+            Kind::AccessDenied | Kind::WrongProject | Kind::Expired
+        ),
+        Error::Protocol(_) => true,
+        Error::Io(_) => false,
+    };
+    let failure = match error {
         Error::Remote(remote) => {
             let error = anyhow::anyhow!(
                 "Hub {:?} {}",
@@ -36,6 +56,11 @@ fn failure(error: Error) -> anyhow::Error {
         }
         Error::Protocol(kind) => anyhow::anyhow!("IPC {kind:?}"),
         Error::Io(error) => error.into(),
+    };
+    if reset {
+        failure.context(AccessReset)
+    } else {
+        failure
     }
 }
 
@@ -580,6 +605,31 @@ impl Stand {
                 operation_id,
             })
             .map_err(failure)
+    }
+
+    pub fn verify_completed_receipt(&mut self, task: &str, operation: &OperationId) -> Result<()> {
+        self.check()?;
+        let project_id = self.project.project_id.clone();
+        let client = &mut self.connection.client;
+        match client.call(OperationGet {
+            project_id,
+            operation_id: operation.clone(),
+        }) {
+            Ok(receipt) => {
+                ensure!(
+                    receipt.operation_id == *operation && receipt.task.task_id == task,
+                    "Receipt changed"
+                );
+                Ok(())
+            }
+            // Only a previously acknowledged submission may fall back to both live projections.
+            Err(Error::Remote(remote))
+                if remote.data.kind == Kind::OutcomeUnknown && remote.data.reason.is_none() =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(failure(error)),
+        }
     }
 
     pub fn attempt_run(&mut self, task: &str, operation: &OperationId) -> Result<Option<u32>> {

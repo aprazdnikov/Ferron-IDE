@@ -2313,12 +2313,7 @@ impl Board {
                                                 OperationId(Uuid::new_v4()),
                                                 || {},
                                             )?;
-                                        let receipt = stand.lookup(operation.clone())?;
-                                        anyhow::ensure!(
-                                            receipt.operation_id == operation
-                                                && receipt.task.task_id == task,
-                                            "Receipt changed"
-                                        );
+                                        stand.verify_completed_receipt(&task, &operation)?;
                                         origin = Some(stand);
                                     }
                                     let stand = origin
@@ -2346,7 +2341,7 @@ impl Board {
                             let (check, origin) = result;
                             let disconnected = check
                                 .as_ref()
-                                .is_err_and(|error| error.is::<std::io::Error>());
+                                .is_err_and(agent_hub::client::git_preview::needs_access);
                             scope.proved_run =
                                 check.log_err().flatten().filter(|found| *found == run);
                             scope.retry = scope.proved_run.is_none();
