@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Access,
+    VerifyOrigin(usize),
     Shared,
     Isolated,
     Prepare,
@@ -31,6 +32,7 @@ pub(super) struct Flow {
     stage: Stage,
     error: Option<String>,
     reconnect: bool,
+    evicted: bool,
 }
 
 enum Stage {
@@ -54,7 +56,7 @@ enum Stage {
 
 impl Flow {
     pub(super) fn import_target(&self, snapshot: &Snapshot) -> Option<String> {
-        let Stage::Ready(_, ready) = &self.stage else {
+        let (Stage::Ready(_, ready) | Stage::Preview(_, _, _, _, ready)) = &self.stage else {
             return None;
         };
         snapshot
@@ -81,6 +83,7 @@ impl Flow {
         draft: &ContextDraft,
         home: &Path,
         operation: OperationId,
+        validate: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let stand = self
             .stand
@@ -92,12 +95,24 @@ impl Flow {
         {
             stand.renew(home, operation, || {})?;
             self.reconnect = false;
-            return self.perform(Action::Lookup, draft, home, OperationId(Uuid::new_v4()));
+            return self.perform(
+                Action::Lookup,
+                draft,
+                home,
+                OperationId(Uuid::new_v4()),
+                validate,
+            );
         }
         match (&self.stage, action) {
             (Stage::Review(review), Action::Refresh) => {
                 self.stage = Stage::Refresh(review.plan().clone());
-                self.perform(Action::Refresh, draft, home, OperationId(Uuid::new_v4()))?;
+                self.perform(
+                    Action::Refresh,
+                    draft,
+                    home,
+                    OperationId(Uuid::new_v4()),
+                    validate,
+                )?;
             }
             (Stage::Refresh(plan), Action::Refresh) => {
                 let rules = stand.rules()?;
@@ -157,13 +172,25 @@ impl Flow {
                 self.stage = Stage::Refresh(plan.clone());
                 let request = stand.confirm(review, operation)?;
                 self.stage = Stage::Preparing(plan, request);
-                self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
+                self.perform(
+                    Action::Status,
+                    draft,
+                    home,
+                    OperationId(Uuid::new_v4()),
+                    validate,
+                )?;
             }
             (Stage::Preparing(plan, request), Action::Reauthorize) if self.reconnect => {
                 let request = stand.reauthorize(home, request, operation, || {})?;
                 self.stage = Stage::Preparing(plan.clone(), request);
                 self.reconnect = false;
-                self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
+                self.perform(
+                    Action::Status,
+                    draft,
+                    home,
+                    OperationId(Uuid::new_v4()),
+                    validate,
+                )?;
             }
             (Stage::Preparing(plan, request), Action::Status) => {
                 let ready = stand.reconcile(request)?;
@@ -195,6 +222,20 @@ impl Flow {
                     self.rules = current;
                     anyhow::bail!("Rules changed");
                 }
+                let size = self
+                    .rules
+                    .git
+                    .as_ref()
+                    .and_then(|_| context_preview::rules_prefix(&self.rules))
+                    .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
+                ensure!(
+                    draft
+                        .prompt_bytes(&(size + &self.prompt))
+                        .map_err(anyhow::Error::msg)?
+                        <= crate::context::LIMIT,
+                    "{}",
+                    crate::context::TOO_LONG
+                );
                 let query = draft
                     .request(
                         ready.project_id.clone(),
@@ -209,7 +250,7 @@ impl Flow {
                     if let Some(path) = draft.stale_file() {
                         anyhow::bail!("Source changed: {path}")
                     }
-                    Ok(())
+                    validate()
                 })?;
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
                 let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
@@ -237,6 +278,10 @@ impl Flow {
                 if let Some(path) = draft.stale_file() {
                     self.stage = Stage::Ready(git_plan.clone(), ready.clone());
                     anyhow::bail!("Source changed: {path}");
+                }
+                if let Err(error) = validate() {
+                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                    return Err(error);
                 }
                 let task = query.task_id.clone();
                 let query = query.clone();
@@ -298,7 +343,8 @@ impl Flow {
 
 impl Board {
     pub(in crate::subscription) fn git_pending(&self) -> bool {
-        self.git_in_flight
+        self.contexts.followup.iter().any(|scope| scope.accepted)
+            || self.git_in_flight
             || self.git.as_ref().is_some_and(|flow| {
                 matches!(
                     flow.stage,
@@ -325,6 +371,17 @@ impl Board {
             if !old.git_pending() {
                 return;
             }
+            for mut scope in std::mem::take(&mut old.contexts.followup) {
+                if scope
+                    .project
+                    .matches(Path::new(&snapshot.project.canonical_root))
+                {
+                    scope.origin = None;
+                    scope.retry = scope.accepted;
+                    scope.proved_run = None;
+                    self.contexts.followup.push(scope);
+                }
+            }
             if let Some(mut flow) = old.git.take()
                 && flow
                     .stand
@@ -335,7 +392,7 @@ impl Board {
                 choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
                 flow.reconnect = true;
                 flow.error = None;
-                self.contexts.followup = std::mem::take(&mut old.contexts.followup);
+
                 self.git = Some(flow);
                 self.contexts.choice = Some(choice);
                 self.editing = true;
@@ -356,7 +413,23 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Action::VerifyOrigin(index) = action {
+            if let Some(scope) = self.contexts.followup.get_mut(index)
+                && scope.retry
+                && scope.accepted
+                && snapshot.project.confirmed
+                && scope
+                    .project
+                    .matches(Path::new(&snapshot.project.canonical_root))
+            {
+                scope.retry = false;
+                scope.manual = true;
+                cx.notify();
+            }
+            return;
+        }
         if action == Action::Exit {
+            self.contexts.followup.retain(|scope| scope.accepted);
             self.git = None;
             self.contexts.primary = None;
             self.contexts.omit_primary = false;
@@ -481,6 +554,7 @@ impl Board {
             cx.notify();
             return;
         }
+        let scope = choice.scope.clone();
         let operation = OperationId(Uuid::new_v4());
         if let Action::Confirm(_) = action
             && let Some(Flow {
@@ -504,13 +578,101 @@ impl Board {
                 return;
             }
         }
+        let (sender, receiver) =
+            futures::channel::oneshot::channel::<std::sync::mpsc::SyncSender<bool>>();
+        if matches!(action, Action::Preview(_) | Action::Confirm(_)) {
+            let Some(id) = self
+                .git
+                .as_ref()
+                .and_then(|flow| flow.import_target(snapshot))
+            else {
+                self.message = Some("Context changed. Review again");
+                cx.notify();
+                return;
+            };
+            let revision = snapshot
+                .view
+                .tasks
+                .iter()
+                .find(|card| card.task_id == id)
+                .map(|card| card.revision.0);
+            let lines = draft.lines();
+            cx.spawn(async move |this, cx| {
+                let Ok(answer) = receiver.await else { return };
+                let valid = this
+                    .read_with(cx, |board, cx| {
+                        let Some(snapshot) = board.snapshot(cx) else {
+                            return false;
+                        };
+                        let Some(choice) = &board.contexts.choice else {
+                            return false;
+                        };
+                        if !snapshot.project.confirmed
+                            || !snapshot.context
+                            || board.source.read(cx).permission(cx).is_none()
+                            || choice.scope != scope
+                            || scope != crate::context::DraftKey::new(&snapshot.project, "")
+                            || !snapshot.view.tasks.iter().any(|card| {
+                                card.task_id == id
+                                    && Some(card.revision.0) == revision
+                                    && !card.archived
+                            })
+                        {
+                            return false;
+                        }
+                        let mut current = board.contexts.input(&id, cx);
+                        if !current.fragments.is_empty()
+                            && !board.sources_current(&snapshot, &id, cx)
+                        {
+                            return false;
+                        }
+                        if !board.contexts.omit_primary {
+                            if !board.target_current(choice, &snapshot, cx) {
+                                return false;
+                            }
+                            current.fragments.insert(
+                                0,
+                                board
+                                    .contexts
+                                    .primary
+                                    .as_ref()
+                                    .map(|field| field.fragment(0, cx))
+                                    .unwrap_or_else(|| choice.fragment.clone()),
+                            );
+                        }
+                        lines.is_ok() && current.lines() == lines
+                    })
+                    .unwrap_or(false);
+                if answer.send(valid).is_err() {
+                    log::debug!("Context review expired")
+                }
+            })
+            .detach();
+        }
         let state = self.git.take();
         self.git_in_flight = state.is_some();
         self.busy = true;
         self.route.scroll.set_offset(Default::default());
         let job = cx.background_spawn(async move {
             if let Some(mut flow) = state {
-                let error = flow.perform(action, &draft, &home, operation).err();
+                let mut sender = Some(sender);
+                let error = flow
+                    .perform(action, &draft, &home, operation, &mut || {
+                        let (reply, result) = std::sync::mpsc::sync_channel(1);
+                        ensure!(
+                            sender
+                                .take()
+                                .is_some_and(|sender| sender.send(reply).is_ok())
+                                && result.recv_timeout(std::time::Duration::from_secs(3))
+                                    == Ok(true),
+                            "Context changed"
+                        );
+                        Ok(())
+                    })
+                    .err();
+                flow.evicted = error
+                    .as_ref()
+                    .is_some_and(|error| error.is::<agent_hub::client::git_preview::Evicted>());
                 flow.reconnect |= error
                     .as_ref()
                     .is_some_and(|error| error.is::<std::io::Error>());
@@ -528,6 +690,7 @@ impl Board {
                 stage: Stage::Choose,
                 error: None,
                 reconnect: false,
+                evicted: false,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -545,6 +708,9 @@ impl Board {
                             }) {
                                 scope.origin = flow.stand.take();
                             }
+                        }
+                        if !matches!(flow.stage, Stage::Submitted(..)) {
+                            this.contexts.followup.retain(|scope| scope.accepted);
                         }
                         this.git = Some(flow);
                     }
@@ -597,6 +763,16 @@ impl Board {
                 } else {
                     "Receipt verified. The Git preparation result is no longer available."
                 }
+            } else if error.contains("AccessDenied") {
+                UiLanguage::label(cx, "No write access")
+            } else if error.contains("Context changed") {
+                UiLanguage::label(cx, "Context changed. Review again")
+            } else if error.contains("Refresh Git preview") && error.contains("LimitExceeded") {
+                if ru {
+                    "Hub отклонил запись из-за лимита. Проверьте задачу."
+                } else {
+                    "Hub rejected the write due to a limit. Check the task."
+                }
             } else if error.contains(crate::context::TOO_LONG) || error.contains("LimitExceeded") {
                 UiLanguage::label(cx, crate::context::TOO_LONG)
             } else if error.contains("Incompatible rules") {
@@ -619,7 +795,7 @@ impl Board {
                 } else {
                     "Preparation interrupted. Refresh the Git preview."
                 }
-            } else if error.contains("Evicted") || error.contains("result_evicted") {
+            } else if flow.evicted {
                 if ru {
                     "Квитанция больше не хранится. Вернитесь к списку и проверьте задачу."
                 } else {
@@ -652,11 +828,7 @@ impl Board {
             };
             body = body.child(Label::new(message).color(Color::Error));
         }
-        if flow
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("result_evicted") || error.contains("Evicted"))
-        {
+        if flow.evicted {
             return body.child(route.button(
                 Control::Git(Action::Exit),
                 Button::new(
@@ -823,13 +995,25 @@ impl Board {
                     });
                 let size =
                     extras.size() + primary.as_ref().map_or(0, |item| item.source.text.len());
+                let mut complete = extras.clone();
+                if let Some(fragment) = primary.clone() {
+                    complete.fragments.insert(0, fragment);
+                }
+                let total = context_preview::rules_prefix(&flow.rules)
+                    .and_then(|prefix| complete.prompt_bytes(&(prefix + &flow.prompt)).ok())
+                    .map_or_else(|| "—".to_string(), |bytes| bytes.to_string());
+                let sizes = if ru {
+                    format!("Фрагменты {size} · всего {total}/16384 B")
+                } else {
+                    format!("Sources {size} · total {total}/16384 B")
+                };
                 let details = if ru {
                     "Модель · scripted · права · tasks.read, tasks.write, git.prepare · правила"
                 } else {
                     "Model · scripted · access · tasks.read, tasks.write, git.prepare · rules"
                 };
                 body = body.child(div().text_sm().child(format!(
-                    "{details} #{} · {size} B UTF-8\n{}",
+                    "{details} #{} · {sizes} UTF-8\n{}",
                     flow.rules.rules_revision.0, flow.rules.text
                 )));
                 let control = |id: &'static str, text: &'static str, action: Action| {

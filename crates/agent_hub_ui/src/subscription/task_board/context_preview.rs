@@ -107,7 +107,7 @@ pub(super) fn same_rules(a: &Rules, b: &Rules) -> bool {
 }
 
 // IPC 1.2 prepends ProjectRules::describe verbatim, independently of the UI locale.
-fn rules_prefix(rules: &Rules) -> Option<String> {
+pub(super) fn rules_prefix(rules: &Rules) -> Option<String> {
     if !rules.enabled && rules.git.is_none() && rules.workflow.is_none() {
         return Some(String::new());
     }
@@ -1840,6 +1840,10 @@ impl Board {
                         {
                             return Err(INVALID_SELECTION);
                         }
+                        if absolute.metadata().map_err(|_| INVALID_SELECTION)?.len() > LIMIT as u64
+                        {
+                            return Err(TOO_LONG);
+                        }
                         let file = agent_hub::memory::ImportedFile::read(&absolute, LIMIT)
                             .map_err(|_| INVALID_SELECTION)?;
                         remaining = remaining.checked_sub(file.text().len()).ok_or(TOO_LONG)?;
@@ -1946,6 +1950,7 @@ impl Board {
                     ));
                     provenance.push(Some(crate::context::LocalSource::Problem(
                         workspace::ferron::HubProblem {
+                            group: None,
                             previous: previous.clone(),
                             server: None,
                             filter: problem.source,
@@ -2101,8 +2106,12 @@ impl Board {
 pub(super) struct Followup {
     #[cfg(feature = "git-context-test")]
     pub(super) origin: Option<agent_hub::client::git_preview::Stand>,
-    proved_run: Option<u32>,
-    project: agent_hub::memory::Directory,
+    pub(super) proved_run: Option<u32>,
+    #[cfg(feature = "git-context-test")]
+    pub(super) retry: bool,
+    #[cfg(feature = "git-context-test")]
+    pub(super) manual: bool,
+    pub(super) project: agent_hub::memory::Directory,
     run: Option<u32>,
     pub(super) task: String,
     pub(super) operation: OperationId,
@@ -2114,7 +2123,7 @@ pub(super) struct Followup {
         agent_hub::memory::Directory,
         agent_hub::memory::Directory,
     )>,
-    accepted: bool,
+    pub(super) accepted: bool,
     completed: bool,
 }
 
@@ -2178,6 +2187,10 @@ impl Board {
                 #[cfg(feature = "git-context-test")]
                 origin: None,
                 proved_run: None,
+                #[cfg(feature = "git-context-test")]
+                retry: false,
+                #[cfg(feature = "git-context-test")]
+                manual: false,
                 project,
                 run: None,
                 task: id.to_owned(),
@@ -2216,13 +2229,11 @@ impl Board {
             return vec![];
         }
         let comparison_owner = subscription.owner.clone();
+        #[cfg(feature = "git-context-test")]
+        let home = self.git_home(cx);
         let mut actions = Vec::new();
         for scope in &mut self.contexts.followup {
             if !scope.accepted
-                || !scope
-                    .project
-                    .matches(std::path::Path::new(&snapshot.project.canonical_root))
-                || !scope.directory.matches(&scope.checkout)
                 || snapshot
                     .view
                     .active
@@ -2252,14 +2263,57 @@ impl Board {
                 continue;
             }
             #[cfg(feature = "git-context-test")]
-            if let Some(mut stand) = scope.origin.take() {
+            if !scope.retry
+                && (scope.manual || scope.origin.is_some())
+                && let Some(home) = home.clone()
+            {
+                scope.manual = false;
+                let origin = scope.origin.take();
                 let task = scope.task.clone();
                 let operation = scope.operation.clone();
+                let project = scope.project.clone();
+                let directory = scope.directory.clone();
+                let checkout = scope.checkout.clone();
                 cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_spawn({
                             let operation = operation.clone();
-                            async move { stand.attempt_run(&task, &operation) }
+                            async move {
+                                let mut origin = origin;
+                                let check = (|| -> anyhow::Result<Option<u32>> {
+                                    anyhow::ensure!(
+                                        project.matches(&home.join("repo"))
+                                            && directory.matches(&checkout),
+                                        "Project changed"
+                                    );
+                                    if origin.is_none() {
+                                        let mut stand =
+                                            agent_hub::client::git_preview::Stand::request(
+                                                &home,
+                                                OperationId(Uuid::new_v4()),
+                                                || {},
+                                            )?;
+                                        let receipt = stand.lookup(operation.clone())?;
+                                        anyhow::ensure!(
+                                            receipt.operation_id == operation
+                                                && receipt.task.task_id == task,
+                                            "Receipt changed"
+                                        );
+                                        origin = Some(stand);
+                                    }
+                                    let stand = origin
+                                        .as_mut()
+                                        .ok_or_else(|| anyhow::anyhow!("Access required"))?;
+                                    let found = stand.attempt_run(&task, &operation)?;
+                                    anyhow::ensure!(
+                                        project.matches(&home.join("repo"))
+                                            && directory.matches(&checkout),
+                                        "Checkout changed"
+                                    );
+                                    Ok(found)
+                                })();
+                                (check, origin)
+                            }
                         })
                         .await;
                     this.update(cx, |board, cx| {
@@ -2269,7 +2323,16 @@ impl Board {
                             .iter_mut()
                             .find(|scope| scope.operation == operation)
                         {
-                            scope.proved_run = result.log_err().flatten();
+                            let (check, origin) = result;
+                            let disconnected = check
+                                .as_ref()
+                                .is_err_and(|error| error.is::<std::io::Error>());
+                            scope.proved_run =
+                                check.log_err().flatten().filter(|found| *found == run);
+                            scope.retry = scope.proved_run.is_none();
+                            if scope.retry && !disconnected {
+                                scope.origin = origin;
+                            }
                             cx.notify();
                         }
                     })
@@ -2334,6 +2397,13 @@ impl Board {
                 .iter()
                 .find(|scope| scope.operation == operation)
                 .and_then(|scope| scope.tests.get(index))
+            && self.contexts.followup.iter().any(|scope| {
+                scope.operation == operation
+                    && scope
+                        .project
+                        .matches(std::path::Path::new(&snapshot.project.canonical_root))
+                    && scope.directory.matches(&scope.checkout)
+            })
             && directory.matches(&request.directory)
             && let Ok(module) = request
                 .directory

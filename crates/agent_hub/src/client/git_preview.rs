@@ -11,14 +11,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug)]
+pub struct Evicted;
+
+impl std::fmt::Display for Evicted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Result no longer available")
+    }
+}
+
 fn failure(error: Error) -> anyhow::Error {
     match error {
         Error::Remote(remote) => {
-            anyhow::anyhow!(
+            let error = anyhow::anyhow!(
                 "Hub {:?} {}",
                 remote.data.kind,
                 remote.data.reason.as_deref().unwrap_or_default()
-            )
+            );
+            if remote.data.reason.as_deref() == Some("result_evicted") {
+                error.context(Evicted)
+            } else {
+                error
+            }
         }
         Error::Protocol(kind) => anyhow::anyhow!("IPC {kind:?}"),
         Error::Io(error) => error.into(),
@@ -561,26 +575,36 @@ impl Stand {
         client.subscribe(project_id.clone()).map_err(failure)?;
         let reply = client
             .call(GetTask {
-                project_id,
+                project_id: project_id.clone(),
                 task_id: task.to_owned(),
             })
             .map_err(failure)?;
-        ensure!(reply.task.task_id == task, "Task changed");
-        let mut matches = reply.attempts.iter().filter(|attempt| {
-            attempt.task_id == task && attempt.operation_id.as_ref() == Some(operation)
-        });
-        let Some(attempt) = matches.next() else {
+        let view = client.view().context("Subscription changed")?;
+        ensure!(
+            reply.project_id == project_id
+                && view.project_id == project_id
+                && reply.task.task_id == task,
+            "Task changed"
+        );
+        let mut cards = view.tasks.iter().filter(|card| card.task_id == task);
+        ensure!(
+            cards
+                .next()
+                .is_some_and(|card| card.revision.0 == reply.task.revision.0)
+                && cards.next().is_none(),
+            "Task changed"
+        );
+        let Some(attempt) = unique_attempt(&reply.attempts, task, operation)? else {
             return Ok(None);
         };
+        let other = unique_attempt(&view.results, task, operation)?.context("Missing operation")?;
         ensure!(
-            matches.next().is_none()
-                && reply
-                    .attempts
-                    .iter()
-                    .filter(|other| other.run == attempt.run)
-                    .count()
-                    == 1,
-            "Ambiguous attempt"
+            other.run == attempt.run
+                && other.step == attempt.step
+                && other.state == attempt.state
+                && other.retry_of == attempt.retry_of
+                && other.rework_of == attempt.rework_of,
+            "Inconsistent attempt"
         );
         Ok(Some(attempt.run.get()))
     }
@@ -695,18 +719,18 @@ impl Stand {
         queue: bool,
         operation: OperationId,
     ) -> Result<Receipt> {
-        self.check()?;
-        ensure!(
-            query.project_id == self.project.project_id && self.supports_prepared(),
-            "Wrong project"
-        );
+        self.check().context(RefreshRequired)?;
+        if query.project_id != self.project.project_id || !self.supports_prepared() {
+            return Err(anyhow::anyhow!("Wrong project").context(RefreshRequired));
+        }
         let client = &mut self.connection.client;
         if queue {
             client.call(
                 EnqueuePreview::new(query)
                     .confirm(plan, operation)
                     .map_err(Error::Protocol)
-                    .map_err(failure)?,
+                    .map_err(failure)
+                    .context(RefreshRequired)?,
             )
         } else {
             client.call(
@@ -716,14 +740,15 @@ impl Stand {
                 }
                 .confirm(plan, operation)
                 .map_err(Error::Protocol)
-                .map_err(failure)?,
+                .map_err(failure)
+                .context(RefreshRequired)?,
             )
         }
         .map_err(|error| match error {
             Error::Remote(remote)
-                if matches!(
+                if !matches!(
                     remote.data.kind,
-                    Kind::StaleResult | Kind::StaleRules | Kind::Busy | Kind::StaleRevision
+                    Kind::Unknown | Kind::OutcomeUnknown | Kind::OperationConflict
                 ) =>
             {
                 failure(Error::Remote(remote)).context(RefreshRequired)
@@ -739,4 +764,28 @@ impl std::fmt::Display for RefreshRequired {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Refresh Git preview")
     }
+}
+
+fn unique_attempt<'a>(
+    attempts: &'a [hub_protocol::Attempt],
+    task: &str,
+    operation: &OperationId,
+) -> Result<Option<&'a hub_protocol::Attempt>> {
+    let mut matching = attempts
+        .iter()
+        .filter(|entry| entry.operation_id.as_ref() == Some(operation));
+    let Some(entry) = matching.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        entry.task_id == task
+            && matching.next().is_none()
+            && attempts
+                .iter()
+                .filter(|other| other.task_id == task && other.run == entry.run)
+                .count()
+                == 1,
+        "Ambiguous attempt"
+    );
+    Ok(Some(entry))
 }

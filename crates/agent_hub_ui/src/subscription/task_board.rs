@@ -2082,6 +2082,36 @@ impl Render for Board {
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
         }
+        #[cfg(feature = "git-context-test")]
+        for (index, scope) in self
+            .contexts
+            .followup
+            .iter()
+            .enumerate()
+            .filter(|(_, scope)| scope.retry)
+        {
+            let ru = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+            let reason = if ru {
+                "Связь с попыткой не подтверждена"
+            } else {
+                "Attempt not verified"
+            };
+            let action = if scope.origin.is_some() {
+                label("Check receipt")
+            } else if ru {
+                "Запросить доступ Git и сверить"
+            } else {
+                "Request Git access and verify"
+            };
+            body = body
+                .child(Label::new(format!("#{} · {reason}", scope.task)))
+                .child(route.button(
+                    Control::Git(prepared::Action::VerifyOrigin(index)),
+                    Button::new(("verify-origin", index), action),
+                    window,
+                    cx,
+                ));
+        }
         for (position, (operation, index, tests)) in completed_sources.into_iter().enumerate() {
             body = body.child(Label::new(tests)).child(route.button(
                 Control::Context(context_preview::ButtonAction::RepeatTests(operation, index)),
