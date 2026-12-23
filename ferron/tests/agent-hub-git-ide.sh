@@ -7,11 +7,11 @@ run_case() {
     local -a flags=()
     case "$change" in
         changed|removed|replaced|late|limit|near|reimport|oversize) flags+=(-e F04_GIT_STATE="$change" -e F04_GIT_FILES=1) ;;
-        refusal|capacity|preview-edit|confirm-edit|by-type|inspections|comparison|rules-early|rules-late|status-gone|branch|masked|frames|longline|compiler|receipt-busy|forged|dequeued|legacy|kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
+        refusal|capacity|preview-edit|confirm-edit|by-type|inspections|comparison|rules-early|rules-late|status-gone|branch|masked|frames|longline|done-restart|compiler|receipt-busy|forged|dequeued|legacy|kill|dirty|evicted|restart|replace|modified|staged) flags+=(-e F04_GIT_STATE="$change") ;;
         build) flags+=(-e F04_BUILD_ONLY=1) ;;
         subset|history) flags+=(-e F04_SUBSET="$change") ;;
     esac
-    if [[ $change =~ ^(mixed|build|subset|history|branch|masked|frames|longline|compiler|receipt-busy|forged|dequeued|legacy)$ ]]; then
+    if [[ $change =~ ^(mixed|build|subset|history|branch|masked|frames|longline|done-restart|compiler|receipt-busy|forged|dequeued|legacy)$ ]]; then
         flags+=(-e F04_GIT_FILES=1 -e F04_GIT_TESTS=1
             -v "$(rustc --print sysroot):/rust:ro"
             -v /usr/libexec:/usr/libexec:ro -v /usr/include:/usr/include:ro
@@ -35,9 +35,10 @@ run_case() {
 for language in ru-RU en-US; do
     case ${1:-normal} in
         review)
-            for change in preview-edit confirm-edit near reimport oversize refusal receipt-busy compiler changed by-type comparison; do
+            for change in preview-edit confirm-edit near reimport oversize refusal done-restart receipt-busy compiler changed by-type comparison; do
                 run_case shared "" "$change"
             done
+            run_case isolated-queue "" done-restart
             for change in confirm-edit capacity forged; do run_case shared-queue "" "$change"; done ;;
         normal) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode"; done ;;
         mixed) for mode in isolated shared isolated-queue shared-queue; do run_case "$mode" "" mixed; done ;;

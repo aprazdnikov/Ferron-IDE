@@ -2373,6 +2373,17 @@ def write_scenario(stack, env, data):
                 capture("repeat-prompt")
                 if variant == "branch":
                     subprocess.run(["git","switch","main"], cwd=project,env=env,check=True)
+                if variant == "done-restart":
+                    submitted, = [item["params"] for item in frames
+                                  if item["method"] in ("tasks.start", "queue.enqueue")]
+                    restart_and_grant()
+                    assert not marker.exists()
+                    receipt = replies["operations.get"]
+                    assert receipt["project_id"] != submitted["project_id"]
+                    assert receipt["operation_id"] == submitted["operation_id"]
+                    assert methods().count("tasks.start") + methods().count("queue.enqueue") == 1
+                    assert methods().count("tasks.preview") == 1
+                    capture("verified-again")
                 print("Attempt before rerun", task()["runs"][0].get("status"), flush=True)
                 keys("Tab", "Return")
                 time.sleep(4)
