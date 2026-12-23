@@ -12,5 +12,11 @@
   {"path":"4.params.snapshot_sha256","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
   {"path":"4.params.operation_id","value":"bad"},
   {"path":"5.result.task.task_id","value":"99"},
-  {"path":"5.result.project_id","value":"other"}
+  {"path":"5.result.project_id","value":"other"},
+  {"path":"1.result.task.archived","value":true},
+  {"path":"3.result.context.target.excludes","value":[]},
+  {"path":"3.result.context.target.includes","value":["unsaved_buffers"]},
+  {"path":"3.result.context.warnings","value":["unsaved_context","preview_only"]},
+  {"path":"3.result.last_run","value":1},
+  {"path":"4.params.expected_revision","value":"18446744073709551616"}
 ]

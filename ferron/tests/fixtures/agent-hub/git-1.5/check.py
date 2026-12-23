@@ -14,6 +14,12 @@ def require(condition):
         raise ValueError("Inconsistent Git exchange")
 
 
+def counter(value):
+    # Counter is serialized as decimal text but decoded into a Rust u64.
+    require(value.isascii() and value.isdecimal() and int(value) < 2**64)
+    return int(value)
+
+
 def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -47,11 +53,20 @@ def check(rows, mode):
     revision = 1 if mode == "shared" else 2
     require(project and all(x["project_id"] == project for x in (saved, q, plan, cmd, ack, rules)))
     require(all(x["task_id"] == task for x in (q, plan, cmd, ack["task"])))
-    require(create["operation_id"] == saved["operation_id"] != cmd["operation_id"] == ack["operation_id"])
-    require(saved["task"]["revision"] == str(revision) and saved["active"] is None)
-    require(q["expected_revision"] == plan["revision"] == cmd["expected_revision"] == str(revision+2))
-    require(ack["task"]["revision"] == str(revision+3))
-    require(all(x["rules_revision"] == create["rules_revision"] for x in (q, plan, rules, cmd)))
+    created, stored, confirmed, received = (
+        uuid.UUID(frame["operation_id"]) for frame in (create, saved, cmd, ack))
+    require(created == stored != confirmed == received)
+    require(not saved["task"]["archived"])
+    require(target.get("includes") is None and target["excludes"] == ["unsaved_buffers"])
+    require("preview_only" not in ctx["warnings"] and plan.get("last_run") is None)
+    reason, owner = plan.get("wait_reason"), plan.get("occupied_by")
+    require((reason is None and owner is None) or
+            (method == "queue.enqueue" and
+             (reason == "workspace_busy" or (reason == "slots_full" and owner is None))))
+    require(counter(saved["task"]["revision"]) == revision and saved["active"] is None)
+    require(counter(q["expected_revision"]) == counter(plan["revision"]) == counter(cmd["expected_revision"]) == revision+2)
+    require(counter(ack["task"]["revision"]) == revision+3)
+    require(all(counter(x["rules_revision"]) == counter(create["rules_revision"]) for x in (q, plan, rules, cmd)))
     require(q["confirm_method"] == proof["method"] == method and plan["allowed_actions"] == [method])
     require(cmd["preview_id"] == plan["preview_id"])
     uuid.UUID(cmd["preview_id"].split(":")[-1])
@@ -89,6 +104,23 @@ def check(rows, mode):
         require(ack.get("active") is None)
 
 
+def reject(rows, mode, label):
+    try:
+        check(rows, mode)
+    except (ValidationError, ValueError):
+        return
+    raise AssertionError(label)
+
+
+require(counter(str(2**64 - 1)) == 2**64 - 1)
+try:
+    counter(str(2**64))
+except ValueError:
+    pass
+else:
+    raise AssertionError("overflow")
+
+
 negative = json.loads(Path("negative.json").read_text())
 for mode in ("shared", "isolated"):
     rows = list(map(json.loads, Path(mode+".jsonl").read_text().splitlines()))
@@ -103,9 +135,20 @@ for mode in ("shared", "isolated"):
             obj[path[-1]] = change["value"]
         else:
             del obj[path[-1]]
-        try:
-            check(mutated, mode)
-        except (ValidationError, ValueError):
-            continue
-        raise AssertionError(change)
+        reject(mutated, mode, change)
+
+    changed = copy.deepcopy(rows)
+    op = "00000000-0000-4000-8000-0000000000ab"
+    changed[0]["params"]["operation_id"] = changed[1]["result"]["operation_id"] = op
+    changed[4]["params"]["operation_id"] = changed[5]["result"]["operation_id"] = op.upper()
+    reject(changed, mode, "duplicate operation UUID")
+
+    for reason, owner in [("workspace_busy", None), ("workspace_busy", "3"),
+                          ("slots_full", None), ("slots_full", "3"), (None, "3")]:
+        changed = copy.deepcopy(rows)
+        changed[3]["result"].update(wait_reason=reason, occupied_by=owner)
+        if mode == "isolated" and (reason == "workspace_busy" or (reason == "slots_full" and not owner)):
+            check(changed, mode)
+        else:
+            reject(changed, mode, (reason, owner))
 print("Git 1.5 schemas, examples and negative checks OK")

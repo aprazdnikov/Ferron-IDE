@@ -11,6 +11,10 @@ def generate():
     mode = {"enum": ["shared", "isolated"]}
     draft["properties"].update(git_mode=mode, rules_revision={"type": "string", "pattern": "^[1-9][0-9]*$"})
     draft["required"] += ["git_mode", "rules_revision"]
+    card = create["response"]["$defs"]["Card"]
+    card["properties"]["archived"] = {"const": False}
+    if "archived" not in card["required"]:
+        card["required"].append("archived")
     pairs = {"tasks.create": create, "tasks.start": methods["tasks.start"]["confirm"],
              "queue.enqueue": methods["queue.enqueue"]["enqueue"]}
     for key in ["confirm", "enqueue"]:
@@ -18,7 +22,15 @@ def generate():
         pairs["tasks.preview." + key] = pair
         target = pair["request"]["$defs"]["Target"]
         target["properties"].update(mode=mode, base={"const": "prepared"})
-        checkout = pair["response"]["$defs"]["Checkout"]
+        result = pair["response"]["$defs"]
+        plan = result["ContextPlan"]["properties"]
+        plan["last_run"] = {"type": "null"}
+        if key == "confirm":
+            plan["wait_reason"] = plan["occupied_by"] = {"type": "null"}
+        result["Context"]["properties"]["warnings"]["items"] = {
+            "type": "string", "not": {"const": "preview_only"}}
+        checkout = result["Checkout"]
+        checkout["properties"].update(includes={"type": "null"}, excludes={"const": ["unsaved_buffers"]})
         checkout["required"] += ["branch", "sha", "dirty"]
         checkout["properties"].update(**target["properties"], dirty={"const": False},
                                       branch={"type": "string", "minLength": 1},

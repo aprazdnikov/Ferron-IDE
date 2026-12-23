@@ -346,7 +346,7 @@
               "type": "array"
             },
             "archived": {
-              "type": "boolean"
+              "const": false
             },
             "revision": {
               "$ref": "#/$defs/Counter"
@@ -854,19 +854,12 @@
               "const": false
             },
             "excludes": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
+              "const": [
+                "unsaved_buffers"
+              ]
             },
             "includes": {
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
+              "type": "null"
             },
             "mode": {
               "enum": [
@@ -961,6 +954,9 @@
             "verification": true,
             "warnings": {
               "items": {
+                "not": {
+                  "const": "preview_only"
+                },
                 "type": "string"
               },
               "type": "array"
@@ -999,12 +995,7 @@
               "$ref": "#/$defs/Context"
             },
             "last_run": {
-              "format": "uint32",
-              "minimum": 1,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "null"
             },
             "model": {
               "type": [
@@ -1013,10 +1004,7 @@
               ]
             },
             "occupied_by": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "null"
             },
             "policy": {
               "type": "string"
@@ -1055,10 +1043,7 @@
               "type": "string"
             },
             "wait_reason": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "null"
             }
           },
           "required": [
@@ -1598,19 +1583,12 @@
               "const": false
             },
             "excludes": {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
+              "const": [
+                "unsaved_buffers"
+              ]
             },
             "includes": {
-              "items": {
-                "type": "string"
-              },
-              "type": [
-                "array",
-                "null"
-              ]
+              "type": "null"
             },
             "mode": {
               "enum": [
@@ -1705,6 +1683,9 @@
             "verification": true,
             "warnings": {
               "items": {
+                "not": {
+                  "const": "preview_only"
+                },
                 "type": "string"
               },
               "type": "array"
@@ -1753,12 +1734,7 @@
               "$ref": "#/$defs/Context"
             },
             "last_run": {
-              "format": "uint32",
-              "minimum": 1,
-              "type": [
-                "integer",
-                "null"
-              ]
+              "type": "null"
             },
             "model": {
               "type": [
