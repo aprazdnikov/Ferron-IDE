@@ -43,6 +43,7 @@ pub(super) struct Spec {
 }
 pub(super) enum Message {
     Line(String),
+    FailedCommand(String, Option<i32>),
     Coverage(String, usize, Vec<(u32, bool)>, bool),
     TestDetail(String, String, Option<super::model::Location>),
     Stage(String),
@@ -133,6 +134,7 @@ pub(super) async fn execute(
         .env
         .get("RUST_TEST_THREADS")
         .is_some_and(|threads| threads == "1");
+    let display = format!("{} {}", title, step.args.join(" "));
     let mut command = new_command(program);
     command.current_dir(&cwd).args(&step.args).envs(step.env);
     #[cfg(not(target_os = "macos"))]
@@ -171,7 +173,12 @@ pub(super) async fn execute(
                 sender
                     .send(Message::Finished(title, start.elapsed().as_secs_f32()))
                     .await?;
-                ensure!(status.success(), "{status}");
+                if !status.success() {
+                    sender
+                        .send(Message::FailedCommand(display, status.code()))
+                        .await?;
+                    anyhow::bail!("{status}");
+                }
                 return Ok(());
             }
             smol::Timer::after(std::time::Duration::from_millis(60)).await;

@@ -407,6 +407,17 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(no_json, no_register)]
 pub enum HubSources {
+    Failure {
+        tree: project::WorktreeId,
+        root: std::path::PathBuf,
+        system: String,
+        module: String,
+        tests: Vec<String>,
+        command: String,
+        exit_code: Option<i32>,
+        output: String,
+        truncated: bool,
+    },
     Files(Vec<project::ProjectPath>),
     Problems(Vec<(Problem, String, Option<String>, u32)>),
 }

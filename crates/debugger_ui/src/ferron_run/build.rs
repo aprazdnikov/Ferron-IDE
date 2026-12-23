@@ -44,6 +44,7 @@ struct Entry {
     status: &'static str,
     stop: Option<Stop>,
     output: VecDeque<String>,
+    failure: Option<(String, Option<i32>)>,
     stages: Vec<String>,
     tests: std::collections::BTreeMap<String, Vec<(String, bool)>>,
     failed: Vec<String>,
@@ -661,6 +662,7 @@ impl Entry {
     fn update(&mut self, message: Message) {
         self.elapsed = self.started.elapsed().as_secs_f32();
         match message {
+            Message::FailedCommand(command, code) => self.failure = Some((command, code)),
             Message::Stage(title) => self.stages.push(title),
             Message::Finished(title, seconds) => {
                 if let Some(stage) = self.stages.iter_mut().find(|stage| **stage == title) {
@@ -1043,6 +1045,66 @@ impl Render for Builds {
                             )
                         })),
                 );
+                if entry.status == "Failed"
+                    && entry.failure.is_some()
+                    && workspace::ferron::hub_enabled(cx)
+                    && sdk::trusted(self.project.read(cx), cx)
+                {
+                    bar = bar.child(
+                        Button::new(
+                            "hub-failure",
+                            if matches!(lang, UiLanguage::Russian) {
+                                "Поручить Agent Hub"
+                            } else {
+                                "Send to Agent Hub"
+                            },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if !sdk::trusted(this.project.read(cx), cx) {
+                                    return;
+                                }
+                                if let Some(entry) =
+                                    this.history.iter().find(|entry| entry.id == id)
+                                    && let Some((command, exit_code)) = &entry.failure
+                                {
+                                    let mut lines = Vec::new();
+                                    let mut remaining = 8192usize;
+                                    for line in entry.output.iter().rev() {
+                                        let cleaned = hub_line(line);
+                                        let Some(left) = remaining.checked_sub(cleaned.len() + 1)
+                                        else {
+                                            break;
+                                        };
+                                        remaining = left;
+                                        lines.push(cleaned);
+                                    }
+                                    lines.reverse();
+                                    let request = workspace::ferron::HubSources::Failure {
+                                        tree,
+                                        root: entry.spec.root.clone(),
+                                        system: entry.spec.system.program().into(),
+                                        module: if entry.spec.module.is_empty() {
+                                            ".".into()
+                                        } else {
+                                            hub_line(&entry.spec.module)
+                                        },
+                                        tests: entry
+                                            .failed
+                                            .iter()
+                                            .map(|test| hub_line(test))
+                                            .collect(),
+                                        command: hub_line(command),
+                                        exit_code: *exit_code,
+                                        output: lines.join("\n"),
+                                        truncated: lines.len() != entry.output.len(),
+                                    };
+                                    window.dispatch_action(Box::new(request), cx);
+                                }
+                            },
+                        )),
+                    );
+                }
                 if !entry.failed.is_empty() {
                     let module = entry.spec.module.clone();
                     let failed = entry.failed.clone();
@@ -1232,6 +1294,7 @@ impl Entry {
             status: "Running",
             stop: None,
             output: VecDeque::new(),
+            failure: None,
             stages: vec![],
             tests: Default::default(),
             failed: vec![],
@@ -1359,4 +1422,43 @@ fn build_problems_preserve_module_and_panic_location() {
     assert!(rows.iter().any(|row| row.source == "Build"
         && row.warning
         && row.message == "warning: unused import"));
+}
+
+fn hub_line(line: &str) -> String {
+    let line = redact(line);
+    if line.chars().any(char::is_control)
+        || line.contains(['/', '\\', '~'])
+        || [
+            "secret",
+            "private key",
+            "password",
+            "token",
+            "credential",
+            "bearer",
+            "api_key",
+            "api-key",
+            "ghp_",
+            "sk-",
+            "authorization",
+        ]
+        .iter()
+        .any(|key| line.to_ascii_lowercase().contains(key))
+    {
+        return "[••••]".to_string();
+    }
+    line
+}
+
+#[test]
+fn filters_private_build_lines_before_drafting() {
+    for line in [
+        "at /home/test/file",
+        "C:\\users\\test",
+        "\x1b[32mprivate",
+        "token=bad",
+        "secret: private",
+    ] {
+        assert_eq!(hub_line(line), "[••••]");
+    }
+    assert_eq!(hub_line("cargo test"), "cargo test");
 }

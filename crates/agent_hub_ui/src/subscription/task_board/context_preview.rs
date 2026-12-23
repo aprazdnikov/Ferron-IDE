@@ -1645,6 +1645,59 @@ impl Board {
                 .detach();
                 return Ok(());
             }
+            HubSources::Failure {
+                tree,
+                root,
+                system,
+                module,
+                tests,
+                command,
+                exit_code,
+                output,
+                truncated,
+            } => {
+                let subscription = self.source.read(cx);
+                let (selection, _) = subscription.permission(cx).ok_or(CHANGED)?;
+                if selection.canonical_root != root
+                    || std::path::Path::new(&snapshot.project.actual_root) != root
+                    || subscription
+                        .path
+                        .as_ref()
+                        .is_none_or(|path| path.worktree_id != tree)
+                    || !snapshot.project.confirmed
+                    || ![&system, &module, &command]
+                        .into_iter()
+                        .all(|value| crate::context::safe_text(value))
+                    || tests.iter().any(|test| !crate::context::safe_text(test))
+                {
+                    return Err(INVALID_SELECTION);
+                }
+                fragments.push((
+                    Origin::Command {
+                        command,
+                        exit_code,
+                        redacted: true,
+                        truncated,
+                        build_system: Some(system.clone()),
+                        stack: None,
+                    },
+                    output,
+                ));
+                for test_name in tests {
+                    fragments.push((
+                        Origin::Test {
+                            test_name: test_name.clone(),
+                            module: module.clone(),
+                            path: None,
+                            start_line: None,
+                            end_line: None,
+                            build_system: Some(system.clone()),
+                            stack: None,
+                        },
+                        test_name,
+                    ));
+                }
+            }
             HubSources::Problems(rows) => {
                 for (problem, source, code, end) in rows {
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
