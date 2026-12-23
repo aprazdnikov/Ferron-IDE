@@ -37,6 +37,13 @@ impl Panel for ProblemsPanel {
         10
     }
 }
+struct ProblemBaseline {
+    filter: &'static str,
+    category: Option<(String, String, String)>,
+    files: BTreeSet<ProjectPath>,
+    rows: std::collections::HashSet<Problem>,
+    warnings: bool,
+}
 struct ProblemsPanel {
     inspection_language: Option<String>,
     scan: inspect_code::Scan,
@@ -46,7 +53,8 @@ struct ProblemsPanel {
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
-    baseline: Option<(&'static str, std::collections::HashSet<Problem>)>,
+    baseline: Option<ProblemBaseline>,
+    marked: std::collections::HashSet<Problem>,
     filter: &'static str,
     scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
@@ -135,6 +143,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             rows: vec![],
             selected: None,
             baseline: None,
+            marked: Default::default(),
             filter: "All",
             scroll: Default::default(),
             focus: cx.focus_handle(),
@@ -296,6 +305,7 @@ impl Render for ProblemsPanel {
             let language = UiLanguage::current(cx);
             let russian = matches!(language, UiLanguage::Russian);
             let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
+            let warnings = diagnostics.include_warnings;
             let add = |id: &'static str, label: &'static str, rows: Vec<Problem>| {
                 let sources = rows
                     .iter()
@@ -313,7 +323,28 @@ impl Render for ProblemsPanel {
                 Button::new(id, label)
                     .disabled(sources.is_empty())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.baseline = Some((this.filter, this.rows.iter().cloned().collect()));
+                        let files = sources
+                            .iter()
+                            .filter_map(|(row, ..)| {
+                                row.target.as_ref().map(|(path, ..)| path.clone())
+                            })
+                            .collect::<BTreeSet<_>>();
+                        this.baseline = Some(ProblemBaseline {
+                            filter: this.filter,
+                            category: this.scan.selected_category(),
+                            warnings,
+                            rows: this
+                                .rows
+                                .iter()
+                                .filter(|row| {
+                                    row.target
+                                        .as_ref()
+                                        .is_some_and(|(path, ..)| files.contains(path))
+                                })
+                                .cloned()
+                                .collect(),
+                            files,
+                        });
                         window.dispatch_action(
                             Box::new(workspace::ferron::HubSources::Problems(sources.clone())),
                             cx,
@@ -323,6 +354,17 @@ impl Render for ProblemsPanel {
             if let Some(row) = selected
                 && let Some((path, _, _)) = &row.target
             {
+                let marked = row.clone();
+                toolbar = toolbar.child(
+                    Button::new("mark-problem", if russian { "Отметить" } else { "Mark" })
+                        .toggle_state(self.marked.contains(row))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.marked.remove(&marked) {
+                                this.marked.insert(marked.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
                 toolbar = toolbar
                     .child(add(
                         "hub-problem",
@@ -382,12 +424,44 @@ impl Render for ProblemsPanel {
                     self.rows.clone(),
                 ));
             }
-            if let Some((filter, baseline)) = &self.baseline
-                && *filter == self.filter
+            let marked = self
+                .rows
+                .iter()
+                .filter(|row| self.marked.contains(*row))
+                .cloned()
+                .collect::<Vec<_>>();
+            if !marked.is_empty() {
+                toolbar = toolbar.child(add(
+                    "hub-marked",
+                    if russian {
+                        "Hub · отмеченные"
+                    } else {
+                        "Hub · marked"
+                    },
+                    marked,
+                ));
+            }
+            if let Some(saved) = &self.baseline
+                && saved.filter == self.filter
+                && saved.warnings == warnings
+                && (self.filter != "Inspect Code"
+                    || (self.scan.ready_for_comparison()
+                        && self.scan.selected_category() == saved.category
+                        && saved.files.iter().all(|path| self.scan.includes(path))))
+                && saved
+                    .files
+                    .iter()
+                    .all(|path| project.get_open_buffer(path, cx).is_some())
             {
+                let baseline = &saved.rows;
                 let current = self
                     .rows
                     .iter()
+                    .filter(|row| {
+                        row.target
+                            .as_ref()
+                            .is_some_and(|(path, ..)| saved.files.contains(path))
+                    })
                     .cloned()
                     .collect::<std::collections::HashSet<_>>();
                 let counts = format!(
@@ -399,9 +473,9 @@ impl Render for ProblemsPanel {
                 toolbar = toolbar.child(Label::new(format!(
                     "{} {counts}",
                     if russian {
-                        "Текущий список · данные могут обновляться"
+                        "Те же файлы · данные могут обновляться"
                     } else {
-                        "Current list · updates may be pending"
+                        "Same files · updates may be pending"
                     }
                 )));
             }
@@ -492,6 +566,7 @@ impl Render for ProblemsPanel {
                                     .h(px(27.))
                                     .px_2()
                                     .gap_2()
+                                    .when(this.marked.contains(row), |el| el.child(Label::new("✓")))
                                     .when(this.selected.as_ref() == Some(row), |el| {
                                         el.bg(colors.element_selected)
                                     })

@@ -81,6 +81,17 @@ pub(super) struct Scan {
     changed: Option<usize>,
 }
 impl Scan {
+    pub(super) fn ready_for_comparison(&self) -> bool {
+        self.started
+            && self.task.is_none()
+            && !self.interrupted
+            && self.failures.is_empty()
+            && !self.fixing
+    }
+    pub(super) fn selected_category(&self) -> Option<(String, String, String)> {
+        self.category.clone()
+    }
+
     pub(super) fn includes(&self, path: &ProjectPath) -> bool {
         self.buffers.contains_key(path)
     }
