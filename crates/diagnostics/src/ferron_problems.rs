@@ -1050,3 +1050,102 @@ fn combined_rows(rows: &[Problem]) -> Vec<Problem> {
     }
     result
 }
+
+#[cfg(test)]
+#[gpui::test]
+async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui::TestAppContext) {
+    use util::{path, rel_path::rel_path};
+    use workspace::ferron::{BuildOrigin, HubComparison, HubProblem};
+    crate::diagnostics_tests::init_test(cx);
+    let fs = project::FakeFs::new(cx.executor());
+    for root in [path!("/repo"), path!("/copy")] {
+        fs.insert_tree(root, serde_json::json!({"main.rs":""}))
+            .await;
+    }
+    let project =
+        project::Project::test(fs, [path!("/repo").as_ref(), path!("/copy").as_ref()], cx).await;
+    let window = cx
+        .add_window(|window, cx| workspace::MultiWorkspace::test_new(project.clone(), window, cx));
+    let mut cx = gpui::VisualTestContext::from_window(*window, cx);
+    let workspace = window
+        .read_with(&cx, |view, _| view.workspace().clone())
+        .expect("test workspace");
+    let panel = workspace.update_in(&mut cx, |workspace, window, cx| {
+        install(workspace, window, cx);
+        workspace.panel::<ProblemsPanel>(cx).expect("problems")
+    });
+    let tree = |root: &str| {
+        project.read_with(&cx, |project, cx| {
+            project
+                .worktrees(cx)
+                .find(|tree| tree.read(cx).abs_path().as_ref() == std::path::Path::new(root))
+                .expect("test tree")
+                .read(cx)
+                .id()
+        })
+    };
+    let original = tree(path!("/repo"));
+    let copy = tree(path!("/copy"));
+    let origin = |module: &str, mode: &str| BuildOrigin {
+        module: module.into(),
+        system: "Cargo".into(),
+        mode: mode.into(),
+    };
+    let problems = ["first", "second"].map(|module| HubProblem {
+        group: None,
+        previous: Default::default(),
+        server: Some(47),
+        filter: "All",
+        category: None,
+        warnings: true,
+        row: Problem {
+            build: Some(origin(module, "Build")),
+            source: "Build",
+            message: module.into(),
+            warning: false,
+            diagnostic: None,
+            target: Some(((original, rel_path("main.rs")).into(), 0, 0)),
+        },
+    });
+    workspace.update(&mut cx, |_, cx| {
+        cx.emit(HubComparison {
+            task: "3".into(),
+            run: 1,
+            root: path!("/copy").into(),
+            problems: problems.into(),
+        })
+    });
+    let assert_waiting = |cx: &gpui::VisualTestContext, builds, servers| {
+        panel.read_with(cx, |panel, _| {
+            let scope = panel.baselines.first().expect("baseline");
+            assert_eq!(
+                (scope.pending_build.len(), scope.pending.len()),
+                (builds, servers)
+            );
+        })
+    };
+    for (tree, module, mode, count) in [
+        (original, "first", "Build", 2),
+        (copy, "first", "Test", 2),
+        (copy, "first", "Coverage", 2),
+        (copy, "second", "Build", 1),
+        (copy, "first", "Build", 0),
+    ] {
+        workspace.update(&mut cx, |_, cx| {
+            cx.emit(BuildProblems(
+                Vec::new(),
+                Some((tree, origin(module, mode))),
+            ))
+        });
+        assert_waiting(&cx, count, 1);
+    }
+    for (tree, server, count) in [(original, 47, 1), (copy, 55, 1), (copy, 47, 0)] {
+        project.update(&mut cx, |_, cx| {
+            cx.emit(project::Event::DiagnosticsUpdated {
+                paths: vec![(tree, rel_path("main.rs")).into()],
+                language_server_id: lsp::LanguageServerId(server),
+            })
+        });
+        assert_waiting(&cx, 0, count);
+    }
+}

@@ -2433,7 +2433,7 @@ async fn test_buffer_diagnostics_multiple_servers(cx: &mut TestAppContext) {
     })
 }
 
-fn init_test(cx: &mut TestAppContext) {
+pub(super) fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
         let settings = SettingsStore::test(cx);
