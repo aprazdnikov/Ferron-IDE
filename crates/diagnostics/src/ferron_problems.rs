@@ -77,13 +77,37 @@ impl ProblemBaseline {
         })
     }
 
+    fn merges_sources(&self) -> bool {
+        self.filter == "All" && self.rows.iter().any(|row| row.source == "LSP + Build")
+    }
+
+    fn align_previous(&mut self) {
+        if self.merges_sources() {
+            let mut rows = self
+                .previous
+                .iter()
+                .filter(|row| self.relevant(row))
+                .cloned()
+                .collect::<Vec<_>>();
+            rows.sort_by(|left, right| {
+                (left.warning, &left.target, left.source, &left.message).cmp(&(
+                    right.warning,
+                    &right.target,
+                    right.source,
+                    &right.message,
+                ))
+            });
+            self.previous = combined_rows(&rows).into_iter().collect();
+        }
+    }
+
     fn current(&self, rows: &[Problem]) -> std::collections::HashSet<Problem> {
         let mut relevant = rows
             .iter()
             .filter(|row| self.relevant(row))
             .cloned()
             .collect::<Vec<_>>();
-        if self.filter == "All" && self.rows.iter().any(|row| row.source == "LSP + Build") {
+        if self.merges_sources() {
             relevant = combined_rows(&relevant);
         }
         relevant
@@ -99,19 +123,15 @@ impl ProblemBaseline {
         if !self.files.contains(path) {
             return false;
         }
-        self.relevant(row)
-            && self.category.as_ref().is_none_or(|(_, provider, code)| {
-                row.diagnostic.as_ref().is_some_and(|detail| {
-                    detail.provider == *provider
-                        && detail.code.as_deref().unwrap_or_default() == code
-                })
+        self.category.as_ref().is_none_or(|(_, provider, code)| {
+            row.diagnostic.as_ref().is_some_and(|detail| {
+                detail.provider == *provider && detail.code.as_deref().unwrap_or_default() == code
             })
-            && self.group.as_ref().is_none_or(|(provider, code)| {
-                row.diagnostic
-                    .as_ref()
-                    .is_some_and(|detail| detail.provider == *provider && detail.code == *code)
-            })
-            && (self.rows.contains(row) || !self.previous.contains(row))
+        }) && self.group.as_ref().is_none_or(|(provider, code)| {
+            row.diagnostic
+                .as_ref()
+                .is_some_and(|detail| detail.provider == *provider && detail.code == *code)
+        }) && (self.rows.contains(row) || !self.previous.contains(row))
     }
 }
 
@@ -415,6 +435,9 @@ impl ProblemsPanel {
                 }
                 scope.rows.insert(row);
             }
+            for scope in &mut scopes {
+                scope.align_previous();
+            }
             self.baselines.extend(scopes);
         }
     }
@@ -450,7 +473,8 @@ impl Render for ProblemsPanel {
             .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
-        let mut comparison_rows = (!self.baselines.is_empty()).then(|| rows.clone());
+        let hub_enabled = workspace::ferron::hub_enabled(cx);
+        let mut comparison_rows = (hub_enabled || !self.baselines.is_empty()).then(|| rows.clone());
         let mut servers = std::collections::HashMap::new();
         let server_names = self
             .project
@@ -594,7 +618,22 @@ impl Render for ProblemsPanel {
             rows.retain(|row| self.filter == row.source);
         }
         self.rows = rows;
-        if workspace::ferron::hub_enabled(cx) && !matches!(self.filter, "Inspections" | "Preview") {
+        if hub_enabled && !matches!(self.filter, "Inspections" | "Preview") {
+            let mut previous = std::collections::HashMap::<_, Vec<Problem>>::new();
+            for row in comparison_rows.iter().flatten() {
+                if let Some((path, ..)) = &row.target {
+                    previous
+                        .entry(path.worktree_id)
+                        .or_default()
+                        .push(row.clone());
+                }
+            }
+            let previous = std::sync::Arc::new(
+                previous
+                    .into_iter()
+                    .map(|(tree, rows)| (tree, std::sync::Arc::new(rows)))
+                    .collect::<std::collections::HashMap<_, _>>(),
+            );
             let language = UiLanguage::current(cx);
             let russian = matches!(language, UiLanguage::Russian);
             let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
@@ -608,25 +647,10 @@ impl Render for ProblemsPanel {
                     .collect::<Vec<_>>();
                 let servers = servers.clone();
                 let names = server_names.clone();
+                let previous = previous.clone();
                 Button::new(id, label)
                     .disabled(sources.is_empty())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        let mut previous = std::collections::HashMap::<_, Vec<Problem>>::new();
-                        for row in &this.rows {
-                            if let Some((path, ..)) = &row.target {
-                                let mut key = row.clone();
-                                key.build = None;
-                                let mut prior = row.clone();
-                                if let Some((_, warning)) = servers.get(&key) {
-                                    prior.warning = *warning;
-                                }
-                                previous.entry(path.worktree_id).or_default().push(prior);
-                            }
-                        }
-                        let previous = previous
-                            .into_iter()
-                            .map(|(tree, rows)| (tree, std::sync::Arc::new(rows)))
-                            .collect::<std::collections::HashMap<_, _>>();
                         let sources = sources
                             .iter()
                             .map(|row| {
@@ -1308,14 +1332,14 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         let mut row = scope.rows.iter().next().expect("build problem").clone();
         row.message = "new warning".into();
         row.warning = true;
-        assert!(scope.includes(&row));
+        assert!(scope.current(std::slice::from_ref(&row)).contains(&row));
         for mode in ["Test", "Coverage"] {
             row.build = Some(origin("first", mode));
-            assert!(!scope.includes(&row));
+            assert!(!scope.current(std::slice::from_ref(&row)).contains(&row));
         }
         row.build = Some(origin("first", "Build"));
         row.target = Some(((original, rel_path("main.rs")).into(), 0, 0));
-        assert!(!scope.includes(&row));
+        assert!(!scope.current(std::slice::from_ref(&row)).contains(&row));
     });
     let assert_waiting = |cx: &gpui::VisualTestContext, builds, servers| {
         panel.read_with(cx, |panel, _| {
@@ -1496,11 +1520,7 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
                         combined_rows(&raw).len(),
                         if message == diagnostic.message { 1 } else { 2 }
                     );
-                    let relevant = raw
-                        .iter()
-                        .filter(|row| saved.includes(row))
-                        .collect::<Vec<_>>();
-                    assert_eq!(relevant, vec![diagnostic]);
+                    assert_eq!(saved.current(&raw), saved.rows);
                 }
             }
         });
@@ -1532,8 +1552,26 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
         build.diagnostic = None;
         build.build = Some(origin("first", "Test"));
         let both = [build.clone(), diagnostic.clone()];
+        let mut neighbor = build.clone();
+        neighbor.message = other.message.clone();
+        let mut hidden = other.clone();
+        hidden.warning = true;
+        baseline
+            .previous
+            .extend([other.clone(), neighbor.clone(), hidden.clone()]);
+        let mut raw = vec![neighbor.clone(), other.clone(), diagnostic.clone(), hidden];
+        assert_eq!(baseline.current(&raw), baseline.rows);
+        let mut added = diagnostic.clone();
+        added.message = "new issue C".into();
+        raw.push(added.clone());
+        assert_eq!(baseline.current(&raw), [diagnostic.clone(), added].into());
         baseline.rows = combined_rows(&both).into_iter().collect();
-        baseline.previous = baseline.rows.clone();
+        baseline.previous.extend(both.clone());
+        baseline.align_previous();
+        assert_eq!(
+            baseline.current(&[build.clone(), diagnostic.clone(), neighbor, other.clone()]),
+            baseline.rows
+        );
         baseline.previous.insert(other.clone());
         assert_eq!(baseline.rows.len(), 1);
         assert_eq!(
