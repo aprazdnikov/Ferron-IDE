@@ -2063,7 +2063,7 @@ impl Board {
                             source: Some(source),
                             code,
                         },
-                        problem.message,
+                        workspace::ferron::clean_hub_message(&problem.message),
                     ));
                 }
             }

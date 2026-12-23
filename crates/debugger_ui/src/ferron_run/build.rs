@@ -1577,9 +1577,9 @@ fn build_problems_preserve_module_and_panic_location() {
 fn hub_relative(line: &str, root: &std::path::Path) -> String {
     if let Some(root) = root.to_str().filter(|root| root.len() > 1) {
         let relative = line.replace(&format!("{root}/"), "");
-        return hub_line(&relative);
+        return hub_line(&workspace::ferron::clean_hub_message(&relative));
     }
-    hub_line(line)
+    hub_line(&workspace::ferron::clean_hub_message(line))
 }
 
 fn hub_line(line: &str) -> String {
@@ -1587,28 +1587,7 @@ fn hub_line(line: &str) -> String {
     if line.chars().any(char::is_control)
         || line.contains(['\\', '~'])
         || line.contains("://")
-        || line
-            .split(|c: char| c.is_whitespace() || "=<>:()[],@;|{}'\"".contains(c))
-            .any(|word| {
-                word.starts_with('/')
-                    || (word.starts_with('-')
-                        && word.contains('/')
-                        && !["-isystem", "-iquote", "-include", "-I", "-L", "-o"]
-                            .iter()
-                            .any(|flag| {
-                                word.strip_prefix(flag).is_some_and(|path| {
-                                    !path.starts_with('/') && !path.is_empty() && path.contains('/')
-                                })
-                            }))
-                    || word.split('/').any(|part| {
-                        part == ".."
-                            || part.starts_with(".env")
-                            || part.starts_with(".ssh")
-                            || part.ends_with(".pem")
-                            || part.ends_with(".key")
-                            || part == "id_rsa"
-                    })
-            })
+        || workspace::ferron::private_hub_path(&line)
         || [
             "secret",
             "private key",
@@ -1632,6 +1611,15 @@ fn hub_line(line: &str) -> String {
 
 #[test]
 fn filters_private_build_lines_before_drafting() {
+    for message in [
+        "could not read `/opt/example/missing.rs`",
+        "missing header /opt/example/problem.h",
+        "src/lib.rs:3: missing '/opt/example/file'",
+    ] {
+        let cleaned = hub_relative(message, std::path::Path::new("/repo"));
+        assert!(!cleaned.contains("/opt/"));
+        assert!(cleaned.contains("missing") || cleaned.contains("could not read"));
+    }
     assert_eq!(hub_line("clang -I/home/example/sdk/include"), "[••••]");
     assert_eq!(hub_line("included from </opt/example/tool.h>"), "[••••]");
     assert_eq!(

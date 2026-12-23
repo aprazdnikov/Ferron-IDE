@@ -544,3 +544,43 @@ pub struct RepeatHubTests {
     pub tree: project::WorktreeId,
     pub directory: std::path::PathBuf,
 }
+
+pub fn private_hub_path(line: &str) -> bool {
+    line.contains(['\\', '~'])
+        || line.contains("://")
+        || line
+            .split(|c: char| c.is_whitespace() || "`=<>:()[],@;|{}'\"".contains(c))
+            .any(|word| {
+                word.starts_with('/')
+                    || (word.starts_with('-')
+                        && word.contains('/')
+                        && !["-isystem", "-iquote", "-include", "-I", "-L", "-o"]
+                            .iter()
+                            .any(|flag| {
+                                word.strip_prefix(flag).is_some_and(|path| {
+                                    !path.starts_with('/') && !path.is_empty() && path.contains('/')
+                                })
+                            }))
+                    || word.split('/').any(|part| {
+                        part == ".."
+                            || part.starts_with(".env")
+                            || part.starts_with(".ssh")
+                            || part.ends_with(".pem")
+                            || part.ends_with(".key")
+                            || part == "id_rsa"
+                    })
+            })
+}
+
+pub fn clean_hub_message(message: &str) -> String {
+    message
+        .split_inclusive(char::is_whitespace)
+        .map(|part| {
+            if private_hub_path(part) {
+                format!("[••••]{}", &part[part.trim_end().len()..])
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
+}
