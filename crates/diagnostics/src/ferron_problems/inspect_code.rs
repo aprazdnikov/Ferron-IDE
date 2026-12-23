@@ -9,6 +9,9 @@ type Category = (String, String, String);
 pub(super) struct Groups(BTreeMap<Category, Vec<Problem>>);
 
 impl Groups {
+    pub(super) fn contains(&self, category: &Category) -> bool {
+        self.0.contains_key(category)
+    }
     pub(super) fn add(
         &mut self,
         language: &str,

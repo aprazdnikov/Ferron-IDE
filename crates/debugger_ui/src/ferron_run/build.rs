@@ -229,6 +229,8 @@ pub(super) fn init(cx: &mut App) {
                     };
                     if !workspace::ferron::hub_enabled(cx)
                         || !sdk::trusted(project, cx)
+                        || request.tests.is_empty()
+                        || !request.tests.iter().all(|test| entry.failed.contains(test))
                         || entry.spec.root != request.directory
                         || request.directory.canonicalize().ok().as_ref()
                             != Some(&request.directory)
@@ -243,10 +245,17 @@ pub(super) fn init(cx: &mut App) {
                         cx.notify();
                         return;
                     }
+                    let Some(destination) = project.worktrees(cx).find(|tree| {
+                        tree.read(cx).abs_path().as_ref() == request.checkout.as_path()
+                    }) else {
+                        this.error = "Choose a trusted local folder".into();
+                        cx.notify();
+                        return;
+                    };
                     let rerun = (
-                        request.tree,
+                        destination.read(cx).id(),
                         entry.spec.system,
-                        entry.failed.clone(),
+                        request.tests.clone(),
                         entry.spec.module.clone(),
                     );
                     this.start(Mode::Test, Some(rerun), cx);
@@ -1112,10 +1121,15 @@ impl Render for Builds {
                                     this.history.iter().find(|entry| entry.id == id)
                                     && let Some((command, exit_code)) = &entry.failure
                                 {
+                                    let module = if entry.spec.module.is_empty() {
+                                        "."
+                                    } else {
+                                        &entry.spec.module
+                                    };
                                     let mut lines = Vec::new();
-                                    let mut remaining = 8192usize;
+                                    let mut remaining = 8192usize.saturating_sub(module.len() + 16);
                                     for line in entry.output.iter().rev() {
-                                        let cleaned = hub_line(line);
+                                        let cleaned = hub_relative(line, &entry.spec.root);
                                         let Some(left) = remaining.checked_sub(cleaned.len() + 1)
                                         else {
                                             break;
@@ -1139,9 +1153,9 @@ impl Render for Builds {
                                             .iter()
                                             .map(|test| hub_line(test))
                                             .collect(),
-                                        command: hub_line(command),
+                                        command: hub_relative(command, &entry.spec.root),
                                         exit_code: *exit_code,
-                                        output: lines.join("\n"),
+                                        output: format!("Module: {module}\n{}", lines.join("\n")),
                                         truncated: lines.len() != entry.output.len(),
                                     };
                                     window.dispatch_action(Box::new(request), cx);
@@ -1472,10 +1486,31 @@ fn build_problems_preserve_module_and_panic_location() {
         && row.message == "warning: unused import"));
 }
 
+fn hub_relative(line: &str, root: &std::path::Path) -> String {
+    if let Some(root) = root.to_str().filter(|root| root.len() > 1) {
+        return hub_line(&line.replace(&format!("{root}/"), ""));
+    }
+    hub_line(line)
+}
+
 fn hub_line(line: &str) -> String {
     let line = redact(line);
     if line.chars().any(char::is_control)
-        || line.contains(['/', '\\', '~'])
+        || line.contains(['\\', '~'])
+        || line.contains("://")
+        || line
+            .split(|c: char| c.is_whitespace() || "=:()[]'\"".contains(c))
+            .any(|word| {
+                word.starts_with('/')
+                    || word.split('/').any(|part| {
+                        part == ".."
+                            || part.starts_with(".env")
+                            || part.starts_with(".ssh")
+                            || part.ends_with(".pem")
+                            || part.ends_with(".key")
+                            || part == "id_rsa"
+                    })
+            })
         || [
             "secret",
             "private key",
@@ -1504,9 +1539,21 @@ fn filters_private_build_lines_before_drafting() {
         "C:\\users\\test",
         "\x1b[32mprivate",
         "token=bad",
+        "cat ../other/source",
+        "cat src/.env",
+        "cmd --file=/etc/example",
+        "https://example.test/a",
         "secret: private",
     ] {
         assert_eq!(hub_line(line), "[••••]");
     }
+    assert_eq!(
+        hub_relative("/project/src/lib.rs:3:7", std::path::Path::new("/project")),
+        "src/lib.rs:3:7"
+    );
+    assert_eq!(
+        hub_line("cargo test --manifest-path sub/Cargo.toml"),
+        "cargo test --manifest-path sub/Cargo.toml"
+    );
     assert_eq!(hub_line("cargo test"), "cargo test");
 }

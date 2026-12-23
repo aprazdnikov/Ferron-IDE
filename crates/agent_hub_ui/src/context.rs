@@ -60,7 +60,17 @@ pub(crate) struct SelectionStamp {
 }
 
 #[derive(Clone)]
+pub(crate) enum LocalSource {
+    Problem(workspace::ferron::HubProblem),
+    Test(
+        workspace::ferron::RepeatHubTests,
+        agent_hub::memory::Directory,
+    ),
+}
+
+#[derive(Clone)]
 pub(crate) struct Fragment {
+    pub local: Option<LocalSource>,
     pub selection: Option<SelectionStamp>,
     pub index: usize,
     pub source: Source,

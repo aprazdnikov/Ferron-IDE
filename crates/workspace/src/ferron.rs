@@ -239,6 +239,22 @@ pub struct Problem {
     pub target: Option<(project::ProjectPath, u32, u32)>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct HubProblem {
+    pub row: Problem,
+    pub filter: &'static str,
+    pub category: Option<(String, String, String)>,
+    pub warnings: bool,
+}
+
+pub struct HubComparison {
+    pub task: String,
+    pub run: u32,
+    pub root: std::path::PathBuf,
+    pub problems: Vec<HubProblem>,
+}
+impl gpui::EventEmitter<HubComparison> for crate::Workspace {}
+
 pub struct BuildProblems(pub Vec<Problem>);
 impl gpui::EventEmitter<BuildProblems> for crate::Workspace {}
 
@@ -428,7 +444,7 @@ pub enum HubSources {
         truncated: bool,
     },
     Files(Vec<project::ProjectPath>),
-    Problems(Vec<(Problem, String, Option<String>, u32)>),
+    Problems(Vec<HubProblem>),
 }
 
 pub fn hub_enabled(cx: &App) -> bool {
@@ -445,6 +461,8 @@ pub fn hub_enabled(cx: &App) -> bool {
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(no_json, no_register)]
 pub struct RepeatHubTests {
+    pub tests: Vec<String>,
+    pub checkout: std::path::PathBuf,
     pub entry: usize,
     pub tree: project::WorktreeId,
     pub directory: std::path::PathBuf,

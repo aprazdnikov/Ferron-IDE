@@ -16,7 +16,7 @@ pub(super) enum ButtonAction {
     OpenSelection,
     Suggest(SelectionAction),
     SaveInstructions,
-    RepeatTests(u64),
+    RepeatTests(usize),
     Instructions,
     Back,
     Add,
@@ -40,11 +40,7 @@ pub(super) struct TargetChoice {
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
     targets: Vec<(TargetChoice, Arc<Draft>)>,
-    repeat: Option<(
-        DraftKey,
-        workspace::ferron::RepeatHubTests,
-        agent_hub::memory::Directory,
-    )>,
+    pub(super) followup: Option<Followup>,
     pub open: bool,
     editing_instructions: bool,
     editor_watch: Option<gpui::Subscription>,
@@ -253,6 +249,7 @@ impl FieldsPair {
             return fragment;
         }
         Fragment {
+            local: None,
             index,
             disk: None,
             selection: None,
@@ -510,6 +507,7 @@ impl Board {
         };
         source.validate().ok()?;
         Some(Fragment {
+            local: None,
             index: 0,
             disk: None,
             selection: Some(stamp),
@@ -651,34 +649,6 @@ impl Board {
         let card = self
             .card(&snapshot)
             .ok_or("Task changed. Reopen the task")?;
-        if let RepeatTests(version) = action {
-            let (scope, request, directory) = self.contexts.repeat.as_ref().ok_or(CHANGED)?;
-            let plan = self.contexts.plan.as_ref().ok_or(CHANGED)?;
-            let subscription = self.source.read(cx);
-            let (selection, _) = subscription.permission(cx).ok_or(CHANGED)?;
-            if *scope != key(&snapshot, &card.task_id)
-                || !self.contexts.bound(&snapshot)
-                || !self.context_current(&snapshot, &card.task_id, version, cx)
-                || !snapshot.project.confirmed
-                || subscription
-                    .path
-                    .as_ref()
-                    .is_none_or(|path| path.worktree_id != request.tree)
-                || std::path::Path::new(&plan.context.target.actual_root)
-                    != selection.canonical_root
-                || plan.context.target.actual_root != snapshot.project.actual_root
-                || !directory.matches(&request.directory)
-                || !plan
-                    .context
-                    .sources
-                    .iter()
-                    .any(|source| source.kind == "test")
-            {
-                return Err(CHANGED);
-            }
-            window.dispatch_action(Box::new(request.clone()), cx);
-            return Ok(());
-        }
         if action == SaveInstructions {
             if !self.editing_instructions(&snapshot, card)
                 || !self.sources_current(&snapshot, &card.task_id, cx)
@@ -1021,6 +991,12 @@ impl Board {
                                     return None;
                                 }
                             };
+                            this.track_sources(
+                                &draft,
+                                &id,
+                                &plan.context.target.actual_root,
+                                command.operation(),
+                            );
                             this.contexts.changed();
                             if let Err(message) =
                                 this.send_task(Control::Launch, snapshot.clone(), command, None, cx)
@@ -1151,20 +1127,6 @@ impl Board {
         if let Some(reply) = plan {
             let plan = &reply.plan;
             let info = &reply.context;
-            if let Some((scope, request, _)) = &draft.repeat
-                && scope == &key(snapshot, &card.task_id)
-                && info.target.actual_root == snapshot.project.actual_root
-                && info.sources.iter().any(|source| source.kind == "test")
-            {
-                body = body
-                    .child(Label::new(request.directory.display().to_string()))
-                    .child(route.button(
-                        Control::Context(RepeatTests(draft.version)),
-                        Button::new("hub-repeat", label("Run failed tests")),
-                        window,
-                        cx,
-                    ));
-            }
             let proof = info
                 .confirmation
                 .as_ref()
@@ -1727,6 +1689,7 @@ impl Board {
             .import_target(&snapshot, cx)
             .ok_or("Select a planned task in Agent Hub first")?;
         let mut fragments = Vec::new();
+        let mut provenance = Vec::new();
         match sources {
             HubSources::Files(paths) => {
                 if paths.len() > 16 {
@@ -1778,7 +1741,7 @@ impl Board {
                                         text,
                                     ));
                                 }
-                                board.append_sources(snapshot, id, fragments, window, cx)
+                                board.append_sources(snapshot, id, fragments, vec![], window, cx)
                             })
                             .err();
                         cx.notify();
@@ -1818,21 +1781,9 @@ impl Board {
                 {
                     return Err(INVALID_SELECTION);
                 }
-                let repeat = if tests.is_empty() {
-                    None
-                } else {
-                    let directory =
-                        agent_hub::memory::Directory::capture(&root).map_err(|_| CHANGED)?;
-                    Some((
-                        key(&snapshot, &id),
-                        workspace::ferron::RepeatHubTests {
-                            entry,
-                            tree,
-                            directory: root,
-                        },
-                        directory,
-                    ))
-                };
+                let directory =
+                    agent_hub::memory::Directory::capture(&root).map_err(|_| CHANGED)?;
+                provenance.push(None);
                 fragments.push((
                     Origin::Command {
                         command,
@@ -1845,6 +1796,16 @@ impl Board {
                     output,
                 ));
                 for test_name in tests {
+                    provenance.push(Some(crate::context::LocalSource::Test(
+                        workspace::ferron::RepeatHubTests {
+                            entry,
+                            tree,
+                            directory: root.clone(),
+                            checkout: base.clone(),
+                            tests: vec![test_name.clone()],
+                        },
+                        directory.clone(),
+                    )));
                     fragments.push((
                         Origin::Test {
                             test_name: test_name.clone(),
@@ -1858,15 +1819,18 @@ impl Board {
                         test_name,
                     ));
                 }
-                self.append_sources(snapshot, id, fragments, window, cx)?;
-                self.contexts.repeat = repeat;
-                return Ok(());
             }
             HubSources::Problems(rows) => {
-                for (problem, source, code, end) in rows {
+                for item in rows {
+                    let problem = item.row.clone();
+                    provenance.push(Some(crate::context::LocalSource::Problem(item)));
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
                     self.source_path(&snapshot, &path, cx)
                         .ok_or(INVALID_SELECTION)?;
+                    let (source, code, end) = problem
+                        .diagnostic
+                        .map(|detail| (detail.provider, detail.code, detail.end.0))
+                        .unwrap_or_else(|| (problem.source.to_string(), None, row));
                     if !crate::context::safe_text(&source)
                         || code
                             .as_deref()
@@ -1888,7 +1852,7 @@ impl Board {
                 }
             }
         }
-        self.append_sources(snapshot, id, fragments, window, cx)
+        self.append_sources(snapshot, id, fragments, provenance, window, cx)
     }
 
     fn append_sources(
@@ -1896,6 +1860,7 @@ impl Board {
         snapshot: Arc<Snapshot>,
         id: String,
         items: Vec<(Origin, String)>,
+        provenance: Vec<Option<crate::context::LocalSource>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
@@ -1908,6 +1873,7 @@ impl Board {
             return Err(CHANGED);
         }
         let mut fragments = Vec::new();
+        let mut provenance = provenance.into_iter();
         for (origin, text) in items {
             if !crate::context::safe_text(&text) {
                 return Err(INVALID_SELECTION);
@@ -1920,6 +1886,7 @@ impl Board {
             };
             source.validate().map_err(|_| INVALID_SELECTION)?;
             fragments.push(Fragment {
+                local: provenance.next().flatten(),
                 index: fragments.len(),
                 selection: None,
                 disk: None,
@@ -1963,5 +1930,180 @@ impl Board {
             self.context_action(ButtonAction::Refresh, snapshot, window, cx)?;
         }
         Ok(())
+    }
+}
+
+pub(super) struct Followup {
+    task: String,
+    operation: OperationId,
+    checkout: std::path::PathBuf,
+    directory: agent_hub::memory::Directory,
+    problems: Vec<workspace::ferron::HubProblem>,
+    tests: Vec<(
+        workspace::ferron::RepeatHubTests,
+        agent_hub::memory::Directory,
+    )>,
+    accepted: bool,
+    completed: bool,
+}
+
+impl Board {
+    pub(super) fn track_sources(
+        &mut self,
+        draft: &ContextDraft,
+        id: &str,
+        root: &str,
+        operation: Option<OperationId>,
+    ) {
+        self.contexts.followup = None;
+        let Some(operation) = operation else { return };
+        let checkout = std::path::PathBuf::from(root);
+        let Ok(directory) = agent_hub::memory::Directory::capture(&checkout) else {
+            return;
+        };
+        let mut problems = Vec::new();
+        let mut tests: Vec<(
+            workspace::ferron::RepeatHubTests,
+            agent_hub::memory::Directory,
+        )> = Vec::new();
+        for fragment in &draft.fragments {
+            match &fragment.local {
+                Some(crate::context::LocalSource::Problem(problem)) => {
+                    let mut problem = problem.clone();
+                    problem.row.message = fragment.source.text.clone();
+                    problems.push(problem);
+                }
+                Some(crate::context::LocalSource::Test(request, original)) => {
+                    if let Some((existing, _)) = tests.iter_mut().find(|(other, _)| {
+                        other.entry == request.entry
+                            && other.tree == request.tree
+                            && other.directory == request.directory
+                    }) {
+                        for test in &request.tests {
+                            if !existing.tests.contains(test) {
+                                existing.tests.push(test.clone());
+                            }
+                        }
+                    } else {
+                        let mut request = request.clone();
+                        request.checkout = checkout.clone();
+                        tests.push((request, original.clone()));
+                    }
+                }
+                None => {}
+            }
+        }
+        if !problems.is_empty() || !tests.is_empty() {
+            self.contexts.followup = Some(Followup {
+                task: id.to_owned(),
+                operation,
+                checkout,
+                directory,
+                problems,
+                tests,
+                accepted: false,
+                completed: false,
+            });
+        }
+    }
+
+    pub(super) fn accept_sources(&mut self, receipt: &Receipt) {
+        if let Some(scope) = &mut self.contexts.followup
+            && receipt.task.task_id == scope.task
+            && receipt.operation_id == scope.operation
+            && receipt
+                .active
+                .as_ref()
+                .is_none_or(|active| active.run.is_none_or(|run| run.get() == 1))
+        {
+            scope.accepted = true;
+        }
+    }
+
+    pub(super) fn completed_sources(
+        &mut self,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) -> Vec<String> {
+        let Some(scope) = &mut self.contexts.followup else {
+            return vec![];
+        };
+        let subscription = self.source.read(cx);
+        if !scope.accepted
+            || !snapshot.project.confirmed
+            || subscription.permission(cx).is_none()
+            || !scope.directory.matches(&scope.checkout)
+            || snapshot
+                .view
+                .active
+                .iter()
+                .any(|entry| entry.task_id == scope.task)
+            || snapshot
+                .view
+                .queue
+                .iter()
+                .any(|entry| entry.task_id == scope.task)
+            || !snapshot.view.results.iter().any(|entry| {
+                entry.task_id == scope.task
+                    && entry.run.get() == 1
+                    && matches!(entry.state, RunState::Completed | RunState::Failed)
+            })
+            || snapshot
+                .view
+                .results
+                .iter()
+                .any(|entry| entry.task_id == scope.task && entry.run.get() != 1)
+        {
+            return vec![];
+        }
+        if !scope.completed {
+            scope.completed = true;
+            if !scope.problems.is_empty() {
+                let owner = subscription.owner.clone();
+                let event = workspace::ferron::HubComparison {
+                    task: scope.task.clone(),
+                    run: 1,
+                    root: scope.checkout.clone(),
+                    problems: scope.problems.clone(),
+                };
+                cx.defer(move |cx| {
+                    owner.update(cx, |_, cx| cx.emit(event)).log_err();
+                });
+            }
+        }
+        scope
+            .tests
+            .iter()
+            .map(|(request, _)| {
+                format!(
+                    "#{} · 1 · {} · {}",
+                    scope.task,
+                    request.checkout.display(),
+                    request.tests.join(", ")
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn repeat_selected(
+        &mut self,
+        index: usize,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.completed_sources(snapshot, cx).get(index).is_some()
+            && let Some((request, directory)) = self
+                .contexts
+                .followup
+                .as_ref()
+                .and_then(|scope| scope.tests.get(index))
+            && directory.matches(&request.directory)
+        {
+            window.dispatch_action(Box::new(request.clone()), cx);
+        } else {
+            self.message = Some(CHANGED);
+            cx.notify();
+        }
     }
 }

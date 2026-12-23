@@ -1158,6 +1158,7 @@ impl Board {
                     })
                 {
                     this.manual_start = None;
+                    this.accept_sources(&receipt);
                     if enqueue_revision.is_some() {
                         this.accept_enqueue(receipt);
                     } else {
@@ -1476,6 +1477,7 @@ impl Board {
                             Some(reason(Kind::OperationConflict))
                         }
                         Ok(Response::Receipt(receipt)) => {
+                            this.accept_sources(&receipt);
                             if matches!(command, Command::QueueSelection(_)) {
                                 this.accept_enqueue(receipt);
                                 cx.notify();
@@ -1660,6 +1662,10 @@ impl Form<Control> for Board {
                 Control::Context(context_preview::ButtonAction::Back)
             )
         {
+            return;
+        }
+        if let Control::Context(context_preview::ButtonAction::RepeatTests(index)) = control {
+            self.repeat_selected(index, &snapshot, window, cx);
             return;
         }
         self.message = None;
@@ -2054,6 +2060,7 @@ impl Render for Board {
                 self.recover_start(&snapshot, cx);
             }
         }
+        let completed_sources = self.completed_sources(&snapshot, cx);
         let label = |text| UiLanguage::label(cx, text);
         let view = &snapshot.view;
         body = body.child(
@@ -2072,6 +2079,14 @@ impl Render for Board {
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
+        }
+        for (index, tests) in completed_sources.into_iter().enumerate() {
+            body = body.child(Label::new(tests)).child(route.button(
+                Control::Context(context_preview::ButtonAction::RepeatTests(index)),
+                Button::new(("hub-repeat", index), label("Run failed tests")),
+                window,
+                cx,
+            ));
         }
         #[cfg(feature = "context-queue-test")]
         if let Some(receipt) = &self.queued_selection

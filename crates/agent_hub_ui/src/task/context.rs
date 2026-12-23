@@ -111,6 +111,7 @@ impl Candidate<'_> {
         };
         source.validate().map_err(|_| INVALID)?;
         Ok(Fragment {
+            local: None,
             index,
             source,
             selection: None,
@@ -145,6 +146,7 @@ impl Fixture {
                 _ => None,
             };
             let fragment = Fragment {
+                local: None,
                 selection: None,
                 index,
                 source,

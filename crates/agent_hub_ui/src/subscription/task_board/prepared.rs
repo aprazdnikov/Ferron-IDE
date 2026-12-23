@@ -61,7 +61,6 @@ impl Flow {
                 card.task_id == ready.task_id
                     && card.revision.0 == ready.revision.0
                     && !card.archived
-                    && allowed(card, "tasks.preview")
             })
             .map(|card| card.task_id.clone())
     }
@@ -72,20 +71,25 @@ impl Flow {
         }
     }
 
-    fn perform(&mut self, action: Action, draft: &ContextDraft, home: &Path) -> Result<()> {
-        let operation = OperationId(Uuid::new_v4());
+    fn perform(
+        &mut self,
+        action: Action,
+        draft: &ContextDraft,
+        home: &Path,
+        operation: OperationId,
+    ) -> Result<()> {
         if action == Action::Reauthorize
             && self.reconnect
             && matches!(self.stage, Stage::Created(_) | Stage::Submitted(..))
         {
             self.stand.renew(home, operation, || {})?;
             self.reconnect = false;
-            return self.perform(Action::Lookup, draft, home);
+            return self.perform(Action::Lookup, draft, home, OperationId(Uuid::new_v4()));
         }
         match (&self.stage, action) {
             (Stage::Review(review), Action::Refresh) => {
                 self.stage = Stage::Refresh(review.plan().clone());
-                self.perform(Action::Refresh, draft, home)?;
+                self.perform(Action::Refresh, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Refresh(plan), Action::Refresh) => {
                 let rules = self.stand.rules()?;
@@ -132,13 +136,13 @@ impl Flow {
                 self.stage = Stage::Refresh(plan.clone());
                 let request = self.stand.confirm(review, operation)?;
                 self.stage = Stage::Preparing(plan, request);
-                self.perform(Action::Status, draft, home)?;
+                self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Preparing(plan, request), Action::Reauthorize) if self.reconnect => {
                 let request = self.stand.reauthorize(home, request, operation, || {})?;
                 self.stage = Stage::Preparing(plan.clone(), request);
                 self.reconnect = false;
-                self.perform(Action::Status, draft, home)?;
+                self.perform(Action::Status, draft, home, OperationId(Uuid::new_v4()))?;
             }
             (Stage::Preparing(plan, request), Action::Status) => {
                 let ready = self.stand.reconcile(request)?;
@@ -277,6 +281,7 @@ impl Board {
                 choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
                 flow.reconnect = true;
                 flow.error = None;
+                self.contexts.followup = old.contexts.followup.take();
                 self.git = Some(flow);
                 self.contexts.choice = Some(choice);
                 self.editing = true;
@@ -358,13 +363,24 @@ impl Board {
             cx.notify();
             return;
         }
+        let operation = OperationId(Uuid::new_v4());
+        if let Action::Confirm(_) = action
+            && let Some(Flow {
+                stage: Stage::Preview(query, plan, ..),
+                ..
+            }) = &self.git
+        {
+            let id = query.task_id.clone();
+            let root = plan.context.target.actual_root.clone();
+            self.track_sources(&draft, &id, &root, Some(operation.clone()));
+        }
         let state = self.git.take();
         self.git_in_flight = state.is_some();
         self.busy = true;
         self.route.scroll.set_offset(Default::default());
         let job = cx.background_spawn(async move {
             if let Some(mut flow) = state {
-                let error = flow.perform(action, &draft, &home).err();
+                let error = flow.perform(action, &draft, &home, operation).err();
                 flow.reconnect |= error
                     .as_ref()
                     .is_some_and(|error| error.is::<std::io::Error>());
@@ -390,7 +406,12 @@ impl Board {
                 this.busy = false;
                 this.git_in_flight = false;
                 match result {
-                    Ok(flow) => this.git = Some(flow),
+                    Ok(flow) => {
+                        if let Stage::Done(receipt, _) = &flow.stage {
+                            this.accept_sources(receipt);
+                        }
+                        this.git = Some(flow);
+                    }
                     Err(error) => {
                         log::warn!("Git access: {error}");
                         this.message = Some("No write access");
