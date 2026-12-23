@@ -46,6 +46,7 @@ struct ProblemsPanel {
     builds: Vec<Problem>,
     rows: Vec<Problem>,
     selected: Option<Problem>,
+    baseline: Option<(&'static str, std::collections::HashSet<Problem>)>,
     filter: &'static str,
     scroll: gpui::UniformListScrollHandle,
     focus: FocusHandle,
@@ -133,6 +134,7 @@ pub fn install(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
             builds: vec![],
             rows: vec![],
             selected: None,
+            baseline: None,
             filter: "All",
             scroll: Default::default(),
             focus: cx.focus_handle(),
@@ -177,6 +179,7 @@ impl Render for ProblemsPanel {
             .flatten();
         let diagnostics = view.read(cx);
         let mut rows = self.builds.clone();
+        let mut details = std::collections::HashMap::new();
         let project = self.project.read(cx);
         for path in project
             .diagnostic_summaries(false, cx)
@@ -218,6 +221,15 @@ impl Render for ProblemsPanel {
                     warning,
                     target: Some((path.clone(), point.row, point.column)),
                 };
+                details.insert(
+                    problem.clone(),
+                    (
+                        diagnostic.source.as_deref().unwrap_or("LSP").to_owned(),
+                        diagnostic.code.as_ref().map(ToString::to_string),
+                        entry.range.end.row,
+                        diagnostic.message.to_string(),
+                    ),
+                );
                 if self.filter == "Inspect Code"
                     && self.scan.includes(&path)
                     && (!warning || diagnostics.include_warnings)
@@ -280,6 +292,120 @@ impl Render for ProblemsPanel {
             rows.retain(|row| self.filter == row.source);
         }
         self.rows = rows;
+        if workspace::ferron::hub_enabled(cx) && !matches!(self.filter, "Inspections" | "Preview") {
+            let language = UiLanguage::current(cx);
+            let russian = matches!(language, UiLanguage::Russian);
+            let selected = self.selected.as_ref().filter(|row| self.rows.contains(row));
+            let add = |id: &'static str, label: &'static str, rows: Vec<Problem>| {
+                let sources = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let (_, start, _) = row.target.as_ref()?;
+                        let mut problem = row.clone();
+                        let (source, code, end, message) =
+                            details.get(row).cloned().unwrap_or_else(|| {
+                                (row.source.to_string(), None, *start, row.message.clone())
+                            });
+                        problem.message = message;
+                        Some((problem, source, code, end))
+                    })
+                    .collect::<Vec<_>>();
+                Button::new(id, label)
+                    .disabled(sources.is_empty())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.baseline = Some((this.filter, this.rows.iter().cloned().collect()));
+                        window.dispatch_action(
+                            Box::new(workspace::ferron::HubSources::Problems(sources.clone())),
+                            cx,
+                        );
+                    }))
+            };
+            if let Some(row) = selected
+                && let Some((path, _, _)) = &row.target
+            {
+                toolbar = toolbar
+                    .child(add(
+                        "hub-problem",
+                        if russian {
+                            "Hub · ошибка"
+                        } else {
+                            "Hub · issue"
+                        },
+                        vec![row.clone()],
+                    ))
+                    .child(add(
+                        "hub-file",
+                        if russian {
+                            "Hub · файл"
+                        } else {
+                            "Hub · file"
+                        },
+                        self.rows
+                            .iter()
+                            .filter(|other| {
+                                other
+                                    .target
+                                    .as_ref()
+                                    .is_some_and(|(file, _, _)| file == path)
+                            })
+                            .cloned()
+                            .collect(),
+                    ));
+                if let Some((source, Some(code), _, _)) = details.get(row) {
+                    toolbar = toolbar.child(add(
+                        "hub-code",
+                        if russian {
+                            "Hub · тип"
+                        } else {
+                            "Hub · type"
+                        },
+                        self.rows
+                            .iter()
+                            .filter(|other| {
+                                details.get(*other).is_some_and(|(name, key, _, _)| {
+                                    name == source && key.as_ref() == Some(code)
+                                })
+                            })
+                            .cloned()
+                            .collect(),
+                    ));
+                }
+            }
+            if self.filter == "Inspect Code" {
+                toolbar = toolbar.child(add(
+                    "hub-results",
+                    if russian {
+                        "Hub · результаты фильтра"
+                    } else {
+                        "Hub · filtered results"
+                    },
+                    self.rows.clone(),
+                ));
+            }
+            if let Some((filter, baseline)) = &self.baseline
+                && *filter == self.filter
+            {
+                let current = self
+                    .rows
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::HashSet<_>>();
+                let counts = format!(
+                    "−{} / ={} / +{}",
+                    baseline.difference(&current).count(),
+                    baseline.intersection(&current).count(),
+                    current.difference(baseline).count()
+                );
+                toolbar = toolbar.child(Label::new(format!(
+                    "{} {counts}",
+                    if russian {
+                        "Текущий список · данные могут обновляться"
+                    } else {
+                        "Current list · updates may be pending"
+                    }
+                )));
+            }
+        }
         let warnings = view.clone();
         let refresh = view.clone();
         if self.filter == "Inspections" {

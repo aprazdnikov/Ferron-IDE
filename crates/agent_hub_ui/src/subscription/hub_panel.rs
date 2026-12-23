@@ -309,7 +309,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                         panel.overview = false;
                         if let Some((_, board)) = &panel.live {
                             board.update(cx, |board, cx| {
-                                board.message = board.attach_sources(sources, window, cx).err();
+                                board.attach_sources(sources, window, cx);
                                 cx.notify();
                             });
                         }

@@ -1562,6 +1562,14 @@ impl Board {
         sources: workspace::ferron::HubSources,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) {
+        self.message = self.try_attach_sources(sources, window, cx).err();
+    }
+    fn try_attach_sources(
+        &mut self,
+        sources: workspace::ferron::HubSources,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         use workspace::ferron::HubSources;
         let snapshot = self.snapshot(cx).ok_or(CHANGED)?;
