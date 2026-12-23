@@ -246,19 +246,42 @@ pub(super) fn init(cx: &mut App) {
                         cx.notify();
                         return;
                     }
-                    let Some(destination) = project.worktrees(cx).find(|tree| {
-                        tree.read(cx).abs_path().as_ref() == request.checkout.as_path()
-                    }) else {
+                    let destination = request.checkout.join(&entry.spec.module);
+                    let Some((tree, module)) = project
+                        .worktrees(cx)
+                        .filter_map(|tree| {
+                            let tree = tree.read(cx);
+                            let root = tree.abs_path();
+                            let relative = request.checkout.strip_prefix(root.as_ref()).ok()?;
+                            if !relative.as_os_str().is_empty()
+                                && (tree.id() != request.tree
+                                    || !relative.starts_with(".agent-hub-worktrees")
+                                    || relative.components().count() != 2)
+                            {
+                                return None;
+                            }
+                            if !tree.is_visible()
+                                || destination.canonicalize().ok()? != destination
+                                || !destination.is_dir()
+                            {
+                                return None;
+                            }
+                            Some((
+                                tree.id(),
+                                destination
+                                    .strip_prefix(root.as_ref())
+                                    .ok()?
+                                    .to_str()?
+                                    .to_owned(),
+                            ))
+                        })
+                        .next()
+                    else {
                         this.error = "Choose a trusted local folder".into();
                         cx.notify();
                         return;
                     };
-                    let rerun = (
-                        destination.read(cx).id(),
-                        entry.spec.system,
-                        request.tests.clone(),
-                        entry.spec.module.clone(),
-                    );
+                    let rerun = (tree, entry.spec.system, request.tests.clone(), module);
                     this.start(Mode::Test, Some(rerun), cx);
                 });
             },
