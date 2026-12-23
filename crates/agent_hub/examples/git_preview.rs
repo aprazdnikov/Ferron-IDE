@@ -46,7 +46,24 @@ fn main() -> anyhow::Result<()> {
         if let Some(missing) = args.next() {
             stand.verify_missing(OperationId(missing.parse()?))?;
         }
-        println!("{}", serde_json::to_string(&stand.reconcile(&request)?)?);
+        let outcome = match stand.reconcile(&request) {
+            Ok(outcome) => outcome,
+            Err(error) if error.is::<std::io::Error>() => {
+                println!("disconnected");
+                consent.clear();
+                std::io::stdin().read_line(&mut consent)?;
+                anyhow::ensure!(consent.trim() == "reconnect", "Recovery cancelled");
+                let request = stand.reauthorize(
+                    &home,
+                    &request,
+                    OperationId(uuid::Uuid::new_v4()),
+                    || println!("pending"),
+                )?;
+                stand.reconcile(&request)?
+            }
+            Err(error) => return Err(error),
+        };
+        println!("{}", serde_json::to_string(&outcome)?);
     }
     Ok(())
 }

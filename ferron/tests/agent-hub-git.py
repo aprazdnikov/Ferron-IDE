@@ -34,6 +34,12 @@ def run(root, case):
     before = git("status", "--porcelain")
     task = "1" if case == "shared" else "2"
     command = ["/client", home, str(uuid.uuid4()), str(uuid.uuid4()), task, "1", "review/isolated"]
+    if case == "restart":
+        marker = root / "fetching"
+        delay = root / "slow"
+        delay.write_text(f'#!/bin/sh\ntouch "{marker}"\nsleep 4\nexec git-upload-pack "$@"\n')
+        delay.chmod(0o700)
+        git("config", "remote.origin.uploadpack", delay)
     if case == "isolated":
         command.append(str(uuid.uuid4()))
     with subprocess.Popen([owner.binary, "--service"], cwd=home, env=env) as process:
@@ -74,6 +80,40 @@ def run(root, case):
                             assert plan["mode"] == "shared" and not plan["allowed_actions"]
                         else:
                             assert plan["mode"] == "isolated"
+                        if case == "restart":
+                            client.stdin.write("prepare\n")
+                            client.stdin.flush()
+                            owner.until(marker.exists, "fetch started")
+                            data = home / "data/agent-hub/topics.tasks.json"
+                            assert command[3] in data.read_text()
+                            process.kill()
+                            process.wait(timeout=6)
+                            desktop.terminate()
+                            desktop.wait(timeout=6)
+                            assert line() == "disconnected"
+                            with subprocess.Popen([owner.binary, "--service"], cwd=home, env=env) as replacement:
+                                try:
+                                    owner.until(lambda: "interrupted" in data.read_text().lower(), "interrupted")
+                                    with subprocess.Popen([owner.binary], cwd=home, env=env) as second:
+                                        try:
+                                            owner.until(lambda: subprocess.run(["xdotool", "search", "--onlyvisible",
+                                                "--name", f"isolated {replacement.pid}$"], capture_output=True).returncode == 0, "Desktop")
+                                            client.stdin.write("reconnect\n")
+                                            client.stdin.flush()
+                                            assert line() == "pending"
+                                            owner.approve(root)
+                                            status = json.loads(line())
+                                            print(status)
+                                            assert status["operation_id"] == command[3] and status["state"] == "Interrupted"
+                                            assert status["project_id"] != plan["project_id"]
+                                            assert client.wait(timeout=5) == 0
+                                            assert not any(t.get("runs") for t in json.loads(data.read_bytes())["tasks"])
+                                            print("PASS restart after fetch, same UUID, no run")
+                                            return
+                                        finally:
+                                            second.terminate()
+                                finally:
+                                    replacement.terminate()
                         choice = {"isolated": "prepare", "revoke": "revoke"}.get(case, "cancel")
                         output, _ = client.communicate(choice + "\n",
                                                        timeout=18)

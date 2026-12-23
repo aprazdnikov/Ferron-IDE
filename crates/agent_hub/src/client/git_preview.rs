@@ -24,6 +24,7 @@ fn failure(error: Error) -> anyhow::Error {
 pub struct Stand {
     endpoint: Endpoint,
     directory: Directory,
+    profile: Directory,
     connection: Connection,
     project: Resolved,
     binding: String,
@@ -52,6 +53,7 @@ impl Stand {
             home.is_absolute() && home.canonicalize()? == home,
             "Invalid profile"
         );
+        let profile = Directory::capture(home)?;
         let endpoint = Endpoint::isolated("git-stand", home)?;
         let root = home.join("repo");
         let directory = Directory::capture(&root)?;
@@ -102,6 +104,7 @@ impl Stand {
             .map_err(failure)?;
         Ok(Self {
             endpoint,
+            profile,
             directory,
             connection,
             project,
@@ -216,6 +219,35 @@ impl Stand {
             Err(error) => Err(failure(error)),
             Ok(_) => bail!("Unexpected status for missing operation"),
         }
+    }
+
+    pub fn reauthorize(
+        &mut self,
+        home: &Path,
+        request: &Prepare,
+        access: OperationId,
+        pending: impl FnOnce(),
+    ) -> Result<Prepare> {
+        ensure!(
+            self.profile.matches(home) && self.directory.matches(&home.join("repo")),
+            "Profile or root replaced"
+        );
+        ensure!(
+            request.project_id == self.project.project_id && access != request.operation_id,
+            "Wrong recovery scope"
+        );
+        let replacement = Self::request(home, access, pending)?;
+        ensure!(
+            self.profile.matches(home)
+                && self
+                    .directory
+                    .matches(Path::new(&replacement.project.actual_root)),
+            "Root changed during grant"
+        );
+        let mut lookup = request.clone();
+        lookup.project_id = replacement.project.project_id.clone();
+        *self = replacement;
+        Ok(lookup)
     }
 
     pub fn reconcile(&mut self, request: &Prepare) -> Result<Outcome> {
