@@ -1598,6 +1598,13 @@ def write_scenario(stack, env, data):
             )
             if os.getenv("F04_BUILD_ONLY"):
                 broken = 'pub const BROKEN: &str = include_str!("/opt/example/Team Green/private.h");' if os.getenv("F04_RUSTC_PATH") else "pub fn broken(){missing();}"
+                if os.getenv("F04_RUSTC_PATH") == "extern":
+                    broken = "extern crate library;"
+                    (project / ".cargo").mkdir(exist_ok=True)
+                    (project / ".cargo/config.toml").write_text(
+                        '[build]\nrustflags=["--extern", "library=/opt/example/Team Green/liblibrary.rlib"]\n'
+                    )
+                    subprocess.run(["git", "add", ".cargo/config.toml"], cwd=project, env=env, check=True)
                 (project / "src/lib.rs").write_text(broken + "\n")
             if os.getenv("F04_SUBSET") == "history":
                 (project / "src/lib.rs").write_text(
@@ -2145,7 +2152,10 @@ def write_scenario(stack, env, data):
                 keys("shift+Down","Menu")
                 capture("files-menu")
                 menu_y = 605 if git_case.startswith("isolated") else 579
-                click(1215, menu_y + (78 if os.getenv("F04_GIT_TESTS") else 0))
+                offset = 78 if os.getenv("F04_GIT_TESTS") else 0
+                if os.getenv("F04_RUSTC_PATH") == "extern":
+                    offset += 26
+                click(1215, menu_y + offset)
                 time.sleep(2)
                 capture("file-added")
                 neighbor = project / ("NeighborEvicted.py" if variant == "changed" else "Neighbor.py")
@@ -2521,7 +2531,7 @@ def write_scenario(stack, env, data):
             actual = json.loads(line)
             assert actual == dict(cwd=target["actual_root"], branch=target["branch"], sha=target["sha"], prompt=plan["prompt"])
             if os.getenv("F04_RUSTC_PATH") or os.getenv("F04_LSP_PATH"):
-                for private in ["/opt/example", "Green/private.h"]:
+                for private in ["/opt/example", "Green/private.h", "Green/liblibrary.rlib"]:
                     assert private not in actual["prompt"] and private not in str(frames)
             if os.getenv("F04_GIT_FILES"):
                 assert "another = 43" in actual["prompt"] and "answer = 42" in actual["prompt"]
@@ -2530,7 +2540,13 @@ def write_scenario(stack, env, data):
                 command, = [item for item in sources if item["kind"] == "command"]
                 assert "Module: ." in command["text"] and "cargo" in command["command"]
                 assert "/tmp/" not in command["text"]
-                assert ("read" if os.getenv("F04_RUSTC_PATH") else "missing") in command["text"]
+                if os.getenv("F04_RUSTC_PATH") == "extern":
+                    diagnostic, = [item for item in sources if item["kind"] == "diagnostic"]
+                    for text in (command["text"], diagnostic["text"], actual["prompt"]):
+                        assert "extern location for library does not exist: [••••]" in text
+                    assert "src/lib.rs:1:1" in command["text"]
+                else:
+                    assert ("read" if os.getenv("F04_RUSTC_PATH") else "missing") in command["text"]
                 assert any(item["kind"] == "diagnostic" and item["path"] == "src/lib.rs" for item in sources)
                 assert all(item["kind"] != "test" for item in sources)
             elif os.getenv("F04_GIT_TESTS") or variant in ("comparison", "by-type"):
