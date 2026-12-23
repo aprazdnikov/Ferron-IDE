@@ -1590,7 +1590,7 @@ def write_scenario(stack, env, data):
             if os.getenv("F04_GIT_STATE") == "frames":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("at src/lib.rs:3\nat src/lib.rs:4"); assert_eq!(1,2)'))
             if os.getenv("F04_GIT_STATE") == "compiler":
-                code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("clang -I/home/example/sdk/include\nincluded from </opt/example/tool.h>\nsrc/module.c:4"); assert_eq!(1,2)'))
+                code.write_text(code.read_text().replace("assert_eq!(1,2)", r'println!("clang -I/home/example/sdk/include\nincluded from </opt/example/tool.h>\nclang -o/tmp/example/product.o\nclang -include/opt/example/prefix.h\nrustc @/home/example/build.rsp\nld -Wl,-rpath,/opt/example/lib\nsrc/module.c:4"); assert_eq!(1,2)'))
             if os.getenv("F04_GIT_STATE") == "longline":
                 code.write_text(code.read_text().replace("assert_eq!(1,2)", 'println!("{}", "a".repeat(5000)); assert_eq!(1,2)'))
             (project / ".gitignore").open("a").write("\ntarget/\nCargo.lock\n")
@@ -2324,7 +2324,7 @@ def write_scenario(stack, env, data):
                     assert "at src/lib.rs:4" not in actual["prompt"]
                 if variant == "compiler":
                     assert "src/module.c:4" in actual["prompt"]
-                    for secret in ("/home/example", "/opt/example"):
+                    for secret in ("/home/example", "/opt/example", "/tmp/example"):
                         assert secret not in actual["prompt"] and secret not in str(frames)
                 if variant == "longline":
                     preview, = [item["params"] for item in frames if item["method"] == "tasks.preview"]

@@ -1582,13 +1582,18 @@ fn hub_line(line: &str) -> String {
         || line.contains(['\\', '~'])
         || line.contains("://")
         || line
-            .split(|c: char| c.is_whitespace() || "=<>:()[]'\"".contains(c))
+            .split(|c: char| c.is_whitespace() || "=<>:()[],@;|{}'\"".contains(c))
             .any(|word| {
                 word.starts_with('/')
-                    || word.contains("-I/")
-                    || word.contains("-L/")
-                    || word.contains("-isystem/")
-                    || word.contains("-iquote/")
+                    || (word.starts_with('-')
+                        && word.contains('/')
+                        && !["-isystem", "-iquote", "-include", "-I", "-L", "-o"]
+                            .iter()
+                            .any(|flag| {
+                                word.strip_prefix(flag).is_some_and(|path| {
+                                    !path.starts_with('/') && !path.is_empty() && path.contains('/')
+                                })
+                            }))
                     || word.split('/').any(|part| {
                         part == ".."
                             || part.starts_with(".env")
@@ -1628,6 +1633,11 @@ fn filters_private_build_lines_before_drafting() {
         "clang -Isrc/include src/module.c"
     );
     for line in [
+        "clang -o/tmp/example/product.o",
+        "clang -include/opt/example/prefix.h",
+        "rustc @/home/example/build.rsp",
+        "ld -Wl,-rpath,/opt/example/lib",
+        "clang -idirafter/etc/build",
         "at /home/test/file",
         "C:\\users\\test",
         "\x1b[32mprivate",
