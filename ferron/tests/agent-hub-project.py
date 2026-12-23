@@ -1683,10 +1683,18 @@ def write_scenario(stack, env, data):
             trace.clear()
             writes.clear()
             checks.clear()
-        keys("ctrl+shift+a")
-        time.sleep(0.6)
-        type_text("agent hub " + palette_command)
-        keys("Return")
+        if os.getenv("F04_ALT_ENTER"):
+            click(555, 145)
+            keys("ctrl+a", "alt+Return")
+            time.sleep(1)
+            capture("editor-actions")
+            keys("Return")
+            time.sleep(0.5)
+        else:
+            keys("ctrl+shift+a")
+            time.sleep(0.6)
+            type_text("agent hub " + palette_command)
+            keys("Return")
         capture("target-choice")
         assert not requests("tasks.create") and not previews
         keys("Tab", "Tab", "Tab", "Tab", "Return")
@@ -1851,12 +1859,15 @@ def write_scenario(stack, env, data):
                 keys("Tab", "Return")
                 time.sleep(2)
                 capture("git-refused")
+                original = replies["tasks.preview"]["context"]["target"]["sha"]
+                subprocess.run(["git", "update-ref", "HEAD", original, "HEAD"], cwd=dest, env=env, check=True)
                 keys("Tab", "Return")
                 time.sleep(2)
                 capture("after-refusal")
                 assert not task().get("runs")
-                assert [item["params"]["task_id"] for item in frames if item["method"] == "git.preview"] == ["3", "3"]
+                assert [item["params"]["task_id"] for item in frames if item["method"] == "tasks.preview"] == ["3", "3"]
                 assert sum(item["method"] == "tasks.create" for item in frames) == 1
+                assert sum(item["method"] == "tasks.start" for item in frames) == 1
                 print("PASS refreshed stale preview")
                 return
             if fault == "absent-action":

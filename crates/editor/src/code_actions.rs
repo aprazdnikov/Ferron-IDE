@@ -381,7 +381,7 @@ impl Editor {
         match action {
             CodeActionsItem::Hub(_, action) => {
                 window.dispatch_action(action(), cx);
-                None
+                Some(Task::ready(Ok(())))
             }
             CodeActionsItem::Task(task_source_kind, resolved_task) => {
                 if let Some((buffer_id, buffer_row)) = runnable_task_key {
