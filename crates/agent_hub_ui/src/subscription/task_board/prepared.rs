@@ -11,6 +11,7 @@ pub(super) enum Action {
     Isolated,
     Prepare,
     Status,
+    Reauthorize,
     Preview(bool),
     Confirm(bool),
     Lookup,
@@ -24,6 +25,7 @@ pub(super) struct Flow {
     rules: context::Rules,
     stage: Stage,
     error: Option<String>,
+    reconnect: bool,
 }
 
 enum Stage {
@@ -38,7 +40,7 @@ enum Stage {
 }
 
 impl Flow {
-    fn perform(&mut self, action: Action, draft: &ContextDraft) -> Result<()> {
+    fn perform(&mut self, action: Action, draft: &ContextDraft, home: &Path) -> Result<()> {
         let operation = OperationId(Uuid::new_v4());
         match (&self.stage, action) {
             (Stage::Choose, Action::Shared | Action::Isolated) => {
@@ -70,7 +72,13 @@ impl Flow {
                 let plan = review.plan().clone();
                 let request = self.stand.confirm(review, operation)?;
                 self.stage = Stage::Preparing(plan, request);
-                self.perform(Action::Status, draft)?;
+                self.perform(Action::Status, draft, home)?;
+            }
+            (Stage::Preparing(plan, request), Action::Reauthorize) if self.reconnect => {
+                let request = self.stand.reauthorize(home, request, operation, || {})?;
+                self.stage = Stage::Preparing(plan.clone(), request);
+                self.reconnect = false;
+                self.perform(Action::Status, draft, home)?;
             }
             (Stage::Preparing(plan, request), Action::Status) => {
                 let ready = self.stand.reconcile(request)?;
@@ -94,7 +102,9 @@ impl Flow {
                     )
                     .map_err(anyhow::Error::msg)?;
                 let (query, result) = self.stand.prepared_preview(plan, ready, query, queue)?;
-                ensure!(result.plan.prompt.contains(&self.prompt), "Prompt changed");
+                let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
+                let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
+                ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
                 self.stage = Stage::Preview(query, result, queue);
             }
             (Stage::Preview(query, plan, queued), Action::Confirm(queue)) if *queued == queue => {
@@ -194,10 +204,11 @@ impl Board {
         self.route.scroll.set_offset(Default::default());
         let job = cx.background_spawn(async move {
             if let Some(mut flow) = state {
-                flow.error = flow
-                    .perform(action, &draft)
-                    .err()
-                    .map(|error| error.to_string());
+                let error = flow.perform(action, &draft, &home).err();
+                flow.reconnect |= error
+                    .as_ref()
+                    .is_some_and(|error| error.is::<std::io::Error>());
+                flow.error = error.map(|error| error.to_string());
                 return Ok(flow);
             }
             ensure!(action == Action::Access, "Access required");
@@ -210,6 +221,7 @@ impl Board {
                 prompt,
                 stage: Stage::Choose,
                 error: None,
+                reconnect: false,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -315,7 +327,18 @@ impl Board {
             }
             Stage::Preparing(_, request) => {
                 body = body.child(Label::new(request.operation_id.0.to_string()));
-                actions.push((Action::Status, UiLanguage::label(cx, "Check receipt")));
+                if flow.reconnect {
+                    actions.push((
+                        Action::Reauthorize,
+                        if ru {
+                            "Запросить доступ и проверить подготовку"
+                        } else {
+                            "Request access and check preparation"
+                        },
+                    ));
+                } else {
+                    actions.push((Action::Status, UiLanguage::label(cx, "Check receipt")));
+                }
             }
             Stage::Ready(plan, ready) => {
                 body = body.child(Label::new(format!(
