@@ -52,6 +52,29 @@ struct ProblemBaseline {
     rows: std::collections::HashSet<Problem>,
     warnings: bool,
 }
+impl ProblemBaseline {
+    fn includes(&self, row: &Problem) -> bool {
+        let Some((path, ..)) = &row.target else {
+            return false;
+        };
+        if !self.files.contains(path) {
+            return false;
+        }
+        let same_origin = self.rows.iter().any(|sent| {
+            sent.target.as_ref().is_some_and(|(file, ..)| file == path)
+                && ((row.build.is_some() && row.build == sent.build)
+                    || (row.diagnostic.is_some() && sent.diagnostic.is_some()))
+        });
+        same_origin
+            && self.group.as_ref().is_none_or(|(provider, code)| {
+                row.diagnostic
+                    .as_ref()
+                    .is_some_and(|detail| detail.provider == *provider && detail.code == *code)
+            })
+            && (self.rows.contains(row) || !self.previous.contains(row))
+    }
+}
+
 struct ProblemsPanel {
     inspection_language: Option<String>,
     scan: inspect_code::Scan,
@@ -564,7 +587,9 @@ impl Render for ProblemsPanel {
                         self.rows
                             .iter()
                             .filter(|other| {
-                                other.diagnostic.as_ref().is_some_and(|candidate| {
+                                other.target.as_ref().is_some_and(|(other_path, ..)| {
+                                    other_path.worktree_id == path.worktree_id
+                                }) && other.diagnostic.as_ref().is_some_and(|candidate| {
                                     candidate.provider == detail.provider
                                         && candidate.code == detail.code
                                 })
@@ -658,17 +683,7 @@ impl Render for ProblemsPanel {
                             .filter(|_| {
                                 saved.category.is_none() || self.scan.selected_category().is_some()
                             })
-                            .filter(|row| {
-                                saved.group.as_ref().is_none_or(|(provider, code)| {
-                                    row.diagnostic.as_ref().is_some_and(|detail| {
-                                        detail.provider == *provider && detail.code == *code
-                                    })
-                                }) && (baseline.contains(row) || !saved.previous.contains(row))
-                                    && row
-                                        .target
-                                        .as_ref()
-                                        .is_some_and(|(path, ..)| saved.files.contains(path))
-                            })
+                            .filter(|row| saved.includes(row))
                             .cloned()
                             .collect::<std::collections::HashSet<_>>();
                         let counts = format!(
@@ -1136,6 +1151,20 @@ async fn comparison_waits_for_matching_tree_each_module_and_server(cx: &mut gpui
             root: path!("/copy").into(),
             problems: problems.into(),
         })
+    });
+    panel.read_with(&cx, |panel, _| {
+        let scope = panel.baselines.first().expect("baseline");
+        let mut row = scope.rows.iter().next().expect("build problem").clone();
+        row.message = "new warning".into();
+        row.warning = true;
+        assert!(scope.includes(&row));
+        for mode in ["Test", "Coverage"] {
+            row.build = Some(origin("first", mode));
+            assert!(!scope.includes(&row));
+        }
+        row.build = Some(origin("first", "Build"));
+        row.target = Some(((original, rel_path("main.rs")).into(), 0, 0));
+        assert!(!scope.includes(&row));
     });
     let assert_waiting = |cx: &gpui::VisualTestContext, builds, servers| {
         panel.read_with(cx, |panel, _| {

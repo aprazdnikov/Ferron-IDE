@@ -2008,7 +2008,27 @@ impl Board {
                 }
             }
             HubSources::Problems(rows) => {
-                for item in rows {
+                let tree = self
+                    .source
+                    .read(cx)
+                    .path
+                    .as_ref()
+                    .ok_or(CHANGED)?
+                    .worktree_id;
+                for mut item in rows {
+                    if item
+                        .row
+                        .target
+                        .as_ref()
+                        .is_none_or(|(path, ..)| path.worktree_id != tree)
+                    {
+                        continue;
+                    }
+                    Arc::make_mut(&mut item.previous).retain(|row| {
+                        row.target
+                            .as_ref()
+                            .is_some_and(|(path, ..)| path.worktree_id == tree)
+                    });
                     let problem = item.row.clone();
                     let (path, row, _) = problem.target.ok_or(INVALID_SELECTION)?;
                     provenance.push(Some(crate::context::LocalSource::Problem(
