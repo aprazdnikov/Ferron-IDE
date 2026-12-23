@@ -32,6 +32,9 @@ def verify_package(package):
     verify_manifest(version, source["manifest_sha256"])
     git = package / "git-1.4"
     verify_manifest(git, source["git_manifest_sha256"])
+    prepared = package / "git-1.5"
+    verify_manifest(prepared, source["prepared_manifest_sha256"])
+    subprocess.run([sys.executable, "-I", "check.py"], cwd=prepared, check=True)
     subprocess.run([sys.executable, "-I", "check.py"], cwd=git, check=True)
     client = package.parents[3] / "vendor/agent-hub"
     snapshot = json.loads((client / "SOURCE.json").read_bytes())

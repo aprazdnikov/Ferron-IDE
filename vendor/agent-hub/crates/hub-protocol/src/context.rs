@@ -286,8 +286,25 @@ impl ContextPreview {
         let t = &c.target;
         self.fixture_options()
             && self.action == "start"
-            && self.target.mode == "shared"
-            && self.target.base == "workspace"
+            && match self.target.base.as_str() {
+                "workspace" => {
+                    self.target.mode == "shared"
+                        && t.branch.is_none()
+                        && t.sha.is_none()
+                        && t.dirty.is_none()
+                }
+                "prepared" => {
+                    matches!(self.target.mode.as_str(), "shared" | "isolated")
+                        && t.branch.as_ref().is_some_and(|b| !b.is_empty())
+                        && t.sha.as_deref().is_some_and(super::git::sha)
+                        && t.dirty == Some(false)
+                        && p.preview_id.starts_with("context:confirm:git:")
+                        && c.rules.git == Some(serde_json::json!({"remote":"origin","base":"main"}))
+                        && c.warnings.iter().any(|w| w == "unsaved_context")
+                            == self.sources.iter().any(|s| s.unsaved)
+                }
+                _ => false,
+            }
             && !self.target.repository_id.is_empty()
             && p.base == self.target.base
             && p.preview_id
@@ -301,9 +318,6 @@ impl ContextPreview {
             && c.options.effort.is_none()
             && c.matches_fixture_policy()
             && !t.actual_root.is_empty()
-            && t.branch.is_none()
-            && t.sha.is_none()
-            && t.dirty.is_none()
             && t.includes.is_none()
             && t.excludes == ["unsaved_buffers"]
             && p.last_run.is_none()
@@ -332,7 +346,7 @@ impl ContextPreview {
         let ctx = &r.context;
         let sources =
             ctx.sources.iter().map(|m| (m.index, &m.kind, &m.sha256, &m.disk)).collect::<Vec<_>>();
-        let tuple = serde_json::json!([
+        let mut tuple = serde_json::json!([
             "hub.snapshot.v1",
             r.plan.preview_id,
             method,
@@ -352,6 +366,12 @@ impl ContextPreview {
             ctx.prompt_sha256,
             sources
         ]);
+        if self.target.base == "prepared" {
+            tuple
+                .as_array_mut()
+                .ok_or(Kind::Unsupported)?
+                .extend([serde_json::json!(ctx.target.branch), serde_json::json!(ctx.target.sha)]);
+        }
         Ok(text_hash(&serde_json::to_string(&tuple).map_err(|_| Kind::Unsupported)?))
     }
 
@@ -588,9 +608,12 @@ impl ContextPlan {
             && self.context.confirmation.as_ref().is_some_and(|c| c.ttl_ms == 300_000)
             && !rules.enabled
             && !rules.isolate_new_tasks
-            && rules.git.is_none()
             && rules.workflow.is_none()
-            && rules.rules_revision.0 == 0
+            && if self.context.target.target.base == "prepared" {
+                rules.git.is_some() && rules.rules_revision.0 > 0
+            } else {
+                rules.git.is_none() && rules.rules_revision.0 == 0
+            }
     }
 }
 impl ConfirmPreview {

@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_git_context(&mut self) -> Result<Welcome> {
+        self.negotiate("1.5")
+    }
     pub fn hello_git(&mut self) -> Result<Welcome> {
         self.negotiate("1.4")
     }
@@ -89,7 +92,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
             && reply.version != max
             && !matches!(
                 (max, reply.version.as_str()),
-                ("1.2" | "1.3", "1.1") | ("1.3", "1.2") | ("1.4", "1.1" | "1.2" | "1.3")
+                ("1.2" | "1.3", "1.1")
+                    | ("1.3", "1.2")
+                    | ("1.4", "1.1" | "1.2" | "1.3")
+                    | ("1.5", "1.1" | "1.2" | "1.3" | "1.4")
             )
         {
             return Err(Kind::IncompatibleVersion.into());
@@ -150,14 +156,14 @@ impl<R: BufRead, W: Write> Client<R, W> {
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
         if (M::CAPABILITY == "git.prepare"
-            && (hello.version != "1.4"
+            && (!matches!(hello.version.as_str(), "1.4" | "1.5")
                 || !["tasks.read", "tasks.write", "git.prepare"]
                     .iter()
                     .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
             || (M::CAPABILITY == "context"
-                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4"))
+                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4" | "1.5"))
             || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
-                && (!matches!(hello.version.as_str(), "1.3" | "1.4")
+                && (!matches!(hello.version.as_str(), "1.3" | "1.4" | "1.5")
                     || !["context", "context.snapshot", "context.confirm"]
                         .iter()
                         .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
@@ -177,6 +183,29 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
+        if params.prepared() {
+            let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+            if hello.version != "1.5"
+                || ![
+                    "tasks.read",
+                    "tasks.write",
+                    "git.prepare",
+                    "git.context",
+                    "context",
+                    "context.confirm",
+                    "context.snapshot",
+                ]
+                .iter()
+                .all(|cap| hello.capabilities.iter().any(|c| c == cap))
+            {
+                return Err(Kind::Unsupported.into());
+            }
+            let session = self.access.as_ref().ok_or(Kind::AccessDenied)?;
+            let id = params.project().ok_or(Kind::WrongProject)?;
+            for right in ["tasks.read", "tasks.write", "git.prepare"] {
+                session.require(id, right)?;
+            }
+        }
         params.authorize(self.access.as_ref())?;
         if !matches!(M::CAPABILITY, "" | "tasks.read" | "context")
             && params.project().is_some()

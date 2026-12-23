@@ -151,12 +151,16 @@ pub struct Welcome {
 impl Hello {
     #[must_use]
     pub fn supports_git(&self) -> bool {
+        self.supports_minor(4)
+    }
+    #[must_use]
+    pub fn supports_minor(&self, minor: u32) -> bool {
         fn version(s: &str) -> Option<(u32, u32)> {
             let (major, minor) = s.split_once('.')?;
             Some((major.parse().ok()?, minor.parse().ok()?))
         }
-        version(&self.min_version).is_some_and(|v| v <= (1, 4))
-            && version(&self.max_version).is_some_and(|v| v >= (1, 4))
+        version(&self.min_version).is_some_and(|v| v <= (1, minor))
+            && version(&self.max_version).is_some_and(|v| v >= (1, minor))
     }
     pub fn negotiate(&self) -> Result<&'static str, Kind> {
         fn version(s: &str) -> Result<(u32, u32), Kind> {

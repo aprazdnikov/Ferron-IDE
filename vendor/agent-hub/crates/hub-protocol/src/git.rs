@@ -50,7 +50,7 @@ record!(Outcome{project_id:ProjectId,operation_id:OperationId,task_id:String,rev
 impl Response for Plan {}
 impl Response for Accepted {}
 impl Response for Outcome {}
-fn sha(s: &str) -> bool {
+pub(super) fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64)
         && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
@@ -161,3 +161,31 @@ method!(
         && r.prepared_sha.as_deref().is_none_or(sha)
         && matches!(r.state, State::Failed | State::Interrupted) == r.reason.is_some()
 );
+
+record!(Create {
+    project_id: ProjectId,
+    operation_id: OperationId,
+    title: String,
+    prompt: String,
+    git_mode: Mode,
+    rules_revision: Counter
+});
+impl Method for Create {
+    type Output = super::Receipt;
+    const NAME: &'static str = "tasks.create";
+    const CAPABILITY: &'static str = "git.context";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &Self::Output) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        r.verify(&self.operation_id, None, None)?;
+        if r.active.is_some()
+            || r.task.archived
+            || r.task.revision.0 != if self.git_mode == Mode::Shared { 1 } else { 2 }
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
