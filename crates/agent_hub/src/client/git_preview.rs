@@ -439,6 +439,39 @@ mod tests {
         attempt.operation_id = Some(operation.clone());
         assert!(unique_attempt(std::slice::from_ref(&attempt), "3", &operation)?.is_some());
         assert!(unique_attempt(std::slice::from_ref(&attempt), "4", &operation).is_err());
+        let mut foreign = attempt.clone();
+        foreign.operation_id = Some(OperationId(Uuid::new_v4()));
+        for state in [
+            hub_protocol::RunState::Completed,
+            hub_protocol::RunState::Interrupted,
+        ] {
+            foreign.state = state;
+            let projection = std::slice::from_ref(&foreign);
+            assert!(reconcile_attempt(projection, projection, "3", &operation, 1, true)?.is_none());
+            assert!(reconcile_attempt(projection, projection, "3", &operation, 1, false).is_err());
+            assert!(
+                reconcile_attempt(
+                    projection,
+                    std::slice::from_ref(&attempt),
+                    "3",
+                    &operation,
+                    1,
+                    true
+                )
+                .is_err()
+            );
+            assert!(
+                reconcile_attempt(
+                    projection,
+                    std::slice::from_ref(&legacy),
+                    "3",
+                    &operation,
+                    1,
+                    true
+                )
+                .is_err()
+            );
+        }
         assert!(unique_attempt(&[attempt.clone(), legacy], "3", &operation).is_err());
         assert!(unique_attempt(&[attempt.clone(), attempt], "3", &operation).is_err());
         Ok(())
@@ -632,7 +665,13 @@ impl Stand {
         }
     }
 
-    pub fn attempt_run(&mut self, task: &str, operation: &OperationId) -> Result<Option<u32>> {
+    pub fn attempt_run(
+        &mut self,
+        task: &str,
+        operation: &OperationId,
+        run: u32,
+        queued_at: Option<u64>,
+    ) -> Result<Option<u32>> {
         self.check()?;
         let project_id = self.project.project_id.clone();
         let client = &mut self.connection.client;
@@ -658,19 +697,20 @@ impl Stand {
                 && cards.next().is_none(),
             "Task changed"
         );
-        let Some(attempt) = unique_attempt(&reply.attempts, task, operation)? else {
-            return Ok(None);
-        };
-        let other = unique_attempt(&view.results, task, operation)?.context("Missing operation")?;
         ensure!(
-            other.run == attempt.run
-                && other.step == attempt.step
-                && other.state == attempt.state
-                && other.retry_of == attempt.retry_of
-                && other.rework_of == attempt.rework_of,
-            "Inconsistent attempt"
+            !view.queue.iter().any(|entry| entry.task_id == task)
+                && !view.active.iter().any(|entry| entry.task_id == task),
+            "Task still active"
         );
-        Ok(Some(attempt.run.get()))
+        let can_retire = queued_at.is_some_and(|revision| reply.task.revision.0 > revision);
+        reconcile_attempt(
+            &reply.attempts,
+            &view.results,
+            task,
+            operation,
+            run,
+            can_retire,
+        )
     }
 
     pub fn prepared_preview(
@@ -828,6 +868,48 @@ impl std::fmt::Display for RefreshRequired {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Refresh Git preview")
     }
+}
+
+// None means a terminal operation was positively identified, never a missing UUID.
+fn reconcile_attempt(
+    card: &[hub_protocol::Attempt],
+    results: &[hub_protocol::Attempt],
+    task: &str,
+    operation: &OperationId,
+    run: u32,
+    can_retire: bool,
+) -> Result<Option<u32>> {
+    let candidate = card
+        .iter()
+        .find(|attempt| attempt.task_id == task && attempt.run.get() == run)
+        .and_then(|attempt| attempt.operation_id.as_ref())
+        .context("Missing operation")?;
+    let attempt = unique_attempt(card, task, candidate)?.context("Missing attempt")?;
+    let other = unique_attempt(results, task, candidate)?.context("Missing operation")?;
+    ensure!(
+        other.run == attempt.run
+            && other.step == attempt.step
+            && other.state == attempt.state
+            && other.retry_of == attempt.retry_of
+            && other.rework_of == attempt.rework_of
+            && matches!(
+                attempt.state,
+                hub_protocol::RunState::Completed
+                    | hub_protocol::RunState::Failed
+                    | hub_protocol::RunState::Interrupted
+            ),
+        "Inconsistent attempt"
+    );
+    if candidate != operation {
+        ensure!(
+            can_retire
+                && unique_attempt(card, task, operation)?.is_none()
+                && unique_attempt(results, task, operation)?.is_none(),
+            "Unconfirmed origin"
+        );
+        return Ok(None);
+    }
+    Ok((attempt.state != hub_protocol::RunState::Interrupted).then_some(run))
 }
 
 fn unique_attempt<'a>(

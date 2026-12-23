@@ -2332,7 +2332,10 @@ impl Board {
             };
             let run = entry.run.get();
             if scope.run.is_some_and(|expected| expected != run)
-                || !matches!(entry.state, RunState::Completed | RunState::Failed)
+                || !matches!(
+                    entry.state,
+                    RunState::Completed | RunState::Failed | RunState::Interrupted
+                )
             {
                 continue;
             }
@@ -2342,6 +2345,7 @@ impl Board {
                 && let Some(home) = home.clone()
             {
                 scope.manual = false;
+                let queued_at = scope.queue_revision;
                 let origin = scope.origin.take();
                 let task = scope.task.clone();
                 let operation = scope.operation.clone();
@@ -2373,7 +2377,8 @@ impl Board {
                                     let stand = origin
                                         .as_mut()
                                         .ok_or_else(|| anyhow::anyhow!("Access required"))?;
-                                    let found = stand.attempt_run(&task, &operation)?;
+                                    let found =
+                                        stand.attempt_run(&task, &operation, run, queued_at)?;
                                     anyhow::ensure!(
                                         project.matches(&home.join("repo"))
                                             && directory.matches(&checkout),
@@ -2386,6 +2391,14 @@ impl Board {
                         })
                         .await;
                     this.update(cx, |board, cx| {
+                        if matches!(result.0, Ok(None)) {
+                            board
+                                .contexts
+                                .followup
+                                .retain(|scope| scope.operation != operation);
+                            cx.notify();
+                            return;
+                        }
                         if let Some(scope) = board
                             .contexts
                             .followup
@@ -2409,7 +2422,7 @@ impl Board {
                 })
                 .detach();
             }
-            if scope.proved_run != Some(run) {
+            if entry.state == RunState::Interrupted || scope.proved_run != Some(run) {
                 continue;
             }
             if !scope.completed {
