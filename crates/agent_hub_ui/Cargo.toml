@@ -20,6 +20,7 @@ db.workspace = true
 serde_json.workspace = true
 agent_hub = { workspace = true, features = ["ferron"] }
 anyhow.workspace = true
+log.workspace = true
 project.workspace = true
 zed_actions.workspace = true
 editor.workspace = true
@@ -33,6 +34,7 @@ uuid = { workspace = true, features = ["v4"] }
 workspace.workspace = true
 
 [features]
+git-context-test = ["context-queue-test", "agent_hub/git-ipc-test"]
 context-queue-test = ["context-confirm-test", "agent_hub/context-queue-test"]
 context-confirm-test = ["agent_hub/context-confirm-test"]
 test-client = []

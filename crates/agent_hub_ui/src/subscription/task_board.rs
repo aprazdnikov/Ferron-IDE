@@ -1,5 +1,7 @@
 mod context_preview;
 mod inbox;
+#[cfg(feature = "git-context-test")]
+mod prepared;
 mod queues;
 use super::Subscription;
 use crate::{
@@ -21,6 +23,8 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    #[cfg(feature = "git-context-test")]
+    Git(prepared::Action),
     Context(context_preview::ButtonAction),
     Decision(inbox::Action),
     Queue(queues::ButtonAction),
@@ -358,6 +362,8 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    #[cfg(feature = "git-context-test")]
+    git: Option<prepared::Flow>,
     contexts: context_preview::Drafts,
     inbox: Option<inbox::FormState>,
     queues: queues::Queues,
@@ -495,6 +501,8 @@ impl Board {
         })
         .detach();
         Self {
+            #[cfg(feature = "git-context-test")]
+            git: None,
             contexts: Default::default(),
             inbox: None,
             queues: Default::default(),
@@ -1651,6 +1659,15 @@ impl Form<Control> for Board {
             return;
         }
         self.message = None;
+        #[cfg(feature = "git-context-test")]
+        if let Control::Git(action) = control {
+            self.git_action(action, &snapshot, cx);
+            return;
+        }
+        #[cfg(feature = "git-context-test")]
+        if self.git.is_some() {
+            return;
+        }
         match control {
             Control::Context(action) => {
                 if let Err(message) = self.context_action(action, snapshot, window, cx) {
@@ -2127,6 +2144,13 @@ impl Render for Board {
                 ));
             }
         }
+        #[cfg(feature = "git-context-test")]
+        if self.git.is_some() {
+            body = body.child(self.git_form(&mut route, window, cx));
+            route.previous.clear();
+            self.route = route;
+            return body;
+        }
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
         }
@@ -2379,6 +2403,15 @@ impl Render for Board {
                         window,
                         cx,
                     ));
+                #[cfg(feature = "git-context-test")]
+                if self.contexts.choice.is_some() && self.git_home(cx).is_some() {
+                    body = body.child(route.button(
+                        Control::Git(prepared::Action::Access),
+                        Button::new("access-git", "Git · tasks.read + tasks.write + git.prepare"),
+                        window,
+                        cx,
+                    ));
+                }
             } else if let Some(card) = self.card(&snapshot) {
                 body = body.child(Label::new(format!(
                     "#{}  {} · {} {}",

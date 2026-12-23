@@ -406,6 +406,7 @@ dependencies = [
  "db",
  "editor",
  "gpui",
+ "log",
  "menu",
  "project",
  "serde_json",

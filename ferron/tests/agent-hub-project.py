@@ -1430,10 +1430,73 @@ def seed_draft(stack, env, data, project):
     subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
 
 
+def git_trace(stack, data):
+    import socket
+    import threading
+
+    upstream = data / "run/ferron.sock"
+    trace_home = profile / "trace"
+    trace_home.mkdir(mode=0o700)
+    (trace_home / "git-stand").touch()
+    endpoint = trace_home / "data/agent-hub/run/ferron.sock"
+    endpoint.parent.mkdir(mode=0o700,parents=True)
+    listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+    listener.bind(str(endpoint))
+    endpoint.chmod(0o600)
+    listener.listen(10)
+    requests, responses = [], {}
+
+    def relay(front):
+        with front, socket.socket(socket.AF_UNIX) as back:
+            back.connect(str(upstream))
+            buffers = {front: b"", back: b""}
+            calls = {}
+            try:
+                while True:
+                    for side in select.select([front, back], [], [])[0]:
+                        chunk = side.recv(131072)
+                        if not chunk:
+                            return
+                        buffers[side] += chunk
+                        while b"\n" in buffers[side]:
+                            line, buffers[side] = buffers[side].split(b"\n", 1)
+                            frame = json.loads(line)
+                            if side is front:
+                                calls[frame["id"]] = frame["method"]
+                                requests.append(frame)
+                            elif "id" in frame and "result" in frame:
+                                responses[calls[frame["id"]]] = frame["result"]
+                            with Path("/screens/trace.jsonl").open("a") as log:
+                                log.write(json.dumps(dict(outgoing=side is front, frame=frame), ensure_ascii=False) + "\n")
+                            (back if side is front else front).sendall(line + b"\n")
+            except (ConnectionResetError, BrokenPipeError):
+                return
+
+    def serve():
+        while listener.fileno() >= 0:
+            threading.Thread(target=relay, args=(listener.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return requests, responses
+
+
 def write_scenario(stack, env, data):
     assert "AGENT_HUB_FIXTURE" not in env
     project = profile / "repo"
-    project.mkdir()
+    git_case = os.getenv("F04_GIT")
+    if git_case:
+        (data / "topics.tasks.json").unlink()
+        data.rmdir()
+        data.parent.rmdir()
+        profile.rmdir()
+        subprocess.run(["bash","/opt/scripts/ferron-git-stand.sh",str(profile)],check=True)
+        (project / "Main-example.py").write_text("answer = 42\n")
+        subprocess.run(["git","add","Main-example.py"],cwd=project,env=env,check=True)
+        subprocess.run(["git","-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","fixture"],cwd=project,env=env,check=True)
+        subprocess.run(["git","push","origin","main"],cwd=project,env=env,check=True)
+        env["GIT_ALLOW_PROTOCOL"]="file"
+    else:
+        project.mkdir()
     probe = os.getenv("F04_PROBE")
     prefix = ""
     if seed_options or panel_case == "rules" or probe in ("rules-ascii", "rules-utf8", "rules-instructions", "workflow"):
@@ -1466,8 +1529,14 @@ def write_scenario(stack, env, data):
     if restart_case:
         original = launch(stack, [hub, "--service"], env)
         wait_for(lambda: (data / "run/ferron.sock").is_socket(), "first owner")
+    if git_case:
+        launch(stack, [hub, "--service"], env)
+        wait_for(lambda: (data / "run/ferron.sock").is_socket(), "Git owner")
     desktop_process = launch(stack, [desktop_program], env)
     desktop = open_desktop_window()
+    if git_case:
+        time.sleep(2)
+        frames, replies = git_trace(stack, data)
     time.sleep(1.3)
     connection = {}
     if explain in ("create-race", "create-identical", "create-newer"):
@@ -1499,8 +1568,9 @@ def write_scenario(stack, env, data):
             time.sleep(1.5)
             connection["ready"] = True
         connection["restart"] = restart
-    trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" else None
+    trace = [] if os.getenv("F03_LIVE_QUEUE") == "context" or git_case else None
     step_trace = [] if step_case else trace
+    previews = []
     if os.getenv("F03_LIVE_QUEUE"):
         writes, checks, stops, decisions, previews = queue_proxy(stack, data, lambda: stand.send(press) if queues == "telegram-race" else None, step_trace, connection)
     window = open_project(stack, "Main", project)
@@ -1664,6 +1734,58 @@ def write_scenario(stack, env, data):
         type_text("Review this function")
         capture("target-edited")
         assert not requests("tasks.create") and not previews
+        if git_case:
+            keys("Tab", "Tab", "Return")
+            time.sleep(1)
+            capture("git-access")
+            rows = permissions(desktop, "git-grant", ["granted", "pending"])
+            click(180, rows[-1])
+            time.sleep(2)
+            focus(window)
+            capture("git-mode")
+            keys("Tab")
+            if git_case.startswith("shared"):
+                keys("Tab")
+            keys("Return")
+            time.sleep(2)
+            capture("git-review")
+            keys("Tab","Return")
+            time.sleep(3)
+            capture("git-ready")
+            print("book",task(),flush=True)
+            assert not task().get("runs") and task()["git"]["state"].lower()=="ready"
+            keys("Tab")
+            if git_case.endswith("queue"):
+                keys("Tab")
+            keys("Return")
+            time.sleep(2)
+            capture("git-plan")
+            with subprocess.Popen(["python3","-I","/opt/scripts/ferron-observe-input.py",str(profile)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as observer_input:
+                try:
+                    assert "Waiting for one fixture input" in observer_input.stderr.readline()
+                    keys("Tab","Return")
+                    time.sleep(2)
+                    capture("git-result")
+                    line = observer_input.communicate(timeout=10)[0]
+                    print("input",line,flush=True)
+                    Path("/screens/input.json").write_text(line)
+                finally:
+                    observer_input.terminate()
+            assert len(task()["runs"]) == 1
+            plan = replies["tasks.preview"]
+            target = plan["context"]["target"]
+            actual = json.loads(line)
+            assert actual == dict(cwd=target["actual_root"], branch=target["branch"], sha=target["sha"], prompt=plan["prompt"])
+            assert actual["cwd"] == (str(project) if git_case.startswith("shared") else str(project / ".agent-hub-worktrees/3"))
+            assert "draft = 71" in actual["prompt"] and (project / "Main-example.py").read_text() == original_file
+            assert subprocess.check_output(["git", "branch", "--show-current"], cwd=project, text=True).strip() == (
+                actual["branch"] if git_case.startswith("shared") else "main")
+            writes = [frame for frame in frames if frame["method"] in ("tasks.create", "git.prepare", "tasks.start", "queue.enqueue")]
+            assert [item["method"] for item in writes] == ["tasks.create", "git.prepare",
+                "queue.enqueue" if git_case.endswith("queue") else "tasks.start"]
+            assert len({item["params"]["operation_id"] for item in writes}) == 3
+            print("PASS prepared", git_case)
+            return
         if explain == "create-cancel":
             keys("Escape")
             evidence()
@@ -1731,14 +1853,14 @@ def write_scenario(stack, env, data):
             assert task()["prompt"] == "Other client edited" and not previews
             assert len(requests("tasks.create")) == 1 and not requests("tasks.edit")
             capture("newer-response")
-            click(1110, 330)
-            time.sleep(1)
+            click(1110, 358)
+            time.sleep(2)
             capture("newer-opened")
             click(1104, 304)
-            time.sleep(1)
+            time.sleep(2)
             capture("newer-local")
             keys("shift+Tab", "Return")
-            time.sleep(1)
+            time.sleep(2)
             capture("newer-preview")
             evidence()
             preview, = previews
@@ -4365,7 +4487,7 @@ def main():
                 assert saved and all(len(task["runs"]) == 1 and task["runs"][0]["state"] == "completed"
                                      for task in saved)
                 print("PASS G03 replacement owner has no pending decision or duplicate attempt")
-        elif not restart_case and (data / "run/ferron.sock").is_socket():
+        elif not restart_case and not os.getenv("F04_GIT") and (data / "run/ferron.sock").is_socket():
             subprocess.run([hub, "--stop-idle-service"], check=True, env=env, timeout=10)
 
 

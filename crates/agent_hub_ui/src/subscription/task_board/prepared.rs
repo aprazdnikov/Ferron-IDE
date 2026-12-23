@@ -1,0 +1,380 @@
+use super::*;
+use crate::context::{ContextDraft, safe_text};
+use agent_hub::client::git_preview::{Review, Stand};
+use anyhow::{Result, ensure};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Access,
+    Shared,
+    Isolated,
+    Prepare,
+    Status,
+    Preview(bool),
+    Confirm(bool),
+    Lookup,
+    Exit,
+}
+
+pub(super) struct Flow {
+    stand: Stand,
+    title: String,
+    prompt: String,
+    rules: context::Rules,
+    stage: Stage,
+    error: Option<String>,
+}
+
+enum Stage {
+    Choose,
+    Created(OperationId),
+    Review(Review),
+    Preparing(git::Plan, git::Prepare),
+    Ready(git::Plan, git::Outcome),
+    Preview(context::ContextPreview, context::ContextPlan, bool),
+    Submitted(OperationId, String),
+    Done(Receipt),
+}
+
+impl Flow {
+    fn perform(&mut self, action: Action, draft: &ContextDraft) -> Result<()> {
+        let operation = OperationId(Uuid::new_v4());
+        match (&self.stage, action) {
+            (Stage::Choose, Action::Shared | Action::Isolated) => {
+                self.stage = Stage::Created(operation.clone());
+                let receipt = self.stand.create(
+                    self.title.clone(),
+                    self.prompt.clone(),
+                    if action == Action::Shared {
+                        git::Mode::Shared
+                    } else {
+                        git::Mode::Isolated
+                    },
+                    &self.rules,
+                    operation,
+                )?;
+                self.review(receipt)?;
+            }
+            (Stage::Created(id), Action::Lookup) => {
+                let first = self.stand.lookup(id.clone())?;
+                let receipt = self.stand.lookup(id.clone())?;
+                ensure!(first.task.task_id == receipt.task.task_id, "Wrong task");
+                self.review(receipt)?;
+            }
+            (Stage::Review(_), Action::Prepare) => {
+                let Stage::Review(review) = std::mem::replace(&mut self.stage, Stage::Choose)
+                else {
+                    anyhow::bail!("Review required")
+                };
+                let plan = review.plan().clone();
+                let request = self.stand.confirm(review, operation)?;
+                self.stage = Stage::Preparing(plan, request);
+                self.perform(Action::Status, draft)?;
+            }
+            (Stage::Preparing(plan, request), Action::Status) => {
+                let ready = self.stand.reconcile(request)?;
+                ensure!(
+                    ready.state == git::State::Ready,
+                    "{:?} {:?}",
+                    ready.state,
+                    ready.reason
+                );
+                self.stage = Stage::Ready(plan.clone(), ready);
+            }
+            (Stage::Ready(plan, ready), Action::Preview(queue)) => {
+                let query = draft
+                    .request(
+                        ready.project_id.clone(),
+                        plan.repository_id.clone(),
+                        ready.task_id.clone(),
+                        ready.revision,
+                        plan.rules_revision,
+                        &self.prompt,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                let (query, result) = self.stand.prepared_preview(plan, ready, query, queue)?;
+                ensure!(result.plan.prompt.contains(&self.prompt), "Prompt changed");
+                self.stage = Stage::Preview(query, result, queue);
+            }
+            (Stage::Preview(query, plan, queued), Action::Confirm(queue)) if *queued == queue => {
+                let task = query.task_id.clone();
+                let query = query.clone();
+                let plan = plan.clone();
+                self.stage = Stage::Submitted(operation.clone(), task.clone());
+                let receipt = self.stand.launch(query, &plan, queue, operation)?;
+                ensure!(receipt.task.task_id == task, "Wrong task");
+                self.stage = Stage::Done(receipt);
+            }
+            (Stage::Submitted(id, task), Action::Lookup) => {
+                let receipt = self.stand.lookup(id.clone())?;
+                ensure!(receipt.task.task_id == *task, "Wrong task");
+                self.stage = Stage::Done(receipt);
+            }
+            _ => anyhow::bail!("Review required"),
+        }
+        Ok(())
+    }
+
+    fn review(&mut self, receipt: Receipt) -> Result<()> {
+        ensure!(
+            receipt.task.title == self.title && !receipt.task.archived,
+            "Wrong creation"
+        );
+        let rules = self.stand.rules()?;
+        ensure!(
+            rules.rules_revision.0 == self.rules.rules_revision.0,
+            "Rules changed"
+        );
+        let id = receipt.task.task_id;
+        let review = self.stand.preview(
+            id.clone(),
+            rules.rules_revision,
+            format!("review/task-{id}"),
+        )?;
+        ensure!(
+            review.plan().expected_revision.0 == receipt.task.revision.0,
+            "Task changed"
+        );
+        self.stage = Stage::Review(review);
+        Ok(())
+    }
+}
+
+impl Board {
+    pub(super) fn git_home(&self, cx: &App) -> Option<PathBuf> {
+        let (selection, _) = self.source.read(cx).permission(cx)?;
+        let home = Path::new(&selection.profile);
+        (selection.canonical_root == home.join("repo") && home.join("git-stand").is_file())
+            .then(|| home.to_owned())
+    }
+    pub(super) fn git_action(
+        &mut self,
+        action: Action,
+        snapshot: &Snapshot,
+        cx: &mut Context<Self>,
+    ) {
+        if action == Action::Exit {
+            self.git = None;
+            self.contexts.choice = None;
+            self.editing = false;
+            cx.notify();
+            return;
+        }
+        let Some(home) = self.git_home(cx) else {
+            return;
+        };
+        let Some(choice) = self
+            .contexts
+            .choice
+            .as_ref()
+            .filter(|choice| self.target_current(choice, snapshot, cx))
+        else {
+            self.message = Some("Context changed. Review again");
+            cx.notify();
+            return;
+        };
+        let draft = ContextDraft {
+            fragments: vec![choice.fragment.clone()],
+        };
+        let title = self.title.read(cx).text(cx);
+        let prompt = self.prompt.read(cx).text(cx);
+        if !safe_text(&title)
+            || !safe_text(&prompt)
+            || draft.lines().is_err()
+            || title.len() > 256
+            || prompt.len() > 16384
+        {
+            self.message = Some("Check task instructions for empty text or private data");
+            cx.notify();
+            return;
+        }
+        let state = self.git.take();
+        self.busy = true;
+        self.route.scroll.set_offset(Default::default());
+        let job = cx.background_spawn(async move {
+            if let Some(mut flow) = state {
+                flow.error = flow
+                    .perform(action, &draft)
+                    .err()
+                    .map(|error| error.to_string());
+                return Ok(flow);
+            }
+            ensure!(action == Action::Access, "Access required");
+            let mut stand = Stand::request(&home, OperationId(Uuid::new_v4()), || {})?;
+            let rules = stand.rules()?;
+            Ok::<_, anyhow::Error>(Flow {
+                stand,
+                rules,
+                title,
+                prompt,
+                stage: Stage::Choose,
+                error: None,
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(flow) => this.git = Some(flow),
+                    Err(error) => {
+                        log::warn!("Git access: {error}");
+                        this.message = Some("No write access");
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+    }
+
+    pub(super) fn git_form(
+        &self,
+        route: &mut Route<Control>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut body = v_flex().gap_2();
+        let Some(flow) = &self.git else { return body };
+        let ru = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+        let mut actions = vec![];
+        body = body
+            .child(Label::new(flow.title.clone()))
+            .child(Label::new(flow.prompt.clone()));
+        if let Some(error) = &flow.error {
+            body = body.child(Label::new(error.clone()).color(Color::Error));
+        }
+        match &flow.stage {
+            Stage::Choose => {
+                body = body.child(Label::new(flow.rules.text.clone()));
+                actions.push((
+                    Action::Isolated,
+                    if ru {
+                        "Создать · отдельная копия"
+                    } else {
+                        "Create · isolated copy"
+                    },
+                ));
+                actions.push((
+                    Action::Shared,
+                    if ru {
+                        "Создать · общая копия"
+                    } else {
+                        "Create · shared copy"
+                    },
+                ));
+            }
+            Stage::Created(id) | Stage::Submitted(id, _) => {
+                body = body.child(Label::new(id.0.to_string()));
+                actions.push((Action::Lookup, UiLanguage::label(cx, "Check receipt")));
+            }
+            Stage::Review(review) => {
+                let plan = review.plan();
+                if plan.allowed_actions == ["git.prepare"] {
+                    actions.push((
+                        Action::Prepare,
+                        if ru {
+                            "Подтвердить подготовку Git"
+                        } else {
+                            "Confirm Git preparation"
+                        },
+                    ));
+                }
+                body = body
+                    .child(
+                        Label::new(if plan.may_switch_shared_branch {
+                            if ru {
+                                "Изменит ветку, индекс и файлы общей копии"
+                            } else {
+                                "Changes branch, index and shared files"
+                            }
+                        } else if ru {
+                            "Изменения основной копии не переносятся"
+                        } else {
+                            "Local changes are excluded"
+                        })
+                        .color(Color::Warning),
+                    )
+                    .child(Label::new(format!(
+                        "{} · {}\n{} → {}\nHEAD {}\n{} / {}\n{:?} → {}\n{}\n{:?}\n{:?}",
+                        plan.repository_id,
+                        plan.actual_root,
+                        plan.current_branch,
+                        plan.branch,
+                        plan.head,
+                        plan.base.remote,
+                        plan.base.branch,
+                        plan.base.local_sha,
+                        plan.base.cached_sha,
+                        plan.execution_dir,
+                        plan.changes,
+                        plan.tree
+                    )));
+            }
+            Stage::Preparing(_, request) => {
+                body = body.child(Label::new(request.operation_id.0.to_string()));
+                actions.push((Action::Status, UiLanguage::label(cx, "Check receipt")));
+            }
+            Stage::Ready(plan, ready) => {
+                body = body.child(Label::new(format!(
+                    "Ready · {}\n{}\n{}",
+                    plan.execution_dir,
+                    plan.branch,
+                    ready.prepared_sha.as_deref().unwrap_or_default()
+                )));
+                if let Some(choice) = &self.contexts.choice {
+                    body = body.child(Label::new(choice.fragment.source.text.clone()));
+                }
+                actions.push((
+                    Action::Preview(false),
+                    if ru {
+                        "Передать для просмотра запуска"
+                    } else {
+                        "Send for launch preview"
+                    },
+                ));
+                actions.push((
+                    Action::Preview(true),
+                    if ru {
+                        "Передать для просмотра очереди"
+                    } else {
+                        "Send for queue preview"
+                    },
+                ));
+            }
+            Stage::Preview(_, plan, queue) => {
+                let target = &plan.context.target;
+                body = body.child(Label::new(format!(
+                    "{} · {}\n{}\n{}",
+                    target.actual_root,
+                    target.branch.as_deref().unwrap_or_default(),
+                    target.sha.as_deref().unwrap_or_default(),
+                    plan.plan.prompt
+                )));
+                actions.push((
+                    Action::Confirm(*queue),
+                    match (*queue, ru) {
+                        (true, true) => "Поставить в очередь",
+                        (true, false) => "Enqueue",
+                        (false, true) => "Подтвердить запуск",
+                        (false, false) => "Confirm launch",
+                    },
+                ));
+            }
+            Stage::Done(receipt) => {
+                body = body.child(Label::new(format!(
+                    "#{} · {}",
+                    receipt.task.task_id, receipt.operation_id.0
+                )));
+            }
+        }
+        actions.push((Action::Exit, UiLanguage::label(cx, "Back to tasks")));
+        for (action, name) in actions {
+            body =
+                body.child(route.button(Control::Git(action), Button::new(name, name), window, cx));
+        }
+        body
+    }
+}
