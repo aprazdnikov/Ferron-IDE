@@ -339,7 +339,14 @@ impl Stand {
                     project_id: project_id.clone(),
                     operation_id: operation_id.clone(),
                 })
-                .map_err(failure)?;
+                .map_err(|error| {
+                    if let Error::Remote(remote) = &error
+                        && remote.data.reason.as_deref() == Some("result_evicted")
+                    {
+                        return failure(error).context("Git status result_evicted");
+                    }
+                    failure(error)
+                })?;
             verify(request, &reply)?;
             if reply.state != State::Preparing {
                 return Ok(reply);
@@ -494,11 +501,10 @@ impl Stand {
         rules: &Rules,
         operation_id: OperationId,
     ) -> Result<Receipt> {
-        let current = self.rules()?;
-        ensure!(
-            current.rules_revision.0 == rules.rules_revision.0,
-            "Rules changed"
-        );
+        let current = self.rules().context(RefreshRequired)?;
+        if serde_json::to_value(&current)? != serde_json::to_value(rules)? {
+            return Err(anyhow::anyhow!("Rules changed").context(RefreshRequired));
+        }
         let project_id = current.project_id;
         let command = git::Create {
             project_id,
@@ -508,7 +514,21 @@ impl Stand {
             rules_revision: rules.rules_revision,
             operation_id: operation_id.clone(),
         };
-        let response = self.connection.client.call(command).map_err(failure)?;
+        let response = self
+            .connection
+            .client
+            .call(command)
+            .map_err(|error| match error {
+                Error::Remote(remote)
+                    if !matches!(
+                        remote.data.kind,
+                        Kind::OutcomeUnknown | Kind::OperationConflict | Kind::Unknown
+                    ) =>
+                {
+                    failure(Error::Remote(remote)).context(RefreshRequired)
+                }
+                other => failure(other),
+            })?;
         let receipt = self.lookup(operation_id)?;
         ensure!(
             receipt.task.task_id == response.task.task_id

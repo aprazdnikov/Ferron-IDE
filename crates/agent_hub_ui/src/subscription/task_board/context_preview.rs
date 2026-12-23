@@ -89,7 +89,7 @@ fn standard_rules(rules: &Rules) -> bool {
         && rules.rules_revision.0 == 0
 }
 
-fn same_rules(a: &Rules, b: &Rules) -> bool {
+pub(super) fn same_rules(a: &Rules, b: &Rules) -> bool {
     a.project_id == b.project_id
         && a.rules_revision.0 == b.rules_revision.0
         && a.enabled == b.enabled

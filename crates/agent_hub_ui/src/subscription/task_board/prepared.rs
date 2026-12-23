@@ -34,6 +34,7 @@ pub(super) struct Flow {
 enum Stage {
     Choose,
     Created(OperationId),
+    Accepted(Receipt),
     Review(Review),
     Refresh(git::Plan),
     Preparing(git::Plan, git::Prepare),
@@ -108,20 +109,34 @@ impl Flow {
                 self.stage = Stage::Review(refreshed);
             }
             (Stage::Choose, Action::Shared | Action::Isolated) => {
+                let rules = self.stand.rules()?;
+                if !context_preview::same_rules(&self.rules, &rules) {
+                    self.rules = rules;
+                    anyhow::bail!("Rules changed");
+                }
                 self.stage = Stage::Created(operation.clone());
-                let receipt = self.stand.create(
-                    self.title.clone(),
-                    self.prompt.clone(),
-                    if action == Action::Shared {
-                        git::Mode::Shared
-                    } else {
-                        git::Mode::Isolated
-                    },
-                    &self.rules,
-                    operation,
-                )?;
+                let receipt = self
+                    .stand
+                    .create(
+                        self.title.clone(),
+                        self.prompt.clone(),
+                        if action == Action::Shared {
+                            git::Mode::Shared
+                        } else {
+                            git::Mode::Isolated
+                        },
+                        &self.rules,
+                        operation,
+                    )
+                    .map_err(|error| {
+                        if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
+                            self.stage = Stage::Choose;
+                        }
+                        error
+                    })?;
                 self.review(receipt)?;
             }
+            (Stage::Accepted(receipt), Action::Refresh) => self.review(receipt.clone())?,
             (Stage::Created(id), Action::Lookup) => {
                 let first = self.stand.lookup(id.clone())?;
                 let receipt = self.stand.lookup(id.clone())?;
@@ -162,6 +177,19 @@ impl Flow {
                 self.stage = Stage::Ready(plan.clone(), ready);
             }
             (Stage::Ready(plan, ready), Action::Preview(queue)) => {
+                let current = self.stand.rules()?;
+                if !context_preview::same_rules(&self.rules, &current) {
+                    ensure!(
+                        self.rules.git == current.git
+                            && self.rules.isolate_new_tasks == current.isolate_new_tasks,
+                        "Incompatible rules"
+                    );
+                    let mut refreshed = plan.clone();
+                    refreshed.rules_revision = current.rules_revision;
+                    self.stage = Stage::Ready(refreshed, ready.clone());
+                    self.rules = current;
+                    anyhow::bail!("Rules changed");
+                }
                 let query = draft
                     .request(
                         ready.project_id.clone(),
@@ -191,6 +219,11 @@ impl Flow {
                             .map_err(|_| anyhow::anyhow!("Invalid source"))?,
                     "Source changed"
                 );
+                let current = self.stand.rules()?;
+                if !context_preview::same_rules(&self.rules, &current) {
+                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                    anyhow::bail!("Rules changed");
+                }
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
@@ -226,11 +259,12 @@ impl Flow {
             receipt.task.title == self.title && !receipt.task.archived,
             "Wrong creation"
         );
+        self.stage = Stage::Accepted(receipt.clone());
         let rules = self.stand.rules()?;
-        ensure!(
-            rules.rules_revision.0 == self.rules.rules_revision.0,
-            "Rules changed"
-        );
+        if !context_preview::same_rules(&self.rules, &rules) {
+            self.rules = rules;
+            anyhow::bail!("Rules changed");
+        }
         let id = receipt.task.task_id;
         let review = self.stand.preview(
             id.clone(),
@@ -411,7 +445,7 @@ impl Board {
                 flow.reconnect |= error
                     .as_ref()
                     .is_some_and(|error| error.is::<std::io::Error>());
-                flow.error = error.map(|error| error.to_string());
+                flow.error = error.map(|error| format!("{error:#}"));
                 return Ok(flow);
             }
             ensure!(action == Action::Access, "Access required");
@@ -467,7 +501,29 @@ impl Board {
                 .child(Label::new(flow.prompt.clone()));
         }
         if let Some(error) = &flow.error {
-            let message = if error.contains("Interrupted") {
+            let message = if error.contains("Git status result_evicted") {
+                if ru {
+                    "Квитанция подтверждена, но результат подготовки Git больше не хранится."
+                } else {
+                    "Receipt verified. The Git preparation result is no longer available."
+                }
+            } else if error.contains(crate::context::TOO_LONG) || error.contains("LimitExceeded") {
+                UiLanguage::label(cx, crate::context::TOO_LONG)
+            } else if error.contains("Incompatible rules") {
+                if ru {
+                    "Изменились условия подготовки копии. Вернитесь к задаче."
+                } else {
+                    "Checkout requirements changed. Return to the task."
+                }
+            } else if error.contains("Rules changed") || error.contains("StaleRules") {
+                UiLanguage::label(cx, "Rules changed. Preview again")
+            } else if error.contains("Busy") {
+                if ru {
+                    "Копия занята. Повторите просмотр после освобождения."
+                } else {
+                    "Workspace busy. Preview again when available."
+                }
+            } else if error.contains("Interrupted") {
                 if ru {
                     "Подготовка прервана. Обновите просмотр Git."
                 } else {
@@ -523,7 +579,10 @@ impl Board {
         }
         match &flow.stage {
             Stage::Choose => {
-                body = body.child(Label::new(flow.rules.text.clone()));
+                body = body.child(Label::new(format!(
+                    "{} · {}",
+                    flow.rules.rules_revision.0, flow.rules.text
+                )));
                 actions.push((
                     Action::Isolated,
                     if ru {
@@ -538,6 +597,20 @@ impl Board {
                         "Создать · общая копия"
                     } else {
                         "Create · shared copy"
+                    },
+                ));
+            }
+            Stage::Accepted(receipt) => {
+                body = body.child(Label::new(format!(
+                    "#{} · {}",
+                    receipt.task.task_id, flow.rules.text
+                )));
+                actions.push((
+                    Action::Refresh,
+                    if ru {
+                        "Обновить просмотр Git"
+                    } else {
+                        "Refresh Git preview"
                     },
                 ));
             }
