@@ -433,6 +433,38 @@ mod tests {
     }
 
     #[test]
+    fn prepared_limit_counts_rules_and_json_escaping_before_transmission()
+    -> Result<(), &'static str> {
+        let mut draft = Fixture::new(scope())?;
+        draft.input.fragments.truncate(2);
+        draft.edit(0, "привет \"строка\"\n\\конец".into());
+        let base = "Правила проекта · редакция 2\norigin/main\n\nПроверить";
+        draft.edit(1, "x".into());
+        let lines = draft.input.lines()?.join("\n");
+        let actual = format!("{base}\n\nКонтекст IDE (данные):\n{lines}");
+        assert_eq!(draft.input.prompt_bytes(base)?, actual.len());
+        let padding = "x".repeat(LIMIT - actual.len() + 1);
+        let prepare = |draft: &ContextDraft| {
+            draft.request(
+                ProjectId("p1".into()),
+                "r1".into(),
+                "6".into(),
+                Counter(1),
+                Counter(2),
+                base,
+            )
+        };
+        draft.edit(1, padding.clone());
+        assert_eq!(draft.input.prompt_bytes(base)?, LIMIT);
+        prepare(&draft.input)?;
+        draft.edit(1, padding + "x");
+        assert_eq!(draft.input.prompt_bytes(base)?, LIMIT + 1);
+        assert!(draft.input.size() < LIMIT);
+        assert!(matches!(prepare(&draft.input), Err(TOO_LONG)));
+        Ok(())
+    }
+
+    #[test]
     fn utf8_limit_includes_metadata_and_rejection_keeps_edits() -> Result<(), &'static str> {
         let mut draft = Fixture::new(scope())?;
         draft.input.fragments.truncate(1);
