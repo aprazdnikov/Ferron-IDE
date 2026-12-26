@@ -732,17 +732,10 @@ impl Stand {
                 rules_revision: rules.rules_revision,
             })
         };
-        let response = result.map_err(|error| match error {
-            Error::Remote(remote)
-                if !matches!(
-                    remote.data.kind,
-                    Kind::OutcomeUnknown | Kind::OperationConflict | Kind::Unknown
-                ) =>
-            {
-                self.creation = None;
-                failure(Error::Remote(remote)).context(RefreshRequired)
+        let response = result.map_err(write_failure).inspect_err(|error| {
+            if error.is::<RefreshRequired>() {
+                self.creation = None
             }
-            other => failure(other),
         })?;
         if let Some(create) = &self.creation {
             verify_creation(create, &response)?;
@@ -1103,19 +1096,42 @@ impl Stand {
                 .context(RefreshRequired)?,
             )
         }
-        .map_err(|error| match error {
-            Error::Remote(remote)
-                if !matches!(
-                    remote.data.kind,
-                    Kind::Unknown | Kind::OutcomeUnknown | Kind::OperationConflict
-                ) =>
-            {
-                self.creation = None;
-                failure(Error::Remote(remote)).context(RefreshRequired)
-            }
-            other => failure(other),
-        })
+        .map_err(write_failure)
     }
+}
+
+fn write_failure(error: Error) -> anyhow::Error {
+    match error {
+        Error::Remote(remote)
+            if !matches!(
+                remote.data.kind,
+                Kind::Unknown | Kind::OutcomeUnknown | Kind::OperationConflict
+            ) =>
+        {
+            failure(Error::Remote(remote)).context(RefreshRequired)
+        }
+        other => failure(other),
+    }
+}
+
+#[test]
+fn refused_confirmation_requires_a_new_plan_but_unknown_write_keeps_uuid() {
+    for (kind, refresh) in [
+        (Kind::Busy, true),
+        (Kind::StaleResult, true),
+        (Kind::OutcomeUnknown, false),
+        (Kind::OperationConflict, false),
+    ] {
+        let error = write_failure(Error::Remote(hub_protocol::RpcError {
+            code: -1,
+            message: String::new(),
+            data: hub_protocol::ErrorData { reason: None, kind },
+        }));
+        assert_eq!(error.is::<RefreshRequired>(), refresh);
+    }
+    let lost = write_failure(Error::Io(std::io::ErrorKind::UnexpectedEof.into()));
+    assert!(needs_access(&lost));
+    assert!(!lost.is::<RefreshRequired>());
 }
 
 #[derive(Debug)]
