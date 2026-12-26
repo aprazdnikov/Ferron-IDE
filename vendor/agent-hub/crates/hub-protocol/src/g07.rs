@@ -1,0 +1,140 @@
+//! Optional office and repository projections for IPC 1.8.
+use super::{Counter, Kind, Method, OperationId, ProjectId, Receipt, Response, RunToken, schema};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+macro_rules! record {
+ ($name:ident {$($field:ident:$ty:ty),*}) => {
+ #[derive(Clone,Debug,Serialize,Deserialize,JsonSchema)]
+ pub struct $name {$(pub $field:$ty),*}
+ };
+}
+record!(Teams { project_id: ProjectId });
+record!(Role {role:String,backend:String,model:Option<String>,available:bool});
+record!(Team {group:String,name:String,specialty:String,available:bool,reason:Option<String>,roles:Vec<Role>});
+record!(Office {project_id:ProjectId,enabled:bool,teams:Vec<Team>,allowed_actions:Vec<String>});
+record!(PlanQuery { project_id: ProjectId, task_id: String });
+record!(Step {title:String,instruction:String,expected_result:String,repository_id:Option<String>,group:String,depends_on:Vec<usize>});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Progress {
+    #[serde(flatten)]
+    pub step: Step,
+    pub index: usize,
+    pub backend: Option<String>,
+    pub state: String,
+    pub result: Option<String>,
+}
+record!(Transfer {target:String,steps:Option<Vec<usize>>});
+record!(Plan {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,run_token:Option<RunToken>,group:Option<String>,stage:String,steps:Vec<Progress>,next_step:Option<usize>,transfer:Option<Transfer>,wait_reason:Option<String>,result:Option<String>,allowed_actions:Vec<String>,dispatches:Vec<String>});
+record!(TeamPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,action:String,group:String,dispatch:String,steps:Vec<Step>,step:Option<usize>,run_token:Option<RunToken>,transfer:Option<Transfer>});
+record!(Repositories {project_id:ProjectId,task_id:Option<String>});
+record!(Change {
+    task_id: String,
+    backend: String,
+    path: String,
+    source: String,
+    observed_at: Counter
+});
+record!(Check { command: String, passed: bool });
+record!(Repository {repository_id:String,root:String,worktree:Option<String>,branch:Option<String>,base_sha:Option<String>,read_only:bool,complete:bool,checks:Vec<Check>,changes:Vec<Change>});
+record!(Catalog {project_id:ProjectId,task_id:Option<String>,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
+record!(Item { repository_id: String, read_only: bool });
+record!(RepositoryPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,mode:String,items:Vec<Item>});
+record!(Preview {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,preview_id:String,action:String,prompt:String,teams:Vec<Team>,steps:Vec<Step>,repositories:Vec<Repository>,checks:Vec<String>,allowed_actions:Vec<String>});
+record!(Open { project_id: ProjectId, target: String });
+record!(Opened { project_id: ProjectId, target: String, opened: bool });
+impl Response for Opened {}
+impl Response for Office {}
+impl Response for Plan {}
+impl Response for Preview {}
+impl Response for Catalog {}
+
+macro_rules! confirm {
+    ($name:ident,$ty:ident) => {
+        #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+        pub struct $name {
+            #[serde(flatten)]
+            pub preview: $ty,
+            pub preview_id: String,
+            pub operation_id: OperationId,
+        }
+        impl $name {
+            pub fn new(
+                preview: $ty,
+                plan: &Preview,
+                operation_id: OperationId,
+            ) -> Result<Self, Kind> {
+                preview.check(plan)?;
+                if plan.action != Self::NAME {
+                    return Err(Kind::Unsupported);
+                }
+                Ok(Self { preview, preview_id: plan.preview_id.clone(), operation_id })
+            }
+            fn verify(&self, r: &Receipt) -> Result<(), Kind> {
+                r.verify(&self.operation_id, Some(&self.preview.task_id), None)?;
+                if r.task.archived
+                    || r.task.revision.0 < self.preview.expected_revision.0
+                    || matches!(Self::NAME, "teams.start" | "teams.resume") != r.active.is_some()
+                {
+                    return Err(Kind::StaleResult);
+                }
+                Ok(())
+            }
+        }
+    };
+}
+confirm!(Start, TeamPreview);
+confirm!(Resume, TeamPreview);
+confirm!(Handoff, TeamPreview);
+confirm!(SetRepositories, RepositoryPreview);
+fn valid(plan: &Preview, task: &str, action: &str, revision: Counter, rules: Counter) -> bool {
+    plan.task_id == task
+        && plan.action == action
+        && plan.allowed_actions.contains(&plan.action)
+        && !plan.preview_id.is_empty()
+        && plan.revision.0 == revision.0
+        && plan.rules_revision.0 == rules.0
+}
+fn catalog(q: &Repositories, r: &Catalog) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    q.task_id == r.task_id
+        && r.repositories.iter().all(|repo| {
+            !repo.repository_id.is_empty()
+                && ids.insert(&repo.repository_id)
+                && (!repo.read_only || repo.branch.is_none())
+                && repo.changes.iter().all(|c| {
+                    Some(&c.task_id) == q.task_id.as_ref()
+                        && c.source == "git"
+                        && !c.path.is_empty()
+                        && c.path.split('/').all(|s| !matches!(s, "" | "." | ".."))
+                })
+        })
+}
+macro_rules! methods {
+ ($($request:ident=>$reply:ident,$method:literal,$cap:literal,|$q:ident,$r:ident|$project:expr,$check:expr;)*)=>{
+ $(impl Method for $request {
+ type Output=$reply;
+ const NAME:&'static str=$method;
+ const CAPABILITY:&'static str=$cap;
+ fn project(&self)->Option<&ProjectId>{let $q=self;Some(&$project)}
+ fn check(&self,$r:&Self::Output)->Result<(),Kind>{
+ let $q=self;
+ $project.check(&$r.project_id)?;
+ if $check {Ok(())}else{Err(Kind::StaleResult)}
+ }
+ })*
+ #[must_use]
+ pub fn schemas()->serde_json::Value {serde_json::json!({"version":"1.8","methods":{$($method:schema::<$request>()),*}})}
+ };
+}
+methods! {
+ Teams=>Office,"teams.list","teams",|q,r|q.project_id,r.teams.iter().all(|t|!t.group.is_empty());
+ PlanQuery=>Plan,"teams.plan","teams",|q,r|q.project_id,q.task_id==r.task_id && r.steps.iter().enumerate().all(|(i,s)|s.index==i && s.step.depends_on.iter().all(|d|*d<i));
+ TeamPreview=>Preview,"teams.preview","teams",|q,r|q.project_id,valid(r,&q.task_id,&q.action,q.expected_revision,q.rules_revision);
+ Repositories=>Catalog,"repositories.list","repositories",|q,r|q.project_id,catalog(q,r);
+ RepositoryPreview=>Preview,"repositories.preview","repositories",|q,r|q.project_id,valid(r,&q.task_id,"tasks.set_repositories",q.expected_revision,q.rules_revision) && r.repositories.len()==q.items.len() && q.items.iter().zip(&r.repositories).all(|(i,v)|i.repository_id==v.repository_id && i.read_only==v.read_only);
+ Open=>Opened,"desktop.open","teams",|q,r|q.project_id,q.target=="office" && r.target==q.target && r.opened;
+Start=>Receipt,"teams.start","teams",|q,r|q.preview.project_id,{q.verify(r)?;true};
+Resume=>Receipt,"teams.resume","teams",|q,r|q.preview.project_id,{q.verify(r)?;true};
+Handoff=>Receipt,"teams.handoff","teams",|q,r|q.preview.project_id,{q.verify(r)?;true};
+SetRepositories=>Receipt,"tasks.set_repositories","repositories",|q,r|q.preview.project_id,{q.verify(r)?;true};
+}

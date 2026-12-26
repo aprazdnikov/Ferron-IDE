@@ -90,6 +90,15 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
+        if matches!(Self::CAPABILITY, "teams" | "repositories") {
+            grant.require(id, "tasks.read")?;
+            if !matches!(Self::NAME, "teams.list" | "teams.plan" | "repositories.list") {
+                grant.require(id, "tasks.write")?;
+                if !matches!(Self::NAME, "desktop.open" | "teams.handoff") {
+                    grant.require(id, "git.prepare")?;
+                }
+            }
+        }
         if matches!(Self::CAPABILITY, "git.prepare" | "templates" | "handoff") || Self::REVIEW_V1_6
         {
             grant.require(id, "tasks.read")?;
@@ -430,3 +439,13 @@ impl Call for hub_protocol::g06::TemplatePreview {}
 impl Call for hub_protocol::g06::Preview {}
 impl Call for hub_protocol::g06::Assign {}
 impl Call for hub_protocol::g06::SecondOpinion {}
+impl Call for hub_protocol::g07::Teams {}
+impl Call for hub_protocol::g07::PlanQuery {}
+impl Call for hub_protocol::g07::TeamPreview {}
+impl Call for hub_protocol::g07::Open {}
+impl Call for hub_protocol::g07::Repositories {}
+impl Call for hub_protocol::g07::RepositoryPreview {}
+impl Call for hub_protocol::g07::Start {}
+impl Call for hub_protocol::g07::Resume {}
+impl Call for hub_protocol::g07::Handoff {}
+impl Call for hub_protocol::g07::SetRepositories {}

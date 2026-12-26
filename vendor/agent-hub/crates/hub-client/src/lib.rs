@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_g07(&mut self) -> Result<Welcome> {
+        self.negotiate("1.8")
+    }
     pub fn hello_g06(&mut self) -> Result<Welcome> {
         self.negotiate("1.7")
     }
@@ -102,6 +105,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     | ("1.3", "1.2")
                     | ("1.4", "1.1" | "1.2" | "1.3")
                     | ("1.5", "1.1" | "1.2" | "1.3" | "1.4")
+                    | ("1.8", "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7")
                     | ("1.7", "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6")
                     | ("1.6", "1.1" | "1.2" | "1.3" | "1.4" | "1.5")
             )
@@ -203,29 +207,41 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-        if matches!(M::CAPABILITY, "templates" | "handoff" | "acp") && hello.version != "1.7" {
+        if matches!(M::CAPABILITY, "teams" | "repositories") && hello.version != "1.8" {
             return Err(Kind::Unsupported.into());
         }
-        if M::CAPABILITY == "agents.select" && !matches!(hello.version.as_str(), "1.6" | "1.7") {
+        if matches!(M::CAPABILITY, "templates" | "handoff" | "acp")
+            && !matches!(hello.version.as_str(), "1.7" | "1.8")
+        {
+            return Err(Kind::Unsupported.into());
+        }
+        if M::CAPABILITY == "agents.select"
+            && !matches!(hello.version.as_str(), "1.6" | "1.7" | "1.8")
+        {
             return Err(Kind::Unsupported.into());
         }
         if M::CAPABILITY == "review"
-            && (M::REVIEW_V1_6 != matches!(hello.version.as_str(), "1.6" | "1.7"))
+            && (M::REVIEW_V1_6 != matches!(hello.version.as_str(), "1.6" | "1.7" | "1.8"))
         {
             return Err(Kind::Unsupported.into());
         }
         if (M::CAPABILITY == "git.prepare"
-            && (!matches!(hello.version.as_str(), "1.4" | "1.5" | "1.6" | "1.7")
+            && (!matches!(hello.version.as_str(), "1.4" | "1.5" | "1.6" | "1.7" | "1.8")
                 || !["tasks.read", "tasks.write", "git.prepare"]
                     .iter()
                     .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
             || (M::CAPABILITY == "context"
-                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7"))
+                && !matches!(
+                    hello.version.as_str(),
+                    "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8"
+                ))
             || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
-                && (!matches!(hello.version.as_str(), "1.3" | "1.4" | "1.5" | "1.6" | "1.7")
-                    || !["context", "context.snapshot", "context.confirm"]
-                        .iter()
-                        .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
+                && (!matches!(
+                    hello.version.as_str(),
+                    "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8"
+                ) || !["context", "context.snapshot", "context.confirm"]
+                    .iter()
+                    .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
         {
             return Err(Kind::Unsupported.into());
         }
@@ -277,7 +293,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
         if params.prepared() {
             let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-            if !matches!(hello.version.as_str(), "1.5" | "1.6" | "1.7")
+            if !matches!(hello.version.as_str(), "1.5" | "1.6" | "1.7" | "1.8")
                 || ![
                     "tasks.read",
                     "tasks.write",

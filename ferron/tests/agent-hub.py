@@ -35,6 +35,7 @@ def verify_package(package):
     prepared = package / "git-1.5"
     verify_manifest(prepared, source["prepared_manifest_sha256"])
     verify_manifest(package / "g06", source["g06_manifest_sha256"])
+    verify_manifest(package / "g07", source["g07_manifest_sha256"])
     subprocess.run([sys.executable, "-I", "check.py"], cwd=prepared, check=True)
     subprocess.run([sys.executable, "-I", "check.py"], cwd=git, check=True)
     client = package.parents[3] / "vendor/agent-hub"
