@@ -28,7 +28,28 @@ struct State {
     prompt: Option<(Value, Uuid)>,
 }
 
+#[derive(Clone)]
+pub struct Bookmark {
+    pub session: String,
+    pub(super) link: Link,
+    operation: Option<Uuid>,
+    directory: Directory,
+    profile: Option<Directory>,
+}
+impl Bookmark {
+    pub(super) fn matches(&self, task: &str, root: &std::path::Path) -> bool {
+        self.link.task_id == task
+            && self.directory.matches(root)
+            && self.profile.as_ref().is_some_and(|profile| {
+                super::connection::Endpoint::working_profile()
+                    .is_some_and(|path| profile.matches(&path))
+            })
+    }
+}
 pub struct Chat {
+    pub(super) resume: Option<Bookmark>,
+    pub(super) profile: Option<Directory>,
+    pub(super) continuation: bool,
     pub installation: Installation,
     pub root: PathBuf,
     directory: Directory,
@@ -64,6 +85,9 @@ impl Chat {
             task,
             first_prompt,
             opinion: false,
+            resume: None,
+            profile: None,
+            continuation: false,
             valid,
             state: Mutex::default(),
         })
@@ -87,6 +111,24 @@ impl Chat {
             .map_err(|_| anyhow::anyhow!("Chat unavailable"))
     }
 
+    pub fn bookmark(&self) -> Result<Option<Bookmark>> {
+        let state = self.state()?;
+        Ok(state
+            .session
+            .clone()
+            .zip(state.link.clone())
+            .map(|(session, link)| Bookmark {
+                session,
+                link,
+                operation: state
+                    .prompt
+                    .as_ref()
+                    .map(|(_, operation)| *operation)
+                    .or_else(|| self.resume.as_ref().and_then(|saved| saved.operation)),
+                directory: self.directory.clone(),
+                profile: self.profile.clone(),
+            }))
+    }
     pub fn pending(&self) -> Result<Option<Uuid>> {
         Ok(self
             .state()?
@@ -128,6 +170,18 @@ impl Chat {
                 state.session = session.clone();
                 // Rebuild the allowlisted request after ACP defaults have been applied.
                 frame["params"] = json!({"cwd":self.root, "mcpServers":[], "_meta":{"hub":{"binding_id":self.binding, "task_id":self.task}}});
+                if let Some(saved) = &self.resume {
+                    ensure!(
+                        session.as_ref() == Some(&saved.session),
+                        "Wrong resumed session"
+                    );
+                    if let Some(token) = &saved.link.run_token {
+                        frame["params"]["_meta"]["hub"]["run_token"] = json!(token);
+                    }
+                    if let Some(operation) = saved.operation {
+                        frame["params"]["_meta"]["hub"]["operation_id"] = json!(operation);
+                    }
+                }
                 if let Some(session) = session {
                     frame["params"]["sessionId"] = session.into();
                 }
@@ -150,7 +204,11 @@ impl Chat {
                     let text = block["text"].as_str().context("Expected text")?;
                     ensure!(
                         block["type"] == "text"
-                            && (link.run.is_some() || text == self.first_prompt),
+                            && !text.trim().is_empty()
+                            && link.run_token.is_none()
+                            && (self.continuation
+                                || link.run.is_some()
+                                || text == self.first_prompt),
                         "Task prompt changed"
                     );
                     let operation = Uuid::new_v4();
@@ -241,6 +299,22 @@ impl Chat {
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
             tool["title"] = json!(description);
         }
+        if frame["method"] == "session/request_permission"
+            && frame["params"]["_meta"]["hub"]["kind"] == "tool"
+        {
+            let metadata = &frame["params"]["_meta"]["hub"];
+            let command = metadata["command"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+                .context("Missing command")?;
+            let cwd = metadata["cwd"]
+                .as_str()
+                .filter(|value| std::path::Path::new(value).is_absolute())
+                .context("Missing working directory")?;
+            let description = format!("cwd · {cwd}\n{command}");
+            frame["params"]["toolCall"]["content"] =
+                json!([{"type":"content","content":{"type":"text","text":description}}]);
+        }
         Ok(serde_json::to_string(&frame)?)
     }
 
@@ -286,6 +360,15 @@ impl Chat {
                 && link.run_token.as_deref() != Some(""),
             "Invalid run"
         );
+        if state.opening.is_some()
+            && let Some(saved) = &self.resume
+        {
+            ensure!(
+                saved.link.run == link.run
+                    && (saved.link.run_token == link.run_token || link.run_token.is_none()),
+                "Resume changed"
+            );
+        }
         let permission = frame["method"] == "session/request_permission";
         let metadata = &payload["_meta"]["hub"];
         if let Some(current) = &state.link {

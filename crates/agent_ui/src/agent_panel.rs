@@ -487,18 +487,14 @@ pub fn init(cx: &mut App) {
                             id: id.clone(),
                             chat: action.chat.clone(),
                         });
-                        let initial =
-                            action
-                                .resume
-                                .is_none()
-                                .then(|| AgentInitialContent::ContentBlock {
-                                    blocks: vec![acp_v2::ContentBlock::Text(
-                                        acp_v2::TextContent::new(
-                                            action.chat.instructions().to_owned(),
-                                        ),
-                                    )],
-                                    auto_submit: false,
-                                });
+                        let initial = (!action.chat.instructions().is_empty()).then(|| {
+                            AgentInitialContent::ContentBlock {
+                                blocks: vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
+                                    action.chat.instructions().to_owned(),
+                                ))],
+                                auto_submit: false,
+                            }
+                        });
                         let thread = panel.create_agent_thread_inner(
                             Agent::Custom { id },
                             Some(server),

@@ -166,19 +166,50 @@ impl Session {
         self.check(self.feature)?;
         Ok(reply)
     }
-    pub fn chat(&mut self, id: &str, resume: bool) -> Result<Arc<Chat>> {
+    pub fn chat(
+        &mut self,
+        id: &str,
+        mut resume: Option<super::acp::Bookmark>,
+    ) -> Result<Arc<Chat>> {
         self.check(Feature::Chat)?;
         let detail = self.task(id)?;
+        let view = self
+            .connection
+            .client
+            .view()
+            .context("Missing subscription")?;
+        let mut active = view.active.iter().filter(|item| item.task_id == id);
+        let current = active.next();
+        ensure!(active.next().is_none(), "Ambiguous run");
+        if let Some(saved) = &resume {
+            ensure!(saved.matches(id, &self.root), "Wrong chat project");
+        }
+        let action = if let Some(current) = current {
+            let saved = resume.as_ref().context("No active session")?;
+            ensure!(
+                saved.link.run_token.as_ref() == Some(&current.run_token.0)
+                    && current.run.map(|run| run.get()) == saved.link.run
+                    && saved.link.run.is_some(),
+                "Wrong active run"
+            );
+            "acp.resume"
+        } else {
+            if let Some(saved) = &mut resume {
+                saved.link.run_token = None;
+            }
+            "acp"
+        };
         ensure!(
             detail
                 .task
                 .allowed_actions
                 .iter()
-                .any(|action| action == "acp")
+                .any(|name| name == action)
                 && detail.git_mode.as_deref() == Some("workspace"),
             "Chat unavailable"
         );
-        let prompt = if resume && !detail.attempts.is_empty() {
+        let continuation = !detail.attempts.is_empty();
+        let prompt = if continuation {
             String::new()
         } else {
             detail
@@ -195,6 +226,11 @@ impl Session {
             prompt,
             self.valid.clone(),
         )?;
+        chat.profile = Some(Directory::capture(
+            &Endpoint::working_profile().context("Profile unavailable")?,
+        )?);
+        chat.resume = resume;
+        chat.continuation = continuation;
         chat.opinion = detail.task.opinion_of.is_some();
         Ok(Arc::new(chat))
     }

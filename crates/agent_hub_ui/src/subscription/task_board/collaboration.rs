@@ -1,6 +1,6 @@
 use super::*;
 use agent_hub::client::{
-    acp::{Chat, OpenChat},
+    acp::{Bookmark, Chat, OpenChat},
     collaboration::{Feature, Selection, Session, TaskOptions, TemplatePlan, Version, wire as api},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -59,12 +59,15 @@ impl Job {
         session: &mut Session,
         feature: Feature,
         id: &str,
-        resume: Option<String>,
+        resume: Option<Bookmark>,
     ) -> Result<Output> {
         Ok(match self {
             Self::Load => {
                 if feature == Feature::Chat {
-                    return Ok(Output::Chat(session.chat(id, resume.is_some())?, resume));
+                    return Ok(Output::Chat(
+                        session.chat(id, resume.clone())?,
+                        resume.map(|saved| saved.session),
+                    ));
                 }
                 let mut data = Data {
                     agents: session
@@ -148,7 +151,10 @@ impl Board {
         if let Some(form) = self.collaboration.take() {
             form.valid.store(false, Ordering::Release);
         }
-        for (_, chat) in self.chats.drain() {
+        for (id, chat) in self.chats.drain() {
+            if let Some(saved) = chat.bookmark().log_err().flatten() {
+                self.bookmarks.borrow_mut().insert(id, saved);
+            }
             chat.revoke();
         }
     }
@@ -452,10 +458,11 @@ impl Board {
         };
         let mut session = form.session.take();
         let valid = form.valid.clone();
-        let resume = self
-            .chats
-            .get(&id)
-            .and_then(|chat| chat.current().ok().flatten().map(|(session, _)| session));
+        let resume = if let Some(chat) = self.chats.get(&id) {
+            chat.bookmark()?
+        } else {
+            self.bookmarks.borrow().get(&id).cloned()
+        };
         self.busy = true;
         cx.spawn_in(window, async move |this, cx| {
             let (session, result) = cx

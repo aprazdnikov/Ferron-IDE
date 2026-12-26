@@ -380,6 +380,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 
 pub(super) struct Board {
     collaboration: Option<collaboration::FormState>,
+    bookmarks: super::Bookmarks,
     chats: HashMap<String, Arc<agent_hub::client::acp::Chat>>,
     git: Option<prepared::Flow>,
     pub(super) git_in_flight: bool,
@@ -526,6 +527,7 @@ impl Board {
             contexts: Default::default(),
             inbox: None,
             collaboration: None,
+            bookmarks: source.read(cx).bookmarks.clone(),
             chats: HashMap::default(),
             queues: Default::default(),
             overview: false,
@@ -2078,6 +2080,30 @@ impl Render for Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return body;
         };
+        if self.editing
+            && self.git.is_none()
+            && self.collaboration.is_none()
+            && !self.busy
+            && self.comparison.is_none()
+            && self.confirmation.is_none()
+            && let Some((id, old)) = &self.selected
+            && self.chats.contains_key(id)
+            && self.card(&snapshot).is_none()
+            && let Some(card) = snapshot.view.tasks.iter().find(|card| card.task_id == *id)
+            && !self.drafts.contains_key(&Some(id.clone()))
+            && self.title.read(cx).text(cx) == card.title
+            && let Some((revision, base)) = self.known.get(id)
+            && revision.0 == old.0
+            && base.options.clone().unwrap_or_default() == self.values(cx)
+            && self.prompt.read(cx).text(cx)
+                == if self.action == Action::Start {
+                    base.prompt.as_deref().unwrap_or_default()
+                } else {
+                    ""
+                }
+        {
+            self.open(Some(card), &snapshot, window, cx);
+        }
         if self.collaboration.is_some() {
             body = body.child(self.render_collaboration(&mut route, window, cx));
             route.previous.clear();

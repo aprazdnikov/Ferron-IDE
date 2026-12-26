@@ -78,7 +78,11 @@ pub(super) fn release(id: gpui::EntityId, cx: &mut App) {
     }
 }
 
+type Bookmarks = std::rc::Rc<
+    std::cell::RefCell<std::collections::HashMap<String, agent_hub::client::acp::Bookmark>>,
+>;
 pub(super) struct Subscription {
+    bookmarks: Bookmarks,
     focus: FocusHandle,
     owner: gpui::WeakEntity<workspace::Workspace>,
     project: Entity<Project>,
@@ -231,6 +235,7 @@ impl Subscription {
             profile,
             settings,
             session: None,
+            bookmarks: Default::default(),
             pending_creation: None,
             context_drafts: Default::default(),
             failed: false,
