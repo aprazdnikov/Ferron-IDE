@@ -957,7 +957,7 @@ impl Stand {
             "Task changed"
         );
         let agent = detail.backend.context("Missing agent")?;
-        let options = detail.options.unwrap_or_else(default_options);
+        let options = selected_options(detail.options.context("Task options unavailable")?);
         ensure!(
             hub_protocol::context::configured(&agent, &options),
             "Agent changed"
@@ -1014,7 +1014,16 @@ impl Stand {
             .map_err(failure)?;
         ensure!(current(&detail.task), "Task changed");
         if self.working() {
-            let (agent, _, mode) = self.task_owner(&query.task_id)?;
+            let (agent, options, mode) = self.task_owner(&query.task_id)?;
+            if let Some(values) = detail.options.clone() {
+                let actual = selected_options(values);
+                ensure!(
+                    actual.model == options.model
+                        && actual.mode == options.mode
+                        && actual.effort == options.effort,
+                    "Task options changed"
+                );
+            }
             ensure!(
                 detail.backend.as_deref() == Some(agent)
                     && task_mode(&detail)? == mode
@@ -1355,6 +1364,32 @@ fn unique_attempt<'a>(
         "Ambiguous attempt"
     );
     Ok(Some(entry))
+}
+
+fn selected_options(options: hub_protocol::TaskOptions) -> hub_protocol::TaskOptions {
+    hub_protocol::TaskOptions {
+        model: options.model.filter(|value| !value.is_empty()),
+        mode: options.mode.filter(|value| !value.is_empty()),
+        effort: options.effort.filter(|value| !value.is_empty()),
+    }
+}
+
+#[test]
+fn empty_card_options_inherit_without_dropping_an_explicit_mode() {
+    let mut options = hub_protocol::TaskOptions {
+        model: Some(String::new()),
+        mode: Some(String::new()),
+        effort: Some(String::new()),
+    };
+    assert!(hub_protocol::context::configured(
+        "qwen",
+        &selected_options(options.clone())
+    ));
+    options.mode = Some("offline".into());
+    assert!(!hub_protocol::context::configured(
+        "qwen",
+        &selected_options(options)
+    ));
 }
 
 fn default_options() -> hub_protocol::TaskOptions {

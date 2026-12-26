@@ -219,11 +219,10 @@ impl Flow {
                         &self.rules,
                         operation,
                     )
-                    .map_err(|error| {
+                    .inspect_err(|error| {
                         if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
                             self.stage = Stage::Choose;
                         }
-                        error
                     })?;
                 self.review(receipt)?;
             }
