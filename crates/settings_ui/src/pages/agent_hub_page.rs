@@ -72,7 +72,7 @@ fn distinguishes_user_and_project_restrictions() {
     assert_eq!(ai_restriction(true, false), None);
 }
 
-fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<&'static str> {
+pub(super) fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<&'static str> {
     let user_allows = cx
         .global::<SettingsStore>()
         .raw_user_settings()

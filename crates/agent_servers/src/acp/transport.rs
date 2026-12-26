@@ -219,6 +219,50 @@ mod tests {
     use futures::SinkExt as _;
     use gpui::TestAppContext;
 
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    async fn hub_stdio_never_records_binding_or_stderr(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().expect("root");
+        let root = directory.path().canonicalize().expect("canonical root");
+        let installation = agent_hub::discovery::discover(
+            Some(&std::env::current_exe().expect("test binary")),
+            std::slice::from_ref(&root),
+        )
+        .expect("installation");
+        let chat = agent_hub::client::acp::Chat::new(
+            installation,
+            root.clone(),
+            "private-test-binding".into(),
+            "p1".into(),
+            "7".into(),
+            "fix".into(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        )
+        .expect("chat");
+        let mut command = std::process::Command::new("/bin/sh");
+        command.env_clear().args(["-c",r#"IFS= read -r line && echo "$line" >&2 && echo '{"id":2,"result":{"sessionId":"s","_meta":{"hub":{"project_id":"p1","task_id":"7","run":null,"run_token":null}}}}'"#]);
+        let StdioProcess {
+            mut child,
+            mut incoming,
+            mut outgoing,
+            stderr,
+            debug_log,
+        } = spawn_command(command, None, Wire::Hub(std::sync::Arc::new(chat)))
+            .expect("spawn adapter");
+        let drain = cx.background_executor.spawn(stderr);
+        outgoing.send(serde_json::json!({"id":2,"method":"session/new","params":{"cwd":root,"mcpServers":[{"name":"unrelated"}]}}).to_string()).await.expect("request");
+        drop(outgoing);
+        incoming
+            .next()
+            .await
+            .expect("result")
+            .expect("valid session");
+        assert!(child.status().await.expect("status").success());
+        drain.await.expect("drain stderr");
+        assert!(debug_log.subscribe().0.is_empty());
+    }
+
     #[gpui::test]
     async fn installation_lease_is_released_when_the_agent_exits(cx: &mut TestAppContext) {
         cx.executor().allow_parking();

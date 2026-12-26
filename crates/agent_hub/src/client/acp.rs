@@ -415,6 +415,42 @@ mod tests {
     }
 
     #[test]
+    fn loaded_plan_contains_execution_and_can_cancel_before_a_run() -> Result<()> {
+        for run in [None, Some(1)] {
+            let (_directory, chat) = chat()?;
+            open(&chat, "session/load")?;
+            let metadata =
+                json!({"hub":{"project_id":"p1","task_id":"7","run":run,"run_token":null}});
+            chat.incoming(
+                &json!({"id":2,"result":{"sessionId":"s","_meta":metadata}}).to_string(),
+            )?;
+            assert!(!chat.can_cancel());
+            chat.outgoing(&json!({"id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"fix"}]}}).to_string())?;
+            let mut plan: Value = serde_json::from_str(
+                include_str!("../../../../ferron/tests/fixtures/agent-hub/g06/acp.jsonl")
+                    .lines()
+                    .find(|line| line.contains("session/request_permission"))
+                    .context("plan fixture")?,
+            )?;
+            plan["params"]["sessionId"] = "s".into();
+            plan["params"]["_meta"]["hub"]["run"] = json!(run);
+            plan["params"]["_meta"]["hub"]["prompt"] = "fix".into();
+            let rendered: Value = serde_json::from_str(&chat.presented(&plan.to_string())?)?;
+            let title = rendered["params"]["toolCall"]["title"]
+                .as_str()
+                .context("missing title")?;
+            for expected in ["fix", "/usr/bin/codex", "provider", "network=true"] {
+                assert!(title.contains(expected));
+            }
+            assert!(chat.can_cancel());
+            chat.outgoing(
+                &json!({"method":"session/cancel","params":{"sessionId":"s"}}).to_string(),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn loaded_run_can_cancel_without_prompt() -> Result<()> {
         let (_directory, chat) = chat()?;
         open(&chat, "session/load")?;
@@ -467,7 +503,11 @@ mod tests {
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;
         assert!(chat.outgoing(&json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}).to_string())?.is_empty());
-        let next = permission.replace("9,", "10,");
+        let mut next: Value = serde_json::from_str(&permission)?;
+        next["id"] = 10.into();
+        next["params"]["toolCall"]["toolCallId"] = "r2".into();
+        next["params"]["_meta"]["hub"]["request_id"] = "r2".into();
+        let next = next.to_string();
         chat.incoming(&next)?;
         assert!(
             chat.outgoing(

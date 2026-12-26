@@ -60,6 +60,50 @@ pub(crate) fn render_external_agents_page(
             .size(LabelSize::Small)
             .color(Color::Muted),
         )
+        .map(|page| {
+            #[cfg(target_os = "linux")]
+            if SettingsStore::global(cx)
+                .merged_settings()
+                .agent_hub
+                .as_ref()
+                .is_some_and(|hub| hub.enabled == Some(true))
+                && super::agent_hub_page::restriction(settings_window, cx).is_none()
+                && let Some(original) = settings_window.original_window
+            {
+                let russian = matches!(
+                    settings::UiLanguage::current(cx),
+                    settings::UiLanguage::Russian
+                );
+                return page.child(
+                    Button::new(
+                        "hub-acp",
+                        if russian {
+                            "Чат ACP · выбрать задачу Agent Hub"
+                        } else {
+                            "ACP chat · choose an Agent Hub task"
+                        },
+                    )
+                    .on_click(move |_, window, cx| {
+                        let Some(action) =
+                            cx.build_action("agent_hub::TogglePanel", None).log_err()
+                        else {
+                            return;
+                        };
+                        if original
+                            .update(cx, |_, editor, cx| {
+                                editor.activate_window();
+                                editor.dispatch_action(action, cx);
+                            })
+                            .log_err()
+                            .is_some()
+                        {
+                            window.remove_window();
+                        }
+                    }),
+                );
+            }
+            page
+        })
         .child(agent_list)
         .into_any_element()
 }
