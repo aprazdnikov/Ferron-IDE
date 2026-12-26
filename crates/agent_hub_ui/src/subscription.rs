@@ -135,6 +135,9 @@ impl Focusable for Subscription {
 }
 
 fn configured_profile(settings: &AgentHubSettingsContent) -> Option<PathBuf> {
+    if settings.profile.is_none() {
+        return Endpoint::working_profile();
+    }
     settings
         .profile
         .as_ref()
@@ -247,6 +250,26 @@ impl Subscription {
             .visible_worktrees(cx)
             .map(|tree| tree.read(cx).abs_path().to_path_buf())
             .collect()
+    }
+
+    pub(super) fn working_selection(&self, cx: &App) -> Option<Selection> {
+        let (selection, _) = self.permission(cx)?;
+        (Path::new(&selection.profile) == Endpoint::working_profile()?).then_some(selection)
+    }
+
+    pub(super) fn endpoint(&self, selection: &Selection, cx: &App) -> anyhow::Result<Endpoint> {
+        if self.working_selection(cx).as_ref() == Some(selection) {
+            Endpoint::working(discover(
+                self.settings.binary.as_deref().map(Path::new),
+                &self.roots(cx),
+            )?)
+        } else {
+            anyhow::ensure!(
+                Endpoint::working_profile().as_deref() != Some(Path::new(&selection.profile)),
+                "Access changed"
+            );
+            Endpoint::isolated(&selection.profile, Path::new(&selection.profile))
+        }
     }
 
     fn permission(&self, cx: &App) -> Option<(Selection, Access)> {
@@ -387,7 +410,7 @@ impl Subscription {
             .as_ref()
             .is_none_or(|session| !session.can_reconnect(&selection))
         {
-            let endpoint = Endpoint::isolated(&selection.profile, Path::new(&selection.profile))?;
+            let endpoint = self.endpoint(&selection, cx)?;
             self.pending_creation = None;
             self.context_drafts.clear();
             self.session = Some(Session::new(endpoint, selection)?);
@@ -461,7 +484,7 @@ impl Render for Subscription {
         };
         let message = phase_label(phase);
         let instructions = label(
-            "Select a project root and a private isolated Hub profile. Only task reading will be requested.",
+            "Select a project root. Use the current Hub profile or choose an isolated profile. Request read access to tasks.",
         );
         let mut body = v_flex()
             .track_focus(&self.focus)

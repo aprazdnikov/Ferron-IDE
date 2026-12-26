@@ -367,7 +367,7 @@
   "ui-hub-ipc-scope": "Hub project with read access",
   "ui-hub-ipc-picker-error": "Could not select the Hub profile. The previous selection is unchanged.",
   "ui-hub-ipc-connect": "Agent Hub: Connect Project",
-  "ui-hub-ipc-help": "Select a project root and a private isolated Hub profile. Only task reading will be requested.",
+  "ui-hub-ipc-help": "Select a project root. Use the current Hub profile or choose an isolated profile. Request read access to tasks.",
   "ui-hub-ipc-profile": "Select Hub profile",
   "ui-hub-ipc-connecting": "Connecting to Agent Hub…",
   "ui-hub-ipc-desktop": "Open Agent Hub Desktop with this profile, then reconnect.",

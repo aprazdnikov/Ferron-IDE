@@ -143,9 +143,7 @@ impl Diagnostics {
             {
                 return;
             }
-            let Ok(endpoint) =
-                Endpoint::isolated(&selection.profile, Path::new(&selection.profile))
-            else {
+            let Ok(endpoint) = panel.endpoint(&selection, cx) else {
                 self.notice = Some((
                     "Check the profile directory, permissions and Hub service.",
                     Color::Warning,

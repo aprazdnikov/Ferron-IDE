@@ -43,6 +43,7 @@ pub enum Launch<'a> {
 #[derive(Clone)]
 pub struct Endpoint {
     profile: String,
+    installed: Option<Installation>,
     home: PathBuf,
     directory: Directory,
     startup: Arc<Mutex<()>>,
@@ -292,6 +293,27 @@ fn check(cancelled: &AtomicBool, deadline: Instant) -> io::Result<()> {
 impl Endpoint {
     /// The stand has its own home. Hub's bootstrap owner.sock is not a JSON-RPC endpoint.
     pub fn isolated(profile: &str, home: &Path) -> Result<Self> {
+        Self::new(profile, home, None)
+    }
+
+    pub fn working_profile() -> Option<PathBuf> {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".local/share")))?;
+        data.is_absolute().then(|| data.join("agent-hub"))
+    }
+
+    pub fn working(installation: Installation) -> Result<Self> {
+        let path = Self::working_profile().context("Hub profile unavailable")?;
+        Self::new(
+            path.to_str().context("Invalid profile")?,
+            &path,
+            Some(installation),
+        )
+    }
+
+    fn new(profile: &str, home: &Path, installed: Option<Installation>) -> Result<Self> {
         static STARTUPS: Mutex<BTreeMap<PathBuf, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
         let directory = Directory::capture(home)?;
         let startup = {
@@ -309,6 +331,7 @@ impl Endpoint {
             }
         };
         let endpoint = Self {
+            installed,
             profile: profile.to_owned(),
             home: home.to_owned(),
             directory,
@@ -324,25 +347,37 @@ impl Endpoint {
             self.directory.matches(&self.home)
                 && metadata.is_dir()
                 && metadata.uid() == geteuid().as_raw()
-                && metadata.mode() & 0o7777 == 0o700,
+                && if self.installed.is_some() {
+                    self.home.canonicalize()? == self.home && metadata.mode() & 0o002 == 0
+                } else {
+                    metadata.mode() & 0o7777 == 0o700
+                },
             "Unsafe Hub profile directory"
         );
         Ok(())
     }
 
     fn socket(&self) -> PathBuf {
-        self.home.join("data/agent-hub/run/ferron.sock")
+        if self.installed.is_some() {
+            self.home.join("run/ferron.sock")
+        } else {
+            self.home.join("data/agent-hub/run/ferron.sock")
+        }
     }
 
     fn attach(&self) -> Result<Option<UnixStream>> {
         self.validate()?;
         let path = self.socket();
         let runtime = path.parent().context("Missing Hub runtime")?;
-        for component in [
+        let components = [
             self.home.join("data"),
             self.home.join("data/agent-hub"),
             runtime.to_owned(),
-        ] {
+        ];
+        for component in components
+            .into_iter()
+            .skip(if self.installed.is_some() { 2 } else { 0 })
+        {
             let metadata = match fs::symlink_metadata(&component) {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -379,10 +414,19 @@ impl Endpoint {
             Err(rustix::io::Errno::CONNREFUSED | rustix::io::Errno::NOENT) => return Ok(None),
             Err(error) => return Err(error.into()),
         }
-        ensure!(
-            net::sockopt::socket_peercred(&socket)?.uid == geteuid(),
-            "Unexpected Hub peer"
-        );
+        let credentials = net::sockopt::socket_peercred(&socket)?;
+        ensure!(credentials.uid == geteuid(), "Unexpected Hub peer");
+        if let Some(program) = &self.installed {
+            let pid = credentials.pid.as_raw_nonzero().get();
+            ensure!(
+                same_file::is_same_file(format!("/proc/{pid}/exe"), program.path())?,
+                "Unexpected Hub executable"
+            );
+            ensure!(
+                Self::owner_pid(program, Instant::now() + TIMEOUT, &AtomicBool::new(false))? == pid,
+                "Unexpected Hub service"
+            );
+        }
         self.validate()?;
         let current = fs::symlink_metadata(&path)?;
         ensure!(
@@ -394,6 +438,14 @@ impl Endpoint {
             "Hub socket changed"
         );
         Ok(Some(UnixStream::from(socket)))
+    }
+
+    fn owner_pid(program: &Installation, deadline: Instant, cancelled: &AtomicBool) -> Result<i32> {
+        let (status, bytes) = program.run("--start-service", deadline, cancelled, None)?;
+        ensure!(status.success(), "Hub service unavailable");
+        let pid = std::str::from_utf8(&bytes)?.trim().parse::<i32>()?;
+        ensure!(pid > 0, "Invalid owner PID");
+        Ok(pid)
     }
 
     fn check_access(&self, access: &Access, selection: &Selection) -> Result<()> {
@@ -415,11 +467,19 @@ impl Endpoint {
     ) -> Result<()> {
         self.check_access(access, selection)?;
         let deadline = Instant::now() + TIMEOUT;
-        let capabilities = installation.probe_in(cancelled, Some(&self.home), deadline)?;
+        let capabilities = installation.probe_in(
+            cancelled,
+            self.installed.is_none().then_some(self.home.as_path()),
+            deadline,
+        )?;
         ensure!(capabilities.desktop_open, "Desktop unavailable");
         self.check_access(access, selection)?;
-        let (status, _) =
-            installation.run("--open-desktop", deadline, cancelled, Some(&self.home))?;
+        let (status, _) = installation.run(
+            "--open-desktop",
+            deadline,
+            cancelled,
+            self.installed.is_none().then_some(self.home.as_path()),
+        )?;
         ensure!(status.success(), "Desktop unavailable");
         Ok(())
     }
@@ -439,6 +499,7 @@ impl Endpoint {
             Launch::AttachOnly => bail!("Hub startup requires consent"),
             Launch::Explicit(installation) | Launch::SavedConsent(installation) => installation,
         };
+        ensure!(self.installed.is_none(), "Isolated profile required");
         let report = installation.probe_in(cancelled, Some(&self.home), deadline)?;
         ensure!(
             report.isolated_owner,
@@ -546,7 +607,11 @@ impl Endpoint {
         }
         ensure!(
             installation
-                .probe_in(&cancelled, Some(&self.home), deadline)?
+                .probe_in(
+                    &cancelled,
+                    self.installed.is_none().then_some(self.home.as_path()),
+                    deadline
+                )?
                 .service,
             Incompatible
         );
@@ -577,6 +642,11 @@ impl Endpoint {
         cancelled: &AtomicBool,
         deadline: Instant,
     ) -> Result<()> {
+        if let Some(program) = &self.installed {
+            ensure!(program == installation, "Hub installation changed");
+            Self::owner_pid(program, deadline, cancelled)?;
+            return Ok(());
+        }
         let mut command = installation.command()?;
         configure_isolated(&mut command, &self.home);
         command
@@ -630,6 +700,21 @@ mod tests {
             ..Access::default()
         };
         Ok((home, endpoint, access, selection))
+    }
+
+    #[test]
+    fn ordinary_endpoint_rejects_an_unrelated_same_uid_listener() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path().join("agent-hub");
+        fs::create_dir_all(root.join("run"))?;
+        fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700))?;
+        let endpoint = Endpoint::new("working", &root, Some(installation(home.path())?))?;
+        assert_eq!(endpoint.socket(), root.join("run/ferron.sock"));
+        let _listener = UnixListener::bind(endpoint.socket())?;
+        fs::set_permissions(endpoint.socket(), fs::Permissions::from_mode(0o600))?;
+        assert!(endpoint.attach().is_err());
+        assert!(!home.path().join("calls").exists());
+        Ok(())
     }
 
     fn prepare_runtime(endpoint: &Endpoint) -> Result<()> {
