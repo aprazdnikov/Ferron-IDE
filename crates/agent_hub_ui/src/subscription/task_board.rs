@@ -1007,7 +1007,7 @@ impl Board {
                     }),
                 })
             }
-            Control::Create if self.selected.is_none() && !snapshot.configured_git => {
+            Control::Create if self.selected.is_none() && !snapshot.configured_context => {
                 if title.trim().is_empty() || title.len() > 256 {
                     return Err("Enter a title (up to 256 bytes)");
                 }
@@ -1609,8 +1609,8 @@ impl Board {
             && !self.queues.open
             && self.recovery.is_none()
             && self.manual_start.is_none()
-            && (snapshot.context || snapshot.configured_git)
-            && (intent != SelectionAction::Add || snapshot.configured_git)
+            && (snapshot.context || snapshot.configured_context)
+            && (intent != SelectionAction::Add || snapshot.configured_context)
         {
             self.message = self.choose_target(&snapshot, intent, cx).err();
             self.root.focus(window, cx);
@@ -2446,7 +2446,7 @@ impl Render for Board {
                         window,
                         cx,
                     )))
-                    .when(!snapshot.configured_git, |body| {
+                    .when(!snapshot.configured_context, |body| {
                         body.child(route.button(
                             Control::Create,
                             Button::new("create", label("Create task")).style(ButtonStyle::Filled),
@@ -2456,7 +2456,7 @@ impl Render for Board {
                     });
                 if self.contexts.choice.is_some()
                     && self.git_home(cx).is_some()
-                    && (snapshot.configured_git || cfg!(feature = "git-context-test"))
+                    && (snapshot.configured_context || cfg!(feature = "git-context-test"))
                 {
                     body = body.child(route.button(
                         Control::Git(prepared::Action::Access),
@@ -2464,6 +2464,21 @@ impl Render for Board {
                         window,
                         cx,
                     ));
+                    if snapshot.configured_context {
+                        body = body.child(route.button(
+                            Control::Git(prepared::Action::WorkspaceAccess),
+                            Button::new(
+                                "workspace-access",
+                                if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
+                                    "Без Git · tasks.read + tasks.write"
+                                } else {
+                                    "Workspace · tasks.read + tasks.write"
+                                },
+                            ),
+                            window,
+                            cx,
+                        ));
+                    }
                 }
             } else if let Some(card) = self.card(&snapshot) {
                 body = body.child(Label::new(format!(
@@ -2838,7 +2853,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
-                configured_git: false,
+                configured_context: false,
                 context: false,
                 confirm_context: false,
                 enqueue_context: false,

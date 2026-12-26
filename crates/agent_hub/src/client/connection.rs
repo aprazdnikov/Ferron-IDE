@@ -96,13 +96,18 @@ impl Connection {
     }
 
     pub fn configured_git(&self) -> bool {
+        self.configured_context()
+            && ["git.prepare", "git.context"]
+                .iter()
+                .all(|cap| self.welcome.capabilities.iter().any(|item| item == cap))
+    }
+
+    pub fn configured_context(&self) -> bool {
         self.welcome.version == "1.6"
             && [
                 "tasks.read",
                 "tasks.write",
                 "agents.select",
-                "git.prepare",
-                "git.context",
                 "context",
                 "context.confirm",
                 "context.snapshot",
@@ -577,7 +582,7 @@ impl Endpoint {
         let stream = self.attach()?.context("Hub unavailable")?;
         let connection =
             Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Current(true))?;
-        ensure!(connection.configured_git(), Incompatible);
+        ensure!(connection.configured_context(), Incompatible);
         Ok(connection)
     }
 

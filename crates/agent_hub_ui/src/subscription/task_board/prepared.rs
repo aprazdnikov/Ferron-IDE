@@ -4,10 +4,15 @@ use agent_hub::client::connection::Endpoint;
 use agent_hub::client::git_preview::{Review, Stand};
 use anyhow::{Result, ensure};
 
-pub(super) fn request(endpoint: Option<Endpoint>, home: &Path, root: &Path) -> Result<Stand> {
+pub(super) fn request(
+    endpoint: Option<Endpoint>,
+    home: &Path,
+    root: &Path,
+    git_access: bool,
+) -> Result<Stand> {
     let id = OperationId(Uuid::new_v4());
     if let Some(endpoint) = endpoint {
-        return Stand::request_working(endpoint, home, root, id);
+        return Stand::request_working(endpoint, home, root, id, git_access);
     }
     #[cfg(feature = "git-context-test")]
     if root == home.join("repo") && home.join("git-stand").is_file() {
@@ -20,7 +25,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Access,
-    Agent(usize),
+    WorkspaceAccess,
+    Workspace,
+    Agent(usize, bool),
     VerifyOrigin(usize),
     ForgetOrigin(usize),
     Shared,
@@ -51,6 +58,13 @@ pub(super) struct Flow {
     evicted: bool,
 }
 
+#[derive(Clone)]
+struct Destination {
+    task_id: String,
+    revision: Counter,
+    git: Option<(git::Plan, git::Outcome)>,
+}
+
 enum Stage {
     Choose,
     Outdated,
@@ -59,13 +73,12 @@ enum Stage {
     Review(Review),
     Refresh(git::Plan),
     Preparing(git::Plan, git::Prepare),
-    Ready(git::Plan, git::Outcome),
+    Ready(Destination),
     Preview(
         context::ContextPreview,
         context::ContextPlan,
         bool,
-        git::Plan,
-        git::Outcome,
+        Destination,
     ),
     Submitted(OperationId, String, bool, Counter),
     Done(Receipt, bool),
@@ -89,7 +102,7 @@ impl Flow {
     }
 
     pub(super) fn import_target(&self, snapshot: &Snapshot) -> Option<String> {
-        let (Stage::Ready(_, ready) | Stage::Preview(_, _, _, _, ready)) = &self.stage else {
+        let (Stage::Ready(ready) | Stage::Preview(_, _, _, ready)) = &self.stage else {
             return None;
         };
         snapshot
@@ -105,7 +118,7 @@ impl Flow {
     }
     fn sources_id(&self) -> Option<&str> {
         match &self.stage {
-            Stage::Ready(_, ready) | Stage::Preview(_, _, _, _, ready) => Some(&ready.task_id),
+            Stage::Ready(ready) | Stage::Preview(_, _, _, ready) => Some(&ready.task_id),
             _ => None,
         }
     }
@@ -148,14 +161,12 @@ impl Flow {
             self.rules = current;
             self.reconnect = false;
             self.stage = match &self.stage {
-                Stage::Ready(plan, ready) | Stage::Preview(_, _, _, plan, ready) => {
+                Stage::Ready(ready) | Stage::Preview(_, _, _, ready) => {
                     if incompatible {
                         self.stage = Stage::Outdated;
                         anyhow::bail!("Incompatible rules");
                     }
-                    let mut refreshed = plan.clone();
-                    refreshed.rules_revision = self.rules.rules_revision;
-                    Stage::Ready(refreshed, ready.clone())
+                    Stage::Ready(ready.clone())
                 }
                 Stage::Review(review) => Stage::Refresh(review.plan().clone()),
                 _ => return Ok(()),
@@ -189,7 +200,7 @@ impl Flow {
                 self.rules = rules;
                 self.stage = Stage::Review(refreshed);
             }
-            (Stage::Choose, Action::Shared | Action::Isolated) => {
+            (Stage::Choose, Action::Shared | Action::Isolated | Action::Workspace) => {
                 let rules = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &rules) {
                     self.rules = rules;
@@ -200,10 +211,10 @@ impl Flow {
                     .create(
                         self.title.clone(),
                         self.prompt.clone(),
-                        if action == Action::Shared {
-                            git::Mode::Shared
-                        } else {
-                            git::Mode::Isolated
+                        match action {
+                            Action::Shared => Some(git::Mode::Shared),
+                            Action::Isolated => Some(git::Mode::Isolated),
+                            _ => None,
                         },
                         &self.rules,
                         operation,
@@ -268,9 +279,13 @@ impl Flow {
                 }
                 let mut plan = plan.clone();
                 stand.bind_ready(&mut plan, &ready)?;
-                self.stage = Stage::Ready(plan, ready);
+                self.stage = Stage::Ready(Destination {
+                    task_id: ready.task_id.clone(),
+                    revision: ready.revision,
+                    git: Some((plan, ready)),
+                });
             }
-            (Stage::Ready(plan, ready), Action::Preview(queue)) => {
+            (Stage::Ready(ready), Action::Preview(queue)) => {
                 let current = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &current) {
                     ensure!(
@@ -278,21 +293,15 @@ impl Flow {
                             && self.rules.isolate_new_tasks == current.isolate_new_tasks,
                         "Incompatible rules"
                     );
-                    let mut refreshed = plan.clone();
-                    refreshed.rules_revision = current.rules_revision;
-                    self.stage = Stage::Ready(refreshed, ready.clone());
+                    self.stage = Stage::Ready(ready.clone());
                     self.rules = current;
                     anyhow::bail!("Rules changed");
                 }
-                let size = self
-                    .rules
-                    .git
-                    .as_ref()
-                    .and_then(|_| context_preview::rules_prefix(&self.rules))
+                let size = context_preview::rules_prefix(&self.rules)
                     .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
                 ensure!(
                     draft
-                        .prompt_bytes(&(size + &self.prompt))
+                        .prompt_bytes(&format!("{size}{}", self.prompt))
                         .map_err(anyhow::Error::msg)?
                         <= crate::context::LIMIT,
                     "{}",
@@ -300,26 +309,34 @@ impl Flow {
                 );
                 let query = draft
                     .request(
-                        ready.project_id.clone(),
-                        plan.repository_id.clone(),
+                        self.rules.project_id.clone(),
+                        stand.repository().to_owned(),
                         ready.task_id.clone(),
                         ready.revision,
-                        plan.rules_revision,
+                        self.rules.rules_revision,
                         &self.prompt,
                     )
                     .map_err(anyhow::Error::msg)?;
-                let (query, result) = stand.prepared_preview(plan, ready, query, queue, || {
-                    if let Some(path) = draft.stale_file() {
-                        anyhow::bail!("Source changed: {path}")
-                    }
-                    validate()
-                })?;
+                let (query, result) =
+                    stand.prepared_preview(ready.git.as_ref(), query, queue, || {
+                        if let Some(path) = draft.stale_file() {
+                            anyhow::bail!("Source changed: {path}")
+                        }
+                        validate()
+                    })?;
                 let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
-                let suffix = format!("\n\n{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
-                ensure!(result.plan.prompt.ends_with(&suffix), "Prompt changed");
-                self.stage = Stage::Preview(query, result, queue, plan.clone(), ready.clone());
+                let expected = format!("{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
+                ensure!(
+                    if size.is_empty() {
+                        result.plan.prompt == expected
+                    } else {
+                        result.plan.prompt.ends_with(&format!("\n\n{expected}"))
+                    },
+                    "Prompt changed"
+                );
+                self.stage = Stage::Preview(query, result, queue, ready.clone());
             }
-            (Stage::Preview(query, plan, queued, git_plan, ready), Action::Confirm(queue))
+            (Stage::Preview(query, plan, queued, ready), Action::Confirm(queue))
                 if *queued == queue =>
             {
                 ensure!(
@@ -334,21 +351,24 @@ impl Flow {
                 );
                 let current = stand.rules()?;
                 if !context_preview::same_rules(&self.rules, &current) {
-                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                    self.stage = Stage::Ready(ready.clone());
                     anyhow::bail!("Rules changed");
                 }
                 if let Some(path) = draft.stale_file() {
-                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                    self.stage = Stage::Ready(ready.clone());
                     anyhow::bail!("Source changed: {path}");
                 }
-                if let Err(error) = stand.check_ready(git_plan, ready).and_then(|_| validate()) {
-                    self.stage = Stage::Ready(git_plan.clone(), ready.clone());
+                if let Err(error) = stand
+                    .check_ready(ready.git.as_ref())
+                    .and_then(|_| validate())
+                {
+                    self.stage = Stage::Ready(ready.clone());
                     return Err(error);
                 }
                 let task = query.task_id.clone();
                 let query = query.clone();
                 let plan = plan.clone();
-                let refresh = Stage::Ready(git_plan.clone(), ready.clone());
+                let refresh = Stage::Ready(ready.clone());
                 let revision = query.expected_revision;
                 self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
                 let receipt = match stand.launch(query, &plan, queue, operation.clone()) {
@@ -389,6 +409,15 @@ impl Flow {
             anyhow::bail!("Rules changed");
         }
         let id = receipt.task.task_id;
+        if !stand.git_access() {
+            ensure!(rules.git.is_none(), "Incompatible rules");
+            self.stage = Stage::Ready(Destination {
+                task_id: id,
+                revision: receipt.task.revision,
+                git: None,
+            });
+            return Ok(());
+        }
         let review = stand.preview(
             id.clone(),
             rules.rules_revision,
@@ -518,12 +547,15 @@ impl Board {
             }
             return;
         }
-        if let Action::Agent(index) = action {
+        if let Action::Agent(index, explicit) = action {
             if let Some(flow) = &mut self.git
                 && matches!(flow.stage, Stage::Choose)
                 && let Some(stand) = &mut flow.stand
             {
-                flow.error = stand.choose(index).err().map(|error| error.to_string());
+                flow.error = stand
+                    .choose(index, explicit)
+                    .err()
+                    .map(|error| error.to_string());
                 cx.notify();
             }
             return;
@@ -544,8 +576,8 @@ impl Board {
         };
         if matches!(action, Action::EditSources | Action::ToggleSelection) {
             if let Some(flow) = &mut self.git {
-                if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
-                    flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                if let Stage::Preview(_, _, _, ready) = &flow.stage {
+                    flow.stage = Stage::Ready(ready.clone());
                 }
                 if matches!(flow.stage, Stage::Ready(..)) {
                     if action == Action::ToggleSelection {
@@ -628,8 +660,8 @@ impl Board {
                 || self.target_current(choice, snapshot, cx)
         }) else {
             if let Some(flow) = &mut self.git {
-                if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
-                    flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                if let Stage::Preview(_, _, _, ready) = &flow.stage {
+                    flow.stage = Stage::Ready(ready.clone());
                 }
                 flow.error = Some("Context changed".into());
             }
@@ -661,8 +693,8 @@ impl Board {
                     .collect::<Vec<_>>()
                     .join(", ");
                 if let Some(flow) = &mut self.git {
-                    if let Stage::Preview(_, _, _, plan, ready) = &flow.stage {
-                        flow.stage = Stage::Ready(plan.clone(), ready.clone());
+                    if let Stage::Preview(_, _, _, ready) = &flow.stage {
+                        flow.stage = Stage::Ready(ready.clone());
                     }
                     flow.error = Some(format!("Source changed: {changed}"));
                 }
@@ -745,7 +777,7 @@ impl Board {
                             return false;
                         };
                         if !snapshot.project.confirmed
-                            || !(snapshot.context || snapshot.configured_git)
+                            || !(snapshot.context || snapshot.configured_context)
                             || board.source.read(cx).permission(cx).is_none()
                             || choice.scope != scope
                             || scope != crate::context::DraftKey::new(&snapshot.project, "")
@@ -787,7 +819,9 @@ impl Board {
             .detach();
         }
         let root = PathBuf::from(&snapshot.project.canonical_root);
-        let working = if action == Action::Access && snapshot.configured_git {
+        let working = if matches!(action, Action::Access | Action::WorkspaceAccess)
+            && snapshot.configured_context
+        {
             self.working_endpoint(cx)
         } else {
             None
@@ -822,8 +856,11 @@ impl Board {
                 flow.error = error.map(|error| format!("{error:#}"));
                 return Ok(flow);
             }
-            ensure!(action == Action::Access, "Access required");
-            let mut stand = request(working, &home, &root)?;
+            ensure!(
+                matches!(action, Action::Access | Action::WorkspaceAccess),
+                "Access required"
+            );
+            let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
             Ok::<_, anyhow::Error>(Flow {
                 stand: Some(stand),
@@ -888,11 +925,15 @@ impl Board {
             && stand.working()
         {
             if let Some(agent) = stand.selected() {
-                let model = agent.model.as_deref().unwrap_or(if ru {
-                    "из настроек CLI"
-                } else {
-                    "CLI default"
-                });
+                let model = agent
+                    .model
+                    .as_deref()
+                    .filter(|_| stand.explicit_model())
+                    .unwrap_or(if ru {
+                        "из настроек проекта"
+                    } else {
+                        "Project default"
+                    });
                 let mode = agent.mode.as_deref().unwrap_or("configured");
                 body=body.child(Label::new(format!("{} · {model} · {mode}",agent.backend)))
                     .child(Label::new(if ru{"Провайдер неизвестен. Возможна работа с сетью. Подтверждения определяет провайдер."}else{"Unknown provider. Network access is possible. The provider controls approvals."}).color(Color::Warning));
@@ -1040,21 +1081,61 @@ impl Board {
                         "Choose an agent"
                     }));
                     for (index, agent) in stand.agents().iter().enumerate() {
-                        body =
-                            body.child(
+                        body = body.child(route.button(
+                            Control::Git(Action::Agent(index, false)),
+                            Button::new(("git-agent", index), agent.backend.clone()).toggle_state(
+                                stand.selected().is_some_and(|selected| {
+                                    selected.backend == agent.backend && !stand.explicit_model()
+                                }),
+                            ),
+                            window,
+                            cx,
+                        ));
+                        if let Some(model) = &agent.model {
+                            body = body.child(
                                 route.button(
-                                    Control::Git(Action::Agent(index)),
-                                    Button::new(("git-agent", index), agent.backend.clone())
-                                        .toggle_state(stand.selected().is_some_and(|selected| {
-                                            selected.backend == agent.backend
-                                        })),
+                                    Control::Git(Action::Agent(index, true)),
+                                    Button::new(
+                                        ("explicit-model", index),
+                                        format!("{} · {model}", agent.backend),
+                                    )
+                                    .toggle_state(
+                                        stand.explicit_model()
+                                            && stand
+                                                .selected()
+                                                .is_some_and(|item| item.backend == agent.backend),
+                                    ),
                                     window,
                                     cx,
                                 ),
                             );
+                        }
                     }
                 }
                 if flow
+                    .stand
+                    .as_ref()
+                    .is_some_and(|stand| stand.git_access() != flow.rules.git.is_some())
+                {
+                    body = body.child(Label::new(if ru {
+                        "Способ запуска не соответствует правилам проекта. Выберите другой доступ."
+                    } else {
+                        "Execution mode differs from project rules. Choose the matching access."
+                    }));
+                } else if flow
+                    .stand
+                    .as_ref()
+                    .is_some_and(|stand| !stand.git_access() && stand.selected().is_some())
+                {
+                    actions.push((
+                        Action::Workspace,
+                        if ru {
+                            "Создать без подготовки Git"
+                        } else {
+                            "Create without Git preparation"
+                        },
+                    ));
+                } else if flow
                     .stand
                     .as_ref()
                     .is_some_and(|stand| !stand.working() || stand.selected().is_some())
@@ -1188,13 +1269,25 @@ impl Board {
                     actions.push((Action::Status, UiLanguage::label(cx, "Check receipt")));
                 }
             }
-            Stage::Ready(plan, ready) => {
-                body = body.child(Label::new(format!(
-                    "Ready · {}\n{}\n{}",
-                    plan.execution_dir,
-                    plan.branch,
-                    ready.prepared_sha.as_deref().unwrap_or_default()
-                )));
+            Stage::Ready(ready) => {
+                if let Some((plan, outcome)) = &ready.git {
+                    body = body.child(Label::new(format!(
+                        "Ready · {}\n{}\n{}",
+                        plan.execution_dir,
+                        plan.branch,
+                        outcome.prepared_sha.as_deref().unwrap_or_default()
+                    )));
+                } else if let Some(stand) = &flow.stand {
+                    body = body.child(Label::new(format!(
+                        "{} · {}",
+                        if ru {
+                            "Без подготовки Git"
+                        } else {
+                            "Workspace"
+                        },
+                        stand.root()
+                    )));
+                }
                 if flow.error.as_deref() == Some("Context changed") {
                     actions.push((
                         Action::ReplaceSelection,
@@ -1205,10 +1298,10 @@ impl Board {
                         },
                     ));
                 }
-                if flow.stand.as_ref().is_some_and(Stand::working) {
+                if let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working()) {
                     let source = self.source.read(cx);
                     let project = source.project.read(cx);
-                    let root = Path::new(&plan.actual_root);
+                    let root = Path::new(stand.root());
                     body = body.child(Label::new(if ru {
                         "Локальная проверка в исходной папке. Откройте нужный файл Python."
                     } else {
@@ -1264,7 +1357,13 @@ impl Board {
                 } else {
                     format!("Sources {size} · total {total}/16384 B")
                 };
-                let details = if flow.stand.as_ref().is_some_and(Stand::working) {
+                let details = if ready.git.is_none() {
+                    if ru {
+                        "Права · tasks.read, tasks.write · правила"
+                    } else {
+                        "Access · tasks.read, tasks.write · rules"
+                    }
+                } else if flow.stand.as_ref().is_some_and(Stand::working) {
                     if ru {
                         "Права · tasks.read, tasks.write, git.prepare · правила"
                     } else {

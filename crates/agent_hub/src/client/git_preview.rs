@@ -67,6 +67,8 @@ pub(super) fn failure(error: Error) -> anyhow::Error {
 pub struct Stand {
     agents: Vec<hub_protocol::AgentInfo>,
     selected: Option<hub_protocol::AgentInfo>,
+    explicit_model: bool,
+    git_access: bool,
     creation: Option<git::SelectedCreate>,
     checkout: Option<crate::review::transfer::RegisteredCopy>,
     endpoint: Endpoint,
@@ -116,13 +118,14 @@ impl Stand {
         };
         let endpoint = Endpoint::isolated("git-stand", fixture)?;
         let root = home.join("repo");
-        Self::authorize(endpoint, profile, &root, operation_id, pending)
+        Self::authorize(endpoint, profile, &root, operation_id, true, pending)
     }
     pub fn request_working(
         endpoint: Endpoint,
         home: &Path,
         root: &Path,
         operation_id: OperationId,
+        git_access: bool,
     ) -> Result<Self> {
         ensure!(
             endpoint.is_working() && Endpoint::working_profile().as_deref() == Some(home),
@@ -133,6 +136,7 @@ impl Stand {
             Directory::capture(home)?,
             root,
             operation_id,
+            git_access,
             || {},
         )
     }
@@ -141,6 +145,7 @@ impl Stand {
         profile: Directory,
         root: &Path,
         operation_id: OperationId,
+        git_access: bool,
         pending: impl FnOnce(),
     ) -> Result<Self> {
         let directory = Directory::capture(root)?;
@@ -150,12 +155,15 @@ impl Stand {
         } else {
             endpoint.connect_git_test()?
         };
+        let mut actions = vec!["tasks.read".into(), "tasks.write".into()];
+        if git_access {
+            ensure!(
+                !endpoint.is_working() || connection.configured_git(),
+                "Git unavailable"
+            );
+            actions.push("git.prepare".into());
+        }
         let client = &mut connection.client;
-        let actions = vec![
-            "tasks.read".into(),
-            "tasks.write".into(),
-            "git.prepare".into(),
-        ];
         let request = client
             .call(AccessRequest {
                 root: root.clone(),
@@ -201,6 +209,8 @@ impl Stand {
         Ok(Self {
             agents,
             selected: None,
+            explicit_model: false,
+            git_access,
             creation: None,
             checkout: None,
             endpoint,
@@ -222,9 +232,31 @@ impl Stand {
     pub fn selected(&self) -> Option<&hub_protocol::AgentInfo> {
         self.selected.as_ref()
     }
-    pub fn choose(&mut self, index: usize) -> Result<()> {
+    pub fn git_access(&self) -> bool {
+        self.git_access
+    }
+    pub fn root(&self) -> &str {
+        &self.project.actual_root
+    }
+    pub fn repository(&self) -> &str {
+        &self.project.repository_id
+    }
+    pub fn explicit_model(&self) -> bool {
+        self.explicit_model
+    }
+    pub fn choose(&mut self, index: usize, explicit_model: bool) -> Result<()> {
         ensure!(self.creation.is_none(), "Task already submitted");
-        self.selected = Some(self.agents.get(index).context("Unknown agent")?.clone());
+        let selected = self.agents.get(index).context("Unknown agent")?.clone();
+        if explicit_model {
+            let mut options = default_options();
+            options.model = Some(selected.model.clone().context("Unknown model")?);
+            ensure!(
+                hub_protocol::context::configured(&selected.backend, &options),
+                "Unsupported model"
+            );
+        }
+        self.explicit_model = explicit_model;
+        self.selected = Some(selected);
         Ok(())
     }
     pub fn can_enqueue(&self) -> bool {
@@ -393,9 +425,11 @@ impl Stand {
             self.profile.clone(),
             Path::new(&self.project.actual_root),
             access,
+            self.git_access,
             pending,
         )?;
         replacement.checkout = self.checkout.clone();
+        replacement.explicit_model = self.explicit_model;
         replacement.selected = self.selected.clone();
         replacement.creation = self.creation.clone();
         if let Some(command) = &mut replacement.creation {
@@ -631,7 +665,7 @@ use hub_protocol::{
 impl Stand {
     pub fn supports_prepared(&self) -> bool {
         let hello = self.connection.welcome();
-        self.connection.configured_git()
+        self.connection.configured_context()
             || hello.version == "1.5"
                 && [
                     "git.context",
@@ -657,7 +691,7 @@ impl Stand {
         &mut self,
         title: String,
         prompt: String,
-        mode: Mode,
+        mode: Option<Mode>,
         rules: &Rules,
         operation_id: OperationId,
     ) -> Result<Receipt> {
@@ -666,25 +700,20 @@ impl Stand {
             return Err(anyhow::anyhow!("Rules changed").context(RefreshRequired));
         }
         let project_id = current.project_id;
-        let command = git::Create {
-            project_id,
-            title: title.clone(),
-            prompt,
-            git_mode: mode,
-            rules_revision: rules.rules_revision,
-            operation_id: operation_id.clone(),
-        };
+        if mode.is_some() != self.git_access || mode.is_some() != rules.git.is_some() {
+            return Err(anyhow::anyhow!("Incompatible rules").context(RefreshRequired));
+        }
         let result = if self.working() {
             let (agent, options) = self.executor().context(RefreshRequired)?;
             let create = git::SelectedCreate {
                 agent,
                 options,
-                project_id: command.project_id,
-                operation_id: command.operation_id,
-                title: command.title,
-                prompt: command.prompt,
-                git_mode: Some(command.git_mode),
-                rules_revision: command.rules_revision,
+                project_id,
+                operation_id: operation_id.clone(),
+                title: title.clone(),
+                prompt,
+                git_mode: mode,
+                rules_revision: rules.rules_revision,
             };
             create
                 .validate()
@@ -694,7 +723,14 @@ impl Stand {
             self.creation = Some(create.clone());
             self.connection.client.call(create)
         } else {
-            self.connection.client.call(command)
+            self.connection.client.call(git::Create {
+                project_id,
+                operation_id: operation_id.clone(),
+                title: title.clone(),
+                prompt,
+                git_mode: mode.context("Missing Git mode")?,
+                rules_revision: rules.rules_revision,
+            })
         };
         let response = result.map_err(|error| match error {
             Error::Remote(remote)
@@ -722,7 +758,10 @@ impl Stand {
     }
 
     fn executor(&mut self) -> Result<(String, hub_protocol::TaskOptions)> {
-        ensure!(self.connection.configured_git(), "Missing agents.select");
+        ensure!(
+            self.connection.configured_context(),
+            "Missing agents.select"
+        );
         let selection = self.selected.as_ref().context("Select an agent")?;
         let current = available_agents(&mut self.connection, &self.project)?;
         ensure!(
@@ -731,7 +770,11 @@ impl Stand {
                 && item.mode == selection.mode),
             "Agent changed"
         );
-        Ok((selection.backend.clone(), default_options()))
+        let mut options = default_options();
+        if self.explicit_model {
+            options.model = selection.model.clone();
+        }
+        Ok((selection.backend.clone(), options))
     }
     pub fn lookup(&mut self, operation_id: OperationId) -> Result<Receipt> {
         self.check()?;
@@ -873,35 +916,50 @@ impl Stand {
         Ok(())
     }
 
-    pub fn check_ready(&mut self, plan: &Plan, ready: &Outcome) -> Result<()> {
+    pub fn check_ready(&mut self, git: Option<&(Plan, Outcome)>) -> Result<()> {
+        self.check()?;
+        ensure!(
+            git.is_some() == self.git_access && self.supports_prepared(),
+            "Wrong execution mode"
+        );
         if self.working() {
-            ensure!(
-                self.checkout.is_some() && self.supports_prepared(),
-                "Missing prepared checkout"
-            );
             self.executor()?;
-            self.verify_target(plan, ready)?;
+            if let Some((plan, ready)) = git {
+                ensure!(self.checkout.is_some(), "Missing prepared checkout");
+                self.verify_target(plan, ready)?;
+            }
         }
         Ok(())
     }
 
     pub fn prepared_preview(
         &mut self,
-        plan: &Plan,
-        ready: &Outcome,
+        git: Option<&(Plan, Outcome)>,
         mut query: ContextPreview,
         queue: bool,
         validate_sources: impl FnOnce() -> Result<()>,
     ) -> Result<(ContextPreview, ContextPlan)> {
         let rules = self.rules()?;
         ensure!(
-            ready.state == State::Ready
-                && ready.task_id == plan.task_id
-                && rules.rules_revision.0 == plan.rules_revision.0
-                && query.task_id == plan.task_id
-                && query.expected_revision.0 == ready.revision.0,
-            "Review Git again"
+            git.is_some() == self.git_access
+                && rules.git.is_some() == self.git_access
+                && rules.rules_revision.0 == query.rules_revision.0,
+            "Review rules again"
         );
+        if let Some((plan, ready)) = git {
+            ensure!(
+                ready.state == State::Ready
+                    && ready.task_id == plan.task_id
+                    && query.task_id == plan.task_id
+                    && query.expected_revision.0 == ready.revision.0,
+                "Review Git again"
+            );
+        } else {
+            ensure!(
+                self.working() && query.target.base == "workspace" && query.target.mode == "shared",
+                "Wrong workspace"
+            );
+        }
         ensure!(!queue || self.can_enqueue(), "Queue unavailable");
         if self.working() {
             (query.agent, query.options) = self.executor()?;
@@ -913,12 +971,14 @@ impl Stand {
         }
         query.project_id = self.project.project_id.clone();
         query.target.repository_id = self.project.repository_id.clone();
-        query.target.base = "prepared".into();
-        query.target.mode = match plan.mode {
-            Mode::Isolated => "isolated",
-            Mode::Shared => "shared",
+        if let Some((plan, _)) = git {
+            query.target.base = "prepared".into();
+            query.target.mode = match plan.mode {
+                Mode::Isolated => "isolated",
+                Mode::Shared => "shared",
+            }
+            .into();
         }
-        .into();
         let allowed = |actions: &[String]| {
             actions.iter().any(|name| name == "tasks.preview")
                 && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
@@ -929,7 +989,7 @@ impl Stand {
                 .view()
                 .is_some_and(
                     |view| view.tasks.iter().any(|card| card.task_id == query.task_id
-                        && card.revision.0 == ready.revision.0
+                        && card.revision.0 == query.expected_revision.0
                         && !card.archived
                         && allowed(&card.allowed_actions))
                 ),
@@ -945,10 +1005,14 @@ impl Stand {
             .map_err(failure)?
             .task;
         ensure!(
-            card.revision.0 == ready.revision.0 && !card.archived && allowed(&card.allowed_actions),
+            card.revision.0 == query.expected_revision.0
+                && !card.archived
+                && allowed(&card.allowed_actions),
             "Task changed"
         );
-        if self.working() {
+        if self.working()
+            && let Some((plan, ready)) = git
+        {
             ensure!(self.checkout.is_some(), "Missing prepared checkout");
             self.verify_target(plan, ready)?;
         }
@@ -966,9 +1030,15 @@ impl Stand {
         .map_err(failure)?;
         let target = &result.context.target;
         ensure!(
-            target.actual_root == plan.execution_dir
-                && target.branch.as_ref() == Some(&plan.branch)
-                && target.sha == ready.prepared_sha,
+            if let Some((plan, ready)) = git {
+                target.actual_root == plan.execution_dir
+                    && target.branch.as_ref() == Some(&plan.branch)
+                    && target.sha == ready.prepared_sha
+            } else {
+                target.actual_root == self.project.actual_root
+                    && target.branch.is_none()
+                    && target.sha.is_none()
+            },
             "Unexpected checkout"
         );
         Ok((query, result))
@@ -1134,7 +1204,7 @@ fn available_agents(
     project: &Resolved,
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
     ensure!(
-        connection.configured_git() && connection.client.view().is_some(),
+        connection.configured_context() && connection.client.view().is_some(),
         "Subscription required"
     );
     let reply = connection

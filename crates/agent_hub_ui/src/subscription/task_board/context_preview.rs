@@ -394,7 +394,7 @@ impl Board {
         snapshot: &Snapshot,
         cx: &App,
     ) -> bool {
-        (snapshot.context || snapshot.configured_git)
+        (snapshot.context || snapshot.configured_context)
             && choice.scope == key(snapshot, "")
             && choice
                 .fragment
@@ -2142,6 +2142,7 @@ impl Board {
 }
 
 pub(super) struct Followup {
+    prepared: bool,
     pub(super) origin: Option<agent_hub::client::git_preview::Stand>,
     pub(super) proved_run: Option<u32>,
     pub(super) retry: bool,
@@ -2218,6 +2219,7 @@ impl Board {
         }
         if !problems.is_empty() || !tests.is_empty() {
             self.contexts.followup.push(Followup {
+                prepared: branch.is_some(),
                 origin: None,
                 proved_run: None,
                 retry: false,
@@ -2263,7 +2265,7 @@ impl Board {
         }
         let comparison_owner = subscription.owner.clone();
         let home = self.git_home(cx);
-        let working = if snapshot.configured_git
+        let working = if snapshot.configured_context
             && self
                 .contexts
                 .followup
@@ -2347,6 +2349,7 @@ impl Board {
                 let root_path = root_path.clone();
                 let working = working.clone();
                 let queued_at = scope.queue_revision;
+                let prepared = scope.prepared;
                 let origin = scope.origin.take();
                 let task = scope.task.clone();
                 let operation = scope.operation.clone();
@@ -2365,8 +2368,9 @@ impl Board {
                                         "Project changed"
                                     );
                                     if origin.is_none() {
-                                        let mut stand =
-                                            prepared::request(working, &home, &root_path)?;
+                                        let mut stand = prepared::request(
+                                            working, &home, &root_path, prepared,
+                                        )?;
                                         stand.verify_completed_receipt(&task, &operation)?;
                                         origin = Some(stand);
                                     }
@@ -2526,7 +2530,9 @@ impl Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
-        if self.busy || !snapshot.configured_git || self.source_path(&snapshot, &path, cx).is_none()
+        if self.busy
+            || !snapshot.configured_context
+            || self.source_path(&snapshot, &path, cx).is_none()
         {
             return;
         }
