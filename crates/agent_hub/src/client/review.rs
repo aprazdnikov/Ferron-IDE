@@ -426,7 +426,12 @@ impl Session {
         self.current(result, "review.preview")?;
         let summary = &result.summary;
         let issued = Instant::now();
-        let plan=self.connection.client.call(address!(Preview,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,comments:comments)).map_err(review_error)?;
+        let plan = self.connection.client.call(address!(Preview, summary,
+            expected_revision: summary.revision, rules_revision: summary.rules_revision, comments: comments
+        )).map_err(|error| match &error {
+            hub_client::Error::Remote(remote) if remote.data.kind == hub_protocol::Kind::LimitExceeded => ReviewIssue::CommentLimit.into(),
+            _ => review_error(error),
+        })?;
         self.check()?;
         Ok(Confirmation { plan, issued })
     }
@@ -575,7 +580,7 @@ pub fn changed_lines(patch: &str) -> Vec<wire::Comment> {
 
 fn validate_comments(delta: &str, comments: &[wire::Comment]) -> Result<()> {
     ensure!(
-        comments.iter().map(|note| note.text.len()).sum::<usize>() <= 16384,
+        serde_json::to_vec(comments)?.len() <= 16384,
         ReviewIssue::CommentLimit
     );
     let lines = changed_lines(delta);
@@ -923,8 +928,16 @@ mod tests {
         let [first, second] = comments.as_mut_slice() else {
             anyhow::bail!("two lines expected")
         };
-        first.text = "я".repeat(8191);
-        second.text = "42".into();
+        first.text = "я".repeat(8000);
+        second.text = "строка\n\"\\".into();
+        let size = serde_json::to_vec(&comments)?.len();
+        let padding = 16384usize.checked_sub(size).context("oversized fixture")?;
+        comments
+            .last_mut()
+            .context("missing comment")?
+            .text
+            .push_str(&"x".repeat(padding));
+        assert_eq!(serde_json::to_vec(&comments)?.len(), 16384);
         validate_comments(patch, &comments)?;
         comments
             .last_mut()

@@ -463,7 +463,7 @@ impl Live {
                                 "Outcome unknown. Check the receipt again or inspect the history."
                             }
                             Some(ReviewIssue::CommentLimit) => {
-                                "Shorten comments to 16,384 UTF-8 bytes in total."
+                                "Shorten comments. The JSON array including fields and escapes is limited to 16,384 UTF-8 bytes."
                             }
                             _ => "Check the selected lines and enter up to 32 comments.",
                         };

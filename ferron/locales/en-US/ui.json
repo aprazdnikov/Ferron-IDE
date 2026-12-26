@@ -25,7 +25,7 @@
   "ui-hub-fixture-repeat": "Repeat in task copy",
   "ui-hub-review-stale": "Snapshot changed. Select the attempt again.",
   "ui-hub-review-unknown": "Outcome unknown. Check the receipt again or inspect the history.",
-  "ui-hub-review-limit": "Shorten comments to 16,384 UTF-8 bytes in total.",
+  "ui-hub-review-limit": "Shorten comments. The JSON array including fields and escapes is limited to 16,384 UTF-8 bytes.",
   "ui-hub-review-invalid": "Check the selected lines and enter up to 32 comments.",
   "ui-hub-review-closing": "Closing this tab discards comments and receipt tracking.",
   "ui-hub-review-parent": "Rework of attempt",
