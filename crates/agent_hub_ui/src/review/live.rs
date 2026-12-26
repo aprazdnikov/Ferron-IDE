@@ -196,6 +196,11 @@ impl Live {
         self.transfer = None;
         self.selected_blocks.clear();
         let comments = self.comments(cx);
+        if matches!(action, Action::Preview) && comments.is_empty() {
+            self.message = "Add comment";
+            cx.notify();
+            return;
+        }
         let mut confirmation = None;
         if matches!(action, Action::Rework) {
             let Some((accepted, original)) = self.plan.take() else {
@@ -352,7 +357,7 @@ impl Live {
     }
     fn button(&self, title: &'static str, action: Action, cx: &Context<Self>) -> Button {
         Button::new(title, UiLanguage::label(cx, title))
-            .disabled(self.busy)
+            .disabled(self.busy || self.session.is_none() && !matches!(action, Action::Grant))
             .on_click(cx.listener(move |this, _, _, cx| this.dispatch(action.clone(), cx)))
     }
 }
@@ -530,7 +535,15 @@ impl Render for Live {
                                 {
                                     entries.push((
                                         note.clone(),
-                                        cx.new(|cx| Editor::single_line(window, cx)),
+                                        cx.new(|cx| {
+                                            let mut editor = Editor::single_line(window, cx);
+                                            editor.set_placeholder_text(
+                                                UiLanguage::label(cx, "Add comment"),
+                                                window,
+                                                cx,
+                                            );
+                                            editor
+                                        }),
                                     ));
                                 }
                                 this.plan = None;
@@ -545,7 +558,12 @@ impl Render for Live {
                                     "{}:{} · {}",
                                     note.path, note.line, note.fragment
                                 )))
-                                .child(editor.clone());
+                                .child(
+                                    h_flex()
+                                        .h(px(36.))
+                                        .flex_shrink_0()
+                                        .child(crate::memory::input(editor, cx)),
+                                );
                         }
                         view = view.child(self.button("Review comments", Action::Preview, cx));
                     }
@@ -927,7 +945,7 @@ impl Live {
         cx.spawn_in(window, async move |this, cx| {
             let item = job.await?;
             if visit == Visit::Current {
-                return Ok::<(),anyhow::Error>(());
+                return Ok::<(), anyhow::Error>(());
             }
             let editor = item.downcast::<Editor>().context("Expected text editor")?;
             this.update_in(cx, |this, window, cx| {
