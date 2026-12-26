@@ -3,7 +3,7 @@ use agent_hub::client::connection::Endpoint;
 #[cfg(feature = "git-context-test")]
 use agent_hub::client::review::Stage;
 use agent_hub::client::review::{ReviewIssue, RunState, readable};
-use agent_hub::review::transfer::{RegisteredCopy, Transfer};
+use agent_hub::review::transfer::{RegisteredCopy, Transfer, supported_modes};
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
     memory::Directory,
@@ -1100,9 +1100,24 @@ impl Render for Live {
             && self.compare.is_none()
         {
             view = view.child(
-                Button::new("inspect", label("Review live Git changes"))
-                    .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.inspect(cx))),
+                Button::new(
+                    "inspect",
+                    label(
+                        if supported_modes(&current.all.text)
+                            && supported_modes(&current.delta.text)
+                        {
+                            "Review live Git changes"
+                        } else {
+                            "Use manual Git"
+                        },
+                    ),
+                )
+                .disabled(
+                    self.busy
+                        || !supported_modes(&current.all.text)
+                        || !supported_modes(&current.delta.text),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.inspect(cx))),
             );
             if let Some(transfer) = &self.transfer {
                 view = view.child(Label::new(format!(
@@ -1290,7 +1305,9 @@ impl Live {
             cx.notify();
             return;
         };
-        if view.all.state != State::Complete
+        if !supported_modes(&view.all.text)
+            || !supported_modes(&view.delta.text)
+            || view.all.state != State::Complete
             || view.delta.state != State::Complete
             || view.all.files.iter().any(|file| file.binary)
         {

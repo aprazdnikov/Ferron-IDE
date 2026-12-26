@@ -87,6 +87,8 @@ async fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String> 
             "-c",
             "core.fsmonitor=false",
             "-c",
+            "core.filemode=true",
+            "-c",
             "diff.autoRefreshIndex=false",
             "-c",
             "core.quotePath=false",
@@ -183,6 +185,65 @@ fn patch_path(block: &str) -> Option<&str> {
     .then_some(path)
 }
 
+pub fn supported_modes(patch: &str) -> bool {
+    !patch.lines().any(|line| {
+        [
+            "old mode ",
+            "new mode ",
+            "new file mode ",
+            "deleted file mode ",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+    })
+}
+
+async fn verify_mode(root: &Path, block: &str) -> Result<()> {
+    let relative = patch_path(block).context("Unsupported path")?;
+    let path = root.join(relative);
+    let metadata = smol::fs::symlink_metadata(&path).await?;
+    ensure!(
+        metadata.is_file() && path.canonicalize()? == path,
+        "Replaced path"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if metadata.permissions().mode() & 0o100 != 0 {
+            "100755"
+        } else {
+            "100644"
+        };
+        let expected = block
+            .lines()
+            .nth(1)
+            .and_then(|line| line.split_whitespace().last());
+        ensure!(expected == Some(mode), "File mode changed");
+        let entry = git(
+            root,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--stage",
+                "-z",
+                "--",
+                relative,
+            ],
+            None,
+        )
+        .await?;
+        ensure!(
+            entry
+                .split_once(' ')
+                .is_some_and(|(value, _)| value == mode),
+            "Index mode changed"
+        );
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    anyhow::bail!("Cannot verify file mode")
+}
+
 async fn exact_range(root: &Path, block: &str) -> Result<()> {
     let path = root.join(patch_path(block).context("Unsupported path")?);
     ensure!(path.canonicalize()? == path, "Replaced path");
@@ -262,6 +323,7 @@ impl Transfer {
             .is_empty(),
             "untracked files require manual Git"
         );
+        ensure!(supported_modes(&source.changes), "Unsupported file mode");
         let mut blocks = Vec::new();
         let mut header = String::new();
         let mut in_hunk = false;
@@ -376,11 +438,10 @@ impl Transfer {
                 "Incomplete source"
             );
             for &position in &selected {
-                exact_range(
-                    &self.target.path,
-                    self.blocks.get(position).context("Missing block")?,
-                )
-                .await?;
+                let block = self.blocks.get(position).context("Missing block")?;
+                verify_mode(&self.source.path, block).await?;
+                verify_mode(&self.target.path, block).await?;
+                exact_range(&self.target.path, block).await?;
             }
             Ok(())
         };
@@ -765,6 +826,44 @@ mod tests {
             Ok(())
         })
     }
+    #[test]
+    fn reject_mode_headers_even_for_empty_files() {
+        for operation in ["new file mode", "deleted file mode", "old mode", "new mode"] {
+            for mode in ["100644", "100755"] {
+                assert!(!supported_modes(&format!(
+                    "diff --git a/a b/a\n{operation} {mode}\n"
+                )));
+            }
+        }
+        assert!(supported_modes("+old mode 100755\n-new file mode 100644"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn incompatible_second_mode_prevents_whole_transfer() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let before = "0\n".to_owned() + &"line\n".repeat(12) + "1\n";
+            let (source, target, base) = make(home.path(), "value", &before).await?;
+            fs::write(
+                source.join("value"),
+                before.replace('0', "42").replace('1', "7"),
+            )?;
+            git(&target, &["config", "core.filemode", "false"], None).await?;
+            fs::set_permissions(target.join("value"), fs::Permissions::from_mode(0o755))?;
+            let index = fs::read(target.join(".git/index"))?;
+            let plan = Transfer::inspect(&source, &target, &base).await?;
+            assert_eq!(plan.blocks().len(), 2);
+            assert!(plan.apply(&[0, 1], || true).await.is_err());
+            assert_eq!(fs::read_to_string(target.join("value"))?, before);
+            assert_eq!(fs::read(target.join(".git/index"))?, index);
+            fs::set_permissions(source.join("value"), fs::Permissions::from_mode(0o755))?;
+            assert!(Transfer::inspect(&source, &target, &base).await.is_err());
+            Ok(())
+        })
+    }
+
     #[test]
     fn spaced_path_is_identified_for_dirty_buffer_check() -> Result<()> {
         smol::block_on(async {
