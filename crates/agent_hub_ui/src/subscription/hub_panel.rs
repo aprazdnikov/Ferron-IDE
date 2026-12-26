@@ -279,6 +279,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             source: source.clone(),
             focus,
             filter: Filter::Running,
+            teams: None,
         }
     });
     let panel_id = hub.entity_id();
@@ -402,6 +403,7 @@ struct HubPanel {
     source: Entity<Subscription>,
     focus: FocusHandle,
     filter: Filter,
+    teams: Option<Entity<super::teams::Tab>>,
 }
 
 impl HubPanel {
@@ -589,6 +591,7 @@ impl Render for HubPanel {
         let snapshot = match source.current(cx) {
             Ok(snapshot) => snapshot,
             Err(reason) => {
+                self.teams = None;
                 let state = source.session.as_ref().map(|session| session.state());
                 // Owner replacement also reports Revoked. Keep the opaque operation until
                 // both access grants are renewed against the original physical checkout.
@@ -719,7 +722,8 @@ impl Render for HubPanel {
             self.live = None;
             self.overview = false;
         }
-        let label = |text| UiLanguage::label(cx, text);
+        let language = UiLanguage::current(cx);
+        let label = |text: &'static str| language.translate(text);
         let lists = Lists::new(&snapshot.view);
         let rows = lists.rows(self.filter);
         body = body
@@ -763,7 +767,16 @@ impl Render for HubPanel {
             .px_3()
             .gap_2();
         if self.filter == Filter::Teams {
-            list = list.child(super::teams::overview(cx));
+            if self
+                .teams
+                .as_ref()
+                .is_none_or(|tab| tab.read(cx).session_id != snapshot.session_id)
+            {
+                let source = self.source.clone();
+                self.teams =
+                    Some(cx.new(|cx| super::teams::Tab::new(source, snapshot.session_id, cx)));
+            }
+            list = list.children(self.teams.clone());
         } else if rows.is_empty() {
             list = list.child(Label::new(label("No items in this list")).color(Color::Muted));
         }

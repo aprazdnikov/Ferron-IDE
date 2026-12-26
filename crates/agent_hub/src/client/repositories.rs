@@ -34,13 +34,7 @@ impl Repository {
         })
     }
 
-    pub fn resolve(
-        &self,
-        parent: &Path,
-        id: &str,
-        relative: &Path,
-        in_copy: bool,
-    ) -> Result<PathBuf> {
+    pub fn folder(&self, parent: &Path, id: &str, in_copy: bool) -> Result<PathBuf> {
         ensure!(
             id == self.id
                 && self.parent.matches(parent)
@@ -56,6 +50,16 @@ impl Repository {
         } else {
             &self.root
         };
+        Ok(root.to_owned())
+    }
+    pub fn resolve(
+        &self,
+        parent: &Path,
+        id: &str,
+        relative: &Path,
+        in_copy: bool,
+    ) -> Result<PathBuf> {
+        let root = self.folder(parent, id, in_copy)?;
         ensure!(
             relative
                 .components()
