@@ -109,6 +109,7 @@ pub(super) struct Tab {
     preview: Option<(Draft, Preview)>,
     markers: bool,
     next_refresh: Instant,
+    expiry: Option<gpui::Task<()>>,
     generation: u64,
     visible: bool,
     owner: gpui::EntityId,
@@ -137,7 +138,7 @@ enum Action {
     Select(String),
     Refresh,
     Office,
-    Open(String, bool),
+    Open(String, bool, Option<String>),
 }
 impl Tab {
     pub(super) fn new(
@@ -192,6 +193,7 @@ impl Tab {
             visible: true,
             markers: true,
             next_refresh: Instant::now(),
+            expiry: None,
             generation: 0,
             preview: None,
             fields: None,
@@ -228,7 +230,8 @@ impl Tab {
             self.next_refresh = Instant::now();
         }
     }
-    fn publish(&self, cx: &mut Context<Self>) {
+    fn publish(&mut self, cx: &mut Context<Self>) {
+        self.expiry = None;
         let Some(state) = self
             .state
             .as_ref()
@@ -243,12 +246,13 @@ impl Tab {
             .iter()
             .flat_map(|catalog| &catalog.repositories)
         {
-            let Some(copy) = repo.worktree.as_ref().filter(|copy| *copy != &repo.root) else {
-                continue;
-            };
             if !self.copies.iter().any(|(id, _)| id == &repo.repository_id) {
                 continue;
             }
+            paths.roots.push(repo.root.clone().into());
+            let Some(copy) = repo.worktree.as_ref().filter(|copy| *copy != &repo.root) else {
+                continue;
+            };
             for change in &repo.changes {
                 let observation = HubObservation {
                     task: change.task_id.clone(),
@@ -263,11 +267,26 @@ impl Tab {
                         .is_some()
                 {
                     paths
+                        .changes
                         .entry(Path::new(&repo.root).join(&change.path))
                         .or_default()
                         .push(observation);
                 }
             }
+        }
+        if let Some(now) = HubIndicators::now_ms()
+            && let Some(delay) = paths.next_expiry(now)
+        {
+            self.expiry = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.publish(cx);
+                    cx.notify();
+                })
+                .log_err();
+            }));
         }
         HubIndicators::replace(self.owner, Some(paths), cx);
     }
@@ -334,7 +353,7 @@ impl Tab {
             .detach();
             return;
         }
-        if let Action::Open(id, in_copy) = action {
+        if let Action::Open(id, in_copy, relative) = action {
             let Some((_, binding)) = self.copies.iter().find(|(key, _)| key == &id) else {
                 return;
             };
@@ -342,7 +361,19 @@ impl Tab {
             self.busy = true;
             cx.spawn(async move |this, cx| {
                 let path = cx
-                    .background_spawn(async move { binding.folder(&root, &id, in_copy) })
+                    .background_spawn(async move {
+                        let folder = binding.folder(&root, &id, in_copy)?;
+                        let mut targets = vec![folder];
+                        if let Some(relative) = relative {
+                            targets.push(binding.resolve(
+                                &root,
+                                &id,
+                                Path::new(&relative),
+                                in_copy,
+                            )?);
+                        }
+                        anyhow::Ok(targets)
+                    })
                     .await;
                 let result = async {
                     let path = path?;
@@ -355,7 +386,7 @@ impl Tab {
                             .upgrade()
                             .ok_or_else(|| anyhow::anyhow!("Window closed"))?;
                         anyhow::Ok(workspace::open_paths(
-                            &[path],
+                            &path,
                             owner.read(cx).app_state().clone(),
                             workspace::OpenOptions {
                                 open_mode: workspace::OpenMode::NewWindow,
@@ -1044,12 +1075,12 @@ impl Render for Tab {
                 if self.copies.iter().any(|(key, _)| key == id) {
                     body = body.child(button(
                         tr("Open original repository").into(),
-                        Action::Open(id.clone(), false),
+                        Action::Open(id.clone(), false, None),
                     ));
                     if repo.worktree.is_some() {
                         body = body.child(button(
                             tr("Open task copy").into(),
-                            Action::Open(id.clone(), true),
+                            Action::Open(id.clone(), true, None),
                         ));
                     }
                 } else {
@@ -1066,6 +1097,12 @@ impl Render for Tab {
                     body = body.child(Label::new(tr("Incomplete change list")));
                 }
                 for change in &repo.changes {
+                    if repo.worktree.is_some() && self.copies.iter().any(|(key, _)| key == id) {
+                        body = body.child(button(
+                            change.path.clone(),
+                            Action::Open(id.clone(), true, Some(change.path.clone())),
+                        ));
+                    }
                     body = body.child(Label::new(format!(
                         "{} · {} · {}",
                         change.path, change.backend, change.source

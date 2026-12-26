@@ -635,7 +635,25 @@ impl HubObservation {
     }
 }
 
-pub type HubPaths = std::collections::HashMap<std::path::PathBuf, Vec<HubObservation>>;
+#[derive(Default)]
+pub struct HubPaths {
+    pub roots: Vec<std::path::PathBuf>,
+    pub changes: std::collections::HashMap<std::path::PathBuf, Vec<HubObservation>>,
+}
+impl HubPaths {
+    pub fn next_expiry(&self, now: u64) -> Option<u64> {
+        self.changes
+            .values()
+            .flatten()
+            .map(|change| {
+                change
+                    .observed_ms
+                    .saturating_add(15_000)
+                    .saturating_sub(now)
+            })
+            .min()
+    }
+}
 
 #[derive(Default)]
 pub struct HubIndicators(pub std::collections::HashMap<gpui::EntityId, HubPaths>);

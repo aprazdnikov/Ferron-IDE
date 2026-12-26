@@ -6483,7 +6483,10 @@ impl ProjectPanel {
                     .read(cx)
                     .absolutize(&path);
                 let now = HubIndicators::now_ms()?;
-                let changes = paths.get(&absolute)?;
+                if !paths.roots.iter().any(|root| absolute.starts_with(root)) {
+                    return None;
+                }
+                let changes = paths.changes.get(&absolute).into_iter().flatten();
                 let mut messages = Vec::new();
                 for change in changes {
                     if let Some(age) = change.age(now) {
@@ -6499,12 +6502,13 @@ impl ProjectPanel {
                         ));
                     }
                 }
-                if messages.is_empty() {
-                    return None;
-                }
+                let observed = !messages.is_empty();
                 let dirty = project
                     .dirty_buffers(cx)
                     .any(|buffer| buffer.worktree_id == worktree_id && buffer.path == path);
+                if !dirty && !observed {
+                    return None;
+                }
                 if dirty {
                     messages.push(
                         settings::UiLanguage::label(cx, "Editing here · unsaved buffer").to_owned(),
@@ -6514,9 +6518,15 @@ impl ProjectPanel {
                     div()
                         .id("hub-copy-status")
                         .child(
-                            Label::new(if dirty { "Hub + ✎" } else { "Hub" })
-                                .size(LabelSize::Small)
-                                .color(Color::Accent),
+                            Label::new(if !observed {
+                                "✎"
+                            } else if dirty {
+                                "Hub + ✎"
+                            } else {
+                                "Hub"
+                            })
+                            .size(LabelSize::Small)
+                            .color(Color::Accent),
                         )
                         .tooltip(Tooltip::text(messages.join("\n"))),
                 )
