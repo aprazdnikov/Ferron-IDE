@@ -360,7 +360,8 @@ impl Draft {
                         && query.expected_revision.0 == card.revision.0
                         && query.rules_revision.0 == plan.rules_revision.0
                         && allows(&plan.allowed_actions, &query.action)
-                        && allows(&plan.dispatches, &query.dispatch)
+                        && (query.action == "teams.handoff"
+                            || allows(&plan.dispatches, &query.dispatch))
                         && query.run_token == plan.run_token,
                     "Plan changed"
                 );
@@ -418,23 +419,12 @@ impl Draft {
                         "Invalid continuation"
                     ),
                     "teams.handoff" => {
-                        ensure!(
-                            query.steps.is_empty()
-                                && query.step.is_none()
-                                && query.run_token.is_some(),
-                            "Invalid handoff"
-                        );
+                        let expected = plan
+                            .handoff_preview(query.transfer.clone())
+                            .map_err(|_| anyhow::anyhow!("Assignment changed"))?;
+                        ensure!(same(query, &expected)?, "Assignment changed");
                         if let Some(transfer) = &query.transfer {
                             ensure!(available(&transfer.target), "Unavailable target");
-                            if let Some(steps) = &transfer.steps {
-                                ensure!(
-                                    !steps.is_empty()
-                                        && steps
-                                            .iter()
-                                            .all(|index| plan.steps.get(*index).is_some()),
-                                    "Invalid step"
-                                );
-                            }
                         } else {
                             ensure!(plan.transfer.is_some(), "Missing transfer");
                         }
@@ -553,12 +543,7 @@ impl Session {
             .read(Some(&shown.task_id))?
             .plan
             .context("Missing plan")?;
-        ensure!(
-            current.revision.0 == shown.revision.0
-                && current.run_token == shown.run_token
-                && allows(&current.allowed_actions, "tasks.stop"),
-            "Run changed"
-        );
+        ensure!(same_attempt(shown, &current), "Run changed");
         self.send(Command::Stop(Stop {
             project_id: self.project_id.clone(),
             operation_id: OperationId(Uuid::new_v4()),
@@ -620,6 +605,171 @@ impl Session {
             .map_err(failure)?;
         command.check(&self.project_id, &receipt)?;
         self.pending = None;
+        Ok(())
+    }
+}
+
+impl Draft {
+    pub fn choices(&self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Selection(request) => vec![(
+                if request.mode == "manual" {
+                    "Manual selection"
+                } else {
+                    "Agent selection within the list"
+                },
+                request.mode.clone(),
+            )],
+            Self::Team(request) => {
+                let mut lines = vec![
+                    ("Team floor", request.group.clone()),
+                    ("Dispatch", request.dispatch.clone()),
+                ];
+                if let Some(step) = request.step {
+                    lines.push(("Continue from step", step.to_string()));
+                }
+                if request.action == "teams.handoff" {
+                    lines.push(match &request.transfer {
+                        None => ("Cancel transfer", String::new()),
+                        Some(transfer) => match &transfer.steps {
+                            None => ("Transfer remaining steps", transfer.target.clone()),
+                            Some(indices) => (
+                                "Assign selected steps",
+                                format!(
+                                    "{} → {}",
+                                    indices
+                                        .iter()
+                                        .map(usize::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    transfer.target
+                                ),
+                            ),
+                        },
+                    });
+                }
+                lines
+            }
+        }
+    }
+}
+
+impl Session {
+    pub fn proposal(&self, state: &State) -> Option<(Draft, Preview)> {
+        let (draft, preview) = self.proposal.as_ref()?;
+        draft.validate(state, Some(preview)).ok()?;
+        Some((draft.clone(), preview.clone()))
+    }
+}
+
+pub fn same_attempt(shown: &Plan, current: &Plan) -> bool {
+    shown.project_id == current.project_id
+        && shown.task_id == current.task_id
+        && shown.revision.0 == current.revision.0
+        && shown.run_token.is_some()
+        && shown.run_token == current.run_token
+        && allows(&current.allowed_actions, "tasks.stop")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn example<T: serde::de::DeserializeOwned>(id: &str, field: &str) -> Result<T> {
+        for line in
+            include_str!("../../../../ferron/tests/fixtures/agent-hub/g07/examples.jsonl").lines()
+        {
+            let frame: serde_json::Value = serde_json::from_str(line)?;
+            if frame.get("id").and_then(|value| value.as_str()) == Some(id)
+                && let Some(data) = frame.get(field)
+            {
+                return Ok(serde_json::from_value(data.clone())?);
+            }
+        }
+        anyhow::bail!("Missing example")
+    }
+    #[test]
+    fn exact_choices_are_visible_before_consent() -> Result<()> {
+        let mut selection: RepositoryPreview = example("5", "params")?;
+        assert_eq!(
+            Draft::Selection(selection.clone()).choices(),
+            [("Manual selection", "manual".into())]
+        );
+        selection.mode = "agent".into();
+        assert_eq!(
+            Draft::Selection(selection).choices(),
+            [("Agent selection within the list", "agent".into())]
+        );
+        let request = Draft::Team(example("13", "params")?);
+        assert_eq!(
+            request.choices(),
+            [
+                ("Team floor", "north".into()),
+                ("Dispatch", "parallel".into()),
+                ("Continue from step", "1".into())
+            ]
+        );
+        let plan: Plan = example("18", "result")?;
+        for (transfer, title, detail) in [
+            (None, "Cancel transfer", ""),
+            (
+                Some(Transfer {
+                    target: "south".into(),
+                    steps: None,
+                }),
+                "Transfer remaining steps",
+                "south",
+            ),
+            (
+                Some(Transfer {
+                    target: "south".into(),
+                    steps: Some(vec![1]),
+                }),
+                "Assign selected steps",
+                "1 → south",
+            ),
+        ] {
+            let query = plan
+                .handoff_preview(transfer)
+                .map_err(|_| anyhow::anyhow!("Invalid sample"))?;
+            assert_eq!(
+                Draft::Team(query).choices().last(),
+                Some(&(title, detail.to_owned()))
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn stop_and_transfer_do_not_follow_a_replaced_or_claimed_attempt() -> Result<()> {
+        let mut plan: Plan = example("18", "result")?;
+        let original = plan.clone();
+        assert!(same_attempt(&original, &plan));
+        plan.run_token = Some(hub_protocol::RunToken("different".into()));
+        assert!(!same_attempt(&original, &plan));
+        for indices in [vec![], vec![0], vec![1, 1], vec![2]] {
+            assert!(
+                plan.handoff_preview(Some(Transfer {
+                    target: "south".into(),
+                    steps: Some(indices)
+                }))
+                .is_err()
+            );
+        }
+        plan.steps.last_mut().context("Missing step")?.state = "completed".into();
+        assert!(
+            plan.handoff_preview(Some(Transfer {
+                target: "south".into(),
+                steps: Some(vec![1])
+            }))
+            .is_err()
+        );
+        plan.steps.clear();
+        assert!(
+            plan.handoff_preview(Some(Transfer {
+                target: "south".into(),
+                steps: None
+            }))
+            .is_ok()
+        );
         Ok(())
     }
 }

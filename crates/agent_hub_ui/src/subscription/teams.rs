@@ -20,7 +20,7 @@ struct Form {
     target: String,
     pair: bool,
     routes: [(String, String); 2],
-    stop: bool,
+    stop: Option<Box<Plan>>,
 }
 #[derive(Clone)]
 enum Edit {
@@ -32,7 +32,7 @@ enum Edit {
     Target(String),
     Pair,
     Route(usize, String, bool),
-    Stop(bool),
+    Stop(Option<Box<Plan>>),
     Back,
     Indicators,
 }
@@ -92,7 +92,7 @@ pub(super) struct Tab {
     busy: bool,
     form: Form,
     fields: Option<[[Entity<Editor>; 3]; 2]>,
-    preview: Option<Preview>,
+    preview: Option<(Draft, Preview)>,
     markers: bool,
     next_refresh: Instant,
     generation: u64,
@@ -410,7 +410,10 @@ impl Tab {
                             }
                             _ => None,
                         };
-                        Ok((session.read(task.as_deref())?, preview))
+                        let state = session.read(task.as_deref())?;
+                        let proposal = session.proposal(&state);
+                        anyhow::ensure!(preview.is_none() || proposal.is_some(), "Preview expired");
+                        Ok((state, proposal))
                     })();
                     let (state, preview) = match work {
                         Ok(tuple) => tuple,
@@ -455,9 +458,27 @@ impl Tab {
                 match result {
                     Ok((session, state, preview, copies, failure)) => {
                         this.next_refresh = Instant::now() + Duration::from_secs(5);
-                        this.form.stop = false;
-                        if !poll {
+                        if !poll
+                            || !this.form.stop.as_ref().is_some_and(|shown| {
+                                state
+                                    .as_ref()
+                                    .and_then(|state| state.plan.as_ref())
+                                    .is_some_and(|plan| {
+                                        agent_hub::client::teams::same_attempt(shown, plan)
+                                    })
+                            })
+                        {
+                            this.form.stop = None;
+                        }
+                        if !poll || this.preview.is_some() {
                             this.preview = preview;
+                        }
+                        if let Some(plan) = state.as_ref().and_then(|state| state.plan.as_ref()) {
+                            this.form.steps.retain(|index| {
+                                plan.steps
+                                    .get(*index)
+                                    .is_some_and(|item| item.state == "pending")
+                            });
                         }
                         if failure.is_some() {
                             this.error =
@@ -575,8 +596,8 @@ impl Render for Tab {
                 );
             }
         }
-        if let Some(preview) = &self.preview {
-            return preview_view(preview, language)
+        if let Some((draft, preview)) = &self.preview {
+            return preview_view(draft, preview, language)
                 .child(button(
                     tr("Confirm this plan").into(),
                     Action::Confirm(preview.preview_id.clone()),
@@ -651,20 +672,20 @@ impl Render for Tab {
             && office.enabled
         {
             if allows(&plan.allowed_actions, "tasks.stop") && plan.run_token.is_some() {
-                if self.form.stop {
+                if let Some(shown) = &self.form.stop {
                     body = body
                         .child(button(
                             tr("Confirm group stop").into(),
-                            Action::Stop(Box::new(plan.clone())),
+                            Action::Stop(shown.clone()),
                         ))
                         .child(button(
                             tr("Back to plan").into(),
-                            Action::Edit(Edit::Stop(false)),
+                            Action::Edit(Edit::Stop(None)),
                         ));
                 } else {
                     body = body.child(button(
                         tr("Stop the group").into(),
-                        Action::Edit(Edit::Stop(true)),
+                        Action::Edit(Edit::Stop(Some(Box::new(plan.clone())))),
                     ));
                 }
             }
@@ -690,7 +711,7 @@ impl Render for Tab {
                     }
                 }
                 body = body.child(Label::new(tr("Dispatch")));
-                for dispatch in &plan.dispatches {
+                for dispatch in plan.dispatches.iter().filter(|_| start || resume) {
                     body = body.child(
                         button(
                             dispatch.clone(),
@@ -800,39 +821,44 @@ impl Render for Tab {
                             preview("teams.resume", vec![], Some(step), None),
                         ));
                     }
-                    if handoff {
-                        if let Some(transfer) = &plan.transfer {
-                            body = body
-                                .child(Label::new(format!("→ {}", transfer.target)))
-                                .child(button(
-                                    tr("Cancel transfer").into(),
-                                    preview("teams.handoff", vec![], None, None),
-                                ));
-                        }
-                        for team in office.teams.iter().filter(|team| team.available) {
-                            body = body.child(
-                                button(
-                                    format!("→ {}", team.group),
-                                    Action::Edit(Edit::Target(team.group.clone())),
-                                )
-                                .toggle_state(self.form.target == team.group),
-                            );
-                        }
-                        for item in plan.steps.iter().filter(|item| item.state == "pending") {
-                            body = body.child(
-                                button(
-                                    format!("{} · {}", item.index, item.step.title),
-                                    Action::Edit(Edit::Step(item.index)),
-                                )
-                                .toggle_state(self.form.steps.contains(&item.index)),
-                            );
-                        }
-                        if !self.form.target.is_empty() {
-                            let selected = !self.form.steps.is_empty();
-                            let transfer = Transfer {
-                                target: self.form.target.clone(),
-                                steps: selected.then(|| self.form.steps.iter().copied().collect()),
-                            };
+                }
+                if handoff && let Some(dispatch) = &plan.dispatch {
+                    body = body.child(Label::new(format!("{} · {dispatch}", tr("Dispatch"))));
+                    if let Some(transfer) = &plan.transfer
+                        && let Ok(query) = plan.handoff_preview(None)
+                    {
+                        body = body
+                            .child(Label::new(format!("→ {}", transfer.target)))
+                            .child(button(
+                                tr("Cancel transfer").into(),
+                                Action::Preview(Box::new(Draft::Team(query))),
+                            ));
+                    }
+                    for team in office.teams.iter().filter(|team| team.available) {
+                        body = body.child(
+                            button(
+                                format!("→ {}", team.group),
+                                Action::Edit(Edit::Target(team.group.clone())),
+                            )
+                            .toggle_state(self.form.target == team.group),
+                        );
+                    }
+                    for item in plan.steps.iter().filter(|item| item.state == "pending") {
+                        body = body.child(
+                            button(
+                                format!("{} · {}", item.index, item.step.title),
+                                Action::Edit(Edit::Step(item.index)),
+                            )
+                            .toggle_state(self.form.steps.contains(&item.index)),
+                        );
+                    }
+                    if !self.form.target.is_empty() {
+                        let selected = !self.form.steps.is_empty();
+                        let transfer = Transfer {
+                            target: self.form.target.clone(),
+                            steps: selected.then(|| self.form.steps.iter().copied().collect()),
+                        };
+                        if let Ok(query) = plan.handoff_preview(Some(transfer)) {
                             body = body.child(button(
                                 tr(if selected {
                                     "Assign selected steps"
@@ -840,7 +866,7 @@ impl Render for Tab {
                                     "Transfer remaining steps"
                                 })
                                 .into(),
-                                preview("teams.handoff", vec![], None, Some(transfer)),
+                                Action::Preview(Box::new(Draft::Team(query))),
                             ));
                         }
                     }
@@ -952,7 +978,7 @@ impl Render for Tab {
     }
 }
 
-fn preview_view(preview: &Preview, language: UiLanguage) -> Div {
+fn preview_view(draft: &Draft, preview: &Preview, language: UiLanguage) -> Div {
     let tr = |text: &'static str| language.translate(text);
     let mut body = v_flex()
         .gap_2()
@@ -961,6 +987,11 @@ fn preview_view(preview: &Preview, language: UiLanguage) -> Div {
             preview.action, preview.task_id, preview.revision.0
         )))
         .child(Label::new(preview.prompt.clone()));
+    for (name, value) in draft.choices() {
+        body = body.child(
+            Label::new(format!("{} · {value}", tr(name))).weight(gpui::FontWeight::SEMIBOLD),
+        );
+    }
     for team in &preview.teams {
         body = body.child(Label::new(format!(
             "{} · {} · {}",
