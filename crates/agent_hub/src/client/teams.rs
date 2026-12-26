@@ -23,6 +23,17 @@ pub enum Scope {
     Both,
 }
 impl Scope {
+    pub fn discover(endpoint: &Endpoint) -> Result<Vec<Self>> {
+        let connection = match endpoint.office(None) {
+            Ok(connection) => connection,
+            Err(error) if error.is::<super::connection::Incompatible>() => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok([Self::Teams, Self::Repositories, Self::Both]
+            .into_iter()
+            .filter(|scope| scope.supported(connection.welcome()))
+            .collect())
+    }
     fn actions(self) -> Vec<String> {
         let mut actions = vec!["tasks.read", "tasks.write"];
         if self != Self::Repositories {
@@ -46,6 +57,8 @@ impl Scope {
     }
 }
 pub struct Session {
+    proposal: Option<(Draft, Preview)>,
+    pending: Option<Command>,
     endpoint: Endpoint,
     connection: Connection,
     project_id: ProjectId,
@@ -74,10 +87,12 @@ impl Session {
     ) -> Result<Self> {
         let directory = Directory::capture(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
-        let mut connection = endpoint.office(scope)?;
+        let mut connection = endpoint.office(Some(scope))?;
         let (project, _binding) =
             grant(&mut connection, root, &directory, &valid, scope.actions())?;
         let mut session = Self {
+            proposal: None,
+            pending: None,
             endpoint,
             connection,
             project_id: project.project_id,
@@ -217,6 +232,394 @@ impl Session {
                 target: "office".into(),
             })
             .map_err(failure)?;
+        Ok(())
+    }
+}
+
+use hub_protocol::{Kind, Method, OperationGet, OperationId, Receipt, Stop};
+use uuid::Uuid;
+#[derive(Clone)]
+pub enum Draft {
+    Team(TeamPreview),
+    Selection(RepositoryPreview),
+}
+#[derive(Clone)]
+enum Command {
+    Start(Start),
+    Resume(Resume),
+    Handoff(Handoff),
+    Selection(SetRepositories),
+    Stop(Stop),
+}
+impl Command {
+    fn operation(&self) -> OperationId {
+        match self {
+            Self::Start(command) => command.operation_id.clone(),
+            Self::Resume(command) => command.operation_id.clone(),
+            Self::Handoff(command) => command.operation_id.clone(),
+            Self::Selection(command) => command.operation_id.clone(),
+            Self::Stop(command) => command.operation_id.clone(),
+        }
+    }
+    fn check(&self, project: &ProjectId, receipt: &Receipt) -> Result<()> {
+        fn verify<T: Method<Output = Receipt>>(
+            command: T,
+            receipt: &Receipt,
+            project: &ProjectId,
+        ) -> Result<()> {
+            ensure!(
+                receipt.project_id == *project && command.check(receipt).is_ok(),
+                "Receipt mismatch"
+            );
+            if let Some(active) = &receipt.active {
+                ensure!(active.task_id == receipt.task.task_id, "Wrong active task");
+            }
+            Ok(())
+        }
+        match self.clone() {
+            Self::Start(mut command) => {
+                command.preview.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Resume(mut command) => {
+                command.preview.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Handoff(mut command) => {
+                command.preview.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Selection(mut command) => {
+                command.preview.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Stop(mut command) => {
+                command.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+        }
+    }
+}
+fn same<T: serde::Serialize>(left: &T, right: &T) -> Result<bool> {
+    Ok(serde_json::to_value(left)? == serde_json::to_value(right)?)
+}
+impl Draft {
+    fn task(&self) -> &str {
+        match self {
+            Self::Team(query) => &query.task_id,
+            Self::Selection(query) => &query.task_id,
+        }
+    }
+    fn validate(&self, state: &State, preview: Option<&Preview>) -> Result<()> {
+        let card = state
+            .cards
+            .iter()
+            .find(|row| row.task_id == self.task())
+            .context("Task unavailable")?;
+        match self {
+            Self::Selection(query) => {
+                let attached = state.attached.as_ref().context("No task repositories")?;
+                let catalog = state.catalog.as_ref().context("No catalog")?;
+                ensure!(
+                    attached.project_id == query.project_id
+                        && attached
+                            .revision
+                            .is_some_and(|revision| revision.0 == query.expected_revision.0)
+                        && card.revision.0 == query.expected_revision.0
+                        && attached.rules_revision.0 == query.rules_revision.0
+                        && allows(&attached.allowed_actions, "tasks.set_repositories"),
+                    "Selection changed"
+                );
+                ensure!(
+                    matches!(query.mode.as_str(), "manual" | "agent") && !query.items.is_empty(),
+                    "Choose repositories"
+                );
+                let mut ids = std::collections::BTreeSet::new();
+                for item in &query.items {
+                    let repo = catalog
+                        .repositories
+                        .iter()
+                        .find(|repo| repo.repository_id == item.repository_id)
+                        .context("Unknown repository")?;
+                    ensure!(
+                        ids.insert(&item.repository_id) && (!repo.read_only || item.read_only),
+                        "Invalid repository selection"
+                    );
+                }
+                if let Some(value) = preview {
+                    ensure!(query.check(value).is_ok(), "Selection changed");
+                }
+            }
+            Self::Team(query) => {
+                let plan = state.plan.as_ref().context("No plan")?;
+                let office = state.office.as_ref().context("No teams")?;
+                ensure!(
+                    office.enabled
+                        && query.project_id == plan.project_id
+                        && query.expected_revision.0 == plan.revision.0
+                        && query.expected_revision.0 == card.revision.0
+                        && query.rules_revision.0 == plan.rules_revision.0
+                        && allows(&plan.allowed_actions, &query.action)
+                        && allows(&plan.dispatches, &query.dispatch)
+                        && query.run_token == plan.run_token,
+                    "Plan changed"
+                );
+                let available = |group: &str| {
+                    office
+                        .teams
+                        .iter()
+                        .any(|team| team.available && team.group == group)
+                };
+                ensure!(available(&query.group), "Unavailable group");
+                match query.action.as_str() {
+                    "teams.start" => {
+                        ensure!(
+                            query.run_token.is_none()
+                                && query.step.is_none()
+                                && query.transfer.is_none(),
+                            "Invalid start"
+                        );
+                        if !query.steps.is_empty() {
+                            let attached = state
+                                .attached
+                                .as_ref()
+                                .context("Missing repository selection")?;
+                            let [first, second] = query.steps.as_slice() else {
+                                anyhow::bail!("Two steps required")
+                            };
+                            ensure!(
+                                query.dispatch == "parallel"
+                                    && attached.mode.as_deref() == Some("manual")
+                                    && first.group != second.group
+                                    && first.repository_id != second.repository_id,
+                                "Invalid parallel plan"
+                            );
+                            for step in &query.steps {
+                                ensure!(
+                                    step.depends_on.is_empty()
+                                        && available(&step.group)
+                                        && [&step.title, &step.instruction, &step.expected_result]
+                                            .iter()
+                                            .all(|text| !text.trim().is_empty())
+                                        && attached.repositories.iter().any(|repo| !repo.read_only
+                                            && Some(&repo.repository_id)
+                                                == step.repository_id.as_ref()),
+                                    "Invalid assignment"
+                                );
+                            }
+                        }
+                    }
+                    "teams.resume" => ensure!(
+                        query.step.is_some()
+                            && query.step == plan.next_step
+                            && query.run_token.is_none()
+                            && query.steps.is_empty()
+                            && query.transfer.is_none(),
+                        "Invalid continuation"
+                    ),
+                    "teams.handoff" => {
+                        ensure!(
+                            query.steps.is_empty()
+                                && query.step.is_none()
+                                && query.run_token.is_some(),
+                            "Invalid handoff"
+                        );
+                        if let Some(transfer) = &query.transfer {
+                            ensure!(available(&transfer.target), "Unavailable target");
+                            if let Some(steps) = &transfer.steps {
+                                ensure!(
+                                    !steps.is_empty()
+                                        && steps
+                                            .iter()
+                                            .all(|index| plan.steps.get(*index).is_some()),
+                                    "Invalid step"
+                                );
+                            }
+                        } else {
+                            ensure!(plan.transfer.is_some(), "Missing transfer");
+                        }
+                    }
+                    _ => anyhow::bail!("Unsupported action"),
+                }
+                if let Some(value) = preview {
+                    ensure!(
+                        query.check(value).is_ok()
+                            && value
+                                .teams
+                                .first()
+                                .is_some_and(|team| team.group == query.group)
+                            && value.teams.len() == office.teams.len(),
+                        "Different teams"
+                    );
+                    for team in &office.teams {
+                        let shown = value
+                            .teams
+                            .iter()
+                            .find(|item| item.group == team.group)
+                            .context("Missing team")?;
+                        ensure!(same(team, shown)?, "Role changed");
+                    }
+                    let expected = if query.action == "teams.start" {
+                        query.steps.clone()
+                    } else {
+                        plan.steps.iter().map(|item| item.step.clone()).collect()
+                    };
+                    ensure!(same(&expected, &value.steps)?, "Steps changed");
+                }
+            }
+        }
+        if let Some(value) = preview {
+            ensure!(
+                value.allowed_actions == [value.action.as_str()],
+                "Unexpected actions"
+            );
+            let source = match self {
+                Self::Team(_) => state.attached.as_ref(),
+                Self::Selection(_) => state.catalog.as_ref(),
+            };
+            if let Some(source) = source {
+                if matches!(self, Self::Team(_)) {
+                    ensure!(
+                        value.repositories.len() == source.repositories.len(),
+                        "Repository count changed"
+                    );
+                }
+                let mut ids = std::collections::BTreeSet::new();
+                for repo in &value.repositories {
+                    let original = source
+                        .repositories
+                        .iter()
+                        .find(|item| item.repository_id == repo.repository_id)
+                        .context("Unknown repository")?;
+                    ensure!(
+                        ids.insert(&repo.repository_id)
+                            && original.root == repo.root
+                            && original.base_sha == repo.base_sha
+                            && (!matches!(self, Self::Team(_))
+                                || original.read_only == repo.read_only),
+                        "Repository changed"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl Session {
+    pub fn preview(&mut self, draft: Draft) -> Result<Preview> {
+        self.proposal = None;
+        ensure!(self.pending.is_none(), "Receipt pending");
+        let state = self.read(Some(draft.task()))?;
+        draft.validate(&state, None)?;
+        let result = match &draft {
+            Draft::Team(query) => self.connection.client.call(query.clone()),
+            Draft::Selection(query) => self.connection.client.call(query.clone()),
+        }
+        .map_err(failure)?;
+        self.check()?;
+        draft.validate(&state, Some(&result))?;
+        self.proposal = Some((draft, result.clone()));
+        Ok(result)
+    }
+    pub fn pending(&self) -> Option<Uuid> {
+        self.pending.as_ref().map(|command| command.operation().0)
+    }
+    pub fn confirm(&mut self, id: &str) -> Result<()> {
+        let (draft, preview) = self.proposal.take().context("No preview")?;
+        ensure!(
+            preview.preview_id == id && self.pending.is_none(),
+            "Expired preview"
+        );
+        let state = self.read(Some(draft.task()))?;
+        draft.validate(&state, Some(&preview))?;
+        let operation = OperationId(Uuid::new_v4());
+        let command = match draft {
+            Draft::Selection(query) => {
+                SetRepositories::new(query, &preview, operation).map(Command::Selection)
+            }
+            Draft::Team(query) => match query.action.as_str() {
+                "teams.start" => Start::new(query, &preview, operation).map(Command::Start),
+                "teams.handoff" => Handoff::new(query, &preview, operation).map(Command::Handoff),
+                "teams.resume" => Resume::new(query, &preview, operation).map(Command::Resume),
+                _ => anyhow::bail!("Invalid action"),
+            },
+        }
+        .map_err(|_| anyhow::anyhow!("Preview changed"))?;
+        self.send(command)
+    }
+    pub fn stop(&mut self, shown: &Plan) -> Result<()> {
+        self.proposal = None;
+        let current = self
+            .read(Some(&shown.task_id))?
+            .plan
+            .context("Missing plan")?;
+        ensure!(
+            current.revision.0 == shown.revision.0
+                && current.run_token == shown.run_token
+                && allows(&current.allowed_actions, "tasks.stop"),
+            "Run changed"
+        );
+        self.send(Command::Stop(Stop {
+            project_id: self.project_id.clone(),
+            operation_id: OperationId(Uuid::new_v4()),
+            task_id: shown.task_id.clone(),
+            expected_revision: shown.revision,
+            run_token: current.run_token.context("No run")?,
+        }))
+    }
+    fn send(&mut self, command: Command) -> Result<()> {
+        self.check()?;
+        ensure!(self.pending.is_none(), "Receipt pending");
+        self.pending = Some(command.clone());
+        let client = &mut self.connection.client;
+        let result = match command.clone() {
+            Command::Selection(body) => client.call(body),
+            Command::Start(body) => client.call(body),
+            Command::Resume(body) => client.call(body),
+            Command::Handoff(body) => client.call(body),
+            Command::Stop(body) => client.call(body),
+        };
+        match result {
+            Ok(receipt) => {
+                command.check(&self.project_id, &receipt)?;
+                self.pending = None;
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(&error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,Kind::Unknown|Kind::OutcomeUnknown))
+                {
+                    self.pending = None;
+                }
+                Err(failure(error))
+            }
+        }
+    }
+    pub fn recover(&mut self) -> Result<()> {
+        self.check()?;
+        let command = self.pending.clone().context("No pending command")?;
+        let fresh = Self::open(
+            self.endpoint.clone(),
+            &self.root,
+            self.valid.clone(),
+            self.scope,
+        )?;
+        self.check()?;
+        ensure!(
+            self.directory.same_directory(&fresh.directory),
+            "Different project"
+        );
+        self.connection = fresh.connection;
+        self.project_id = fresh.project_id;
+        let receipt = self
+            .connection
+            .client
+            .call(OperationGet {
+                project_id: self.project_id.clone(),
+                operation_id: command.operation(),
+            })
+            .map_err(failure)?;
+        command.check(&self.project_id, &receipt)?;
+        self.pending = None;
         Ok(())
     }
 }

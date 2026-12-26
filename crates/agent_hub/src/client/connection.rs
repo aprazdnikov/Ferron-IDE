@@ -73,7 +73,7 @@ enum Negotiation {
     Git,
     Review(bool),
     Extension(&'static str),
-    Office(super::teams::Scope),
+    Office(Option<super::teams::Scope>),
 }
 
 impl Connection {
@@ -152,7 +152,10 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let write = !matches!(mode, Negotiation::Read | Negotiation::Current(false));
+        let write = !matches!(
+            mode,
+            Negotiation::Read | Negotiation::Current(false) | Negotiation::Office(None)
+        );
         let confirm = matches!(mode, Negotiation::Write)
             && cfg!(feature = "context-confirm-test")
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
@@ -202,7 +205,7 @@ impl Connection {
                         .iter()
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
             }
-            Negotiation::Office(scope) => scope.supported(&welcome),
+            Negotiation::Office(scope) => scope.is_none_or(|scope| scope.supported(&welcome)),
             Negotiation::Extension(feature) => {
                 let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
                 welcome.version == "1.7"
@@ -600,7 +603,7 @@ impl Endpoint {
         self.connect_mode(access, selection, launch, cancelled, false)
     }
 
-    pub(super) fn office(&self, scope: super::teams::Scope) -> Result<Connection> {
+    pub(super) fn office(&self, scope: Option<super::teams::Scope>) -> Result<Connection> {
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         Connection::negotiate(
