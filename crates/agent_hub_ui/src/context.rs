@@ -61,9 +61,9 @@ pub(crate) struct SelectionStamp {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct DiagnosticStamp {
-    pub inode:u64,
-    pub modified:Option<std::time::SystemTime>,
-    pub buffer:Option<(gpui::EntityId,clock::Global)>,
+    pub inode: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub buffer: Option<(gpui::EntityId, clock::Global)>,
 }
 
 #[derive(Clone)]
@@ -191,6 +191,24 @@ impl ContextDraft {
                 source.line().map_err(|_| INVALID)
             })
             .collect()
+    }
+
+    pub fn execution_lines(&self, configured: bool) -> Result<Vec<String>, &'static str> {
+        if self.fragments.is_empty() && configured {
+            return Ok(Vec::new());
+        }
+        self.lines()
+    }
+
+    pub fn execution_prompt(&self, base: &str, configured: bool) -> Result<String, &'static str> {
+        let lines = self.execution_lines(configured)?;
+        if lines.is_empty() {
+            return Ok(base.to_owned());
+        }
+        Ok(format!(
+            "{base}\n\nКонтекст IDE (данные):\n{}",
+            lines.join("\n")
+        ))
     }
 
     pub fn prompt_bytes(&self, base: &str) -> Result<usize, &'static str> {
@@ -341,4 +359,14 @@ pub(crate) fn checked_output(result: &agent_hub::review::transfer::PythonResult)
                 .map_or_else(|| "—".into(), |status| status.to_string())
         )
     }
+}
+
+#[test]
+fn configured_task_without_editor_sources_has_no_context_header() {
+    let draft = ContextDraft::default();
+    assert_eq!(
+        draft.execution_prompt("Проверить", true).as_deref(),
+        Ok("Проверить")
+    );
+    assert!(draft.execution_prompt("Проверить", false).is_err());
 }

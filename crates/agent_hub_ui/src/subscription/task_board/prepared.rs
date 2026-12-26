@@ -299,24 +299,24 @@ impl Flow {
                 }
                 let size = context_preview::rules_prefix(&self.rules)
                     .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
+                let expected = draft
+                    .execution_prompt(&format!("{size}{}", self.prompt), stand.working())
+                    .map_err(anyhow::Error::msg)?;
                 ensure!(
-                    draft
-                        .prompt_bytes(&format!("{size}{}", self.prompt))
-                        .map_err(anyhow::Error::msg)?
-                        <= crate::context::LIMIT,
+                    expected.len() <= crate::context::LIMIT,
                     "{}",
                     crate::context::TOO_LONG
                 );
-                let query = draft
-                    .request(
-                        self.rules.project_id.clone(),
-                        stand.repository().to_owned(),
-                        ready.task_id.clone(),
-                        ready.revision,
-                        self.rules.rules_revision,
-                        &self.prompt,
-                    )
-                    .map_err(anyhow::Error::msg)?;
+                let query = stand.context_query(
+                    ready.task_id.clone(),
+                    ready.revision,
+                    self.rules.rules_revision,
+                    draft
+                        .fragments
+                        .iter()
+                        .map(|fragment| fragment.source.clone())
+                        .collect(),
+                )?;
                 let (query, result) =
                     stand.prepared_preview(ready.git.as_ref(), query, queue, || {
                         if let Some(path) = draft.stale_file() {
@@ -324,14 +324,9 @@ impl Flow {
                         }
                         validate()
                     })?;
-                let lines = draft.lines().map_err(anyhow::Error::msg)?.join("\n");
-                let expected = format!("{}\n\nКонтекст IDE (данные):\n{lines}", self.prompt);
                 ensure!(
-                    if size.is_empty() {
-                        result.plan.prompt == expected
-                    } else {
-                        result.plan.prompt.ends_with(&format!("\n\n{expected}"))
-                    },
+                    result.plan.prompt == expected
+                        && context_preview::same_rules(&self.rules, &result.context.rules),
                     "Prompt changed"
                 );
                 self.stage = Stage::Preview(query, result, queue, ready.clone());
@@ -340,7 +335,9 @@ impl Flow {
                 if *queued == queue =>
             {
                 ensure!(
-                    draft.lines().map_err(anyhow::Error::msg)?
+                    draft
+                        .execution_lines(stand.working())
+                        .map_err(anyhow::Error::msg)?
                         == query
                             .sources
                             .iter()
@@ -656,11 +653,16 @@ impl Board {
             action,
             Action::Lookup | Action::Status | Action::Reauthorize | Action::Refresh
         );
-        let Some(choice) = self.contexts.choice.as_ref().filter(|choice| {
-            ((checking || self.contexts.omit_primary)
-                && choice.scope == crate::context::DraftKey::new(&snapshot.project, ""))
-                || self.target_current(choice, snapshot, cx)
-        }) else {
+        let scope = crate::context::DraftKey::new(&snapshot.project, "");
+        let primary = self.contexts.choice.as_ref();
+        if primary.is_none() && !snapshot.configured_context
+            || primary.is_some_and(|choice| {
+                choice.scope != scope
+                    || (!checking
+                        && !self.contexts.omit_primary
+                        && !self.target_current(choice, snapshot, cx))
+            })
+        {
             if let Some(flow) = &mut self.git {
                 if let Stage::Preview(_, _, _, ready) = &flow.stage {
                     flow.stage = Stage::Ready(ready.clone());
@@ -671,19 +673,16 @@ impl Board {
             cx.notify();
             return;
         };
-        let mut draft = if checking || self.contexts.omit_primary {
-            ContextDraft::default()
-        } else {
-            ContextDraft {
-                fragments: vec![
-                    self.contexts
-                        .primary
-                        .as_ref()
-                        .map(|fields| fields.fragment(0, cx))
-                        .unwrap_or_else(|| choice.fragment.clone()),
-                ],
-            }
-        };
+        let mut draft = ContextDraft::default();
+        if let Some(choice) = primary.filter(|_| !checking && !self.contexts.omit_primary) {
+            draft.fragments.push(
+                self.contexts
+                    .primary
+                    .as_ref()
+                    .map(|field| field.fragment(0, cx))
+                    .unwrap_or_else(|| choice.fragment.clone()),
+            );
+        }
         if !checking && let Some(id) = self.git.as_ref().and_then(Flow::sources_id) {
             let extras = self.contexts.input(id, cx);
             if !extras.fragments.is_empty() && !self.sources_current(snapshot, id, cx) {
@@ -713,7 +712,7 @@ impl Board {
         if !checking
             && (!safe_text(&title)
                 || !safe_text(&prompt)
-                || draft.lines().is_err()
+                || draft.execution_lines(snapshot.configured_context).is_err()
                 || title.len() > 256
                 || prompt.len() > 16384)
         {
@@ -721,7 +720,7 @@ impl Board {
             cx.notify();
             return;
         }
-        let scope = choice.scope.clone();
+        let has_selection = primary.is_some();
         let operation = OperationId(Uuid::new_v4());
         let (sender, receiver) =
             futures::channel::oneshot::channel::<std::sync::mpsc::SyncSender<bool>>();
@@ -767,7 +766,7 @@ impl Board {
                 .iter()
                 .find(|card| card.task_id == id)
                 .map(|card| card.revision.0);
-            let lines = draft.lines();
+            let lines = draft.execution_lines(snapshot.configured_context);
             cx.spawn(async move |this, cx| {
                 let Ok(answer) = receiver.await else { return };
                 let valid = this
@@ -775,13 +774,12 @@ impl Board {
                         let Some(snapshot) = board.snapshot(cx) else {
                             return false;
                         };
-                        let Some(choice) = &board.contexts.choice else {
-                            return false;
-                        };
+                        let choice = board.contexts.choice.as_ref();
                         if !snapshot.project.confirmed
                             || !(snapshot.context || snapshot.configured_context)
                             || board.source.read(cx).permission(cx).is_none()
-                            || choice.scope != scope
+                            || choice.is_some() != has_selection
+                            || choice.is_some_and(|choice| choice.scope != scope)
                             || scope != crate::context::DraftKey::new(&snapshot.project, "")
                             || !snapshot.view.tasks.iter().any(|card| {
                                 card.task_id == id
@@ -797,7 +795,7 @@ impl Board {
                         {
                             return false;
                         }
-                        if !board.contexts.omit_primary {
+                        if let Some(choice) = choice.filter(|_| !board.contexts.omit_primary) {
                             if !board.target_current(choice, &snapshot, cx) {
                                 return false;
                             }
@@ -811,7 +809,8 @@ impl Board {
                                     .unwrap_or_else(|| choice.fragment.clone()),
                             );
                         }
-                        lines.is_ok() && current.lines() == lines
+                        lines.is_ok()
+                            && current.execution_lines(snapshot.configured_context) == lines
                     })
                     .unwrap_or(false);
                 if answer.send(valid).is_err() {
@@ -1352,7 +1351,15 @@ impl Board {
                     complete.fragments.insert(0, fragment);
                 }
                 let total = context_preview::rules_prefix(&flow.rules)
-                    .and_then(|prefix| complete.prompt_bytes(&(prefix + &flow.prompt)).ok())
+                    .and_then(|prefix| {
+                        complete
+                            .execution_prompt(
+                                &(prefix + &flow.prompt),
+                                flow.stand.as_ref().is_some_and(Stand::working),
+                            )
+                            .ok()
+                            .map(|text| text.len())
+                    })
                     .map_or_else(|| "—".to_string(), |bytes| bytes.to_string());
                 let sizes = if ru {
                     format!("Фрагменты {size} · всего {total}/16384 B")
@@ -1399,16 +1406,18 @@ impl Board {
                             },
                             Action::EditSources,
                         ))
-                        .child(control(
-                            "git-toggle",
-                            match (self.contexts.omit_primary, ru) {
-                                (true, true) => "Вернуть выделение",
-                                (true, false) => "Restore selection",
-                                (false, true) => "Исключить выделение",
-                                (false, false) => "Exclude selection",
-                            },
-                            Action::ToggleSelection,
-                        )),
+                        .when(self.contexts.choice.is_some(), |row| {
+                            row.child(control(
+                                "git-toggle",
+                                match (self.contexts.omit_primary, ru) {
+                                    (true, true) => "Вернуть выделение",
+                                    (true, false) => "Restore selection",
+                                    (false, true) => "Исключить выделение",
+                                    (false, false) => "Exclude selection",
+                                },
+                                Action::ToggleSelection,
+                            ))
+                        }),
                 );
                 if let Some(fragment) = primary {
                     let status = if fragment.source.unsaved {

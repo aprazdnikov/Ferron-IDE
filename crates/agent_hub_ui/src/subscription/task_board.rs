@@ -2454,7 +2454,7 @@ impl Render for Board {
                             cx,
                         ))
                     });
-                if self.contexts.choice.is_some()
+                if (self.contexts.choice.is_some() || snapshot.configured_context)
                     && self.git_home(cx).is_some()
                     && (snapshot.configured_context || cfg!(feature = "git-context-test"))
                 {

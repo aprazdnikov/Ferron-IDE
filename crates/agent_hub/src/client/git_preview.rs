@@ -929,6 +929,44 @@ impl Stand {
         Ok(())
     }
 
+    pub fn context_query(
+        &self,
+        task_id: String,
+        expected_revision: hub_protocol::Counter,
+        rules_revision: hub_protocol::Counter,
+        sources: Vec<hub_protocol::context::Source>,
+    ) -> Result<ContextPreview> {
+        let (agent, options) = if self.working() {
+            let command = self.creation.as_ref().context("Unknown task origin")?;
+            (command.agent.clone(), command.options.clone())
+        } else {
+            ensure!(!sources.is_empty(), "Missing context");
+            (
+                "fixture".to_owned(),
+                hub_protocol::TaskOptions {
+                    mode: Some("offline".into()),
+                    model: Some("scripted".into()),
+                    effort: None,
+                },
+            )
+        };
+        Ok(ContextPreview {
+            project_id: self.project.project_id.clone(),
+            task_id,
+            expected_revision,
+            rules_revision,
+            agent,
+            options,
+            action: "start".into(),
+            target: hub_protocol::context::Target {
+                repository_id: self.project.repository_id.clone(),
+                mode: "shared".into(),
+                base: "workspace".into(),
+            },
+            sources,
+        })
+    }
+
     pub fn prepared_preview(
         &mut self,
         git: Option<&(Plan, Outcome)>,
