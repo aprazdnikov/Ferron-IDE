@@ -628,6 +628,13 @@ pub struct HubObservation {
 }
 
 impl HubObservation {
+    pub fn backend_label(backend: &str, language: settings::UiLanguage) -> &str {
+        match backend {
+            "unknown" | "" => language.translate("Unknown executor"),
+            known => known,
+        }
+    }
+
     pub fn age(&self, now_ms: u64) -> Option<u64> {
         now_ms
             .checked_sub(self.observed_ms)
@@ -695,6 +702,14 @@ fn hub_observations_expire_from_the_observation_time() {
         worktree: "/temporary".into(),
         observed_ms: 2000,
     };
+    assert_eq!(
+        HubObservation::backend_label("unknown", settings::UiLanguage::English),
+        "Unknown executor"
+    );
+    assert_eq!(
+        HubObservation::backend_label("qwen", settings::UiLanguage::English),
+        "qwen"
+    );
     assert_eq!(change.age(1999), None);
     assert_eq!(change.age(2000), Some(0));
     assert_eq!(change.age(16999), Some(14999));

@@ -412,6 +412,8 @@
   "ui-hub-g07-unavailable": "This Hub does not offer all requested capabilities.",
   "ui-hub-g07-answer": "Submit team answers",
   "ui-hub-g07-input": "Type an answer",
+  "ui-hub-g07-unknown-executor": "Unknown executor",
+  "ui-hub-g07-current-files": "Continue on current files without rollback. Unfinished edits remain.",
   "ui-hub-g07-again": "Repeat on current files without rollback",
   "ui-hub-g07-review": "Checks and review only",
   "ui-hub-g07-plan": "Plan again",

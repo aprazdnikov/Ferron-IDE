@@ -338,10 +338,8 @@ impl Tab {
         let recovery = self
             .recovery
             .or_else(|| self.session.as_ref().and_then(Session::pending));
-        if matches!(
-            action,
-            Action::Access(_) | Action::Select(_) | Action::Discover
-        ) {
+        let opening = matches!(&action,Action::Select(id) if self.task.as_ref()!=Some(id));
+        if opening || matches!(action, Action::Access(_) | Action::Discover) {
             self.form = Form::default();
             self.fields = None;
             self.expiry = None;
@@ -557,6 +555,18 @@ impl Tab {
                 }
                 match result {
                     Ok((mut session, state, preview, copies, failure)) => {
+                        if opening
+                            && let Some(catalog) =
+                                state.as_ref().and_then(|state| state.attached.as_ref())
+                            && let Some(mode) = catalog.mode.as_deref()
+                        {
+                            this.form.agent = mode == "agent";
+                            this.form.items = catalog
+                                .repositories
+                                .iter()
+                                .map(|repo| (repo.repository_id.clone(), repo.read_only))
+                                .collect();
+                        }
                         this.next_refresh = Instant::now() + Duration::from_secs(5);
                         if !poll
                             || !this.form.stop.as_ref().is_some_and(|shown| {
@@ -1158,7 +1168,10 @@ impl Render for Tab {
                         item.index,
                         step.title,
                         step.group,
-                        item.backend.as_deref().unwrap_or("—"),
+                        HubObservation::backend_label(
+                            item.backend.as_deref().unwrap_or_default(),
+                            language
+                        ),
                         term(language, &item.state)
                     )))
                     .child(Label::new(format!(
@@ -1201,6 +1214,16 @@ impl Render for Tab {
         }
         if let Some(catalog) = state.attached.as_ref().or(state.catalog.as_ref()) {
             body = body.child(Label::new(tr("Project repositories")));
+            if let Some(mode) = catalog.mode.as_deref() {
+                body = body.child(Label::new(
+                    match mode {
+                        "agent" => tr("Agent selection within the list"),
+                        "manual" => tr("Manual selection"),
+                        other => other,
+                    }
+                    .to_owned(),
+                ));
+            }
             for repo in &catalog.repositories {
                 let id = &repo.repository_id;
                 body = body.child(Label::new(repository_label(
@@ -1209,6 +1232,13 @@ impl Render for Tab {
                     id,
                     self.full_ids,
                 )));
+                if catalog.mode.is_some() {
+                    body = body.child(Label::new(tr(if repo.read_only {
+                        "Read only"
+                    } else {
+                        "Writable copy"
+                    })));
+                }
                 if let Some(path) = &repo.worktree {
                     body = body.child(Label::new(path.clone()));
                 }
@@ -1254,7 +1284,9 @@ impl Render for Tab {
                     }
                     body = body.child(Label::new(format!(
                         "{} · {} · {}",
-                        change.path, change.backend, change.source
+                        change.path,
+                        HubObservation::backend_label(&change.backend, language),
+                        change.source
                     )));
                 }
             }

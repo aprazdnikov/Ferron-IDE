@@ -935,7 +935,7 @@ pub fn resume_label(plan: &Plan, step: usize) -> &'static str {
     } else if step == plan.steps.len() {
         "Checks and review only"
     } else {
-        "Continue from step"
+        "Continue on current files without rollback. Unfinished edits remain."
     }
 }
 pub fn same_attempt(shown: &Plan, current: &Plan) -> bool {
@@ -1136,7 +1136,16 @@ mod tests {
         gap.steps.first_mut().context("Step")?.state = "pending".into();
         gap.next_step = Some(0);
         gap.resume_steps = vec![0];
-        assert!(gap.resume_preview(0).is_ok());
+        assert_eq!(
+            resume_label(&gap, 0),
+            "Continue on current files without rollback. Unfinished edits remain."
+        );
+        let resume = gap
+            .resume_preview(0)
+            .map_err(|_| anyhow::anyhow!("Missing resume"))?;
+        assert_eq!(resume.step, Some(0));
+        assert!(resume.steps.is_empty());
+        verify_resume(&gap, &resume)?;
         assert!(gap.resume_preview(1).is_err());
         let planning: Plan = example("20", "result")?;
         assert!(planning.resume_preview(0).is_ok());

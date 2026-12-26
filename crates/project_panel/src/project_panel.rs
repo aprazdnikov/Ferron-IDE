@@ -6494,7 +6494,10 @@ impl ProjectPanel {
                             "{} · #{} · {} · {}\nGit · {} {} · {}",
                             settings::UiLanguage::label(cx, "Changed in another copy"),
                             change.task,
-                            change.backend,
+                            workspace::ferron::HubObservation::backend_label(
+                                &change.backend,
+                                settings::UiLanguage::current(cx)
+                            ),
                             change.repository,
                             age / 1000,
                             settings::UiLanguage::label(cx, "seconds ago"),
