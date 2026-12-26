@@ -571,7 +571,7 @@ if this.runs.is_empty()
                         log::warn!("Review: {error}");
                         this.clear_projection();
                         this.message = if this.pending.is_some() {
-                            "Check receipt"
+                            "Request review access again, then check the receipt."
                         } else {
                             "Review unavailable. Request access again."
                         };

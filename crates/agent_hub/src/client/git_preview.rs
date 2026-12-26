@@ -13,6 +13,15 @@ use std::{
 };
 
 #[derive(Debug)]
+pub struct CheckoutUnavailable;
+impl std::fmt::Display for CheckoutUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Checkout unavailable")
+    }
+}
+impl std::error::Error for CheckoutUnavailable {}
+
+#[derive(Debug)]
 pub struct Evicted;
 
 impl std::fmt::Display for Evicted {
@@ -20,6 +29,15 @@ impl std::fmt::Display for Evicted {
         formatter.write_str("Result no longer available")
     }
 }
+
+#[derive(Debug)]
+pub struct AccessRefused;
+impl std::fmt::Display for AccessRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Git access denied")
+    }
+}
+impl std::error::Error for AccessRefused {}
 
 #[derive(Debug)]
 struct AccessReset;
@@ -49,7 +67,9 @@ pub(super) fn failure(error: Error) -> anyhow::Error {
                 remote.data.kind,
                 remote.data.reason.as_deref().unwrap_or_default()
             );
-            if remote.data.reason.as_deref() == Some("result_evicted") {
+            if remote.data.kind == Kind::AccessDenied {
+                error.context(AccessRefused)
+            } else if remote.data.reason.as_deref() == Some("result_evicted") {
                 error.context(Evicted)
             } else {
                 error
@@ -194,7 +214,7 @@ impl Stand {
             match grant.state {
                 AccessState::Pending => continue,
                 AccessState::Granted if grant.actions == actions => break grant,
-                _ => bail!("Git access denied"),
+                _ => return Err(AccessRefused.into()),
             }
         };
         ensure!(directory.matches(Path::new(&root)), "Root replaced");
@@ -250,6 +270,15 @@ impl Stand {
         &self.project.actual_root
     }
 
+    pub fn selected_model(&self) -> Option<&str> {
+        if let Some(existing) = &self.existing {
+            return existing.options.model.as_deref();
+        }
+        self.selected()
+            .filter(|_| self.explicit_model)?
+            .model
+            .as_deref()
+    }
     pub fn explicit_model(&self) -> bool {
         self.explicit_model
     }
@@ -958,10 +987,20 @@ impl Stand {
         rules_revision: hub_protocol::Counter,
     ) -> Result<(Option<Mode>, String, Option<PreparedCheckout>)> {
         ensure!(
-            self.working() && self.creation.is_none() && self.existing.is_none(),
+            self.working()
+                && self.creation.is_none()
+                && self
+                    .existing
+                    .as_ref()
+                    .is_none_or(|task| task.task_id == card.task_id),
             "Task already selected"
         );
         self.check()?;
+        self.connection
+            .client
+            .subscribe(self.project.project_id.clone())
+            .map_err(failure)?;
+        self.agents = available_agents(&mut self.connection, &self.project)?;
         let detail = self
             .connection
             .client
@@ -976,6 +1015,16 @@ impl Stand {
             "Wrong project"
         );
         let action = if mode.is_some() && detail.prepared.is_none() {
+            if detail.task.task_id == card.task_id
+                && detail.task.revision.0 == card.revision.0
+                && !detail
+                    .task
+                    .allowed_actions
+                    .iter()
+                    .any(|name| name == "git.preview")
+            {
+                return Err(CheckoutUnavailable.into());
+            }
             "git.preview"
         } else {
             "tasks.preview"
@@ -1016,7 +1065,8 @@ impl Stand {
                     && Some(target.mode.as_str()) == mode.map(mode_name),
                 "Task changed"
             );
-            self.pin_target(target)?;
+            self.pin_target(target)
+                .map_err(|error| error.context(CheckoutUnavailable))?;
         }
         let agent = detail.backend.context("Missing agent")?;
         let options = selected_options(detail.options.context("Task options unavailable")?);
@@ -1091,15 +1141,14 @@ impl Stand {
                     && matches_prepared(git, detail.prepared.as_ref(), query.rules_revision),
                 "Prepared checkout changed"
             );
-            if let Some(values) = detail.options.clone() {
-                let actual = selected_options(values);
-                ensure!(
-                    actual.model == options.model
-                        && actual.mode == options.mode
-                        && actual.effort == options.effort,
-                    "Task options changed"
-                );
-            }
+            let actual =
+                selected_options(detail.options.clone().context("Task options unavailable")?);
+            ensure!(
+                actual.model == options.model
+                    && actual.mode == options.mode
+                    && actual.effort == options.effort,
+                "Task options changed"
+            );
             ensure!(
                 detail.backend.as_deref() == Some(agent)
                     && task_mode(&detail)? == mode

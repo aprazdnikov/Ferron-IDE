@@ -1,8 +1,11 @@
 use super::*;
 use crate::context::{ContextDraft, safe_text};
 use agent_hub::client::connection::Endpoint;
-use agent_hub::client::git_preview::{Review, Stand};
+use agent_hub::client::git_preview::{AccessRefused, CheckoutUnavailable, Review, Stand};
 use anyhow::{Result, ensure};
+
+const UNVERIFIED_TASK: &str =
+    "Could not verify the task or working copy. Check Hub compatibility and reopen the task.";
 
 pub(super) fn request(
     endpoint: Option<Endpoint>,
@@ -56,6 +59,7 @@ pub(super) struct Flow {
     error: Option<String>,
     reconnect: bool,
     evicted: bool,
+    checkout_unavailable: bool,
 }
 
 #[derive(Clone)]
@@ -67,6 +71,7 @@ struct Destination {
 
 enum Stage {
     Choose,
+    ReadTask(Box<Card>, bool),
     Outdated,
     Created(OperationId),
     Accepted(Receipt),
@@ -123,6 +128,58 @@ impl Flow {
         }
     }
 
+    fn read_task(&mut self) -> Result<()> {
+        let Stage::ReadTask(card, read_original) = &self.stage else {
+            anyhow::bail!("No task selected")
+        };
+        let stand = self
+            .stand
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No session"))?;
+        let read_original = *read_original;
+        self.stage = {
+            let (mode, original, prepared) = stand.open_task(
+                card,
+                (!read_original).then_some(self.prompt.as_str()),
+                self.rules.rules_revision,
+            )?;
+            ensure!(
+                safe_text(&original) && original.len() <= 16384,
+                "Task instructions unavailable"
+            );
+            self.prompt = original;
+            let id = card.task_id.clone();
+            if let Some(target) = prepared {
+                ensure!(self.rules.git.is_some(), "Incompatible rules");
+                Stage::Ready(Destination {
+                    task_id: id,
+                    revision: card.revision,
+                    git: Some(target),
+                })
+            } else if let Some(mode) = mode {
+                let review = stand.preview(
+                    id.clone(),
+                    self.rules.rules_revision,
+                    format!("review/task-{id}"),
+                )?;
+                ensure!(
+                    review.plan().mode == mode
+                        && review.plan().expected_revision.0 == card.revision.0,
+                    "Task changed"
+                );
+                Stage::Review(review)
+            } else {
+                ensure!(self.rules.git.is_none(), "Incompatible rules");
+                Stage::Ready(Destination {
+                    task_id: id,
+                    revision: card.revision,
+                    git: None,
+                })
+            }
+        };
+        Ok(())
+    }
+
     fn perform(
         &mut self,
         action: Action,
@@ -135,6 +192,16 @@ impl Flow {
             .stand
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("Git request completed"))?;
+        if matches!(self.stage, Stage::ReadTask(..))
+            && (action == Action::Refresh || (self.reconnect && action == Action::Reauthorize))
+        {
+            if self.reconnect {
+                stand.renew(home, operation, || {})?;
+                self.reconnect = false;
+            }
+            self.rules = stand.rules()?;
+            return self.read_task();
+        }
         if action == Action::Reauthorize
             && self.reconnect
             && matches!(self.stage, Stage::Created(_) | Stage::Submitted(..))
@@ -708,7 +775,7 @@ impl Board {
             && self.card(snapshot).is_some_and(|card| {
                 can_request_git(snapshot, card) && !allowed(card, "tasks.edit")
             });
-        let (title, mut prompt) = match &self.git {
+        let (title, prompt) = match &self.git {
             Some(flow) => (flow.title.clone(), flow.prompt.clone()),
             None => (self.title.read(cx).text(cx), self.prompt.read(cx).text(cx)),
         };
@@ -874,6 +941,9 @@ impl Board {
                 flow.reconnect |= error
                     .as_ref()
                     .is_some_and(agent_hub::client::git_preview::needs_access);
+                flow.checkout_unavailable = error
+                    .as_ref()
+                    .is_some_and(|error| error.is::<CheckoutUnavailable>());
                 flow.error = error.map(|error| format!("{error:#}"));
                 return Ok(flow);
             }
@@ -883,58 +953,26 @@ impl Board {
             );
             let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
-            let stage = if let Some(card) = existing {
-                let (mode, original, prepared) = stand.open_task(
-                    &card,
-                    (!read_original).then_some(prompt.as_str()),
-                    rules.rules_revision,
-                )?;
-                ensure!(
-                    safe_text(&original) && original.len() <= 16384,
-                    "Task instructions unavailable"
-                );
-                prompt = original;
-                let id = card.task_id;
-                if let Some(target) = prepared {
-                    ensure!(rules.git.is_some(), "Incompatible rules");
-                    Stage::Ready(Destination {
-                        task_id: id,
-                        revision: card.revision,
-                        git: Some(target),
-                    })
-                } else if let Some(mode) = mode {
-                    let review = stand.preview(
-                        id.clone(),
-                        rules.rules_revision,
-                        format!("review/task-{id}"),
-                    )?;
-                    ensure!(
-                        review.plan().mode == mode
-                            && review.plan().expected_revision.0 == card.revision.0,
-                        "Task changed"
-                    );
-                    Stage::Review(review)
-                } else {
-                    ensure!(rules.git.is_none(), "Incompatible rules");
-                    Stage::Ready(Destination {
-                        task_id: id,
-                        revision: card.revision,
-                        git: None,
-                    })
-                }
-            } else {
-                Stage::Choose
-            };
-            Ok::<_, anyhow::Error>(Flow {
+            let mut flow = Flow {
                 stand: Some(stand),
                 rules,
                 title,
                 prompt,
-                stage,
+                stage: Stage::Choose,
                 error: None,
                 reconnect: false,
                 evicted: false,
-            })
+                checkout_unavailable: false,
+            };
+            if let Some(card) = existing {
+                flow.stage = Stage::ReadTask(Box::new(card), read_original);
+                if let Err(error) = flow.read_task() {
+                    flow.reconnect = agent_hub::client::git_preview::needs_access(&error);
+                    flow.checkout_unavailable = error.is::<CheckoutUnavailable>();
+                    flow.error = Some(format!("{error:#}"));
+                }
+            }
+            Ok::<_, anyhow::Error>(flow)
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -958,8 +996,12 @@ impl Board {
                         this.git = Some(flow);
                     }
                     Err(error) => {
-                        log::warn!("Git access: {error}");
-                        this.message = Some("No write access");
+                        log::warn!("Git access: {error:#}");
+                        this.message = Some(if error.is::<AccessRefused>() {
+                            "No write access"
+                        } else {
+                            UNVERIFIED_TASK
+                        });
                     }
                 }
                 cx.notify();
@@ -988,15 +1030,11 @@ impl Board {
             && stand.working()
         {
             if let Some(agent) = stand.selected() {
-                let model = agent
-                    .model
-                    .as_deref()
-                    .filter(|_| stand.explicit_model())
-                    .unwrap_or(if ru {
-                        "из настроек проекта"
-                    } else {
-                        "Project default"
-                    });
+                let model = stand.selected_model().unwrap_or(if ru {
+                    "из настроек проекта"
+                } else {
+                    "Project default"
+                });
                 let mode = agent.mode.as_deref().unwrap_or("configured");
                 body=body.child(Label::new(format!("{} · {model} · {mode}",agent.backend)))
                     .child(Label::new(if ru{"Провайдер неизвестен. Возможна работа с сетью. Подтверждения определяет провайдер."}else{"Unknown provider. Network access is possible. The provider controls approvals."}).color(Color::Warning));
@@ -1026,6 +1064,18 @@ impl Board {
                 }
             } else if error.contains("AccessDenied") {
                 UiLanguage::label(cx, "No write access")
+            } else if matches!(flow.stage, Stage::ReadTask(..)) && !flow.reconnect {
+                if flow.checkout_unavailable {
+                    UiLanguage::label(
+                        cx,
+                        "Working copy changed or unavailable. Check the files and read the task again.",
+                    )
+                } else {
+                    UiLanguage::label(
+                        cx,
+                        "Could not verify the task or working copy. Check Hub compatibility and reopen the task.",
+                    )
+                }
             } else if error.contains("Context changed") {
                 UiLanguage::label(cx, "Context changed. Review again")
             } else if error.contains("Refresh Git preview") && error.contains("LimitExceeded") {
@@ -1117,6 +1167,14 @@ impl Board {
                 ));
         }
         match &flow.stage {
+            Stage::ReadTask(..) => actions.push((
+                Action::Refresh,
+                if ru {
+                    "Перечитать задачу и проверить копию"
+                } else {
+                    "Read task and verify checkout again"
+                },
+            )),
             Stage::Outdated => {
                 body = body.child(Label::new(if ru {
                     "Редакция задачи изменилась. Откройте актуальную карточку."

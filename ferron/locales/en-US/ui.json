@@ -1,4 +1,7 @@
 {
+  "ui-hub-task-checkout-unavailable": "Working copy changed or unavailable. Check the files and read the task again.",
+  "ui-hub-task-verify-checkout": "Could not verify the task or working copy. Check Hub compatibility and reopen the task.",
+  "ui-hub-review-regrant": "Request review access again, then check the receipt.",
   "ui-hub-review-visit": "Open registered worktree",
   "ui-hub-review-unavailable": "File unavailable",
   "ui-hub-review-miss": "File differs from snapshot",
