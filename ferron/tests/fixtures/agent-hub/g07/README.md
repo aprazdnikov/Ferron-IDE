@@ -52,3 +52,9 @@ Show roles including cli, backend, model, mode, effort and availability,
 limitations, checks and repository root/base_sha before consent. Null
 values are unknown. Handoff receipts have active=null even during work.
 They record only a scheduling change. Refresh Plan for the live token.
+
+Both teams.plan and teams.preview require a known transfer target. Before
+the plan exists only transfer=null (cancel) or steps=null (remaining work)
+is valid. Explicit indices must form a nonempty, duplicate-free subset
+of the plan. At preview and confirmation exclude claimed and completed
+steps individually, even when parallel work finishes out of order.

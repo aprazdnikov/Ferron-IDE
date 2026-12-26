@@ -99,6 +99,13 @@ fn unique_repos(repos: &[Repository]) -> bool {
     let mut ids = std::collections::BTreeSet::new();
     repos.iter().all(|v| !v.repository_id.is_empty() && ids.insert(&v.repository_id))
 }
+fn valid_transfer(t: &Transfer, count: usize) -> bool {
+    matches!(t.target.as_str(), "north" | "south" | "lobby")
+        && t.steps.as_ref().is_none_or(|steps| {
+            let mut seen = std::collections::BTreeSet::new();
+            !steps.is_empty() && steps.iter().all(|&i| i < count && seen.insert(i))
+        })
+}
 fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
     let mut groups = std::collections::BTreeSet::new();
     let mut routed = std::collections::BTreeSet::new();
@@ -127,7 +134,7 @@ fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
                     && q.run_token.is_some()
                     && q.transfer.as_ref().is_none_or(|t| {
                         r.teams.iter().any(|g| g.available && g.group == t.target)
-                            && t.steps.as_ref().is_none_or(|v| v.iter().all(|i| *i < r.steps.len()))
+                            && valid_transfer(t, r.steps.len())
                     })
             }
             _ => false,
@@ -175,7 +182,7 @@ macro_rules! methods {
 }
 methods! {
  Teams=>Office,"teams.list","teams",|q,r|q.project_id,r.teams.iter().all(|t|!t.group.is_empty());
- PlanQuery=>Plan,"teams.plan","teams",|q,r|q.project_id,q.task_id==r.task_id && r.steps.iter().enumerate().all(|(i,s)|s.index==i && s.step.depends_on.iter().all(|d|*d<i));
+ PlanQuery=>Plan,"teams.plan","teams",|q,r|q.project_id,q.task_id==r.task_id && r.transfer.as_ref().is_none_or(|t|valid_transfer(t,r.steps.len())) && r.steps.iter().enumerate().all(|(i,s)|s.index==i && s.step.depends_on.iter().all(|d|*d<i));
  TeamPreview=>Preview,"teams.preview","teams",|q,r|q.project_id,valid(r,&q.task_id,&q.action,q.expected_revision,q.rules_revision) && team_plan(q,r);
  Repositories=>Catalog,"repositories.list","repositories",|q,r|q.project_id,catalog(q,r);
  RepositoryPreview=>Preview,"repositories.preview","repositories",|q,r|q.project_id,valid(r,&q.task_id,"tasks.set_repositories",q.expected_revision,q.rules_revision) && r.repositories.len()==q.items.len() && q.items.iter().zip(&r.repositories).all(|(i,v)|i.repository_id==v.repository_id && i.read_only==v.read_only);
