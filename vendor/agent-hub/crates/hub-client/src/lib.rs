@@ -122,6 +122,20 @@ impl<R: BufRead, W: Write> Client<R, W> {
         self.view = Some(view);
         Ok(())
     }
+    /// Recover only by UUID. Use the current project binding for the same physical project.
+    pub fn recover_rework(
+        &mut self,
+        command: &hub_protocol::review::Rework,
+    ) -> Result<hub_protocol::Receipt> {
+        self.supports::<hub_protocol::review::Rework>()?;
+        command.authorize(self.access.as_ref())?;
+        let receipt = self.call(hub_protocol::OperationGet {
+            project_id: command.project_id.clone(),
+            operation_id: command.operation_id.clone(),
+        })?;
+        command.verify_receipt(&receipt)?;
+        Ok(receipt)
+    }
     /// Read all pages at one revision. After `StaleRevision`, subscribe again
     /// and restart from the beginning. Never expose a partial list on error.
     pub fn messages_all(

@@ -88,6 +88,9 @@ pub trait Call: Method {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")?;
         }
+        if Self::REVIEW_V1_6 && matches!(Self::NAME, "tasks.rework" | "review.preview") {
+            grant.require(id, "git.prepare")?;
+        }
         if matches!(Self::CAPABILITY, "context" | "context.confirm" | "context.enqueue") {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")

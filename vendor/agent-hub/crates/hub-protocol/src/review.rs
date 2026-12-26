@@ -105,12 +105,25 @@ macro_rules! same {
             && $q.snapshot_id == $r.snapshot_id
     };
 }
+impl Rework {
+    /// Check `operations.get` after rebinding with the current `project_id`.
+    pub fn verify_receipt(&self, r: &Receipt) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        r.verify(&self.operation_id, Some(&self.task_id), None)?;
+        let run = r.active.as_ref().and_then(|a| a.run).ok_or(Kind::StaleRun)?;
+        correlate(self.run.get().checked_add(1) == Some(run.get()), Kind::StaleRun)?;
+        correlate(
+            self.expected_revision.0.checked_add(1) == Some(r.task.revision.0),
+            Kind::StaleRevision,
+        )
+    }
+}
 calls! {
  Get=>Summary,"results.get",|q,r| q.task_id==r.task_id && q.run==r.run && snapshot(&r.snapshot_id) && r.attempt.run==q.run && r.attempt.task_id==q.task_id && r.history.iter().all(|a| a.task_id==q.task_id);
  Diff=>Patch,"results.diff",|q,r|same!(q,r) && q.scope==r.scope;
  Checks=>Report,"results.checks",|q,r|same!(q,r);
  File=>Chunk,"results.file",|q,r|same!(q,r) && chunks(q,r);
  Preview=>Plan,"review.preview",|q,r|same!(q,r) && q.expected_revision.0==r.expected_revision.0 && q.rules_revision.0==r.rules_revision.0 && q.comments==r.comments && !r.prompt.is_empty() && !r.preview_id.is_empty();
- Rework=>Receipt,"tasks.rework",|q,r|r.verify(&q.operation_id,Some(&q.task_id),None).is_ok() && r.active.is_some();
+ Rework=>Receipt,"tasks.rework",|q,r|q.verify_receipt(r).is_ok();
  Accept=>Receipt,"tasks.accept",|q,r|r.verify(&q.operation_id,Some(&q.task_id),None).is_ok() && r.active.is_none() && r.task.status==super::TaskStatus::Accepted;
 }

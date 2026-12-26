@@ -4,5 +4,10 @@
   {"index":8,"field":"comments.0.line","value":0},
   {"index":8,"field":"comments.0.side","value":"worktree"},
   {"index":10,"field":"operation_id","value":"invalid"},
-  {"index":12,"field":"run","value":0}
+  {"index":12,"field":"run","value":0},
+  {"index":11,"field":"active.run","value":1},
+  {"index":11,"field":"active.run","value":null},
+  {"index":11,"field":"active.run","value":3},
+  {"index":11,"field":"task.revision","value":"7"},
+  {"index":11,"field":"task.revision","value":"9"}
 ]
