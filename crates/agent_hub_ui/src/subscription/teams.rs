@@ -110,6 +110,7 @@ pub(super) struct Tab {
     fields: Option<[[Entity<Editor>; 3]; 2]>,
     preview: Option<(Draft, Preview)>,
     markers: bool,
+    full_ids: bool,
     next_refresh: Instant,
     expiry: Option<gpui::Task<()>>,
     generation: u64,
@@ -128,6 +129,7 @@ impl Drop for Tab {
 }
 #[derive(Clone)]
 enum Action {
+    Details,
     Discover,
     Access(Scope),
     Edit(Edit),
@@ -195,6 +197,7 @@ impl Tab {
             owner,
             visible: true,
             markers: true,
+            full_ids: false,
             next_refresh: Instant::now(),
             expiry: None,
             generation: 0,
@@ -299,6 +302,11 @@ impl Tab {
     }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy || !self.current(cx) {
+            return;
+        }
+        if matches!(action, Action::Details) {
+            self.full_ids = !self.full_ids;
+            cx.notify();
             return;
         }
         if !matches!(action, Action::Confirm(_) | Action::Poll)
@@ -719,13 +727,30 @@ impl Render for Tab {
                 );
             }
         }
+        let parent = self
+            .source
+            .read(cx)
+            .working_selection(cx)
+            .map(|selection| selection.canonical_root.clone())
+            .unwrap_or_default();
         if let Some((draft, preview)) = &self.preview {
-            return preview_view(draft, preview, state.plan.as_ref(), language)
-                .child(button(
-                    tr("Confirm this plan").into(),
-                    Action::Confirm(preview.preview_id.clone()),
-                ))
-                .child(button(tr("Back to plan").into(), Action::Edit(Edit::Back)));
+            return preview_view(
+                draft,
+                preview,
+                state.plan.as_ref(),
+                language,
+                &parent,
+                self.full_ids,
+            )
+            .child(
+                button(tr("Full repository IDs").into(), Action::Details)
+                    .toggle_state(self.full_ids),
+            )
+            .child(button(
+                tr("Confirm this plan").into(),
+                Action::Confirm(preview.preview_id.clone()),
+            ))
+            .child(button(tr("Back to plan").into(), Action::Edit(Edit::Back)));
         }
         if let Some(item) = request {
             body = body.child(Label::new(format!("#{} · {}", item.task_id, item.text)));
@@ -798,6 +823,12 @@ impl Render for Tab {
                 ));
             }
         }
+        if state.catalog.is_some() {
+            body = body.child(
+                button(tr("Full repository IDs").into(), Action::Details)
+                    .toggle_state(self.full_ids),
+            );
+        }
         if state.attached.is_some() {
             body = body.child(
                 button(
@@ -824,7 +855,12 @@ impl Render for Tab {
             }
             for repo in &catalog.repositories {
                 let id = &repo.repository_id;
-                body = body.child(Label::new(format!("{id} · {}", repo.root)));
+                body = body.child(Label::new(repository_label(
+                    &parent,
+                    &repo.root,
+                    id,
+                    self.full_ids,
+                )));
                 for (read_only, title) in [(false, "Writable copy"), (true, "Read only")] {
                     if !read_only && repo.read_only {
                         continue;
@@ -966,17 +1002,34 @@ impl Render for Tab {
                                     for item in
                                         catalog.repositories.iter().filter(|item| !item.read_only)
                                     {
-                                        body = body.child(
-                                            button(
-                                                item.repository_id.clone(),
-                                                Action::Edit(Edit::Route(
-                                                    index,
-                                                    item.repository_id.clone(),
-                                                    false,
-                                                )),
-                                            )
-                                            .toggle_state(repo == &item.repository_id),
-                                        );
+                                        body =
+                                            body.child(
+                                                button(
+                                                    repository_label(
+                                                        &parent,
+                                                        &item.root,
+                                                        &item.repository_id,
+                                                        false,
+                                                    ),
+                                                    Action::Edit(Edit::Route(
+                                                        index,
+                                                        item.repository_id.clone(),
+                                                        false,
+                                                    )),
+                                                )
+                                                .toggle_state(repo == &item.repository_id)
+                                                .tooltip(ui::Tooltip::text(format!(
+                                                    "{}\n{}",
+                                                    item.root, item.repository_id
+                                                ))),
+                                            );
+                                    }
+                                    if let Some(selected) = catalog
+                                        .repositories
+                                        .iter()
+                                        .find(|item| &item.repository_id == repo)
+                                    {
+                                        body = body.child(Label::new(selected.root.clone()));
                                     }
                                     for team in office.teams.iter().filter(|team| team.available) {
                                         body = body.child(
@@ -1112,6 +1165,21 @@ impl Render for Tab {
                         "{} · {}",
                         step.instruction, step.expected_result
                     )));
+                if let Some(id) = &step.repository_id
+                    && let Some(repo) = state.attached.as_ref().and_then(|catalog| {
+                        catalog
+                            .repositories
+                            .iter()
+                            .find(|item| &item.repository_id == id)
+                    })
+                {
+                    body = body.child(Label::new(repository_label(
+                        &parent,
+                        &repo.root,
+                        id,
+                        self.full_ids,
+                    )));
+                }
                 if !step.depends_on.is_empty() {
                     body = body.child(Label::new(format!(
                         "{} · {}",
@@ -1135,7 +1203,12 @@ impl Render for Tab {
             body = body.child(Label::new(tr("Project repositories")));
             for repo in &catalog.repositories {
                 let id = &repo.repository_id;
-                body = body.child(Label::new(format!("{id} · {}", repo.root)));
+                body = body.child(Label::new(repository_label(
+                    &parent,
+                    &repo.root,
+                    id,
+                    self.full_ids,
+                )));
                 if let Some(path) = &repo.worktree {
                     body = body.child(Label::new(path.clone()));
                 }
@@ -1271,11 +1344,35 @@ fn availability(language: UiLanguage, available: bool) -> &'static str {
         "Unavailable"
     })
 }
+fn repository_label(parent: &Path, root: &str, id: &str, full: bool) -> String {
+    let relative = Path::new(root)
+        .strip_prefix(parent)
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty())
+        .and_then(Path::to_str)
+        .unwrap_or(root);
+    let suffix = if full {
+        id
+    } else {
+        id.char_indices()
+            .rev()
+            .nth(9)
+            .and_then(|(start, _)| id.get(start..))
+            .unwrap_or(id)
+    };
+    if full {
+        format!("{relative} · {root}\n{id}")
+    } else {
+        format!("{relative} · {suffix}")
+    }
+}
 fn preview_view(
     draft: &Draft,
     preview: &Preview,
     plan: Option<&Plan>,
     language: UiLanguage,
+    parent: &Path,
+    full_ids: bool,
 ) -> Div {
     let tr = |text: &'static str| language.translate(text);
     let mut body = v_flex()
@@ -1340,7 +1437,15 @@ fn preview_view(
         body = body.child(Label::new(format!(
             "{index} · {} · {} · {}\n{}\n{}",
             step.group,
-            step.repository_id.as_deref().unwrap_or("—"),
+            step.repository_id
+                .as_deref()
+                .map(|id| preview
+                    .repositories
+                    .iter()
+                    .find(|repo| repo.repository_id == id)
+                    .map(|repo| repository_label(parent, &repo.root, id, full_ids))
+                    .unwrap_or_else(|| id.to_owned()))
+                .unwrap_or_else(|| "—".into()),
             step.title,
             step.instruction,
             step.expected_result
@@ -1349,7 +1454,7 @@ fn preview_view(
     for repo in &preview.repositories {
         body = body.child(Label::new(format!(
             "{} · {}\n{} · {}\n{} · {}\n{} · {}\nSHA · {}",
-            repo.repository_id,
+            repository_label(parent, &repo.root, &repo.repository_id, full_ids),
             tr(if repo.read_only {
                 "Read only"
             } else {
