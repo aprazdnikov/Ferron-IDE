@@ -43,6 +43,7 @@ fn phase_label(phase: Phase) -> &'static str {
 
 mod diagnostics;
 pub(crate) mod hub_panel;
+mod teams;
 mod task_board;
 pub use diagnostics::settings_panel;
 

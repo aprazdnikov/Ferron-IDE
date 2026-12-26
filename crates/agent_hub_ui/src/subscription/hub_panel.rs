@@ -18,16 +18,20 @@ enum Filter {
     Running,
     Pending,
     Ready,
+    Teams,
 }
 
 impl Filter {
-    const ALL: [Self; 3] = [Self::Running, Self::Pending, Self::Ready];
+    const COUNTERS: [Self; 3] = [Self::Running, Self::Pending, Self::Ready];
+
+    const ALL: [Self; 4] = [Self::Running, Self::Pending, Self::Ready, Self::Teams];
 
     fn title(self) -> &'static str {
         match self {
             Self::Running => "Running tasks",
             Self::Pending => "Pending decisions",
             Self::Ready => "Ready results",
+            Self::Teams => "Teams",
         }
     }
 
@@ -35,6 +39,7 @@ impl Filter {
         let (icon, color) = match self {
             Self::Running => (IconName::PlayFilled, Color::Accent),
             Self::Pending => (IconName::CircleHelp, Color::Warning),
+            Self::Teams => (IconName::ListTodo, Color::Accent),
             Self::Ready => (IconName::CheckDouble, Color::Success),
         };
         Icon::new(icon).size(IconSize::Small).color(color)
@@ -42,6 +47,9 @@ impl Filter {
 
     fn button(self, count: usize, cx: &App) -> Button {
         let title = UiLanguage::label(cx, self.title());
+        if self == Self::Teams {
+            return Button::new(self.title(), title);
+        }
         Button::new(self.title(), count.to_string())
             .start_icon(self.icon())
             .tooltip(Tooltip::text(format!("Agent Hub · {title}")))
@@ -136,6 +144,7 @@ impl<'a> Lists<'a> {
             Filter::Running => &self.running,
             Filter::Pending => &self.pending,
             Filter::Ready => &self.ready,
+            Filter::Teams => &[],
         }
     }
 }
@@ -519,7 +528,8 @@ impl Render for HubPanel {
                 this.filter = match this.filter {
                     Filter::Running => Filter::Pending,
                     Filter::Pending => Filter::Ready,
-                    Filter::Ready => Filter::Running,
+                    Filter::Ready => Filter::Teams,
+                    Filter::Teams => Filter::Running,
                 };
                 cx.notify();
             }))
@@ -529,7 +539,8 @@ impl Render for HubPanel {
                     return;
                 }
                 this.filter = match this.filter {
-                    Filter::Running => Filter::Ready,
+                    Filter::Running => Filter::Teams,
+                    Filter::Teams => Filter::Ready,
                     Filter::Pending => Filter::Running,
                     Filter::Ready => Filter::Pending,
                 };
@@ -751,7 +762,9 @@ impl Render for HubPanel {
             .overflow_y_scroll()
             .px_3()
             .gap_2();
-        if rows.is_empty() {
+        if self.filter == Filter::Teams {
+            list = list.child(super::teams::overview(cx));
+        } else if rows.is_empty() {
             list = list.child(Label::new(label("No items in this list")).color(Color::Muted));
         }
         for row in rows {
@@ -822,7 +835,7 @@ impl Render for Counters {
         };
         let lists = Lists::new(&snapshot.view);
         let writable = snapshot.writable;
-        h_flex().children(Filter::ALL.map(|filter| {
+        h_flex().children(Filter::COUNTERS.map(|filter| {
             let owner = source.owner.clone();
             filter
                 .button(lists.rows(filter).len(), cx)
