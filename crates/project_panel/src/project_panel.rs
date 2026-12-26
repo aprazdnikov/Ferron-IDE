@@ -867,6 +867,10 @@ impl ProjectPanel {
             .detach();
 
             let mut project_panel_settings = *ProjectPanelSettings::get_global(cx);
+            cx.observe_global_in::<workspace::ferron::HubIndicators>(window, |_, _, cx| {
+                cx.notify()
+            })
+            .detach();
             cx.observe_global_in::<workspace::ferron::FolderProfiles>(
                 window,
                 |this, window, cx| {
@@ -6466,6 +6470,58 @@ impl ProjectPanel {
             (entry_id.to_proto() as usize).into()
         };
 
+        let hub_indicator = (kind.is_file() && !show_editor)
+            .then(|| {
+                use workspace::ferron::HubIndicators;
+                let paths = cx
+                    .try_global::<HubIndicators>()?
+                    .0
+                    .get(&self.workspace.entity_id())?;
+                let project = self.project.read(cx);
+                let absolute = project
+                    .worktree_for_id(worktree_id, cx)?
+                    .read(cx)
+                    .absolutize(&path);
+                let now = HubIndicators::now_ms()?;
+                let changes = paths.get(&absolute)?;
+                let mut messages = Vec::new();
+                for change in changes {
+                    if let Some(age) = change.age(now) {
+                        messages.push(format!(
+                            "{} · #{} · {} · {}\nGit · {} {} · {}",
+                            settings::UiLanguage::label(cx, "Changed in another copy"),
+                            change.task,
+                            change.backend,
+                            change.repository,
+                            age / 1000,
+                            settings::UiLanguage::label(cx, "seconds ago"),
+                            change.worktree.display()
+                        ));
+                    }
+                }
+                if messages.is_empty() {
+                    return None;
+                }
+                let dirty = project
+                    .dirty_buffers(cx)
+                    .any(|buffer| buffer.worktree_id == worktree_id && buffer.path == path);
+                if dirty {
+                    messages.push(
+                        settings::UiLanguage::label(cx, "Editing here · unsaved buffer").to_owned(),
+                    );
+                }
+                Some(
+                    div()
+                        .id("hub-copy-status")
+                        .child(
+                            Label::new(if dirty { "Hub + ✎" } else { "Hub" })
+                                .size(LabelSize::Small)
+                                .color(Color::Accent),
+                        )
+                        .tooltip(Tooltip::text(messages.join("\n"))),
+                )
+            })
+            .flatten();
         let tooltip_path = self
             .project
             .read(cx)
@@ -6868,7 +6924,8 @@ impl ProjectPanel {
                     })
                     .selectable(false)
                     .when(
-                        canonical_path.is_some()
+                        hub_indicator.is_some()
+                            || canonical_path.is_some()
                             || diagnostic_count.is_some()
                             || git_indicator.is_some(),
                         |this| {
@@ -6894,6 +6951,7 @@ impl ProjectPanel {
                                     .gap_1()
                                     .flex_none()
                                     .pr_3()
+                                    .children(hub_indicator)
                                     .when_some(diagnostic_count, |this, count| {
                                         this.when(count.error_count > 0, |this| {
                                             this.child(

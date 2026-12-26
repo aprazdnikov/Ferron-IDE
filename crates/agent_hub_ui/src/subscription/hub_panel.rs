@@ -508,6 +508,11 @@ impl Panel for HubPanel {
     fn toggle_action(&self) -> Box<dyn Action> {
         Box::new(TogglePanel)
     }
+    fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = &self.teams {
+            tab.update(cx, |tab, cx| tab.visibility(active, cx));
+        }
+    }
     fn activation_priority(&self) -> u32 {
         12
     }

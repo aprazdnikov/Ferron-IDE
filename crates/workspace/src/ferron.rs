@@ -617,3 +617,68 @@ fn clean_hub_line(message: &str) -> String {
     }
     cleaned
 }
+
+#[derive(Clone, Debug)]
+pub struct HubObservation {
+    pub task: String,
+    pub repository: String,
+    pub backend: String,
+    pub worktree: std::path::PathBuf,
+    pub observed_ms: u64,
+}
+
+impl HubObservation {
+    pub fn age(&self, now_ms: u64) -> Option<u64> {
+        now_ms
+            .checked_sub(self.observed_ms)
+            .filter(|age| *age < 15_000)
+    }
+}
+
+pub type HubPaths = std::collections::HashMap<std::path::PathBuf, Vec<HubObservation>>;
+
+#[derive(Default)]
+pub struct HubIndicators(pub std::collections::HashMap<gpui::EntityId, HubPaths>);
+impl gpui::Global for HubIndicators {}
+
+impl HubIndicators {
+    pub fn now_ms() -> Option<u64> {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis()
+            .try_into()
+            .ok()
+    }
+
+    pub fn replace(owner: gpui::EntityId, paths: Option<HubPaths>, cx: &mut App) {
+        if paths.is_none()
+            && !cx
+                .try_global::<Self>()
+                .is_some_and(|store| store.0.contains_key(&owner))
+        {
+            return;
+        }
+        cx.update_default_global::<Self, _>(|store, _| {
+            if let Some(paths) = paths {
+                store.0.insert(owner, paths);
+            } else {
+                store.0.remove(&owner);
+            }
+        });
+    }
+}
+#[test]
+fn hub_observations_expire_from_the_observation_time() {
+    let change = HubObservation {
+        task: "7".into(),
+        repository: "child".into(),
+        backend: "local".into(),
+        worktree: "/temporary".into(),
+        observed_ms: 2000,
+    };
+    assert_eq!(change.age(1999), None);
+    assert_eq!(change.age(2000), Some(0));
+    assert_eq!(change.age(16999), Some(14999));
+    assert_eq!(change.age(17000), None);
+}

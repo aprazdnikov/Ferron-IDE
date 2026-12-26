@@ -1,9 +1,76 @@
 use super::Subscription;
+use crate::memory::field;
 use agent_hub::client::{
     repositories::Repository,
-    teams::{Scope, Session, State, allows},
+    teams::{Draft, Scope, Session, State, allows, wire::*},
 };
+use editor::Editor;
 use gpui::Entity;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+use workspace::ferron::{HubIndicators, HubObservation, HubPaths};
+
+#[derive(Default)]
+struct Form {
+    items: BTreeMap<String, bool>,
+    agent: bool,
+    group: String,
+    dispatch: String,
+    steps: BTreeSet<usize>,
+    target: String,
+    pair: bool,
+    routes: [(String, String); 2],
+    stop: bool,
+}
+#[derive(Clone)]
+enum Edit {
+    Mode(bool),
+    Item(String, Option<bool>),
+    Group(String),
+    Dispatch(String),
+    Step(usize),
+    Target(String),
+    Pair,
+    Route(usize, String, bool),
+    Stop(bool),
+    Back,
+    Indicators,
+}
+impl Form {
+    fn edit(&mut self, edit: Edit) {
+        match edit {
+            Edit::Mode(agent) => self.agent = agent,
+            Edit::Item(id, read_only) => {
+                if let Some(value) = read_only {
+                    self.items.insert(id, value);
+                } else {
+                    self.items.remove(&id);
+                }
+            }
+            Edit::Group(value) => self.group = value,
+            Edit::Dispatch(value) => self.dispatch = value,
+            Edit::Target(value) => self.target = value,
+            Edit::Step(index) => {
+                if !self.steps.insert(index) {
+                    self.steps.remove(&index);
+                }
+            }
+            Edit::Pair => self.pair = !self.pair,
+            Edit::Route(index, value, group) => {
+                if let Some(route) = self.routes.get_mut(index) {
+                    if group {
+                        route.1 = value
+                    } else {
+                        route.0 = value
+                    }
+                }
+            }
+            Edit::Stop(value) => self.stop = value,
+            Edit::Back | Edit::Indicators => {}
+        }
+    }
+}
+
 use settings::UiLanguage;
 use std::{
     path::Path,
@@ -23,6 +90,16 @@ pub(super) struct Tab {
     state: Option<State>,
     task: Option<String>,
     busy: bool,
+    form: Form,
+    fields: Option<[[Entity<Editor>; 3]; 2]>,
+    preview: Option<Preview>,
+    markers: bool,
+    next_refresh: Instant,
+    generation: u64,
+    visible: bool,
+    owner: gpui::EntityId,
+
+    scopes: Vec<Scope>,
     error: Option<&'static str>,
     copies: Vec<(String, Repository)>,
 }
@@ -34,7 +111,14 @@ impl Drop for Tab {
 }
 #[derive(Clone)]
 enum Action {
+    Discover,
     Access(Scope),
+    Edit(Edit),
+    Preview(Box<Draft>),
+    Confirm(String),
+    Recover,
+    Stop(Box<Plan>),
+    Poll,
     Select(String),
     Refresh,
     Office,
@@ -46,17 +130,58 @@ impl Tab {
         session_id: uuid::Uuid,
         cx: &mut Context<Self>,
     ) -> Self {
+        let owner = source.read(cx).owner.entity_id();
+        cx.on_release(move |_, cx| HubIndicators::replace(owner, None, cx))
+            .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.visible
+                            && !this.busy
+                            && this.current(cx)
+                            && this.state.is_some()
+                            && this.task.is_some()
+                            && Instant::now() >= this.next_refresh
+                        {
+                            this.act(Action::Poll, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.observe(&source, |this, _, cx| {
             if !this.current(cx) {
+                HubIndicators::replace(this.owner, None, cx);
                 this.valid.store(false, Ordering::Release);
                 this.session = None;
                 this.state = None;
                 this.copies.clear();
             }
+            if let Ok(snapshot) = this.source.read(cx).current(cx)
+                && this.generation != snapshot.generation
+            {
+                this.generation = snapshot.generation;
+                this.next_refresh = Instant::now();
+            }
             cx.notify();
         })
         .detach();
-        Self {
+        let mut tab = Self {
+            owner,
+            visible: true,
+            markers: true,
+            next_refresh: Instant::now(),
+            generation: 0,
+            preview: None,
+            fields: None,
+            form: Form::default(),
+            scopes: Vec::new(),
             source,
             session_id,
             valid: Arc::new(AtomicBool::new(true)),
@@ -66,7 +191,9 @@ impl Tab {
             busy: false,
             error: None,
             copies: Vec::new(),
-        }
+        };
+        tab.act(Action::Discover, cx);
+        tab
     }
     fn current(&self, cx: &App) -> bool {
         let source = self.source.read(cx);
@@ -78,8 +205,69 @@ impl Tab {
                     })
             })
     }
+    pub(super) fn visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        if !visible {
+            HubIndicators::replace(self.owner, None, cx);
+        } else {
+            self.next_refresh = Instant::now();
+        }
+    }
+    fn publish(&self, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .state
+            .as_ref()
+            .filter(|_| self.visible && self.markers && self.current(cx))
+        else {
+            HubIndicators::replace(self.owner, None, cx);
+            return;
+        };
+        let mut paths = HubPaths::default();
+        for repo in state
+            .attached
+            .iter()
+            .flat_map(|catalog| &catalog.repositories)
+        {
+            let Some(copy) = repo.worktree.as_ref().filter(|copy| *copy != &repo.root) else {
+                continue;
+            };
+            if !self.copies.iter().any(|(id, _)| id == &repo.repository_id) {
+                continue;
+            }
+            for change in &repo.changes {
+                let observation = HubObservation {
+                    task: change.task_id.clone(),
+                    repository: repo.repository_id.clone(),
+                    worktree: copy.into(),
+                    backend: change.backend.clone(),
+                    observed_ms: change.observed_at.0,
+                };
+                if change.source == "git"
+                    && HubIndicators::now_ms()
+                        .and_then(|now| observation.age(now))
+                        .is_some()
+                {
+                    paths
+                        .entry(Path::new(&repo.root).join(&change.path))
+                        .or_default()
+                        .push(observation);
+                }
+            }
+        }
+        HubIndicators::replace(self.owner, Some(paths), cx);
+    }
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy || !self.current(cx) {
+            return;
+        }
+        if let Action::Edit(edit) = action {
+            self.preview = None;
+            if matches!(edit, Edit::Indicators) {
+                self.markers = !self.markers;
+                self.publish(cx);
+            }
+            self.form.edit(edit);
+            cx.notify();
             return;
         }
         let source = self.source.read(cx);
@@ -89,30 +277,97 @@ impl Tab {
         let root = selection.canonical_root.clone();
         let valid = self.valid.clone();
         self.error = None;
-        if let Action::Open(id, in_copy) = &action {
-            let Some((_, binding)) = self.copies.iter().find(|(key, _)| key == id) else {
-                return;
-            };
-            let Ok(path) = binding.folder(&root, id, *in_copy) else {
-                self.error = Some("Copy unavailable or replaced");
-                cx.notify();
-                return;
-            };
-            if let Some(owner) = source.owner.upgrade() {
-                workspace::open_paths(
-                    &[path],
-                    owner.read(cx).app_state().clone(),
-                    workspace::OpenOptions {
-                        open_mode: workspace::OpenMode::NewWindow,
-                        ..Default::default()
-                    },
-                    cx,
-                )
-                .detach_and_log_err(cx);
-            }
+        let endpoint = source.endpoint(&selection, cx);
+        if matches!(
+            action,
+            Action::Access(_) | Action::Select(_) | Action::Discover
+        ) {
+            self.form = Form::default();
+            self.fields = None;
+            HubIndicators::replace(self.owner, None, cx);
+        }
+        let poll = matches!(action, Action::Poll);
+        if !poll {
+            self.preview = None;
+        }
+        if matches!(action, Action::Discover) {
+            self.busy = true;
+            self.session = None;
+            self.scopes.clear();
+            self.state = None;
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move { Scope::discover(&endpoint?) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.busy = false;
+                    if !this.current(cx) {
+                        return;
+                    }
+                    match result {
+                        Ok(scopes) => this.scopes = scopes,
+                        Err(_) => {
+                            this.error = Some(
+                                "Could not refresh data. Check access, project and Hub version.",
+                            )
+                        }
+                    }
+                    cx.notify();
+                })
+                .log_err();
+            })
+            .detach();
             return;
         }
-        let endpoint = source.endpoint(&selection, cx);
+        if let Action::Open(id, in_copy) = action {
+            let Some((_, binding)) = self.copies.iter().find(|(key, _)| key == &id) else {
+                return;
+            };
+            let binding = binding.clone();
+            self.busy = true;
+            cx.spawn(async move |this, cx| {
+                let path = cx
+                    .background_spawn(async move { binding.folder(&root, &id, in_copy) })
+                    .await;
+                let result = async {
+                    let path = path?;
+                    let open = this.update(cx, |this, cx| {
+                        anyhow::ensure!(this.current(cx), "Project changed");
+                        let owner = this
+                            .source
+                            .read(cx)
+                            .owner
+                            .upgrade()
+                            .ok_or_else(|| anyhow::anyhow!("Window closed"))?;
+                        anyhow::Ok(workspace::open_paths(
+                            &[path],
+                            owner.read(cx).app_state().clone(),
+                            workspace::OpenOptions {
+                                open_mode: workspace::OpenMode::NewWindow,
+                                ..Default::default()
+                            },
+                            cx,
+                        ))
+                    })??;
+                    let result = open.await?;
+                    for item in result.opened_items.into_iter().flatten() {
+                        item?;
+                    }
+                    anyhow::Ok(())
+                }
+                .await;
+                this.update(cx, |this, cx| {
+                    this.busy = false;
+                    if result.is_err() {
+                        this.error = Some("Copy unavailable or replaced");
+                    }
+                    cx.notify();
+                })
+                .log_err();
+            })
+            .detach();
+            return;
+        }
         if let Action::Select(id) = &action {
             self.task = Some(id.clone());
         }
@@ -122,8 +377,10 @@ impl Tab {
         let task = self.task.clone();
         let prior = self.session.take();
         self.busy = true;
-        self.state = None;
-        self.copies.clear();
+        if !poll {
+            self.state = None;
+            self.copies.clear();
+        }
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -132,10 +389,36 @@ impl Tab {
                         Action::Access(scope) => Session::open(endpoint?, &root, valid, scope)?,
                         _ => prior.ok_or_else(|| anyhow::anyhow!("No session"))?,
                     };
-                    if matches!(action, Action::Office) {
-                        session.open_office()?;
-                    }
-                    let state = session.read(task.as_deref())?;
+                    let work = (|| -> anyhow::Result<_> {
+                        let preview = match action {
+                            Action::Office => {
+                                session.open_office()?;
+                                None
+                            }
+                            Action::Preview(draft) => Some(session.preview(*draft)?),
+                            Action::Confirm(id) => {
+                                session.confirm(&id)?;
+                                None
+                            }
+                            Action::Stop(plan) => {
+                                session.stop(&plan)?;
+                                None
+                            }
+                            Action::Recover => {
+                                session.recover()?;
+                                None
+                            }
+                            _ => None,
+                        };
+                        Ok((session.read(task.as_deref())?, preview))
+                    })();
+                    let (state, preview) = match work {
+                        Ok(tuple) => tuple,
+                        Err(error) if session.pending().is_some() => {
+                            return anyhow::Ok((session, None, None, Vec::new(), Some(error)));
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let mut copies = Vec::new();
                     for repo in state
                         .attached
@@ -156,7 +439,7 @@ impl Tab {
                             copies.push((id.clone(), binding));
                         }
                     }
-                    anyhow::Ok((session, state, copies))
+                    anyhow::Ok((session, Some(state), preview, copies, None))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -164,17 +447,39 @@ impl Tab {
                 if !this.current(cx) {
                     return;
                 }
+                if result.is_err() {
+                    this.state = None;
+                    this.preview = None;
+                    this.copies.clear();
+                }
                 match result {
-                    Ok((session, state, copies)) => {
+                    Ok((session, state, preview, copies, failure)) => {
+                        this.next_refresh = Instant::now() + Duration::from_secs(5);
+                        this.form.stop = false;
+                        if !poll {
+                            this.preview = preview;
+                        }
+                        if failure.is_some() {
+                            this.error =
+                                Some("Action unavailable. Refresh the plan and check permissions.");
+                        }
+
                         this.session = Some(session);
-                        this.state = Some(state);
+                        this.state = state;
                         this.copies = copies;
+                    }
+                    Err(error)
+                        if error.is::<agent_hub::client::git_preview::AccessRefused>()
+                            || error.to_string() == "Access denied" =>
+                    {
+                        this.error = Some("Desktop did not grant the requested permissions.")
                     }
                     Err(_) => {
                         this.error =
                             Some("Could not refresh data. Check access, project and Hub version.")
                     }
                 }
+                this.publish(cx);
                 cx.notify();
             })
             .log_err();
@@ -195,8 +500,17 @@ impl Render for Tab {
         if !self.current(cx) {
             return body.child(Label::new(tr("Team plans and repository selection require Hub IPC 1.8. Individual tasks are still available.")));
         }
-        if self.busy {
+        if self.busy && self.state.is_none() {
             return body.child(Label::new(tr("Waiting for Hub…")));
+        }
+        if self.fields.is_none() && self.form.pair {
+            self.fields = Some(std::array::from_fn(|_| {
+                [
+                    field("Title", 1, _window, cx),
+                    field("Instructions", 3, _window, cx),
+                    field("Expected result", 2, _window, cx),
+                ]
+            }));
         }
         let mut index = 0usize;
         let mut button = |title: String, action: Action| {
@@ -207,14 +521,39 @@ impl Render for Tab {
         if let Some(error) = self.error {
             body = body.child(Label::new(tr(error)).color(Color::Warning));
         }
+        if let Some(operation) = self.session.as_ref().and_then(Session::pending) {
+            return body.child(Label::new(operation.to_string())).child(button(
+                tr("Check receipt with renewed access").into(),
+                Action::Recover,
+            ));
+        }
         let Some(state) = &self.state else {
-            return body.child(Label::new(tr("Team plans and repository selection require Hub IPC 1.8. Individual tasks are still available.")))
-                .child(Label::new(tr("Access includes reading and writing tasks and preparing Git copies. Team access also includes answering requests.")).size(LabelSize::Small))
-                .child(button(tr("Request team access").into(),Action::Access(Scope::Teams)))
-                .child(button(tr("Request repository access").into(),Action::Access(Scope::Repositories)))
-                .child(button(tr("Request both permissions").into(),Action::Access(Scope::Both)));
+            body = body.child(button(tr("Refresh team data").into(), Action::Discover));
+            if self.scopes.is_empty() {
+                return body.child(Label::new(tr("Team plans and repository selection require Hub IPC 1.8. Individual tasks are still available.")));
+            }
+            if !self.scopes.contains(&Scope::Both) {
+                body = body.child(Label::new(tr(
+                    "This Hub does not offer all requested capabilities.",
+                )));
+            }
+            body=body.child(Label::new(tr("Access includes reading and writing tasks and preparing Git copies. Team access also includes answering requests.")).size(LabelSize::Small));
+            for scope in &self.scopes {
+                let title = match scope {
+                    Scope::Teams => "Request team access",
+                    Scope::Repositories => "Request repository access",
+                    Scope::Both => "Request both permissions",
+                };
+                body = body.child(button(tr(title).into(), Action::Access(*scope)));
+            }
+            return body;
         };
-        body = body.child(button(tr("Refresh team data").into(), Action::Refresh));
+        body = body
+            .child(button(tr("Refresh team data").into(), Action::Refresh))
+            .child(button(
+                tr("Change team permissions").into(),
+                Action::Discover,
+            ));
         if let Some(office) = &state.office {
             if !office.enabled {
                 body = body.child(Label::new(tr("Teams are disabled in Hub Desktop.")));
@@ -234,6 +573,278 @@ impl Render for Tab {
                     )
                     .toggle_state(self.task.as_ref() == Some(&card.task_id)),
                 );
+            }
+        }
+        if let Some(preview) = &self.preview {
+            return preview_view(preview, language)
+                .child(button(
+                    tr("Confirm this plan").into(),
+                    Action::Confirm(preview.preview_id.clone()),
+                ))
+                .child(button(tr("Back to plan").into(), Action::Edit(Edit::Back)));
+        }
+        if self.task.is_some() {
+            body = body.child(
+                button(
+                    tr("Show file indicators").into(),
+                    Action::Edit(Edit::Indicators),
+                )
+                .toggle_state(self.markers),
+            );
+        }
+        if let (Some(task), Some(attached), Some(catalog)) =
+            (&self.task, &state.attached, &state.catalog)
+            && allows(&attached.allowed_actions, "tasks.set_repositories")
+            && let Some(revision) = attached.revision
+        {
+            body = body.child(Label::new(tr("Select repositories")));
+            for (agent, title) in [
+                (false, "Manual selection"),
+                (true, "Agent selection within the list"),
+            ] {
+                body = body.child(
+                    button(tr(title).into(), Action::Edit(Edit::Mode(agent)))
+                        .toggle_state(agent == self.form.agent),
+                );
+            }
+            for repo in &catalog.repositories {
+                let id = &repo.repository_id;
+                body = body.child(Label::new(format!("{id} · {}", repo.root)));
+                for (read_only, title) in [(false, "Writable copy"), (true, "Read only")] {
+                    if !read_only && repo.read_only {
+                        continue;
+                    }
+                    let chosen = self.form.items.get(id) == Some(&read_only);
+                    body = body.child(
+                        button(
+                            tr(title).into(),
+                            Action::Edit(Edit::Item(id.clone(), (!chosen).then_some(read_only))),
+                        )
+                        .toggle_state(chosen),
+                    );
+                }
+            }
+            if !self.form.items.is_empty() {
+                let query = RepositoryPreview {
+                    project_id: attached.project_id.clone(),
+                    task_id: task.clone(),
+                    expected_revision: revision,
+                    rules_revision: attached.rules_revision,
+                    mode: if self.form.agent { "agent" } else { "manual" }.into(),
+                    items: self
+                        .form
+                        .items
+                        .iter()
+                        .map(|(id, read_only)| Item {
+                            repository_id: id.clone(),
+                            read_only: *read_only,
+                        })
+                        .collect(),
+                };
+                body = body.child(button(
+                    tr("Preview repository selection").into(),
+                    Action::Preview(Box::new(Draft::Selection(query))),
+                ));
+            }
+        }
+        if let (Some(plan), Some(office)) = (&state.plan, &state.office)
+            && office.enabled
+        {
+            if allows(&plan.allowed_actions, "tasks.stop") && plan.run_token.is_some() {
+                if self.form.stop {
+                    body = body
+                        .child(button(
+                            tr("Confirm group stop").into(),
+                            Action::Stop(Box::new(plan.clone())),
+                        ))
+                        .child(button(
+                            tr("Back to plan").into(),
+                            Action::Edit(Edit::Stop(false)),
+                        ));
+                } else {
+                    body = body.child(button(
+                        tr("Stop the group").into(),
+                        Action::Edit(Edit::Stop(true)),
+                    ));
+                }
+            }
+            let start = allows(&plan.allowed_actions, "teams.start");
+            let resume = allows(&plan.allowed_actions, "teams.resume");
+            let handoff = allows(&plan.allowed_actions, "teams.handoff");
+            if start || resume || handoff {
+                let group = plan
+                    .group
+                    .as_ref()
+                    .filter(|_| !start)
+                    .unwrap_or(&self.form.group);
+                body = body.child(Label::new(format!("{} · {group}", tr("Team floor"))));
+                if start || plan.group.is_none() {
+                    for team in office.teams.iter().filter(|team| team.available) {
+                        body = body.child(
+                            button(
+                                team.group.clone(),
+                                Action::Edit(Edit::Group(team.group.clone())),
+                            )
+                            .toggle_state(group == &team.group),
+                        );
+                    }
+                }
+                body = body.child(Label::new(tr("Dispatch")));
+                for dispatch in &plan.dispatches {
+                    body = body.child(
+                        button(
+                            dispatch.clone(),
+                            Action::Edit(Edit::Dispatch(dispatch.clone())),
+                        )
+                        .toggle_state(self.form.dispatch == *dispatch),
+                    );
+                }
+                let preview = |action: &str,
+                               steps: Vec<Step>,
+                               step: Option<usize>,
+                               transfer: Option<Transfer>| {
+                    Action::Preview(Box::new(Draft::Team(TeamPreview {
+                        project_id: plan.project_id.clone(),
+                        task_id: plan.task_id.clone(),
+                        expected_revision: plan.revision,
+                        rules_revision: plan.rules_revision,
+                        action: action.into(),
+                        group: group.clone(),
+                        dispatch: self.form.dispatch.clone(),
+                        steps,
+                        step,
+                        transfer,
+                        run_token: plan.run_token.clone(),
+                    })))
+                };
+                if !group.is_empty() && allows(&plan.dispatches, &self.form.dispatch) {
+                    if start {
+                        let mut steps = Vec::new();
+                        if self.form.dispatch == "parallel"
+                            && let Some(catalog) = &state.attached
+                            && catalog.mode.as_deref() == Some("manual")
+                            && catalog
+                                .repositories
+                                .iter()
+                                .filter(|repo| !repo.read_only)
+                                .count()
+                                >= 2
+                        {
+                            body = body.child(
+                                button(
+                                    tr("Two independent steps").into(),
+                                    Action::Edit(Edit::Pair),
+                                )
+                                .toggle_state(self.form.pair),
+                            );
+                            if self.form.pair
+                                && let Some(fields) = &self.fields
+                            {
+                                for (index, ((repo, group), [title, instruction, expected])) in
+                                    self.form.routes.iter().zip(fields).enumerate()
+                                {
+                                    body = body.child(Label::new(format!(
+                                        "{} {index}",
+                                        tr("Parallel step")
+                                    )));
+                                    for item in
+                                        catalog.repositories.iter().filter(|item| !item.read_only)
+                                    {
+                                        body = body.child(
+                                            button(
+                                                item.repository_id.clone(),
+                                                Action::Edit(Edit::Route(
+                                                    index,
+                                                    item.repository_id.clone(),
+                                                    false,
+                                                )),
+                                            )
+                                            .toggle_state(repo == &item.repository_id),
+                                        );
+                                    }
+                                    for team in office.teams.iter().filter(|team| team.available) {
+                                        body = body.child(
+                                            button(
+                                                team.group.clone(),
+                                                Action::Edit(Edit::Route(
+                                                    index,
+                                                    team.group.clone(),
+                                                    true,
+                                                )),
+                                            )
+                                            .toggle_state(group == &team.group),
+                                        );
+                                    }
+                                    for editor in [title, instruction, expected] {
+                                        body = body.child(div().w_full().child(editor.clone()));
+                                    }
+                                    steps.push(Step {
+                                        title: title.read(cx).text(cx),
+                                        instruction: instruction.read(cx).text(cx),
+                                        expected_result: expected.read(cx).text(cx),
+                                        group: group.clone(),
+                                        repository_id: Some(repo.clone()),
+                                        depends_on: Vec::new(),
+                                    });
+                                }
+                            }
+                        }
+                        body = body.child(button(
+                            tr("Preview team launch").into(),
+                            preview("teams.start", steps, None, None),
+                        ));
+                    }
+                    if resume && let Some(step) = plan.next_step {
+                        body = body.child(button(
+                            format!("{} {step}", tr("Continue from step")),
+                            preview("teams.resume", vec![], Some(step), None),
+                        ));
+                    }
+                    if handoff {
+                        if let Some(transfer) = &plan.transfer {
+                            body = body
+                                .child(Label::new(format!("→ {}", transfer.target)))
+                                .child(button(
+                                    tr("Cancel transfer").into(),
+                                    preview("teams.handoff", vec![], None, None),
+                                ));
+                        }
+                        for team in office.teams.iter().filter(|team| team.available) {
+                            body = body.child(
+                                button(
+                                    format!("→ {}", team.group),
+                                    Action::Edit(Edit::Target(team.group.clone())),
+                                )
+                                .toggle_state(self.form.target == team.group),
+                            );
+                        }
+                        for item in plan.steps.iter().filter(|item| item.state == "pending") {
+                            body = body.child(
+                                button(
+                                    format!("{} · {}", item.index, item.step.title),
+                                    Action::Edit(Edit::Step(item.index)),
+                                )
+                                .toggle_state(self.form.steps.contains(&item.index)),
+                            );
+                        }
+                        if !self.form.target.is_empty() {
+                            let selected = !self.form.steps.is_empty();
+                            let transfer = Transfer {
+                                target: self.form.target.clone(),
+                                steps: selected.then(|| self.form.steps.iter().copied().collect()),
+                            };
+                            body = body.child(button(
+                                tr(if selected {
+                                    "Assign selected steps"
+                                } else {
+                                    "Transfer remaining steps"
+                                })
+                                .into(),
+                                preview("teams.handoff", vec![], None, Some(transfer)),
+                            ));
+                        }
+                    }
+                }
             }
         }
         if let Some(plan) = &state.plan {
@@ -339,4 +950,72 @@ impl Render for Tab {
         }
         body
     }
+}
+
+fn preview_view(preview: &Preview, language: UiLanguage) -> Div {
+    let tr = |text: &'static str| language.translate(text);
+    let mut body = v_flex()
+        .gap_2()
+        .child(Label::new(format!(
+            "{} · #{} · r{}",
+            preview.action, preview.task_id, preview.revision.0
+        )))
+        .child(Label::new(preview.prompt.clone()));
+    for team in &preview.teams {
+        body = body.child(Label::new(format!(
+            "{} · {} · {}",
+            team.group,
+            team.specialty,
+            team.reason.as_deref().unwrap_or("—")
+        )));
+        for role in &team.roles {
+            body = body.child(Label::new(format!(
+                "{} {} · {} · CLI {} · {} {} · {} {} · {} {}",
+                if role.available { "✓" } else { "×" },
+                role.role,
+                role.backend,
+                role.cli.as_deref().unwrap_or("—"),
+                tr("Model"),
+                role.model.as_deref().unwrap_or("—"),
+                tr("Mode"),
+                role.mode.as_deref().unwrap_or("—"),
+                tr("Effort"),
+                role.effort.as_deref().unwrap_or("—")
+            )));
+        }
+    }
+    for (index, step) in preview.steps.iter().enumerate() {
+        body = body.child(Label::new(format!(
+            "{index} · {} · {} · {}\n{}\n{}",
+            step.group,
+            step.repository_id.as_deref().unwrap_or("—"),
+            step.title,
+            step.instruction,
+            step.expected_result
+        )));
+    }
+    for repo in &preview.repositories {
+        body = body.child(Label::new(format!(
+            "{} · {} · {}\n{}",
+            repo.repository_id,
+            tr(if repo.read_only {
+                "Read only"
+            } else {
+                "Writable copy"
+            }),
+            repo.root,
+            repo.base_sha.as_deref().unwrap_or("—")
+        )));
+    }
+    for (heading, lines) in [
+        ("Project checks", &preview.checks),
+        ("Limitations", &preview.limitations),
+    ] {
+        if !lines.is_empty() {
+            body = body
+                .child(Label::new(tr(heading)))
+                .child(Label::new(lines.join("\n")));
+        }
+    }
+    body
 }
