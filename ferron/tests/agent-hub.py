@@ -1,4 +1,4 @@
-"""Verify the offline IPC fixtures and the pinned Rust client without a live Hub."""
+"""Verify pinned IPC fixtures and optionally exercise a real Hub ACP adapter."""
 
 import argparse
 import hashlib
@@ -107,10 +107,54 @@ def run_executor(script, decision, code, expected):
             raise RuntimeError(f"Unexpected fixture outcome: {result}")
 
 
+def verify_adapter(binary):
+    """Use disposable roots only. A missing grant must never start a task."""
+    binary = binary.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="ferron-acp-") as home:
+        root = Path(home, "A", "Мой проект")
+        root.mkdir(parents=True)
+        env = {"HOME": home, "LANG": "C.UTF-8"}
+        for name in ("DATA_HOME", "CONFIG_HOME", "CACHE_HOME", "RUNTIME_DIR"):
+            path = Path(home, name)
+            path.mkdir(mode=0o700)
+            env["XDG_" + name] = str(path)
+        fixture = Path(__file__).parent / "fixtures/agent-hub/g06/acp.jsonl"
+        requests = [json.loads(line) for line in fixture.read_bytes().splitlines()]
+        for method in ("session/new", "session/load"):
+            frames = [
+                next(row for row in requests if row.get("method") == name)
+                for name in ("initialize", method)
+            ]
+            params = frames[1]["params"]
+            params["cwd"] = str(root)
+            if params["mcpServers"] != []:
+                raise ValueError("Unexpected MCP defaults")
+            params["_meta"]["hub"]["binding_id"] = "unbound-local-test"
+            payload = "".join(json.dumps(frame) + "\n" for frame in frames)
+            result = subprocess.run(
+                [binary, "--acp"], input=payload, cwd=home, env=env,
+                capture_output=True, text=True, timeout=10, check=True,
+            )
+            if "unbound-local-test" in result.stdout + result.stderr:
+                raise ValueError("Adapter disclosed private metadata")
+            hello, refusal = map(json.loads, result.stdout.splitlines())
+            if (hello["id"] != frames[0]["id"]
+                    or hello["result"]["protocolVersion"] != 1
+                    or hello["result"]["agentCapabilities"]["loadSession"] is not True
+                    or refusal["id"] != frames[1]["id"] or "error" not in refusal
+                    or "result" in refusal):
+                raise ValueError("ACP did not reject unbound session")
+            print(f"Real ACP v1 {method} without access denied")
+    print("Agent Hub SHA-256", hashlib.file_digest(binary.open("rb"), "sha256").hexdigest())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ferron", action="store_true", help="Include the GPUI project policy test")
+    parser.add_argument("--adapter", type=Path, help="Optional verified Hub binary for isolated ACP checks")
     args = parser.parse_args()
+    if args.adapter:
+        verify_adapter(args.adapter)
     features = ["--features", "ferron,ferron-tests"] if args.ferron else []
     root = Path(__file__).resolve().parents[2]
     script = verify_package(root / "ferron/tests/fixtures/agent-hub")

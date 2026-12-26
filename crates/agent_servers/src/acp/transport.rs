@@ -87,7 +87,7 @@ pub(super) fn spawn_stdio(
     let builder = ShellBuilder::new(&Shell::System, cfg!(windows))
         .non_interactive()
         .literal_args();
-    let mut child = builder.build_std_command(Some(path.clone()), &arguments);
+    let mut child = builder.build_std_command(Some(path), &arguments);
     child.envs(environment);
     if let Some(cwd) = project.read_with(cx, |project, _cx| {
         if project.is_local() {
