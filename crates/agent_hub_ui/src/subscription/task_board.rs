@@ -2239,14 +2239,6 @@ impl Render for Board {
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
         }
-        if snapshot.configured_context
-            && !self.contexts.open
-            && self.inbox.is_none()
-            && !self.queues.open
-            && self.source.read(cx).working_selection(cx).is_some()
-        {
-            body = body.child(self.extension_buttons(&snapshot, &mut route, window, cx));
-        }
         if self.contexts.open {
             body = body.child(self.render_context(&snapshot, &mut route, window, cx));
         } else if self.inbox.is_some() {
@@ -2845,6 +2837,14 @@ impl Render for Board {
                     ))
                 }
             }
+        }
+        if snapshot.configured_context
+            && !self.contexts.open
+            && self.inbox.is_none()
+            && !self.queues.open
+            && self.source.read(cx).working_selection(cx).is_some()
+        {
+            body = body.child(self.extension_buttons(&snapshot, &mut route, window, cx));
         }
         route.previous.clear();
         self.route = route;

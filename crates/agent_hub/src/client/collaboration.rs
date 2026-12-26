@@ -217,21 +217,11 @@ impl Session {
         execution: &Execution,
         options: &TaskOptions,
         revision: u64,
-        verify: bool,
+        checks: Checks,
     ) -> Result<()> {
         let rules = self.rules()?;
         ensure!(rules.rules_revision.0 == revision, "Rules changed");
-        let command = rules
-            .workflow
-            .as_ref()
-            .and_then(|workflow| workflow.get("command"))
-            .and_then(|command| command.as_str());
-        ensure!(
-            (!verify || rules.workflow.is_none()) && execution.checks.is_empty()
-                || verify
-                    && matches!(execution.checks.as_slice(),[only] if !only.is_empty() && Some(only.as_str())==command),
-            "Verification changed"
-        );
+        validate_checks(&rules, &execution.checks, checks)?;
         ensure!(
             execution.policy == "configured"
                 && execution.approval == "provider"
@@ -241,8 +231,11 @@ impl Session {
                     .iter()
                     .any(|item| item.backend == execution.agent
                         && item.cli.as_ref() == Some(&execution.cli)
-                        && options.model.as_ref().or(item.model.as_ref())
-                            == execution.model.as_ref()),
+                        && same_model(
+                            options.model.as_deref(),
+                            item.model.as_deref(),
+                            execution.model.as_deref()
+                        )),
             "Executor changed"
         );
         Ok(())
@@ -268,7 +261,9 @@ impl Session {
     }
     pub fn template(&mut self, template: wire::Template, revision: u64) -> Result<TemplatePlan> {
         self.refresh(Feature::Templates)?;
-        let rules_revision = self.rules()?.rules_revision;
+        let rules = self.rules()?;
+        validate_template(&rules, template.verification)?;
+        let rules_revision = rules.rules_revision;
         self.check(Feature::Templates)?;
         let plan = self
             .connection
@@ -284,7 +279,7 @@ impl Session {
             &plan.execution,
             &plan.template.options,
             plan.rules_revision.0,
-            plan.template.verification,
+            Checks::Template(plan.template.verification),
         )?;
         Ok(Scoped {
             scope: self.scope,
@@ -301,7 +296,7 @@ impl Session {
             &plan.execution,
             &plan.template.options,
             plan.rules_revision.0,
-            plan.template.verification,
+            Checks::Template(plan.template.verification),
         )?;
         self.pending = Some(Write::Save(wire::Save {
             project_id: self.project.project_id.clone(),
@@ -344,6 +339,47 @@ impl Session {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Checks {
+    Project,
+    Template(bool),
+    Opinion,
+}
+fn validate_template(rules: &Rules, required: bool) -> Result<()> {
+    ensure!(
+        !rules.isolate_new_tasks,
+        "Automatic isolation not supported"
+    );
+    ensure!(
+        !required || rules.workflow.is_some(),
+        "Project check required"
+    );
+    Ok(())
+}
+fn validate_checks(rules: &Rules, checks: &[String], policy: Checks) -> Result<()> {
+    if let Checks::Template(required) = policy {
+        validate_template(rules, required)?;
+    }
+    if matches!(policy, Checks::Opinion) || rules.workflow.is_none() {
+        ensure!(checks.is_empty(), "Unexpected checks");
+    } else {
+        let command = rules
+            .workflow
+            .as_ref()
+            .and_then(|workflow| workflow.get("command"))
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.trim().is_empty() && !value.contains('\0'))
+            .context("Invalid verification command")?;
+        ensure!(
+            matches!(checks,[only] if only==command),
+            "Verification changed"
+        );
+    }
+    Ok(())
+}
+fn same_model(explicit: Option<&str>, inherited: Option<&str>, shown: Option<&str>) -> bool {
+    explicit.or(inherited) == shown
+}
 fn rejected(error: &hub_client::Error) -> bool {
     matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,hub_protocol::Kind::OutcomeUnknown|hub_protocol::Kind::Unknown))
 }
@@ -418,7 +454,11 @@ impl Session {
             &plan.execution,
             &request.options,
             plan.rules_revision.0,
-            !selection.opinion,
+            if selection.opinion {
+                Checks::Opinion
+            } else {
+                Checks::Project
+            },
         )?;
         self.proposal = Some((request, plan.clone()));
         Ok(plan)
@@ -443,7 +483,11 @@ impl Session {
             &plan.execution,
             &request.options,
             plan.rules_revision.0,
-            assign,
+            if assign {
+                Checks::Project
+            } else {
+                Checks::Opinion
+            },
         )?;
         self.check(Feature::Handoff)?;
         let operation = OperationId(Uuid::new_v4());
@@ -521,6 +565,37 @@ mod tests {
         };
         assert!(item.check(origin).is_ok());
         assert!(item.check(Uuid::new_v4()).is_err());
+    }
+    #[test]
+    fn effective_model_must_still_match() {
+        assert!(same_model(None, Some("M1"), Some("M1")));
+        assert!(!same_model(None, Some("M2"), Some("M1")));
+        assert!(!same_model(None, None, Some("M1")));
+        assert!(same_model(Some("M1"), Some("M2"), Some("M1")));
+    }
+    #[test]
+    fn templates_do_not_disable_project_checks_and_opinions_never_run_them() {
+        let mut rules = Rules {
+            project_id: hub_protocol::ProjectId("p".into()),
+            rules_revision: Counter(1),
+            enabled: true,
+            text: String::new(),
+            isolate_new_tasks: false,
+            git: None,
+            workflow: None,
+        };
+        assert!(validate_checks(&rules, &[], Checks::Template(true)).is_err());
+        assert!(validate_checks(&rules, &[], Checks::Template(false)).is_ok());
+        rules.workflow = Some(serde_json::json!({"command":"check"}));
+        let checks = ["check".into()];
+        for required in [true, false] {
+            assert!(validate_checks(&rules, &checks, Checks::Template(required)).is_ok());
+            assert!(validate_checks(&rules, &[], Checks::Template(required)).is_err());
+        }
+        assert!(validate_checks(&rules, &[], Checks::Opinion).is_ok());
+        assert!(validate_checks(&rules, &checks, Checks::Opinion).is_err());
+        rules.isolate_new_tasks = true;
+        assert!(validate_checks(&rules, &checks, Checks::Template(false)).is_err());
     }
     #[test]
     fn permission_groups_are_independent() {

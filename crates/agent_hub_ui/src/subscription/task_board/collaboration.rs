@@ -213,15 +213,18 @@ impl Board {
                 Feature::Handoff => "handoff",
                 Feature::Chat => "interactions + acp",
             };
-            body = body.child(route.button(
-                Control::Collaborate(Click::Access(feature)),
-                Button::new(
-                    ("collaboration", route.stops.len()),
-                    format!("{label} · tasks.read + tasks.write + {rights}"),
-                ),
-                window,
-                cx,
-            ));
+            body = body
+                .child(
+                    Label::new(format!("tasks.read + tasks.write + {rights}"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(route.button(
+                    Control::Collaborate(Click::Access(feature)),
+                    Button::new(("collaboration", route.stops.len()), label),
+                    window,
+                    cx,
+                ));
         }
         body
     }
@@ -544,7 +547,15 @@ impl Board {
                 "Ожидание Hub · проверьте Desktop",
             )));
         }
-        if form.failed {
+        if form.failed && form.session.is_none() {
+            body = body.child(
+                Label::new(tr(
+                    "Requires Hub IPC 1.7 and explicit access in Desktop.",
+                    "Нужны Hub IPC 1.7 и явное разрешение в Desktop.",
+                ))
+                .color(Color::Warning),
+            );
+        } else if form.failed {
             body=body.child(Label::new(tr("Unavailable or changed. Check access, rules and revision. Draft retained.","Недоступно или изменилось. Проверьте доступ, правила и редакцию. Черновик сохранён.")).color(Color::Warning));
         }
         if let Some(operation) = form.session.as_ref().and_then(Session::unresolved) {
@@ -674,7 +685,10 @@ impl Board {
             }
             button!(
                 Click::Verification,
-                tr("Use project check", "Проверка из правил проекта"),
+                tr(
+                    "Require a configured check",
+                    "Требовать настроенную проверку"
+                ),
                 form.verify
             );
             button!(
