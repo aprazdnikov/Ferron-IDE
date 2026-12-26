@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod agent_hub;
 pub mod connection;
 pub mod git_preview;
