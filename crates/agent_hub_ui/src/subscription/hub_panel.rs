@@ -226,6 +226,26 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         let focus = cx.focus_handle();
         let keys = cx.listener(
             |this: &mut HubPanel, event: &gpui::KeystrokeEvent, window, cx| {
+                if this.overview
+                    && this.focus.is_focused(window)
+                    && !event.keystroke.modifiers.modified()
+                {
+                    let offset = match event.keystroke.key.as_str() {
+                        "up" | "left" => Some(Filter::ALL.len() - 1),
+                        "down" | "right" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(offset) = offset
+                        && let Some(current) =
+                            Filter::ALL.iter().position(|filter| *filter == this.filter)
+                        && let Some(next) = Filter::ALL.get((current + offset) % Filter::ALL.len())
+                    {
+                        this.filter = *next;
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
                 if !this.focus.contains_focused(window, cx)
                     || this.testing()
                     || !this.source.read(cx).can_request_write(cx)
@@ -582,9 +602,13 @@ impl Render for HubPanel {
                         },
                     )
                     .when(enabled(cx) && !self.testing(), |header| {
-                        header.child(Button::new("manage-hub", label("Connection")).on_click(
-                            |_, window, cx| window.dispatch_action(Box::new(ConnectProject), cx),
-                        ))
+                        header.child(
+                            IconButton::new("manage-hub", IconName::Settings)
+                                .tooltip(Tooltip::text(label("Connection")))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(ConnectProject), cx)
+                                }),
+                        )
                     }),
             );
         #[cfg(feature = "test-client")]
@@ -863,6 +887,7 @@ impl Render for Counters {
                             if let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx) {
                                 panel.update(cx, |panel, cx| {
                                     panel.filter = filter;
+                                    panel.focus.focus(window, cx);
                                     if writable {
                                         panel.overview = true;
                                         if let Some((_, board)) = &panel.live {

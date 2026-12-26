@@ -634,7 +634,7 @@ impl Render for Tab {
             }
         }
         if let Some((draft, preview)) = &self.preview {
-            return preview_view(draft, preview, language)
+            return preview_view(draft, preview, state.plan.as_ref(), language)
                 .child(button(
                     tr("Confirm this plan").into(),
                     Action::Confirm(preview.preview_id.clone()),
@@ -807,7 +807,7 @@ impl Render for Tab {
                     .filter(|_| !start)
                     .unwrap_or(&self.form.group);
                 body = body.child(Label::new(format!("{} · {group}", tr("Team floor"))));
-                if start || plan.group.is_none() {
+                if start {
                     for team in office.teams.iter().filter(|team| team.available) {
                         body = body.child(
                             button(
@@ -819,7 +819,7 @@ impl Render for Tab {
                     }
                 }
                 body = body.child(Label::new(tr("Dispatch")));
-                for dispatch in plan.dispatches.iter().filter(|_| start || resume) {
+                for dispatch in plan.dispatches.iter().filter(|_| start) {
                     body = body.child(
                         button(
                             dispatch.clone(),
@@ -923,11 +923,19 @@ impl Render for Tab {
                             preview("teams.start", steps, None, None),
                         ));
                     }
-                    if resume && let Some(step) = plan.next_step {
-                        body = body.child(button(
-                            format!("{} {step}", tr("Continue from step")),
-                            preview("teams.resume", vec![], Some(step), None),
-                        ));
+                }
+                if resume {
+                    for &step in &plan.resume_steps {
+                        if let Ok(query) = plan.resume_preview(step) {
+                            let label = agent_hub::client::teams::resume_label(plan, step);
+                            body = body.child(Label::new(tr(label))).child(
+                                button(
+                                    format!("{} {step}", tr("Continue from step")),
+                                    Action::Preview(Box::new(Draft::Team(query))),
+                                )
+                                .toggle_state(Some(step) == plan.next_step),
+                            );
+                        }
                     }
                 }
                 if handoff && let Some(dispatch) = &plan.dispatch {
@@ -1086,7 +1094,12 @@ impl Render for Tab {
     }
 }
 
-fn preview_view(draft: &Draft, preview: &Preview, language: UiLanguage) -> Div {
+fn preview_view(
+    draft: &Draft,
+    preview: &Preview,
+    plan: Option<&Plan>,
+    language: UiLanguage,
+) -> Div {
     let tr = |text: &'static str| language.translate(text);
     let mut body = v_flex()
         .gap_2()
@@ -1095,6 +1108,15 @@ fn preview_view(draft: &Draft, preview: &Preview, language: UiLanguage) -> Div {
             preview.action, preview.task_id, preview.revision.0
         )))
         .child(Label::new(preview.prompt.clone()));
+    if let Draft::Team(query) = draft
+        && let Some(step) = query.step
+        && let Some(plan) = plan
+    {
+        body = body.child(
+            Label::new(tr(agent_hub::client::teams::resume_label(plan, step)))
+                .color(Color::Warning),
+        );
+    }
     for (name, value) in draft.choices() {
         body = body.child(
             Label::new(format!("{} · {value}", tr(name))).weight(gpui::FontWeight::SEMIBOLD),

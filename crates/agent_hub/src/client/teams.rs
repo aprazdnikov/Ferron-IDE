@@ -386,7 +386,7 @@ impl Draft {
                         && query.expected_revision.0 == card.revision.0
                         && query.rules_revision.0 == plan.rules_revision.0
                         && allows(&plan.allowed_actions, &query.action)
-                        && (query.action == "teams.handoff"
+                        && (query.action != "teams.start"
                             || allows(&plan.dispatches, &query.dispatch))
                         && query.run_token == plan.run_token,
                     "Plan changed"
@@ -439,14 +439,7 @@ impl Draft {
                             }
                         }
                     }
-                    "teams.resume" => ensure!(
-                        query.step.is_some()
-                            && query.step == plan.next_step
-                            && query.run_token.is_none()
-                            && query.steps.is_empty()
-                            && query.transfer.is_none(),
-                        "Invalid continuation"
-                    ),
+                    "teams.resume" => verify_resume(plan, query)?,
                     "teams.handoff" => {
                         let expected = plan
                             .handoff_preview(query.transfer.clone())
@@ -693,6 +686,25 @@ impl Session {
     }
 }
 
+fn verify_resume(plan: &Plan, query: &TeamPreview) -> Result<()> {
+    let step = query.step.context("No resume point")?;
+    let expected = plan
+        .resume_preview(step)
+        .map_err(|_| anyhow::anyhow!("Point no longer available"))?;
+    ensure!(same(query, &expected)?, "Resume point changed");
+    Ok(())
+}
+pub fn resume_label(plan: &Plan, step: usize) -> &'static str {
+    if plan.steps.is_empty() {
+        "Plan again"
+    } else if plan.next_step.is_some_and(|next| step < next) {
+        "Repeat on current files without rollback"
+    } else if step == plan.steps.len() {
+        "Checks and review only"
+    } else {
+        "Continue from step"
+    }
+}
 pub fn same_attempt(shown: &Plan, current: &Plan) -> bool {
     shown.project_id == current.project_id
         && shown.task_id == current.task_id
@@ -767,6 +779,37 @@ mod tests {
                 Some(&(title, detail.to_owned()))
             );
         }
+        Ok(())
+    }
+    #[test]
+    fn only_offered_resume_points_survive_confirmation() -> Result<()> {
+        let mut plan: Plan = example("19", "result")?;
+        assert_eq!(plan.resume_steps, [2, 1, 0]);
+        for step in &plan.resume_steps {
+            let query = plan
+                .resume_preview(*step)
+                .map_err(|_| anyhow::anyhow!("Missing point"))?;
+            verify_resume(&plan, &query)?;
+        }
+        assert_eq!(resume_label(&plan, 2), "Checks and review only");
+        assert_eq!(
+            resume_label(&plan, 0),
+            "Repeat on current files without rollback"
+        );
+        let earlier = plan
+            .resume_preview(1)
+            .map_err(|_| anyhow::anyhow!("Missing point"))?;
+        plan.resume_steps.truncate(1);
+        assert!(verify_resume(&plan, &earlier).is_err());
+        let mut gap: Plan = example("19", "result")?;
+        gap.steps.first_mut().context("Step")?.state = "pending".into();
+        gap.next_step = Some(0);
+        gap.resume_steps = vec![0];
+        assert!(gap.resume_preview(0).is_ok());
+        assert!(gap.resume_preview(1).is_err());
+        let planning: Plan = example("20", "result")?;
+        assert!(planning.resume_preview(0).is_ok());
+        assert_eq!(resume_label(&planning, 0), "Plan again");
         Ok(())
     }
     #[test]
