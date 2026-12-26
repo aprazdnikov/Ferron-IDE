@@ -47,3 +47,16 @@ the selected input. At 32 attempts, acp and tasks.assign are unavailable
 (limit_exceeded). A supported second opinion has its own attempt budget.
 Back up profile data while stopped. Restore the separate pre-G06 copy for a
 downgrade, keeping the newer book and template data separately.
+
+### Offering another agent
+
+On subscribed 1.7 connections with write and handoff, refresh agents.list after
+a turn. Match tasks.get.backend to an entry such as
+`{"backend":"codex","state":"unavailable","authorization":"unknown","reason":"quota_exhausted"}`.
+This advisory is based only on the local Codex app-server's structured primary
+window at exactly 100% with a future reset. It lasts at most 60 seconds,
+ending sooner on reset, replacement update or owner restart. Other backends
+and missing evidence do not imply a known remaining balance. Neither a text
+message nor a Hub size/attempt limit counts. Only offer available alternatives
+when tasks.assign is advertised. Require handoff.preview, user choice and
+confirmation as usual. Never switch or start automatically.
