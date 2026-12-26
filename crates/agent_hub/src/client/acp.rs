@@ -37,6 +37,11 @@ pub struct Bookmark {
     profile: Option<Directory>,
 }
 impl Bookmark {
+    pub(super) fn mark_inactive(&mut self) {
+        self.link.run_token = None;
+        self.operation = None;
+    }
+
     pub(super) fn matches(&self, task: &str, root: &std::path::Path) -> bool {
         self.link.task_id == task
             && self.directory.matches(root)
@@ -119,12 +124,19 @@ impl Chat {
             .zip(state.link.clone())
             .map(|(session, link)| Bookmark {
                 session,
+                operation: link.run_token.as_ref().and_then(|_| {
+                    state
+                        .prompt
+                        .as_ref()
+                        .map(|(_, operation)| *operation)
+                        .or_else(|| {
+                            self.resume
+                                .as_ref()
+                                .filter(|saved| saved.link == link)
+                                .and_then(|saved| saved.operation)
+                        })
+                }),
                 link,
-                operation: state
-                    .prompt
-                    .as_ref()
-                    .map(|(_, operation)| *operation)
-                    .or_else(|| self.resume.as_ref().and_then(|saved| saved.operation)),
                 directory: self.directory.clone(),
                 profile: self.profile.clone(),
             }))
@@ -177,9 +189,9 @@ impl Chat {
                     );
                     if let Some(token) = &saved.link.run_token {
                         frame["params"]["_meta"]["hub"]["run_token"] = json!(token);
-                    }
-                    if let Some(operation) = saved.operation {
-                        frame["params"]["_meta"]["hub"]["operation_id"] = json!(operation);
+                        if let Some(operation) = saved.operation {
+                            frame["params"]["_meta"]["hub"]["operation_id"] = json!(operation);
+                        }
                     }
                 }
                 if let Some(session) = session {
@@ -542,6 +554,53 @@ mod tests {
                 &json!({"method":"session/cancel","params":{"sessionId":"s"}}).to_string(),
             )?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn completed_reload_drops_operation_before_next_load() -> Result<()> {
+        let (_directory, first) = chat()?;
+        open(&first, "session/new")?;
+        let active = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":"one"}});
+        first.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":active}}).to_string())?;
+        let mut saved = first.bookmark()?.context("active bookmark")?;
+        let operation = Uuid::new_v4();
+        saved.operation = Some(operation);
+        let (_directory, mut resumed) = chat()?;
+        resumed.resume = Some(saved);
+        let load = |chat: &Chat| -> Result<Value> {
+            let frame =
+                json!({"method":"session/load","id":2,"params":{"cwd":chat.root,"sessionId":"s"}});
+            Ok(serde_json::from_str(&chat.outgoing(&frame.to_string())?)?)
+        };
+        let request = load(&resumed)?;
+        let metadata = &request["params"]["_meta"]["hub"];
+        assert_eq!(metadata["run_token"], "one");
+        assert_eq!(metadata["operation_id"], operation.to_string());
+        resumed.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":active}}).to_string())?;
+        assert_eq!(
+            resumed.bookmark()?.context("active")?.operation,
+            Some(operation)
+        );
+        let history = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":null}});
+        resumed.incoming(&json!({"method":"session/update","params":{"sessionId":"s","_meta":history,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"end_turn"}}}}).to_string())?;
+        let (_directory, mut reopened) = chat()?;
+        reopened.resume = resumed.bookmark()?;
+        assert!(
+            reopened
+                .resume
+                .as_ref()
+                .context("history")?
+                .operation
+                .is_none()
+        );
+        let next = load(&reopened)?;
+        let metadata = &next["params"]["_meta"]["hub"];
+        assert!(metadata.get("run_token").is_none() && metadata.get("operation_id").is_none());
+        reopened
+            .incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":history}}).to_string())?;
+        reopened.outgoing(&json!({"id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"next"}]}}).to_string())?;
+        assert_ne!(reopened.pending()?.context("new operation")?, operation);
         Ok(())
     }
 

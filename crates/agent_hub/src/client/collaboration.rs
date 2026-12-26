@@ -195,7 +195,7 @@ impl Session {
             "acp.resume"
         } else {
             if let Some(saved) = &mut resume {
-                saved.link.run_token = None;
+                saved.mark_inactive();
             }
             "acp"
         };
