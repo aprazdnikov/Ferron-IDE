@@ -798,7 +798,7 @@ impl Render for Tab {
                 ));
             }
         }
-        if self.task.is_some() {
+        if state.attached.is_some() {
             body = body.child(
                 button(
                     tr("Show file indicators").into(),
@@ -1220,8 +1220,8 @@ impl Render for Tab {
 
 fn wait_label(language: UiLanguage, reason: &str) -> String {
     let label = match reason {
-        "approval" => "Waiting for approval",
-        "parallel" => "Waiting for parallel steps",
+        "approval" => "Approval",
+        "parallel" => "Parallel steps",
         "team_busy" => "Team busy",
         _ => return reason.to_owned(),
     };

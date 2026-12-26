@@ -210,7 +210,7 @@ impl Session {
         for delay in [40, 120, 320] {
             match self.read_snapshot(task) {
                 Err(error) if error.is::<ChangedSnapshot>() => {
-                    smol::block_on(smol::Timer::after(std::time::Duration::from_millis(delay)));
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
                 }
                 result => return result,
             }
@@ -998,6 +998,27 @@ mod tests {
         std::fs::create_dir(&root)?;
         assert_eq!(receipts.operation(&renewed, &root)?, None);
         Ok(())
+    }
+    #[test]
+    fn snapshot_refresh_excludes_revocation_and_unsupported_protocol() {
+        for kind in [
+            Kind::Unavailable,
+            Kind::StaleRevision,
+            Kind::StaleRules,
+            Kind::StaleResult,
+            Kind::StaleRun,
+        ] {
+            assert!(read_failure(hub_client::Error::Protocol(kind)).is::<ChangedSnapshot>());
+        }
+        for kind in [
+            Kind::AccessDenied,
+            Kind::WrongProject,
+            Kind::Expired,
+            Kind::Unsupported,
+            Kind::OutcomeUnknown,
+        ] {
+            assert!(!read_failure(hub_client::Error::Protocol(kind)).is::<ChangedSnapshot>());
+        }
     }
     #[test]
     fn handoff_only_normalizes_own_busy_floor() -> Result<()> {
