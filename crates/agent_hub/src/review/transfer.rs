@@ -1,11 +1,11 @@
 use anyhow::{Context, Result, ensure};
+use smol::{io::AsyncWriteExt, process::Command};
 use std::{
     collections::BTreeSet,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
-fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
+async fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
     let mut child = Command::new("git")
         .current_dir(root)
         .args([
@@ -33,9 +33,10 @@ fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
             .stdin
             .take()
             .context("missing stdin")?
-            .write_all(text.as_bytes())?;
+            .write_all(text.as_bytes())
+            .await?;
     }
-    let output = child.wait_with_output()?;
+    let output = child.output().await?;
     ensure!(output.status.success(), "Git refused operation");
     Ok(String::from_utf8(output.stdout)?)
 }
@@ -49,19 +50,24 @@ struct CopyState {
     changes: String,
 }
 impl CopyState {
-    fn read(path: &Path, base: &str) -> Result<Self> {
+    async fn read(path: &Path, base: &str) -> Result<Self> {
         let identity = same_file::Handle::from_path(path)?;
         ensure!(
             path.canonicalize()? == path
-                && Path::new(git(path, &["rev-parse", "--show-toplevel"], None)?.trim_end())
-                    == path,
+                && Path::new(
+                    git(path, &["rev-parse", "--show-toplevel"], None)
+                        .await?
+                        .trim_end()
+                ) == path,
             "wrong checkout"
         );
-        let branch = git(path, &["symbolic-ref", "--short", "HEAD"], None)?;
-        let head = git(path, &["rev-parse", "HEAD"], None)?;
-        let index = git(path, &["ls-files", "--stage", "-z"], None)?;
+        let branch = git(path, &["symbolic-ref", "--short", "HEAD"], None).await?;
+        let head = git(path, &["rev-parse", "HEAD"], None).await?;
+        let index = git(path, &["ls-files", "--stage", "-z"], None).await?;
         ensure!(
-            git(path, &["ls-files", "--unmerged"], None)?.is_empty(),
+            git(path, &["ls-files", "--unmerged"], None)
+                .await?
+                .is_empty(),
             "unmerged index"
         );
         let changes = git(
@@ -79,7 +85,8 @@ impl CopyState {
                 "--",
             ],
             None,
-        )?;
+        )
+        .await?;
         Ok(Self {
             path: path.into(),
             identity,
@@ -98,13 +105,13 @@ pub struct Transfer {
     blocks: Vec<String>,
 }
 impl Transfer {
-    pub fn inspect(source: &Path, target: &Path, base: &str) -> Result<Self> {
+    pub async fn inspect(source: &Path, target: &Path, base: &str) -> Result<Self> {
         ensure!(
             matches!(base.len(), 40 | 64) && base.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "missing base"
         );
-        let source = CopyState::read(source, base)?;
-        let target = CopyState::read(target, base)?;
+        let source = CopyState::read(source, base).await?;
+        let target = CopyState::read(target, base).await?;
         ensure!(
             source.identity != target.identity && target.head.trim() == base,
             "wrong base"
@@ -114,7 +121,8 @@ impl Transfer {
                 &source.path,
                 &["ls-files", "--others", "--exclude-standard"],
                 None
-            )?
+            )
+            .await?
             .is_empty(),
             "untracked files require manual Git"
         );
@@ -165,7 +173,7 @@ impl Transfer {
     pub fn branch(&self) -> &str {
         self.target.branch.trim()
     }
-    pub fn apply(&self, choice: &[usize], allowed: impl Fn() -> bool) -> Result<()> {
+    pub async fn apply(&self, choice: &[usize], allowed: impl Fn() -> bool) -> Result<()> {
         let selected: BTreeSet<_> = choice.iter().copied().collect();
         ensure!(
             allowed() && !selected.is_empty() && selected.len() == choice.len(),
@@ -184,27 +192,29 @@ impl Transfer {
             patch.push_str("@@ ");
             patch.push_str(body);
         }
-        let verify = || -> Result<()> {
+        let verify = async || -> Result<()> {
             ensure!(
                 allowed()
-                    && CopyState::read(&self.source.path, &self.base)? == self.source
-                    && CopyState::read(&self.target.path, &self.base)? == self.target,
+                    && CopyState::read(&self.source.path, &self.base).await? == self.source
+                    && CopyState::read(&self.target.path, &self.base).await? == self.target,
                 "stale selection"
             );
             Ok(())
         };
-        verify()?;
+        verify().await?;
         git(
             &self.target.path,
             &["apply", "--check", "--whitespace=nowarn", "-"],
             Some(&patch),
-        )?;
-        verify()?;
+        )
+        .await?;
+        verify().await?;
         git(
             &self.target.path,
             &["apply", "--whitespace=nowarn", "-"],
             Some(&patch),
-        )?;
+        )
+        .await?;
         Ok(())
     }
 }
@@ -215,43 +225,135 @@ mod tests {
     use std::fs;
     #[test]
     fn apply_conflict_writes_nothing() -> Result<()> {
-        let home = tempfile::tempdir()?;
-        let source = home.path().join("source");
-        let target = home.path().join("target");
-        fs::create_dir(&source)?;
-        git(&source, &["init", "-b", "main"], None)?;
-        for name in ["a", "b", "other"] {
-            fs::write(source.join(name), "original\n")?;
-        }
-        git(&source, &["add", "."], None)?;
-        git(
-            &source,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=test@example.org",
-                "commit",
-                "-m",
-                "base",
-            ],
-            None,
-        )?;
-        git(home.path(), &["clone", "source", "target"], None)?;
-        let base = git(&source, &["rev-parse", "HEAD"], None)?;
-        fs::write(source.join("a"), "fixed\n")?;
-        fs::write(source.join("b"), "also fixed\n")?;
-        fs::write(target.join("other"), "local\n")?;
-        fs::write(target.join("b"), "conflict\n")?;
-        let plan = Transfer::inspect(&source, &target, base.trim())?;
-        assert!(plan.apply(&[0, 1], || true).is_err());
-        assert_eq!(fs::read_to_string(target.join("a"))?, "original\n");
-        assert!(plan.apply(&[0], || false).is_err());
-        plan.apply(&[0], || true)?;
-        assert_eq!(fs::read_to_string(target.join("a"))?, "fixed\n");
-        assert_eq!(fs::read_to_string(target.join("other"))?, "local\n");
-        assert_eq!(fs::read_to_string(target.join("b"))?, "conflict\n");
-        assert!(plan.apply(&[0], || true).is_err());
-        Ok(())
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let source = home.path().join("source");
+            let target = home.path().join("target");
+            fs::create_dir(&source)?;
+            git(&source, &["init", "-b", "main"], None).await?;
+            for name in ["a", "b", "other"] {
+                fs::write(source.join(name), "original\n")?;
+            }
+            git(&source, &["add", "."], None).await?;
+            git(
+                &source,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-m",
+                    "base",
+                ],
+                None,
+            )
+            .await?;
+            git(home.path(), &["clone", "source", "target"], None).await?;
+            let base = git(&source, &["rev-parse", "HEAD"], None).await?;
+            fs::write(source.join("a"), "fixed\n")?;
+            fs::write(source.join("b"), "also fixed\n")?;
+            fs::write(target.join("other"), "local\n")?;
+            fs::write(target.join("b"), "conflict\n")?;
+            let plan = Transfer::inspect(&source, &target, base.trim()).await?;
+            assert!(plan.apply(&[0, 1], || true).await.is_err());
+            assert_eq!(fs::read_to_string(target.join("a"))?, "original\n");
+            assert!(plan.apply(&[0], || false).await.is_err());
+            plan.apply(&[0], || true).await?;
+            assert_eq!(fs::read_to_string(target.join("a"))?, "fixed\n");
+            assert_eq!(fs::read_to_string(target.join("other"))?, "local\n");
+            assert_eq!(fs::read_to_string(target.join("b"))?, "conflict\n");
+            assert!(plan.apply(&[0], || true).await.is_err());
+            Ok(())
+        })
+    }
+    #[test]
+    fn selected_hunk_repairs_only_the_target_test() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let source = home.path().join("worktree");
+            let target = home.path().join("A/магазин");
+            let sibling = home.path().join("B/магазин");
+            fs::create_dir_all(&target)?;
+            fs::create_dir_all(&sibling)?;
+            fs::write(sibling.join("marker"), "B")?;
+            git(&target, &["init", "-b", "main"], None).await?;
+            let original = format!(
+                "answer = 0\n{}assert answer == 42\n# original\n",
+                "\n".repeat(12)
+            );
+            fs::write(target.join("check.py"), &original)?;
+            fs::write(target.join("notes"), "base")?;
+            git(&target, &["add", "."], None).await?;
+            git(
+                &target,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-m",
+                    "base",
+                ],
+                None,
+            )
+            .await?;
+            git(&target, &["clone", "--bare", ".", "../../remote.git"], None).await?;
+            git(
+                &target,
+                &["worktree", "add", "-b", "fix", "../../worktree"],
+                None,
+            )
+            .await?;
+            let head = git(&target, &["rev-parse", "HEAD"], None).await?;
+            let index = git(&target, &["ls-files", "--stage"], None).await?;
+            let passes = async |root: &Path| -> Result<bool> {
+                let output = Command::new("python3")
+                    .args(["-I", "check.py"])
+                    .current_dir(root)
+                    .output()
+                    .await?;
+                ensure!(
+                    output.status.success()
+                        || String::from_utf8_lossy(&output.stderr).contains("AssertionError"),
+                    "fixture failed"
+                );
+                Ok(output.status.success())
+            };
+            fs::write(target.join("notes"), "local")?;
+            assert!(!passes(&target).await?);
+            fs::write(
+                source.join("check.py"),
+                original
+                    .replace("= 0", "= 42")
+                    .replace("original", "changed"),
+            )?;
+            assert!(passes(&source).await?);
+            let plan = Transfer::inspect(&source, &target, head.trim()).await?;
+            assert_eq!(plan.blocks().len(), 2);
+            fs::write(source.join("notes"), "late")?;
+            assert!(plan.apply(&[0], || true).await.is_err());
+            assert!(!passes(&target).await?);
+            fs::write(source.join("notes"), "base")?;
+            let plan = Transfer::inspect(&source, &target, head.trim()).await?;
+            plan.apply(&[0], || true).await?;
+            assert!(passes(&target).await?);
+            assert_eq!(
+                fs::read_to_string(target.join("check.py"))?,
+                original.replace("= 0", "= 42")
+            );
+            assert_eq!(git(&target, &["rev-parse", "HEAD"], None).await?, head);
+            assert_eq!(git(&target, &["ls-files", "--stage"], None).await?, index);
+            assert_eq!(fs::read_to_string(target.join("notes"))?, "local");
+            assert_eq!(fs::read_to_string(sibling.join("marker"))?, "B");
+            fs::write(source.join("notes"), [0, 1, 2])?;
+            assert!(
+                Transfer::inspect(&source, &target, head.trim())
+                    .await
+                    .is_err()
+            );
+            Ok(())
+        })
     }
 }

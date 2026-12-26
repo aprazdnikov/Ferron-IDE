@@ -19,6 +19,7 @@ hub-client = { path = "../../vendor/agent-hub/crates/hub-client" }
 hub-protocol = { path = "../../vendor/agent-hub/crates/hub-protocol" }
 rustix = { workspace = true, features = ["net", "process", "event"] }
 same-file = "1"
+smol.workspace = true
 chrono.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 serde = { workspace = true, features = ["derive"] }
