@@ -738,13 +738,13 @@ impl Board {
             if let Some((execution, prompt, enabled)) = result {
                 body = body
                     .child(Label::new(format!(
-                        "{} · {} · {} · {} · approval={} · network={}\n{}",
+                        "{} · {} · {} · {} · approval={} · network={} · {} · source_writable={}\n{}",
                         execution.agent,
                         execution.cli,
                         execution.model.as_deref().unwrap_or("?"),
                         execution.policy,
                         execution.approval,
-                        execution.network,
+                        execution.network,execution.workspace,execution.source_writable,
                         execution.checks.join("\n")
                     )))
                     .child(Label::new(prompt.clone()));

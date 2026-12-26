@@ -1,7 +1,7 @@
 //! Optional IPC 1.7 operations. A preview is never a mutation.
 use super::{
     Counter, Kind, Method, OperationId, ProjectId, Receipt, Response, TaskOptions, context::Source,
-    review::Execution, schema,
+    schema,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ macro_rules! record {
  pub struct $name {$(pub $field:$ty),*}
  };
 }
+record!(Execution {agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>,workspace:String,source_writable:bool});
 record!(Template {template_id:String,title:String,backend:String,options:TaskOptions,instruction:String,git_mode:String,verification:bool,reviewer:Option<String>});
 record!(Version {template_id:String,revision:Counter,template:Option<Template>,builtin:bool});
 record!(List { project_id: ProjectId });
@@ -112,6 +113,9 @@ fn execution(agent: &str, options: &TaskOptions, e: &Execution) -> bool {
     !agent.is_empty()
         && agent == e.agent
         && !e.cli.trim().is_empty()
+        && e.policy == "configured"
+        && e.approval == "provider"
+        && e.network
         && options.model.as_ref().is_none_or(|m| Some(m) == e.model.as_ref())
 }
 fn unique(items: &[Version]) -> bool {
@@ -123,7 +127,7 @@ methods! {
  Save=>Change,"templates.save","templates",|q,r|q.project_id,q.operation_id==r.operation_id && !r.deleted && q.template.template_id==r.template_id && q.expected_revision.0.checked_add(1)==Some(r.revision.0);
  Delete=>Change,"templates.delete","templates",|q,r|q.project_id,q.operation_id==r.operation_id && r.deleted && q.template_id==r.template_id && q.expected_revision.0.checked_add(1)==Some(r.revision.0);
  TemplatePreview=>TemplatePlan,"templates.preview","templates",|q,r|q.project_id,same(&q.template,&r.template) && r.revision.0==q.expected_revision.0 && r.rules_revision.0==q.rules_revision.0 && execution(&q.template.backend,&q.template.options,&r.execution) && !r.prompt.is_empty();
- Preview=>Plan,"handoff.preview","handoff",|q,r|q.project_id,q.task_id==r.task_id && q.expected_revision.0==r.revision.0 && q.rules_revision.0==r.rules_revision.0 && execution(&q.backend,&q.options,&r.execution) && !r.prompt.is_empty() && r.allowed_actions.iter().all(|a|*a==q.action);
+ Preview=>Plan,"handoff.preview","handoff",|q,r|q.project_id,q.task_id==r.task_id && q.expected_revision.0==r.revision.0 && q.rules_revision.0==r.rules_revision.0 && execution(&q.backend,&q.options,&r.execution) && match q.action.as_str(){"tasks.assign"=>r.execution.workspace=="workspace" && r.execution.source_writable,"tasks.second_opinion"=>r.execution.workspace=="temporary" && !r.execution.source_writable && r.execution.checks.is_empty(),_=>false} && !r.prompt.is_empty() && r.allowed_actions.iter().all(|a|*a==q.action);
  Assign=>Receipt,"tasks.assign","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && r.task.task_id==q.preview.task_id && q.preview.expected_revision.0.checked_add(1)==Some(r.task.revision.0) && !r.task.archived && r.active.is_none();
  SecondOpinion=>Receipt,"tasks.second_opinion","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && !r.task.task_id.is_empty() && r.task.task_id!=q.preview.task_id && r.task.opinion_of.as_ref()==Some(&q.preview.task_id) && !r.task.archived && matches!(r.task.status,crate::TaskStatus::Planned) && r.task.revision.0==1 && r.active.is_none();
 }

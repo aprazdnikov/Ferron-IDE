@@ -8,4 +8,4 @@ e5373f6ae08922221d16cbe20c38c93d4a24fb23ada9c6c1c2dc67fb576769f5  crates/hub-pro
 f0aff9b7fa4410f9901a0f762111872c89e1c3c1026f987d381e31602bd65275  crates/hub-protocol/src/git.rs
 6f782237728bae778721f6887d8b327cf64199015a891412b518f511258e2295  crates/hub-protocol/src/lib.rs
 c92be919c1dffcd1d8dbed7dbe1f99791d8f657705307e3ddd716f0ce66afc41  crates/hub-protocol/src/review.rs
-a404350b5ed47bc572e4fdd34371d9ceed61fb950bfee4ebec7f623d9d05a66d  crates/hub-protocol/src/g06.rs
+117d8d24ac0b086aa6bb72b062aee4a7cfbe94c3a8d09552bff39bfee7b988a2  crates/hub-protocol/src/g06.rs

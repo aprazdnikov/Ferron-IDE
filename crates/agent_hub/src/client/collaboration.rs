@@ -10,7 +10,7 @@ pub use hub_protocol::{AgentInfo, Counter, TaskOptions, context::Source, g06 as 
 use hub_protocol::{
     GetTask, GetTaskReply, OperationId, Receipt, Resolved,
     context::{Rules, RulesQuery},
-    review::Execution,
+    g06::Execution,
 };
 use std::{
     path::{Path, PathBuf},
@@ -186,7 +186,7 @@ impl Session {
                 .filter(|text| !text.is_empty())
                 .context("Missing task prompt")?
         };
-        Ok(Arc::new(Chat::new(
+        let mut chat = Chat::new(
             self.endpoint.installation()?,
             self.root.clone(),
             self.binding.clone(),
@@ -194,7 +194,9 @@ impl Session {
             id.into(),
             prompt,
             self.valid.clone(),
-        )?))
+        )?;
+        chat.opinion = detail.task.opinion_of.is_some();
+        Ok(Arc::new(chat))
     }
     pub fn agents(&mut self) -> Result<Vec<AgentInfo>> {
         self.refresh(self.feature)?;

@@ -36,6 +36,7 @@ pub struct Chat {
     project: String,
     task: String,
     first_prompt: String,
+    pub(super) opinion: bool,
     valid: Arc<AtomicBool>,
     state: Mutex<State>,
 }
@@ -62,6 +63,7 @@ impl Chat {
             project,
             task,
             first_prompt,
+            opinion: false,
             valid,
             state: Mutex::default(),
         })
@@ -206,23 +208,31 @@ impl Chat {
             && frame["params"]["_meta"]["hub"]["kind"] == "plan"
         {
             let metadata = &frame["params"]["_meta"]["hub"];
-            let execution: hub_protocol::review::Execution =
+            let execution: hub_protocol::g06::Execution =
                 serde_json::from_value(metadata["execution"].clone())?;
             ensure!(
-                execution.policy == "configured"
+                (if self.opinion {
+                    execution.workspace == "temporary"
+                        && !execution.source_writable
+                        && execution.checks.is_empty()
+                } else {
+                    execution.workspace == "workspace" && execution.source_writable
+                }) && execution.policy == "configured"
                     && execution.approval == "provider"
                     && execution.network
                     && std::path::Path::new(&execution.cli).is_absolute(),
                 "Invalid execution"
             );
             let description = format!(
-                "{} · {} · {} · {} · approval={} · network={}\n{}\n{}",
+                "{} · {} · {} · {} · approval={} · network={} · {} · source_writable={}\n{}\n{}",
                 execution.agent,
                 execution.cli,
                 execution.model.as_deref().unwrap_or("?"),
                 execution.policy,
                 execution.approval,
                 execution.network,
+                execution.workspace,
+                execution.source_writable,
                 execution.checks.join("\n"),
                 metadata["prompt"].as_str().context("Missing prompt")?
             );

@@ -368,6 +368,12 @@
               },
               "policy": {
                 "type": "string"
+              },
+              "source_writable": {
+                "type": "boolean"
+              },
+              "workspace": {
+                "type": "string"
               }
             },
             "required": [
@@ -376,7 +382,9 @@
               "policy",
               "approval",
               "network",
-              "checks"
+              "checks",
+              "workspace",
+              "source_writable"
             ],
             "type": "object"
           },
@@ -1956,6 +1964,12 @@
               },
               "policy": {
                 "type": "string"
+              },
+              "source_writable": {
+                "type": "boolean"
+              },
+              "workspace": {
+                "type": "string"
               }
             },
             "required": [
@@ -1964,7 +1978,9 @@
               "policy",
               "approval",
               "network",
-              "checks"
+              "checks",
+              "workspace",
+              "source_writable"
             ],
             "type": "object"
           },
