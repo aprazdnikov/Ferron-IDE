@@ -1656,6 +1656,15 @@
                   "null"
                 ]
               },
+              "resume_steps": {
+                "default": [],
+                "items": {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
               "revision": {
                 "$ref": "#/$defs/Counter"
               },

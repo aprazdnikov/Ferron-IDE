@@ -74,3 +74,14 @@ Send item/tool/call with params {"tool":"task_repositories","arguments":
 {"action":"list"}}. Use the exact returned relative name as repository
 in {"action":"attach","repository":"api"}. Check result.success and
 contentItems before writing. Use files or read for branch-free access.
+
+Plan.resume_steps is optional on the wire and defaults to []. Require
+teams.resume in allowed_actions. The first choice is next_step, the
+first unfinished index. Preserve completed steps beyond a gap on this
+default path. With no saved plan, [0] restarts planning. With two
+accepted steps [2,1,0] starts at checking and review by default (2).
+For an earlier choice explicitly warn before consent that work from
+the selected index will be repeated on current files without rollback.
+Use Plan::resume_preview(index), display the returned preview including
+limitations, then require separate confirmation. A live transfer uses
+the current job's own floor without treating it as another job.
