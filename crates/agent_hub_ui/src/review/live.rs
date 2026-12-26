@@ -157,6 +157,7 @@ impl Item for Live {
 }
 #[derive(Clone)]
 enum Action {
+    Revoke,
     Stage(Stage),
     Grant,
     Load(Run),
@@ -216,7 +217,10 @@ impl Live {
             return;
         }
         if self.pending.is_some()
-            && !matches!(action, Action::Lookup | Action::Grant | Action::Load(_))
+            && !matches!(
+                action,
+                Action::Lookup | Action::Grant | Action::Load(_) | Action::Revoke
+            )
         {
             return;
         }
@@ -285,6 +289,9 @@ impl Live {
         let mut pending = self.pending.take();
         let home = self.home.clone();
         let root = self.root.clone();
+        if matches!(action, Action::Revoke) {
+            self.clear_projection();
+        }
         if matches!(action, Action::Grant) {
             self.clear_projection();
             self.valid = Arc::new(AtomicBool::new(true));
@@ -300,6 +307,10 @@ impl Live {
                     return Ok(Response::Connected);
                 }
                 let client = session.as_mut().context("Review access required")?;
+                if matches!(action, Action::Revoke) {
+                    client.revoke()?;
+                    return Ok(Response::Connected);
+                }
                 if let Action::Stage(stage) = action {
                     let (next, details) = client.stage(stage, sample, current.as_deref())?;
                     return Ok(Response::Stage(next, details));
@@ -340,6 +351,7 @@ impl Live {
                     || !this.directory.matches(&this.root)
                     || !permitted(&this.project, &this.root, cx)
                 {
+                    this.clear_projection();
                     this.message = "Review access required";
                     cx.notify();
                     return;
@@ -371,6 +383,7 @@ impl Live {
                         if view.fingerprint().ok().is_none_or(|digest| {
                             *this.fingerprints.entry(key.clone()).or_insert(digest) != digest
                         }) {
+                            this.clear_projection();
                             this.message = "Review changed. Preview again.";
                         } else {
                             this.copy = view
@@ -464,7 +477,10 @@ impl Render for Live {
             h_flex()
                 .gap_2()
                 .child(self.button("Request review access", Action::Grant, cx))
-                .child(Label::new(label(self.message))),
+                .child(Label::new(label(self.message)))
+                .when(self.session.is_some(), |row| {
+                    row.child(self.button("Revoke access", Action::Revoke, cx))
+                }),
         );
         if self.pending.is_some() {
             view = view
@@ -674,6 +690,8 @@ impl Render for Live {
                             }),
                         ));
                     }
+                }
+                if !self.all && self.compare.is_none() {
                     if let Some(inputs) = self.drafts.get(&current.key()) {
                         for (index, (note, editor)) in inputs.iter().enumerate() {
                             let key = current.key();
@@ -701,7 +719,9 @@ impl Render for Live {
                                         ),
                                 );
                         }
-                        view = view.child(self.button("Review comments", Action::Preview, cx));
+                        if current.allows("review.preview") && !inputs.is_empty() {
+                            view = view.child(self.button("Review comments", Action::Preview, cx));
+                        }
                     }
                     if let Some((plan, _)) = &self.plan {
                         view = view

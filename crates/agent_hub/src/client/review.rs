@@ -22,6 +22,7 @@ use std::{
 use uuid::Uuid;
 
 pub struct Session {
+    binding: String,
     repository: String,
     fixture: Fixture,
     endpoint: Endpoint,
@@ -89,6 +90,7 @@ pub struct Pending {
     task: String,
     revision: u64,
     run: u32,
+    command: Option<wire::Rework>,
     rework: bool,
 }
 impl Pending {
@@ -98,6 +100,7 @@ impl Pending {
             task: summary.task_id.clone(),
             revision: summary.revision.0,
             run: summary.run.get(),
+            command: None,
             rework,
         }
     }
@@ -206,6 +209,7 @@ impl Session {
         let mut session = Self {
             endpoint,
             connection,
+            binding: grant.binding_id.context("Missing review binding")?,
             repository: resolved.repository_id,
             fixture: Fixture::default(),
             project: resolved.project_id,
@@ -222,6 +226,19 @@ impl Session {
             self.valid.load(Ordering::Acquire) && self.directory.matches(&self.root),
             "Review access changed"
         );
+        Ok(())
+    }
+    pub fn revoke(&mut self) -> Result<()> {
+        self.check()?;
+        self.connection
+            .client
+            .call(hub_protocol::Revoke {
+                project_id: self.project.clone(),
+                binding_id: self.binding.clone(),
+                operation_id: OperationId(Uuid::new_v4()),
+            })
+            .map_err(failure)?;
+        self.valid.store(false, Ordering::Release);
         Ok(())
     }
     pub fn refresh(&mut self) -> Result<()> {
@@ -331,7 +348,8 @@ impl Session {
             })
             .map_err(failure)?;
         ensure!(
-            current.revision.0 == summary.revision.0
+            current.attempt.state != hub_protocol::RunState::Unknown
+                && current.revision.0 == summary.revision.0
                 && current.rules_revision.0 == summary.rules_revision.0
                 && current.snapshot_id == summary.snapshot_id
                 && current.allowed_actions.iter().any(|name| name == action),
@@ -373,7 +391,7 @@ impl Session {
             },
         )?;
         let summary = &result.summary;
-        let record = Pending::new(summary, rework);
+        let mut record = Pending::new(summary, rework);
         let operation = OperationId(record.operation);
         let response = if let Some(confirmation) = confirmation {
             let plan = confirmation.plan;
@@ -391,8 +409,10 @@ impl Session {
                         .any(|name| name == "tasks.rework"),
                 "Invalid plan"
             );
+            let command = address!(Rework,plan,expected_revision:plan.expected_revision,rules_revision:plan.rules_revision,comments:plan.comments,preview_id:plan.preview_id,operation_id:operation);
+            record.command = Some(command.clone());
             *pending = Some(record);
-            self.connection.client.call(address!(Rework,plan,expected_revision:plan.expected_revision,rules_revision:plan.rules_revision,comments:plan.comments,preview_id:plan.preview_id,operation_id:operation))
+            self.connection.client.call(command)
         } else {
             *pending = Some(record);
             self.connection.client.call(address!(Accept,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,operation_id:operation))
@@ -414,14 +434,17 @@ impl Session {
     }
     pub fn reconcile(&mut self, pending: &Pending) -> Result<()> {
         self.refresh()?;
-        let receipt = self
-            .connection
-            .client
-            .call(OperationGet {
+        let receipt = if let Some(mut command) = pending.command.clone() {
+            command.project_id = self.project.clone();
+            self.connection.client.recover_rework(&command)
+        } else {
+            ensure!(!pending.rework, "Missing original rework");
+            self.connection.client.call(OperationGet {
                 project_id: self.project.clone(),
                 operation_id: OperationId(pending.operation),
             })
-            .map_err(failure)?;
+        }
+        .map_err(failure)?;
         ensure!(pending.matches(&receipt), "Mismatched receipt");
         self.check()
     }
@@ -830,6 +853,7 @@ mod tests {
             task: "3".into(),
             run: 1,
             revision: 7,
+            command: None,
             rework: true,
         };
         let mut receipt: Receipt = serde_json::from_value(
