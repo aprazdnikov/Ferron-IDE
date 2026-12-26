@@ -51,7 +51,45 @@ impl Bookmark {
             })
     }
 }
+pub fn describe_execution(
+    execution: &hub_protocol::g06::Execution,
+    tr: impl Fn(&'static str) -> &'static str,
+) -> String {
+    let flag = |value| if value { tr("Yes") } else { tr("No") };
+    format!(
+        "{} · {} · {} · {} · {} · {} · {} · {} · {} · {} · {} · {}\n{} · {} · {} · {} · {} · {} · {} · {}\n{} · {}",
+        tr("Agent"),
+        execution.agent,
+        tr("CLI"),
+        execution.cli,
+        tr("Model"),
+        execution.model.as_deref().unwrap_or_else(|| tr("Unknown")),
+        tr("Mode"),
+        execution.mode.as_deref().unwrap_or("—"),
+        tr("Effort"),
+        execution.effort.as_deref().unwrap_or("—"),
+        tr("Policy"),
+        execution.policy,
+        tr("Approval"),
+        execution.approval,
+        tr("Network"),
+        flag(execution.network),
+        tr("Checkout"),
+        execution.workspace,
+        tr("Source writable"),
+        flag(execution.source_writable),
+        tr("Checks"),
+        if execution.checks.is_empty() {
+            "—".to_owned()
+        } else {
+            execution.checks.join("\n")
+        }
+    )
+}
+
 pub struct Chat {
+    #[cfg(feature = "ferron")]
+    pub language: settings::UiLanguage,
     pub(super) resume: Option<Bookmark>,
     pub(super) profile: Option<Directory>,
     pub(super) continuation: bool,
@@ -90,6 +128,8 @@ impl Chat {
             task,
             first_prompt,
             opinion: false,
+            #[cfg(feature = "ferron")]
+            language: settings::UiLanguage::English,
             resume: None,
             profile: None,
             continuation: false,
@@ -271,6 +311,17 @@ impl Chat {
             })
     }
 
+    fn label(&self, original: &'static str) -> &'static str {
+        #[cfg(feature = "ferron")]
+        {
+            self.language.translate(original)
+        }
+        #[cfg(not(feature = "ferron"))]
+        {
+            original
+        }
+    }
+
     pub fn presented(&self, line: &str) -> Result<String> {
         self.incoming(line)?;
         let mut frame: Value = serde_json::from_str(line)?;
@@ -294,18 +345,8 @@ impl Chat {
                 "Invalid execution"
             );
             let description = format!(
-                "{} · {} · {} · mode={} · effort={} · {} · approval={} · network={} · {} · source_writable={}\n{}\n{}",
-                execution.agent,
-                execution.cli,
-                execution.model.as_deref().unwrap_or("?"),
-                execution.mode.as_deref().unwrap_or("—"),
-                execution.effort.as_deref().unwrap_or("—"),
-                execution.policy,
-                execution.approval,
-                execution.network,
-                execution.workspace,
-                execution.source_writable,
-                execution.checks.join("\n"),
+                "{}\n{}",
+                describe_execution(&execution, |original| self.label(original)),
                 metadata["prompt"].as_str().context("Missing prompt")?
             );
             let tool = &mut frame["params"]["toolCall"];
@@ -325,7 +366,11 @@ impl Chat {
                 .as_str()
                 .filter(|value| std::path::Path::new(value).is_absolute())
                 .context("Missing working directory")?;
-            let description = format!("cwd · {cwd}\n{command}");
+            let description = format!(
+                "{} · {cwd}\n{} · {command}",
+                self.label("Working directory"),
+                self.label("Command")
+            );
             frame["params"]["toolCall"]["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
         }
@@ -546,7 +591,7 @@ mod tests {
             let title = rendered["params"]["toolCall"]["title"]
                 .as_str()
                 .context("missing title")?;
-            for expected in ["fix", "/usr/bin/codex", "provider", "network=true"] {
+            for expected in ["fix", "/usr/bin/codex", "provider", "Network · Yes"] {
                 assert!(title.contains(expected));
             }
             assert!(chat.can_cancel());
@@ -664,7 +709,7 @@ mod tests {
         let shown: Value = serde_json::from_str(&chat.presented(&request.to_string())?)?;
         assert_eq!(
             shown["params"]["toolCall"]["content"][0]["content"]["text"],
-            format!("cwd · /tmp/корень проекта\n{command}")
+            format!("Working directory · /tmp/корень проекта\nCommand · {command}")
         );
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;

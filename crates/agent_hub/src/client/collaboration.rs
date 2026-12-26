@@ -166,11 +166,7 @@ impl Session {
         self.check(self.feature)?;
         Ok(reply)
     }
-    pub fn chat(
-        &mut self,
-        id: &str,
-        mut resume: Option<super::acp::Bookmark>,
-    ) -> Result<Arc<Chat>> {
+    pub fn chat(&mut self, id: &str, mut resume: Option<super::acp::Bookmark>) -> Result<Chat> {
         self.check(Feature::Chat)?;
         let detail = self.task(id)?;
         let view = self
@@ -232,7 +228,7 @@ impl Session {
         chat.resume = resume;
         chat.continuation = continuation;
         chat.opinion = detail.task.opinion_of.is_some();
-        Ok(Arc::new(chat))
+        Ok(chat)
     }
     pub fn alternatives(
         &mut self,

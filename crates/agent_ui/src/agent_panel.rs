@@ -6811,10 +6811,7 @@ impl Render for AgentPanel {
                         chat: chat.clone(),
                         resume: None,
                     });
-                    let russian = matches!(
-                        settings::UiLanguage::current(cx),
-                        settings::UiLanguage::Russian
-                    );
+
                     return parent.child(
                         h_flex()
                             .gap_1()
@@ -6828,11 +6825,7 @@ impl Render for AgentPanel {
                                 row.child(
                                     Button::new(
                                         "hub-stop",
-                                        if russian {
-                                            "Остановить попытку"
-                                        } else {
-                                            "Stop attempt"
-                                        },
+                                        settings::UiLanguage::label(cx, "Stop attempt"),
                                     )
                                     .on_click(
                                         move |_, _, cx| {

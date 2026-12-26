@@ -63,12 +63,15 @@ impl Job {
         feature: Feature,
         id: &str,
         resume: Option<Bookmark>,
+        language: UiLanguage,
     ) -> Result<Output> {
         Ok(match self {
             Self::Load => {
                 if feature == Feature::Chat {
+                    let mut chat = session.chat(id, resume.clone())?;
+                    chat.language = language;
                     return Ok(Output::Chat(
-                        session.chat(id, resume.clone())?,
+                        Arc::new(chat),
                         resume.map(|saved| saved.session),
                     ));
                 }
@@ -198,26 +201,13 @@ impl Board {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+        let language = UiLanguage::current(cx);
+        let tr = |original: &'static str| language.translate(original);
         let mut body = v_flex().gap_1();
         for (feature, label) in [
-            (
-                Feature::Templates,
-                if russian {
-                    "Сценарии проекта"
-                } else {
-                    "Project templates"
-                },
-            ),
-            (Feature::Chat, if russian { "Чат ACP" } else { "ACP chat" }),
-            (
-                Feature::Handoff,
-                if russian {
-                    "Смена агента и второе мнение"
-                } else {
-                    "Switch agent or get a second opinion"
-                },
-            ),
+            (Feature::Templates, tr("Project templates")),
+            (Feature::Chat, tr("ACP chat")),
+            (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
             if feature != Feature::Templates && (!self.editing || self.card(snapshot).is_none()) {
                 continue;
@@ -280,7 +270,8 @@ impl Board {
             "Project changed"
         );
         if let Click::Access(feature) = action {
-            let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+            let language = UiLanguage::current(cx);
+            let tr = |original: &'static str| language.translate(original);
             let id = if feature == Feature::Templates {
                 String::new()
             } else {
@@ -294,18 +285,9 @@ impl Board {
                 data: Data::default(),
                 fields: [
                     field("ID", 1, window, cx),
-                    field(if russian { "Название" } else { "Title" }, 1, window, cx),
-                    field(
-                        if russian {
-                            "Поручение"
-                        } else {
-                            "Instructions"
-                        },
-                        5,
-                        window,
-                        cx,
-                    ),
-                    field(if russian { "Модель" } else { "Model" }, 1, window, cx),
+                    field(tr("Title"), 1, window, cx),
+                    field(tr("Instructions"), 5, window, cx),
+                    field(tr("Model"), 1, window, cx),
                 ],
                 agent: String::new(),
                 mode: "workspace".into(),
@@ -529,6 +511,7 @@ impl Board {
         } else {
             self.bookmarks.borrow().get(&id).cloned()
         };
+        let language = UiLanguage::current(cx);
         self.busy = true;
         cx.spawn_in(window, async move |this, cx| {
             let (session, result) = cx
@@ -547,6 +530,7 @@ impl Board {
                             feature,
                             &id,
                             resume,
+                            language,
                         )
                     })();
                     (session, result)
@@ -622,8 +606,9 @@ impl Board {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let mut body = v_flex().flex_none().gap_2();
-        let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
-        let tr = |en: &'static str, ru: &'static str| if russian { ru } else { en };
+        let language = UiLanguage::current(cx);
+        let tr = |original: &'static str| language.translate(original);
+
         let Some(form) = &self.collaboration else {
             return body;
         };
@@ -639,76 +624,61 @@ impl Board {
             }};
         }
         if self.busy {
-            return body.child(Label::new(tr(
-                "Waiting for Hub · check Desktop",
-                "Ожидание Hub · проверьте Desktop",
-            )));
+            return body.child(Label::new(tr("Waiting for Hub · check Desktop")));
         }
         if form.failed && form.session.is_none() {
             body = body.child(
-                Label::new(tr(
-                    "Requires Hub IPC 1.7 and explicit access in Desktop.",
-                    "Нужны Hub IPC 1.7 и явное разрешение в Desktop.",
-                ))
-                .color(Color::Warning),
+                Label::new(tr("Requires Hub IPC 1.7 and explicit access in Desktop."))
+                    .color(Color::Warning),
             );
         } else if form.needs_grant {
             body = body.child(
                 Label::new(tr(
                     "Access expired. Draft retained. Preview again after granting access.",
-                    "Доступ прерван. Черновик сохранён. После разрешения нужен новый просмотр.",
                 ))
                 .color(Color::Warning),
             );
         } else if form.conflict {
             body = body.child(
+                Label::new(tr("Template changed. Refresh and compare with your draft."))
+                    .color(Color::Warning),
+            );
+        } else if form.failed {
+            body = body.child(
                 Label::new(tr(
-                    "Template changed. Refresh and compare with your draft.",
-                    "Сценарий изменился. Обновите список и сравните с черновиком.",
+                    "Unavailable or changed. Check access, rules and revision. Draft retained.",
                 ))
                 .color(Color::Warning),
             );
-        } else if form.failed {
-            body=body.child(Label::new(tr("Unavailable or changed. Check access, rules and revision. Draft retained.","Недоступно или изменилось. Проверьте доступ, правила и редакцию. Черновик сохранён.")).color(Color::Warning));
         }
         if let Some(operation) = form.session.as_ref().and_then(Session::unresolved) {
             body = body.child(Label::new(operation.to_string()));
-            button!(
-                Click::Recover,
-                tr("Grant access and reconcile", "Разрешить доступ и сверить"),
-                false
-            );
+            button!(Click::Recover, tr("Grant access and reconcile"), false);
             return body;
         }
-        button!(Click::Back, tr("Back to task", "Вернуться к задаче"), false);
+        button!(Click::Back, tr("Back to task"), false);
         if let Some(Output::Saved(id)) = &form.preview {
             return body.child(Label::new(format!("✓ {id}")));
         }
-        if form.session.is_none() || form.feature == Feature::Chat {
+        if form.feature == Feature::Chat {
+            return body.child(Label::new(tr(
+                "After restarting Ferron, use the task panel to answer or stop a running turn.",
+            )));
+        }
+        if form.session.is_none() {
             return body;
         }
         if form.needs_grant {
-            button!(
-                Click::Regrant,
-                tr("Request access again", "Запросить доступ снова"),
-                false
-            );
+            button!(Click::Regrant, tr("Request access again"), false);
             return body;
         }
-        button!(
-            Click::Refresh,
-            tr(
-                "Refresh without replacing draft",
-                "Обновить без замены черновика"
-            ),
-            false
-        );
+        button!(Click::Refresh, tr("Refresh without replacing draft"), false);
         if let Some(version) = &form.deleting {
             button!(
                 Click::Delete,
                 format!(
                     "{} {} · {}",
-                    tr("Confirm deletion", "Подтвердить удаление"),
+                    tr("Confirm deletion"),
                     version.template_id,
                     version.revision.0
                 ),
@@ -731,20 +701,17 @@ impl Board {
                 {
                     body = body.child(Label::new(format!(
                         "{} · {}",
-                        tr("Saved revision", "Сохранённая редакция"),
+                        tr("Saved revision"),
                         version.revision.0
                     )));
                     if let Some(saved) = &version.template {
-                        body = body.child(Label::new(saved_description(saved, russian)));
+                        body = body.child(Label::new(saved_description(saved, language)));
                     } else {
-                        body = body.child(Label::new(tr("Deleted", "Удалён")));
+                        body = body.child(Label::new(tr("Deleted")));
                     }
                     button!(
                         Click::Adopt(index),
-                        tr(
-                            "Keep draft on this revision",
-                            "Оставить черновик на этой редакции"
-                        ),
+                        tr("Keep draft on this revision"),
                         false
                     );
                 }
@@ -753,15 +720,15 @@ impl Board {
                         Click::Edit(index),
                         format!(
                             "{} · {} · {}",
-                            if version.builtin && russian {
+                            if version.builtin {
                                 match template.template_id.as_str() {
-                                    "tests" => "Тесты",
-                                    "review" => "Ревью",
-                                    "architecture" => "Архитектура",
-                                    "dependencies" => "Зависимости",
-                                    "performance" => "Производительность",
-                                    "documentation" => "Документация",
-                                    "ci" => "Непрерывная интеграция",
+                                    "tests" => tr("Add regression tests"),
+                                    "review" => tr("Review changes"),
+                                    "architecture" => tr("Evaluate architecture"),
+                                    "dependencies" => tr("Review dependency updates"),
+                                    "performance" => tr("Investigate performance"),
+                                    "documentation" => tr("Update documentation"),
+                                    "ci" => tr("Review CI failures"),
                                     _ => &template.title,
                                 }
                             } else {
@@ -775,7 +742,7 @@ impl Board {
                     if !version.builtin {
                         button!(
                             Click::Remove(index),
-                            format!("{} {}", tr("Delete", "Удалить"), version.template_id),
+                            format!("{} {}", tr("Delete"), version.template_id),
                             false
                         );
                     }
@@ -784,21 +751,30 @@ impl Board {
         } else {
             body = body.child(Label::new(format!("#{} · {}", form.id, form.data.revision)));
             if let Some(backend) = &form.data.exhausted {
-                body = body.child(Label::new(format!("{backend} · {}", if form.data.agents.is_empty() || !form.data.actions.iter().any(|action| action == "tasks.assign") {
-                    tr("Quota exhausted. No alternative available.", "Квота исчерпана. Других доступных исполнителей нет.")
-                } else {
-                    tr("Quota exhausted. Choose another agent or refresh.", "Квота исчерпана. Выберите другого исполнителя или обновите список.")
-                })).color(Color::Warning));
+                body = body.child(
+                    Label::new(format!(
+                        "{backend} · {}",
+                        if form.data.agents.is_empty()
+                            || !form
+                                .data
+                                .actions
+                                .iter()
+                                .any(|action| action == "tasks.assign")
+                        {
+                            tr("Quota exhausted. No alternative available.")
+                        } else {
+                            tr("Quota exhausted. Choose another agent or refresh.")
+                        }
+                    ))
+                    .color(Color::Warning),
+                );
             }
             for (opinion, action, title) in [
-                (false, "tasks.assign", tr("Switch agent", "Сменить агента")),
+                (false, "tasks.assign", tr("Switch agent")),
                 (
                     true,
                     "tasks.second_opinion",
-                    tr(
-                        "Second opinion · isolated folder, no project checks",
-                        "Второе мнение · отдельная папка без проверок проекта",
-                    ),
+                    tr("Second opinion · isolated folder, no project checks"),
                 ),
             ] {
                 if form.data.actions.iter().any(|name| name == action) {
@@ -808,13 +784,13 @@ impl Board {
             for run in &form.data.runs {
                 button!(
                     Click::Run(*run),
-                    format!("{} {run}", tr("Attempt", "Попытка")),
+                    format!("{} {run}", tr("Attempt")),
                     form.runs.contains(run)
                 );
             }
             button!(
                 Click::Include,
-                tr("Include editor selection", "Добавить выделение редактора"),
+                tr("Include editor selection"),
                 form.fragment.is_some()
             );
             if let Some(fragment) = &form.fragment {
@@ -830,12 +806,9 @@ impl Board {
             body = body
                 .child(Label::new(match index {
                     0 => "ID",
-                    1 => tr("Title", "Название"),
-                    2 => tr("Instructions / summary", "Поручение или сводка"),
-                    _ => tr(
-                        "Model · blank inherits",
-                        "Модель · пустое поле наследует настройку",
-                    ),
+                    1 => tr("Title"),
+                    2 => tr("Instructions / summary"),
+                    _ => tr("Model · blank inherits"),
                 }))
                 .child(route.editor(
                     Control::Collaborate(Click::Field(index)),
@@ -857,21 +830,18 @@ impl Board {
             }
             button!(
                 Click::Verification,
-                tr(
-                    "Require a configured check",
-                    "Требовать настроенную проверку"
-                ),
+                tr("Require a configured check"),
                 form.verify
             );
             button!(
                 Click::Reviewer(String::new()),
-                tr("No reviewer", "Без рецензента"),
+                tr("No reviewer"),
                 form.reviewer.is_empty()
             );
             for agent in &form.data.agents {
                 button!(
                     Click::Reviewer(agent.clone()),
-                    format!("{} · {agent}", tr("Reviewer", "Рецензент")),
+                    format!("{} · {agent}", tr("Reviewer")),
                     form.reviewer == *agent
                 );
             }
@@ -886,11 +856,7 @@ impl Board {
                     }
                 }))
         {
-            button!(
-                Click::Preview,
-                tr("Send for preview", "Передать для просмотра"),
-                false
-            );
+            button!(Click::Preview, tr("Send for preview"), false);
         }
         if form.values == form.texts(cx) {
             let result = match &form.preview {
@@ -909,28 +875,19 @@ impl Board {
             };
             if let Some((execution, prompt, enabled)) = result {
                 body = body
-                    .child(Label::new(format!(
-                        "{} · {} · {} · mode={} · effort={} · {} · approval={} · network={} · {} · source_writable={}\n{}",
-                        execution.agent,
-                        execution.cli,
-                        execution.model.as_deref().unwrap_or("?"),
-                        execution.mode.as_deref().unwrap_or("—"),
-                execution.effort.as_deref().unwrap_or("—"),
-                execution.policy,
-                        execution.approval,
-                        execution.network,execution.workspace,execution.source_writable,
-                        execution.checks.join("\n")
+                    .child(Label::new(agent_hub::client::acp::describe_execution(
+                        execution, tr,
                     )))
                     .child(Label::new(prompt.clone()));
                 if enabled {
                     button!(
                         Click::Confirm,
                         if templates {
-                            tr("Save template", "Сохранить сценарий")
+                            tr("Save template")
                         } else if form.opinion {
-                            tr("Create linked task", "Создать связанную задачу")
+                            tr("Create linked task")
                         } else {
-                            tr("Confirm switch", "Подтвердить смену")
+                            tr("Confirm switch")
                         },
                         false
                     );
@@ -941,46 +898,42 @@ impl Board {
     }
 }
 
-fn saved_description(saved: &api::Template, russian: bool) -> String {
-    let tr =
-        |english: &'static str, localized: &'static str| if russian { localized } else { english };
-    let inherited = tr("Project default", "Настройка проекта");
+fn saved_description(saved: &api::Template, language: UiLanguage) -> String {
+    let tr = |original: &'static str| language.translate(original);
+    let inherited = tr("Project default");
     let policy = match saved.git_mode.as_str() {
-        "workspace" => tr("Workspace", "Рабочая папка"),
-        "shared" => tr("Shared checkout", "Общая копия"),
-        "isolated" => tr("Isolated checkout", "Отдельная копия"),
+        "workspace" => tr("Workspace"),
+        "shared" => tr("Shared checkout"),
+        "isolated" => tr("Isolated checkout"),
         other => other,
     };
     let verification = if saved.verification {
-        tr("Approved command required", "Нужна одобренная команда")
+        tr("Approved command required")
     } else {
-        tr("Follow project rules", "По правилам проекта")
+        tr("Follow project rules")
     };
     [
-        (tr("Title", "Название"), saved.title.as_str()),
-        (tr("Agent", "Исполнитель"), saved.backend.as_str()),
-        (tr("Checkout", "Копия"), policy),
+        (tr("Title"), saved.title.as_str()),
+        (tr("Agent"), saved.backend.as_str()),
+        (tr("Checkout"), policy),
         (
-            tr("Model", "Модель"),
+            tr("Model"),
             saved.options.model.as_deref().unwrap_or(inherited),
         ),
         (
-            tr("Mode", "Режим"),
+            tr("Mode"),
             saved.options.mode.as_deref().unwrap_or(inherited),
         ),
         (
-            tr("Effort", "Усилие"),
+            tr("Effort"),
             saved.options.effort.as_deref().unwrap_or(inherited),
         ),
-        (tr("Verification", "Проверка"), verification),
+        (tr("Verification"), verification),
         (
-            tr("Reviewer", "Рецензент"),
-            saved
-                .reviewer
-                .as_deref()
-                .unwrap_or(tr("None selected", "Не выбран")),
+            tr("Reviewer"),
+            saved.reviewer.as_deref().unwrap_or(tr("None selected")),
         ),
-        (tr("Instructions", "Поручение"), saved.instruction.as_str()),
+        (tr("Instructions"), saved.instruction.as_str()),
     ]
     .into_iter()
     .map(|(name, value)| format!("{name} · {value}"))
@@ -1007,12 +960,20 @@ mod tests {
             verification: false,
             reviewer: None,
         };
-        for (russian, expected, required) in [
-            (true, "По правилам проекта", "Нужна одобренная команда"),
-            (false, "Follow project rules", "Approved command required"),
+        for (language, expected, required) in [
+            (
+                UiLanguage::Russian,
+                "По правилам проекта",
+                "Нужна одобренная команда",
+            ),
+            (
+                UiLanguage::English,
+                "Follow project rules",
+                "Approved command required",
+            ),
         ] {
             saved.verification = false;
-            let shown = saved_description(&saved, russian);
+            let shown = saved_description(&saved, language);
             assert!(
                 shown.contains(expected)
                     && shown.contains("exact-model")
@@ -1020,7 +981,7 @@ mod tests {
             );
             assert!(!shown.contains("TaskOptions") && !shown.contains("false"));
             saved.verification = true;
-            assert!(saved_description(&saved, russian).contains(required));
+            assert!(saved_description(&saved, language).contains(required));
         }
     }
 }

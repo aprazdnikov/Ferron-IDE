@@ -70,18 +70,10 @@ pub(crate) fn render_external_agents_page(
                 && super::agent_hub_page::restriction(settings_window, cx).is_none()
                 && let Some(original) = settings_window.original_window
             {
-                let russian = matches!(
-                    settings::UiLanguage::current(cx),
-                    settings::UiLanguage::Russian
-                );
                 return page.child(
                     Button::new(
                         "hub-acp",
-                        if russian {
-                            "Чат ACP · выбрать задачу Agent Hub"
-                        } else {
-                            "ACP chat · choose an Agent Hub task"
-                        },
+                        settings::UiLanguage::label(cx, "ACP chat · choose an Agent Hub task"),
                     )
                     .on_click(move |_, window, cx| {
                         let Some(action) =
