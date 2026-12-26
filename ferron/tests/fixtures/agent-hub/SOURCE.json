@@ -1,7 +1,7 @@
 {
   "repository": "agent-hub-rs",
   "branch": "ferron-h01",
-  "commit": "d83857c9ce73f60da1ea1a370f542798b1bc5403",
+  "commit": "4a30fffc2f1df6b7ce7f818dfa33a804f8bc8b4e",
   "source": "protocol/ferron/v1",
   "version": "1.0",
   "git_manifest_sha256": "6052376a7ff08da3a2d7a3b3fe8541bc3ea6492fc08f6f49e96a4682b3804733",
