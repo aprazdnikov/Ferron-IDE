@@ -105,6 +105,39 @@ impl Receipts {
         Ok(session)
     }
 }
+#[derive(Debug)]
+struct ChangedSnapshot;
+
+impl std::error::Error for ChangedSnapshot {}
+impl std::fmt::Display for ChangedSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Inconsistent team snapshot")
+    }
+}
+
+fn read_failure(error: hub_client::Error) -> anyhow::Error {
+    let changed = match &error {
+        hub_client::Error::Protocol(kind) => matches!(
+            kind,
+            Kind::Unavailable
+                | Kind::StaleRevision
+                | Kind::StaleRules
+                | Kind::StaleResult
+                | Kind::StaleRun
+        ),
+        hub_client::Error::Remote(remote) => matches!(
+            remote.data.kind,
+            Kind::StaleRevision | Kind::StaleRules | Kind::StaleResult | Kind::StaleRun
+        ),
+        _ => false,
+    };
+    if changed {
+        failure(error).context(ChangedSnapshot)
+    } else {
+        failure(error)
+    }
+}
+
 pub struct Session {
     receipts: Receipts,
     proposal: Option<(Draft, Preview, Vec<crate::review::transfer::RegisteredCopy>)>,
@@ -171,9 +204,20 @@ impl Session {
         self.connection
             .client
             .subscribe(self.project_id.clone())
-            .map_err(failure)
+            .map_err(read_failure)
     }
     pub fn read(&mut self, task: Option<&str>) -> Result<State> {
+        for delay in [40, 120, 320] {
+            match self.read_snapshot(task) {
+                Err(error) if error.is::<ChangedSnapshot>() => {
+                    smol::block_on(smol::Timer::after(std::time::Duration::from_millis(delay)));
+                }
+                result => return result,
+            }
+        }
+        self.read_snapshot(task)
+    }
+    fn read_snapshot(&mut self, task: Option<&str>) -> Result<State> {
         self.refresh()?;
         let project_id = self.project_id.clone();
         let client = &mut self.connection.client;
@@ -192,7 +236,7 @@ impl Session {
                     .call(Teams {
                         project_id: project_id.clone(),
                     })
-                    .map_err(failure)?,
+                    .map_err(read_failure)?,
             );
         }
         if self.scope != Scope::Teams {
@@ -202,7 +246,7 @@ impl Session {
                         project_id: project_id.clone(),
                         task_id: None,
                     })
-                    .map_err(failure)?,
+                    .map_err(read_failure)?,
             );
         }
         if let Some(task_id) = task {
@@ -211,7 +255,7 @@ impl Session {
                     project_id: project_id.clone(),
                     task_id: task_id.into(),
                 })
-                .map_err(failure)?;
+                .map_err(read_failure)?;
             let view = client.view().context("Missing subscription")?;
             let mut matching = view.tasks.iter().filter(|row| row.task_id == task_id);
             let row = matching.next().context("Missing task")?;
@@ -220,7 +264,7 @@ impl Session {
                     && !reply.task.archived
                     && reply.task.task_id == task_id
                     && reply.task.revision.0 == row.revision.0,
-                "Task changed"
+                ChangedSnapshot
             );
             let permitted = |name| {
                 allows(&row.allowed_actions, name) && allows(&reply.task.allowed_actions, name)
@@ -234,8 +278,8 @@ impl Session {
                         project_id: project_id.clone(),
                         task_id: task_id.into(),
                     })
-                    .map_err(failure)?;
-                ensure!(result.revision.0 == reply.task.revision.0, "Plan changed");
+                    .map_err(read_failure)?;
+                ensure!(result.revision.0 == reply.task.revision.0, ChangedSnapshot);
                 if !stop {
                     result.allowed_actions.retain(|name| name != "tasks.stop");
                 }
@@ -248,18 +292,28 @@ impl Session {
                             project_id,
                             task_id: Some(task_id.into()),
                         })
-                        .map_err(failure)?,
+                        .map_err(read_failure)?,
                 );
             }
             let view = client.view().context("Missing subscription")?;
-            ensure!(view.tasks.iter().any(|card|card.task_id==task_id && card.revision.0==reply.task.revision.0),"Task changed");
-            if let Some(token) = state.plan.as_ref().and_then(|plan| plan.run_token.as_ref()) {
+            ensure!(view.tasks.iter().any(|card|card.task_id==task_id && card.revision.0==reply.task.revision.0),ChangedSnapshot);
+            if let Some(attached) = &state.attached {
                 ensure!(
-                    view.active
-                        .iter()
-                        .any(|run| run.task_id == task_id && run.run_token == *token),
-                    "Run changed"
+                    attached.task_id.as_deref() == Some(task_id)
+                        && attached
+                            .revision
+                            .is_some_and(|revision| revision.0 == reply.task.revision.0),
+                    ChangedSnapshot
                 );
+            }
+            if let Some(plan) = &state.plan {
+                let active = view.active.iter().find(|run| run.task_id == task_id);
+                ensure!(
+                    active.map(|run| &run.run_token) == plan.run_token.as_ref(),
+                    ChangedSnapshot
+                );
+            }
+            if let Some(token) = state.plan.as_ref().and_then(|plan| plan.run_token.as_ref()) {
                 state.requests = view
                     .pending
                     .iter()
@@ -424,6 +478,9 @@ pub fn known_plan(plan: &Plan) -> bool {
             | "checking"
             | "reviewing"
             | "awaiting_acceptance"
+            | "completed"
+            | "failed"
+            | "recovering"
             | "interrupted"
     ) && plan
         .steps

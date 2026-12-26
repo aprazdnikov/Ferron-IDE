@@ -1091,7 +1091,11 @@ impl Render for Tab {
                 term(language, &plan.stage)
             )));
             if let Some(reason) = &plan.wait_reason {
-                body = body.child(Label::new(format!("{} · {reason}", tr("Waiting for"))));
+                body = body.child(Label::new(format!(
+                    "{} · {}",
+                    tr("Waiting for"),
+                    wait_label(language, reason)
+                )));
             }
             for item in &plan.steps {
                 let step = &item.step;
@@ -1214,6 +1218,15 @@ impl Render for Tab {
     }
 }
 
+fn wait_label(language: UiLanguage, reason: &str) -> String {
+    let label = match reason {
+        "approval" => "Waiting for approval",
+        "parallel" => "Waiting for parallel steps",
+        "team_busy" => "Team busy",
+        _ => return reason.to_owned(),
+    };
+    format!("{} ({reason})", language.translate(label))
+}
 fn term(language: UiLanguage, code: &str) -> String {
     let label = match code {
         "manual" => "Manual dispatch",
@@ -1224,6 +1237,7 @@ fn term(language: UiLanguage, code: &str) -> String {
         "implementer" => "Implementer",
         "team" => "Team",
         "draft" => "Draft",
+        "recovering" => "Recovering",
         "awaiting_acceptance" => "Awaiting acceptance",
         "planning" => "Planning",
         "executing" => "Executing",
