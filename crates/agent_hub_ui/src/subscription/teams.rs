@@ -1041,7 +1041,11 @@ impl Render for Tab {
                                 Action::Preview(Box::new(Draft::Team(query))),
                             ));
                     }
-                    for team in office.teams.iter().filter(|team| team.available) {
+                    for team in office
+                        .teams
+                        .iter()
+                        .filter(|team| agent_hub::client::teams::handoff_candidate(plan, team))
+                    {
                         body = body.child(
                             button(
                                 format!("→ {}", team.group),
@@ -1220,6 +1224,7 @@ fn term(language: UiLanguage, code: &str) -> String {
         "implementer" => "Implementer",
         "team" => "Team",
         "draft" => "Draft",
+        "awaiting_acceptance" => "Awaiting acceptance",
         "planning" => "Planning",
         "executing" => "Executing",
         "interrupted" => "Interrupted",
@@ -1329,14 +1334,19 @@ fn preview_view(
     }
     for repo in &preview.repositories {
         body = body.child(Label::new(format!(
-            "{} · {} · {}\n{}",
+            "{} · {}\n{} · {}\n{} · {}\n{} · {}\nSHA · {}",
             repo.repository_id,
             tr(if repo.read_only {
                 "Read only"
             } else {
                 "Writable copy"
             }),
+            tr("Repository root"),
             repo.root,
+            tr("Working directory"),
+            repo.worktree.as_deref().unwrap_or("—"),
+            tr("Git branch"),
+            repo.branch.as_deref().unwrap_or("—"),
             repo.base_sha.as_deref().unwrap_or("—")
         )));
     }

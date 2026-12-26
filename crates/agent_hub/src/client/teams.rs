@@ -107,7 +107,7 @@ impl Receipts {
 }
 pub struct Session {
     receipts: Receipts,
-    proposal: Option<(Draft, Preview)>,
+    proposal: Option<(Draft, Preview, Vec<crate::review::transfer::RegisteredCopy>)>,
     pending: Option<Command>,
     endpoint: Endpoint,
     connection: Connection,
@@ -383,33 +383,75 @@ impl Command {
 fn same<T: serde::Serialize>(left: &T, right: &T) -> Result<bool> {
     Ok(serde_json::to_value(left)? == serde_json::to_value(right)?)
 }
+fn verify_copies(
+    parent: &Path,
+    preview: &Preview,
+    previous: Option<&[crate::review::transfer::RegisteredCopy]>,
+) -> Result<Vec<crate::review::transfer::RegisteredCopy>> {
+    use crate::review::transfer::{RegisteredCopy, verify_checkout};
+    let mut pins = Vec::new();
+    for repo in &preview.repositories {
+        let root = Path::new(&repo.root);
+        ensure!(
+            root.starts_with(parent) && root.canonicalize()? == root,
+            "Wrong repository"
+        );
+        if let Some(copy) = repo.worktree.as_deref().map(Path::new) {
+            ensure!(
+                previous.is_none_or(|old| old
+                    .get(pins.len())
+                    .is_some_and(|pin| pin.matches(root, copy))),
+                "Worktree replaced"
+            );
+            let pin = RegisteredCopy::capture(root, copy)?;
+            smol::block_on(verify_checkout(
+                root,
+                copy,
+                repo.branch.as_deref().context("Missing branch")?,
+                repo.base_sha.as_deref().context("Missing SHA")?,
+            ))?;
+            pins.push(pin);
+        }
+    }
+    Ok(pins)
+}
 pub fn known_plan(plan: &Plan) -> bool {
-    let known = |state: &str| {
-        matches!(
-            state,
-            "draft"
-                | "planning"
-                | "executing"
-                | "interrupted"
-                | "pending"
-                | "running"
-                | "completed"
-                | "failed"
-                | "cancelled"
-                | "stopped"
-                | "waiting"
-                | "blocked"
-                | "skipped"
-                | "checking"
-                | "reviewing"
-                | "review"
-                | "verification"
-                | "ready"
-                | "paused"
-                | "done"
-        )
-    };
-    known(&plan.stage) && plan.steps.iter().all(|step| known(&step.state))
+    matches!(
+        plan.stage.as_str(),
+        "draft"
+            | "planning"
+            | "executing"
+            | "checking"
+            | "reviewing"
+            | "awaiting_acceptance"
+            | "interrupted"
+    ) && plan
+        .steps
+        .iter()
+        .all(|step| matches!(step.state.as_str(), "pending" | "running" | "completed"))
+}
+fn held_by_plan(plan: &Plan, group: &str) -> bool {
+    plan.run_token.is_some()
+        && (plan.group.as_deref() == Some(group)
+            || plan
+                .transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.target == group)
+            || plan
+                .steps
+                .iter()
+                .any(|progress| progress.state == "running" && progress.step.group == group))
+}
+pub fn handoff_candidate(plan: &Plan, team: &Team) -> bool {
+    team.available || (team.reason.as_deref() == Some("busy") && held_by_plan(plan, &team.group))
+}
+fn team_matches(plan: &Plan, handoff: bool, listed: &Team, shown: &Team) -> Result<bool> {
+    let mut expected = listed.clone();
+    if handoff && !listed.available && shown.available && handoff_candidate(plan, listed) {
+        expected.available = true;
+        expected.reason = None;
+    }
+    same(&expected, shown)
 }
 impl Draft {
     fn task(&self) -> &str {
@@ -551,7 +593,11 @@ impl Draft {
                             .map_err(|_| anyhow::anyhow!("Assignment changed"))?;
                         ensure!(same(query, &expected)?, "Assignment changed");
                         if let Some(transfer) = &query.transfer {
-                            ensure!(available(&transfer.target), "Unavailable target");
+                            ensure!(
+                                office.teams.iter().any(|team| team.group == transfer.target
+                                    && handoff_candidate(plan, team)),
+                                "Unavailable target"
+                            );
                         } else {
                             ensure!(plan.transfer.is_some(), "Missing transfer");
                         }
@@ -574,7 +620,10 @@ impl Draft {
                             .iter()
                             .find(|item| item.group == team.group)
                             .context("Missing team")?;
-                        ensure!(same(team, shown)?, "Role changed");
+                        ensure!(
+                            team_matches(plan, query.action == "teams.handoff", team, shown)?,
+                            "Role changed"
+                        );
                     }
                     let expected = if query.action == "teams.start" {
                         query.steps.clone()
@@ -635,7 +684,8 @@ impl Session {
         .map_err(failure)?;
         self.check()?;
         draft.validate(&state, Some(&result))?;
-        self.proposal = Some((draft, result.clone()));
+        let pins = verify_copies(&self.root, &result, None)?;
+        self.proposal = Some((draft, result.clone(), pins));
         Ok(result)
     }
     pub fn pending(&self) -> Option<Uuid> {
@@ -645,13 +695,14 @@ impl Session {
         self.proposal = None;
     }
     pub fn confirm(&mut self, selected: Option<&str>, id: &str) -> Result<()> {
-        let (draft, preview) = self.proposal.take().context("No preview")?;
+        let (draft, preview, pins) = self.proposal.take().context("No preview")?;
         ensure!(
             selected == Some(draft.task()) && preview.preview_id == id && self.pending.is_none(),
             "Expired preview"
         );
         let state = self.read(Some(draft.task()))?;
         draft.validate(&state, Some(&preview))?;
+        verify_copies(&self.root, &preview, Some(&pins))?;
         let operation = OperationId(Uuid::new_v4());
         let command = match draft {
             Draft::Selection(query) => {
@@ -805,7 +856,7 @@ impl Draft {
 
 impl Session {
     pub fn proposal(&self, state: &State) -> Option<(Draft, Preview)> {
-        let (draft, preview) = self.proposal.as_ref()?;
+        let (draft, preview, _) = self.proposal.as_ref()?;
         draft.validate(state, Some(preview)).ok()?;
         Some((draft.clone(), preview.clone()))
     }
@@ -889,6 +940,23 @@ mod tests {
         std::fs::rename(&root, first.path().join("previous"))?;
         std::fs::create_dir(&root)?;
         assert_eq!(receipts.operation(&renewed, &root)?, None);
+        Ok(())
+    }
+    #[test]
+    fn handoff_only_normalizes_own_busy_floor() -> Result<()> {
+        let plan: Plan = example("18", "result")?;
+        let preview: Preview = example("7", "result")?;
+        let mut shown = preview.teams.first().context("Floor")?.clone();
+        shown.group = plan.group.clone().context("Group")?;
+        let mut listed = shown.clone();
+        listed.available = false;
+        listed.reason = Some("busy".into());
+        assert!(team_matches(&plan, true, &listed, &shown)?);
+        assert!(!team_matches(&plan, false, &listed, &shown)?);
+        shown.roles.first_mut().context("Role")?.backend = "changed".into();
+        assert!(!team_matches(&plan, true, &listed, &shown)?);
+        listed.group = "foreign".into();
+        assert!(!handoff_candidate(&plan, &listed));
         Ok(())
     }
     #[test]
