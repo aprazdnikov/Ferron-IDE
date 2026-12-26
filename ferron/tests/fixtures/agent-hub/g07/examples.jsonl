@@ -32,3 +32,5 @@
 {"jsonrpc": "2.0", "id": "16", "error": {"code": -32000, "message": "Request rejected", "data": {"kind": "stale_revision"}}}
 {"jsonrpc": "2.0", "id": "17", "method": "teams.list", "params": {"project_id": "p1"}}
 {"jsonrpc": "2.0", "id": "17", "error": {"code": -32000, "message": "Request rejected", "data": {"kind": "access_denied"}}}
+{"jsonrpc": "2.0", "id": "18", "method": "teams.plan", "params": {"project_id": "p1", "task_id": "1"}}
+{"jsonrpc": "2.0", "id": "18", "result": {"project_id": "p1", "task_id": "1", "revision": "3", "rules_revision": "0", "stage": "executing", "steps": [{"title": "south", "instruction": "Fix test", "expected_result": "Green", "repository_id": "id-a", "group": "south", "depends_on": [], "index": 0, "state": "running"}, {"title": "lobby", "instruction": "Fix test", "expected_result": "Green", "repository_id": "id-b", "group": "lobby", "depends_on": [], "index": 1, "state": "pending"}], "dispatches": [], "allowed_actions": ["teams.handoff", "tasks.stop"], "group": "north", "dispatch": "parallel", "run_token": "live"}}

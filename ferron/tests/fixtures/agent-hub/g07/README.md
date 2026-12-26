@@ -58,3 +58,19 @@ the plan exists only transfer=null (cancel) or steps=null (remaining work)
 is valid. Explicit indices must form a nonempty, duplicate-free subset
 of the plan. At preview and confirmation exclude claimed and completed
 steps individually, even when parallel work finishes out of order.
+
+Plan.dispatch is the active mode. Plan.dispatches lists choices for a
+new launch. Never infer one from the other. For live changes use
+Plan::handoff_preview(Some(Transfer { target: "south".into(), steps:
+Some(vec![1]) })) or handoff_preview(None) for cancellation. Only
+Progress.state="pending" denotes an unclaimed step. Refresh on each
+change. Older replies without dispatch remain readable.
+
+On Linux use a workspace draft under the non-Git parent. Save mode
+"agent" with allowed items, preview a manual team with steps=[] and
+confirm. Configure the implementer as Codex for a dynamicTools test.
+In a fresh thread/start check dynamicTools for task_repositories.
+Send item/tool/call with params {"tool":"task_repositories","arguments":
+{"action":"list"}}. Use the exact returned relative name as repository
+in {"action":"attach","repository":"api"}. Check result.success and
+contentItems before writing. Use files or read for branch-free access.

@@ -24,7 +24,7 @@ pub struct Progress {
     pub result: Option<String>,
 }
 record!(Transfer {target:String,steps:Option<Vec<usize>>});
-record!(Plan {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,run_token:Option<RunToken>,group:Option<String>,stage:String,steps:Vec<Progress>,next_step:Option<usize>,transfer:Option<Transfer>,wait_reason:Option<String>,result:Option<String>,allowed_actions:Vec<String>,dispatches:Vec<String>});
+record!(Plan {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,run_token:Option<RunToken>,group:Option<String>,stage:String,steps:Vec<Progress>,next_step:Option<usize>,transfer:Option<Transfer>,wait_reason:Option<String>,result:Option<String>,allowed_actions:Vec<String>,dispatch:Option<String>,dispatches:Vec<String>});
 record!(TeamPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,action:String,group:String,dispatch:String,steps:Vec<Step>,step:Option<usize>,run_token:Option<RunToken>,transfer:Option<Transfer>});
 record!(Repositories {project_id:ProjectId,task_id:Option<String>});
 record!(Change {
@@ -105,6 +105,42 @@ fn valid_transfer(t: &Transfer, count: usize) -> bool {
             let mut seen = std::collections::BTreeSet::new();
             !steps.is_empty() && steps.iter().all(|&i| i < count && seen.insert(i))
         })
+}
+impl Plan {
+    /// Build a live transfer or cancellation without guessing the active dispatch.
+    pub fn handoff_preview(&self, transfer: Option<Transfer>) -> Result<TeamPreview, Kind> {
+        if !self.allowed_actions.iter().any(|a| a == "teams.handoff") {
+            return Err(Kind::AccessDenied);
+        }
+        let dispatch = self
+            .dispatch
+            .as_deref()
+            .filter(|d| matches!(*d, "manual" | "sequential" | "parallel"))
+            .ok_or(Kind::Unsupported)?;
+        if let Some(t) = &transfer
+            && (!valid_transfer(t, self.steps.len())
+                || t.steps.as_ref().is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|&i| self.steps[i].index != i || self.steps[i].state != "pending")
+                }))
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(TeamPreview {
+            project_id: self.project_id.clone(),
+            task_id: self.task_id.clone(),
+            expected_revision: self.revision,
+            rules_revision: self.rules_revision,
+            action: "teams.handoff".into(),
+            group: self.group.clone().ok_or(Kind::StaleRun)?,
+            dispatch: dispatch.to_owned(),
+            steps: vec![],
+            step: None,
+            run_token: Some(self.run_token.clone().ok_or(Kind::StaleRun)?),
+            transfer,
+        })
+    }
 }
 fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
     let mut groups = std::collections::BTreeSet::new();

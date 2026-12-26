@@ -1621,6 +1621,12 @@
                 },
                 "type": "array"
               },
+              "dispatch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "dispatches": {
                 "items": {
                   "type": "string"
