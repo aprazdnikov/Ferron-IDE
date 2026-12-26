@@ -740,19 +740,22 @@ impl Stand {
         if client.view().is_none() {
             client.subscribe(project_id.clone()).map_err(failure)?;
         }
-        let receipt = client
-            .call(OperationGet {
-                project_id,
-                operation_id: operation_id.clone(),
-            })
-            .map_err(failure)?;
-        if let Some(create) = self
+        let receipt = if let Some(create) = self
             .creation
             .as_ref()
             .filter(|cmd| cmd.operation_id == operation_id)
         {
+            let receipt = client.recover_selected(create).map_err(failure)?;
             verify_creation(create, &receipt)?;
-        }
+            receipt
+        } else {
+            client
+                .call(OperationGet {
+                    project_id,
+                    operation_id,
+                })
+                .map_err(failure)?
+        };
         Ok(receipt)
     }
 

@@ -205,8 +205,41 @@ impl<R: BufRead, W: Write> Client<R, W> {
             Err(Kind::Unsupported.into())
         }
     }
+    fn check_selection(&self, project: Option<&ProjectId>) -> Result<()> {
+        self.supports::<hub_protocol::git::SelectedCreate>()?;
+        let grant = self.access.as_ref().ok_or(Kind::AccessDenied)?;
+        let id = project.ok_or(Kind::WrongProject)?;
+        for right in ["tasks.read", "tasks.write"] {
+            grant.require(id, right)?;
+        }
+        if self.view.is_none() {
+            return Err(Kind::Unavailable.into());
+        }
+        Ok(())
+    }
+    pub fn recover_selected(
+        &mut self,
+        command: &hub_protocol::git::SelectedCreate,
+    ) -> Result<hub_protocol::Receipt> {
+        self.check_selection(command.project())?;
+        if command.git_mode.is_some() {
+            self.access
+                .as_ref()
+                .ok_or(Kind::AccessDenied)?
+                .require(&command.project_id, "git.prepare")?;
+        }
+        let receipt = self.call(hub_protocol::OperationGet {
+            project_id: command.project_id.clone(),
+            operation_id: command.operation_id.clone(),
+        })?;
+        command.check(&receipt)?;
+        Ok(receipt)
+    }
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
+        if params.selected() {
+            self.check_selection(params.project())?;
+        }
         if params.prepared() {
             let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
             if !matches!(hello.version.as_str(), "1.5" | "1.6")

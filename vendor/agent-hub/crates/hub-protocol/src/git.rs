@@ -226,7 +226,11 @@ impl Method for SelectedCreate {
         if r.active.is_some()
             || r.task.archived
             || r.task.task_id.is_empty()
-            || r.task.revision.0 == 0
+            || r.task.status != super::TaskStatus::Planned
+            || r.task.title != self.title
+            || r.task.revision.0
+                != 1 + u64::from(self.git_mode == Some(Mode::Isolated))
+                    + u64::from(self.options.model.is_some())
         {
             return Err(Kind::StaleResult);
         }

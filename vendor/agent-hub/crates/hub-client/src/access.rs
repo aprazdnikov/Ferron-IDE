@@ -78,6 +78,9 @@ impl Session {
 }
 
 pub trait Call: Method {
+    fn selected(&self) -> bool {
+        Self::CAPABILITY == "agents.select"
+    }
     fn prepared(&self) -> bool {
         false
     }
@@ -120,6 +123,9 @@ impl Call for Create {}
 impl Call for Preview {}
 impl Call for hub_protocol::context::RulesQuery {}
 impl Call for hub_protocol::context::ContextPreview {
+    fn selected(&self) -> bool {
+        self.agent != "fixture"
+    }
     fn prepared(&self) -> bool {
         self.target.base == "prepared"
     }
@@ -302,11 +308,17 @@ impl Call for hub_protocol::Archive {}
 impl Call for hub_protocol::Approvals {}
 
 impl Call for hub_protocol::context::ConfirmStart {
+    fn selected(&self) -> bool {
+        self.start.preview_id.contains(":cli:")
+    }
     fn prepared(&self) -> bool {
         self.start.preview_id.starts_with("context:confirm:git:")
     }
 }
 impl Call for hub_protocol::context::ConfirmPreview {
+    fn selected(&self) -> bool {
+        self.preview.agent != "fixture"
+    }
     fn prepared(&self) -> bool {
         self.preview.target.base == "prepared"
     }
@@ -328,11 +340,17 @@ impl Call for hub_protocol::context::ConfirmPreview {
 }
 
 impl Call for hub_protocol::context::ConfirmEnqueue {
+    fn selected(&self) -> bool {
+        self.enqueue.preview_id.contains(":cli:")
+    }
     fn prepared(&self) -> bool {
         self.enqueue.preview_id.starts_with("context:confirm:git:")
     }
 }
 impl Call for hub_protocol::context::EnqueuePreview {
+    fn selected(&self) -> bool {
+        self.preview.agent != "fixture"
+    }
     fn prepared(&self) -> bool {
         self.preview.target.base == "prepared"
     }

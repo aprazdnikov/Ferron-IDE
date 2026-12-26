@@ -430,6 +430,20 @@ impl ContextPreview {
             return Err(Kind::StaleResult);
         }
         if let Some(method) = intent {
+            let prefix = match (self.fixture_options(), self.target.base.as_str()) {
+                (true, "workspace") => "context:confirm:",
+                (true, "prepared") => "context:confirm:git:",
+                (false, "workspace") => "context:confirm:cli:",
+                (false, "prepared") => "context:confirm:git:cli:",
+                _ => return Err(Kind::StaleResult),
+            };
+            if !p
+                .preview_id
+                .strip_prefix(prefix)
+                .is_some_and(|id| !id.is_empty() && !id.contains(':'))
+            {
+                return Err(Kind::StaleResult);
+            }
             let proof = ctx.confirmation.as_ref().ok_or(Kind::StaleResult)?;
             if proof.method != method
                 || proof.snapshot_sha256 != self.snapshot_hash_for(r, method.name())?
