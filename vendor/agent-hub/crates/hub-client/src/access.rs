@@ -90,7 +90,8 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
-        if Self::CAPABILITY == "git.prepare" || Self::REVIEW_V1_6 {
+        if matches!(Self::CAPABILITY, "git.prepare" | "templates" | "handoff") || Self::REVIEW_V1_6
+        {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")?;
         }
@@ -421,3 +422,11 @@ impl Call for hub_protocol::git::SelectedCreate {
         grant.require(&self.project_id, "tasks.write")
     }
 }
+
+impl Call for hub_protocol::g06::List {}
+impl Call for hub_protocol::g06::Save {}
+impl Call for hub_protocol::g06::Delete {}
+impl Call for hub_protocol::g06::TemplatePreview {}
+impl Call for hub_protocol::g06::Preview {}
+impl Call for hub_protocol::g06::Assign {}
+impl Call for hub_protocol::g06::SecondOpinion {}

@@ -1,0 +1,6 @@
+{"jsonrpc": "2.0", "id": "1", "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}}
+{"jsonrpc": "2.0", "id": "1", "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}}
+{"jsonrpc": "2.0", "id": "2", "method": "session/new", "params": {"cwd": "/tmp/A", "mcpServers": [], "_meta": {"hub": {"binding_id": "example", "task_id": "7"}}}}
+{"jsonrpc": "2.0", "id": "2", "result": {"sessionId": "example-session", "_meta": {"hub": {"project_id": "p1", "task_id": "7", "run": null, "run_token": null}}}}
+{"jsonrpc": "2.0", "id": "3", "method": "session/prompt", "params": {"sessionId": "example-session", "prompt": [{"type": "text", "text": "Fix test"}], "_meta": {"hub": {"operation_id": "31c30b5d-923c-4303-86b8-ad8b61afef66"}}}}
+{"jsonrpc": "2.0", "id": "4", "method": "session/load", "params": {"cwd": "/tmp/A", "mcpServers": [], "_meta": {"hub": {"binding_id": "example", "task_id": "7"}}, "sessionId": "example-session"}}

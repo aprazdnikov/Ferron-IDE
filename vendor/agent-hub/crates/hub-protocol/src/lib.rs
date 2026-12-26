@@ -1,5 +1,6 @@
 //! Ferron IPC v1. Only public projections belong here.
 pub mod context;
+pub mod g06;
 pub mod git;
 pub mod review;
 use context::{Rules, RulesQuery};
