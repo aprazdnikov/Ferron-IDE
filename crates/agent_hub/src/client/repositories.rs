@@ -78,7 +78,7 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink, process::Command};
+    use std::{fs, os::unix::fs::symlink};
 
     #[test]
     fn equal_paths_are_bound_to_registered_copies() -> Result<()> {
@@ -112,11 +112,13 @@ mod tests {
                 ],
             ] {
                 ensure!(
-                    Command::new("git")
-                        .current_dir(&root)
-                        .args(arguments)
-                        .status()?
-                        .success(),
+                    smol::block_on(
+                        smol::process::Command::new("git")
+                            .current_dir(&root)
+                            .args(arguments)
+                            .status()
+                    )?
+                    .success(),
                     "Git fixture failed"
                 );
             }

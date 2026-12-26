@@ -245,7 +245,7 @@ impl Session {
                 state.attached = Some(
                     client
                         .call(Repositories {
-                            project_id: project_id.clone(),
+                            project_id,
                             task_id: Some(task_id.into()),
                         })
                         .map_err(failure)?,
@@ -383,6 +383,34 @@ impl Command {
 fn same<T: serde::Serialize>(left: &T, right: &T) -> Result<bool> {
     Ok(serde_json::to_value(left)? == serde_json::to_value(right)?)
 }
+pub fn known_plan(plan: &Plan) -> bool {
+    let known = |state: &str| {
+        matches!(
+            state,
+            "draft"
+                | "planning"
+                | "executing"
+                | "interrupted"
+                | "pending"
+                | "running"
+                | "completed"
+                | "failed"
+                | "cancelled"
+                | "stopped"
+                | "waiting"
+                | "blocked"
+                | "skipped"
+                | "checking"
+                | "reviewing"
+                | "review"
+                | "verification"
+                | "ready"
+                | "paused"
+                | "done"
+        )
+    };
+    known(&plan.stage) && plan.steps.iter().all(|step| known(&step.state))
+}
 impl Draft {
     fn task(&self) -> &str {
         match self {
@@ -457,6 +485,7 @@ impl Draft {
                 let office = state.office.as_ref().context("No teams")?;
                 ensure!(
                     office.enabled
+                        && known_plan(plan)
                         && query.project_id == plan.project_id
                         && query.expected_revision.0 == plan.revision.0
                         && query.expected_revision.0 == card.revision.0
@@ -860,6 +889,14 @@ mod tests {
         std::fs::rename(&root, first.path().join("previous"))?;
         std::fs::create_dir(&root)?;
         assert_eq!(receipts.operation(&renewed, &root)?, None);
+        Ok(())
+    }
+    #[test]
+    fn unknown_progress_never_authorizes_a_plan_change() -> Result<()> {
+        let mut plan: Plan = example("18", "result")?;
+        assert!(known_plan(&plan));
+        plan.steps.first_mut().context("Step")?.state = "future_state".into();
+        assert!(!known_plan(&plan));
         Ok(())
     }
     #[test]

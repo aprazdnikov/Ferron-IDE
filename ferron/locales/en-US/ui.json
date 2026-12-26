@@ -360,6 +360,8 @@
   "ui-hub-g07-status-failure": "Check failed",
   "ui-hub-g07-status-provider": "Provider unknown",
   "ui-hub-g07-status-unknown": "Unknown status",
+  "ui-hub-g07-updated": "The plan changed. Review the current data and preview again.",
+  "ui-hub-g07-failed-confirm": "Confirmation failed. Review the current data and preview again.",
   "ui-hub-g07-refresh": "Refresh team data",
   "ui-hub-g07-steps": "Plan steps",
   "ui-hub-g07-depends": "Depends on",

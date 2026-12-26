@@ -322,7 +322,9 @@ impl Tab {
         };
         let root = selection.canonical_root.clone();
         let valid = self.valid.clone();
-        self.error = None;
+        if !matches!(action, Action::Poll) {
+            self.error = None;
+        }
         let endpoint = source.endpoint(&selection, cx);
         let receipts = self.receipts.clone();
         let recovery = self
@@ -447,6 +449,7 @@ impl Tab {
             self.task = None;
         }
         let task = self.task.clone();
+        let confirming_plan = matches!(action, Action::Confirm(_));
         let prior = self.session.take();
         self.busy = true;
         if !poll {
@@ -545,7 +548,7 @@ impl Tab {
                     this.copies.clear();
                 }
                 match result {
-                    Ok((session, state, preview, copies, failure)) => {
+                    Ok((mut session, state, preview, copies, failure)) => {
                         this.next_refresh = Instant::now() + Duration::from_secs(5);
                         if !poll
                             || !this.form.stop.as_ref().is_some_and(|shown| {
@@ -559,6 +562,12 @@ impl Tab {
                         {
                             this.form.stop = None;
                         }
+                        if poll && this.preview.is_some() && preview.is_none() {
+                            this.error = Some(
+                                "The plan changed. Review the current data and preview again.",
+                            );
+                            session.discard_preview();
+                        }
                         if !poll || this.preview.is_some() {
                             this.preview = preview;
                         }
@@ -570,8 +579,11 @@ impl Tab {
                             });
                         }
                         if failure.is_some() {
-                            this.error =
-                                Some("Action unavailable. Refresh the plan and check permissions.");
+                            this.error = Some(if confirming_plan && state.is_some() {
+                                "Confirmation failed. Review the current data and preview again."
+                            } else {
+                                "Action unavailable. Refresh the plan and check permissions."
+                            });
                         }
 
                         this.recovery = session.pending();
@@ -871,9 +883,10 @@ impl Render for Tab {
                     ));
                 }
             }
-            let start = allows(&plan.allowed_actions, "teams.start");
-            let resume = allows(&plan.allowed_actions, "teams.resume");
-            let handoff = allows(&plan.allowed_actions, "teams.handoff");
+            let known = agent_hub::client::teams::known_plan(plan);
+            let start = known && allows(&plan.allowed_actions, "teams.start");
+            let resume = known && allows(&plan.allowed_actions, "teams.resume");
+            let handoff = known && allows(&plan.allowed_actions, "teams.handoff");
             if start || resume || handoff {
                 let group = plan
                     .group
@@ -1220,7 +1233,11 @@ fn term(language: UiLanguage, code: &str) -> String {
         "blocked" => "Blocked",
         "skipped" => "Skipped",
         "checking" => "Checking",
-        "reviewing" => "Reviewing",
+        "reviewing" | "review" => "Reviewing",
+        "verification" => "Checking",
+        "ready" => "Ready",
+        "paused" => "Paused",
+        "done" => "Completed",
         "north" => "North",
         "south" => "South",
         "lobby" => "Lobby",
