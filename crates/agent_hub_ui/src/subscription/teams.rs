@@ -159,7 +159,7 @@ impl Tab {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.visible
+                        if (this.visible || this.tree_needs_updates(cx))
                             && !this.busy
                             && this.current(cx)
                             && this.state.is_some()
@@ -230,12 +230,34 @@ impl Tab {
                     })
             })
     }
-    pub(super) fn visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
+    fn tree_needs_updates(&self, cx: &App) -> bool {
+        self.markers
+            && self
+                .state
+                .as_ref()
+                .and_then(|state| state.attached.as_ref())
+                .is_some_and(|catalog| {
+                    catalog
+                        .repositories
+                        .iter()
+                        .any(|repo| repo.worktree.is_some())
+                })
+            && self
+                .source
+                .read(cx)
+                .owner
+                .upgrade()
+                .is_some_and(|workspace| {
+                    workspace.read(cx).all_docks().iter().any(|dock| {
+                        dock.read(cx)
+                            .visible_panel()
+                            .is_some_and(|panel| panel.panel_key() == "ProjectPanel")
+                    })
+                })
+    }
+    pub(super) fn visibility(&mut self, visible: bool) {
         self.visible = visible;
-        if !visible {
-            self.expiry = None;
-            HubIndicators::replace(self.owner, None, cx);
-        } else {
+        if visible {
             self.next_refresh = Instant::now();
         }
     }
@@ -244,7 +266,7 @@ impl Tab {
         let Some(state) = self
             .state
             .as_ref()
-            .filter(|_| self.visible && self.markers && self.current(cx))
+            .filter(|_| self.markers && self.current(cx))
         else {
             self.expiry = None;
             HubIndicators::replace(self.owner, None, cx);
@@ -741,7 +763,7 @@ impl Render for Tab {
             .source
             .read(cx)
             .working_selection(cx)
-            .map(|selection| selection.canonical_root.clone())
+            .map(|selection| selection.canonical_root)
             .unwrap_or_default();
         if let Some((draft, preview)) = &self.preview {
             return preview_view(

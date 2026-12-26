@@ -532,7 +532,7 @@ impl Panel for HubPanel {
     }
     fn set_active(&mut self, active: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = &self.teams {
-            tab.update(cx, |tab, cx| tab.visibility(active, cx));
+            tab.update(cx, |tab, _| tab.visibility(active));
         }
     }
     fn activation_priority(&self) -> u32 {
