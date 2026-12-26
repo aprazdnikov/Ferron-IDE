@@ -2515,3 +2515,100 @@ fn repeat_rejects_replaced_nested_module_even_if_checkout_matches() -> anyhow::R
     assert!(!target.matches(&module));
     Ok(())
 }
+
+impl Board {
+    pub(super) fn check_python(
+        &mut self,
+        path: project::ProjectPath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.snapshot(cx) else {
+            return;
+        };
+        if self.busy || !snapshot.configured_git || self.source_path(&snapshot, &path, cx).is_none()
+        {
+            return;
+        }
+        let Some(task) = self.import_target(&snapshot, cx) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(&snapshot.project.canonical_root);
+        let relative = path.path.as_unix_str().to_owned();
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = agent_hub::review::transfer::run_python(
+                &root,
+                std::path::Path::new(&relative),
+                || {
+                    this.read_with(cx, |board, cx| {
+                        board.snapshot(cx).is_some_and(|current| {
+                            current.session_id == snapshot.session_id
+                                && board.source_path(&current, &path, cx).is_some()
+                                && crate::context::python_checks(
+                                    board.source.read(cx).project.read(cx),
+                                    &root,
+                                    cx,
+                                )
+                                .contains(&path)
+                        })
+                    })
+                    .unwrap_or(false)
+                },
+            )
+            .await;
+            this.update_in(cx, |board, window, cx| {
+                board.busy = false;
+                board.message = (|| {
+                    let current = board.snapshot(cx).ok_or(CHANGED)?;
+                    if current.session_id != snapshot.session_id
+                        || board.source_path(&current, &path, cx).is_none()
+                    {
+                        return Err(CHANGED);
+                    }
+                    let result = result.map_err(|_| INVALID_SELECTION)?;
+                    if !result.script.current() {
+                        return Err(CHANGED);
+                    }
+                    let name = path.path.as_unix_str().to_owned();
+                    let text = crate::context::checked_output(&result);
+                    let command = Origin::Command {
+                        command: format!("python3 -B {name}"),
+                        exit_code: result.status,
+                        redacted: true,
+                        truncated: result.truncated,
+                        build_system: Some("Python".into()),
+                        stack: None,
+                    };
+                    let test = Origin::Test {
+                        test_name: name.clone(),
+                        module: ".".into(),
+                        path: Some(name.clone()),
+                        start_line: None,
+                        end_line: None,
+                        build_system: Some("Python".into()),
+                        stack: None,
+                    };
+                    let pin = crate::context::LocalSource::File(result.script);
+                    let status = if result.status == Some(0) {
+                        "passed"
+                    } else {
+                        "failed"
+                    };
+                    board.append_sources(
+                        current,
+                        task,
+                        vec![(command, text), (test, format!("{name} · {status}"))],
+                        vec![Some(pin.clone()), Some(pin)],
+                        window,
+                        cx,
+                    )
+                })()
+                .err();
+                cx.notify()
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+}

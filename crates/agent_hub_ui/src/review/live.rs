@@ -118,7 +118,6 @@ fn open_review(
             message: "",
             #[cfg(feature = "git-context-test")]
             stage: None,
-            #[cfg(feature = "git-context-test")]
             detail: String::new(),
             #[cfg(feature = "git-context-test")]
             sample: String::new(),
@@ -177,7 +176,6 @@ struct Live {
     message: &'static str,
     #[cfg(feature = "git-context-test")]
     stage: Option<Stage>,
-    #[cfg(feature = "git-context-test")]
     detail: String,
     #[cfg(feature = "git-context-test")]
     sample: String,
@@ -228,7 +226,7 @@ enum Response {
     #[cfg(feature = "git-context-test")]
     Stage(Option<Stage>, String),
     Connected,
-    Loaded(Arc<ResultView>),
+    Loaded(Arc<ResultView>, Option<RegisteredCopy>),
     File(String),
     Plan(Confirmation),
     Confirmed,
@@ -247,9 +245,9 @@ impl Live {
         #[cfg(feature = "git-context-test")]
         {
             self.stage = None;
-            self.detail.clear();
             self.sample.clear();
         }
+        self.detail.clear();
         self.session = None;
         self.selected = None;
         self.saved.clear();
@@ -399,7 +397,20 @@ impl Live {
                     return Ok(Response::Stage(next, details));
                 }
                 if let Action::Load(run) = action {
-                    return Ok(Response::Loaded(Arc::new(client.load(&run.0, run.1)?)));
+                    let view = Arc::new(client.load(&run.0, run.1)?);
+                    let registration = (|| {
+                        let copy = Path::new(view.summary.actual_root.as_deref()?);
+                        let pin = RegisteredCopy::capture(&root, copy).ok()?;
+                        futures::executor::block_on(agent_hub::review::transfer::verify_checkout(
+                            &root,
+                            copy,
+                            view.summary.branch.as_deref()?,
+                            view.summary.sha.as_deref()?,
+                        ))
+                        .ok()?;
+                        pin.matches(&root, copy).then_some(pin)
+                    })();
+                    return Ok(Response::Loaded(view, registration));
                 }
                 if matches!(action, Action::Lookup) {
                     client.reconcile(pending.as_ref().context("Missing operation")?)?;
@@ -462,9 +473,10 @@ if this.runs.is_empty()
                             this.stage = Some(Stage::Inspect);
                         }
                     }
-                    Ok(Response::Loaded(view)) => {
+                    Ok(Response::Loaded(view, registration)) => {
+                        this.detail.clear();
                         #[cfg(feature="git-context-test")]
-{ this.detail.clear(); this.stage = None; }
+                        { this.stage = None; }
                         let key = (view.summary.task_id.clone(), view.summary.run.get());
                         if view.fingerprint().ok().is_none_or(|digest| {
                             *this.fingerprints.entry(view.key()).or_insert(digest) != digest
@@ -472,19 +484,7 @@ if this.runs.is_empty()
                             this.clear_projection();
                             this.message = "Review changed. Preview again.";
                         } else {
-                            this.copy = view
-                                .summary
-                                .actual_root
-                                .as_deref()
-                                .map(Path::new)
-                                .filter(|path| {
-                                    *path
-                                        == this
-                                            .root
-                                            .join(".agent-hub-worktrees")
-                                            .join(&view.summary.task_id)
-                                })
-                                .and_then(|path| RegisteredCopy::capture(&this.root, path).ok());
+                            this.copy = registration;
                             this.selected = Some(key.clone());
                             this.saved.insert(key, view);
                             this.artifact = None;
@@ -640,7 +640,6 @@ impl Render for Live {
             };
             view = view.child(self.button(title, Action::Stage(stage), cx));
         }
-        #[cfg(feature = "git-context-test")]
         for line in self.detail.lines() {
             view = view.child(Label::new(line.to_string()));
         }
@@ -898,6 +897,28 @@ impl Render for Live {
                         cx,
                     ));
                 }
+                if self.session.is_some() && self.copy_path().is_some() {
+                    for (index, path) in
+                        crate::context::python_checks(self.project.read(cx), &self.root, cx)
+                            .into_iter()
+                            .enumerate()
+                    {
+                        view = view.child(
+                            Button::new(
+                                ("repeat-python", index),
+                                format!(
+                                    "{} · python3 -B {}",
+                                    label("Repeat in task copy"),
+                                    path.path.as_unix_str()
+                                ),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.repeat_python(path.clone(), cx),
+                            )),
+                        );
+                    }
+                }
                 for check in &current.report.checks {
                     view = view
                         .child(Label::new(format!(
@@ -1009,7 +1030,10 @@ impl Render for Live {
                 view = view.children(summary.history.iter().map(history));
             }
         }
-        if self.page == 1 && self.session.is_some() && self.copy.is_some() && self.compare.is_none()
+        if self.page == 1
+            && self.session.is_some()
+            && self.copy_path().is_some_and(|copy| copy != self.root)
+            && self.compare.is_none()
         {
             view = view.child(
                 Button::new("inspect", label("Review live Git changes"))
@@ -1070,18 +1094,86 @@ impl Live {
     fn copy_path(&self) -> Option<PathBuf> {
         let view = self.current()?;
         let copy = PathBuf::from(view.summary.actual_root.as_ref()?);
-        let registered = self
-            .root
-            .join(".agent-hub-worktrees")
-            .join(&view.summary.task_id);
-        (copy == registered
-            && view
-                .summary
-                .task_id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit())
-            && self.copy.as_ref()?.matches(&self.root, &copy))
-        .then_some(copy)
+        self.copy
+            .as_ref()?
+            .matches(&self.root, &copy)
+            .then_some(copy)
+    }
+    fn repeat_python(&mut self, path: project::ProjectPath, cx: &mut Context<Self>) {
+        let (Some(copy), Some(view)) = (self.copy_path(), self.current().cloned()) else {
+            return;
+        };
+        if self.busy || self.session.is_none() || !self.permitted(cx) {
+            return;
+        }
+        let (Some(branch), Some(sha)) = (view.summary.branch.clone(), view.summary.sha.clone())
+        else {
+            return;
+        };
+        let root = self.root.clone();
+        let relative = PathBuf::from(path.path.as_unix_str());
+        self.busy = true;
+        self.detail.clear();
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                agent_hub::review::transfer::verify_checkout(&root, &copy, &branch, &sha).await?;
+                agent_hub::review::transfer::run_python(&copy, &relative, || {
+                    this.read_with(cx, |live, cx| {
+                        live.valid.load(Ordering::Acquire)
+                            && live.permitted(cx)
+                            && live.directory.matches(&root)
+                            && live.copy_path().as_ref() == Some(&copy)
+                            && live.session.is_some()
+                            && live
+                                .current()
+                                .is_some_and(|active| Arc::ptr_eq(active, &view))
+                            && crate::context::python_checks(live.project.read(cx), &root, cx)
+                                .contains(&path)
+                            && !live
+                                .project
+                                .read(cx)
+                                .opened_buffers(cx)
+                                .iter()
+                                .any(|buffer| {
+                                    let buffer = buffer.read(cx);
+                                    buffer.is_dirty()
+                                        && buffer
+                                            .file()
+                                            .and_then(|file| file.file_system_abs_path(cx))
+                                            .is_some_and(|file| file.starts_with(&copy))
+                                })
+                    })
+                    .unwrap_or(false)
+                })
+                .await
+            }
+            .await;
+            this.update(cx, |live, cx| {
+                live.busy = false;
+                if live.valid.load(Ordering::Acquire)
+                    && live.permitted(cx)
+                    && live
+                        .current()
+                        .is_some_and(|active| Arc::ptr_eq(active, &view))
+                {
+                    live.detail = match result {
+                        Ok(report) if report.script.current() => format!(
+                            "{} · {}
+{}",
+                            relative.display(),
+                            report
+                                .status
+                                .map_or_else(|| "—".into(), |status| status.to_string()),
+                            crate::context::checked_output(&report)
+                        ),
+                        _ => UiLanguage::current(cx).translate("Review changed. Preview again.").to_string(),
+                    };
+                }
+                cx.notify()
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
     }
     fn can_apply(&self, transfer: &Transfer, cx: &App) -> bool {
         let Some(copy) = self.copy_path() else {

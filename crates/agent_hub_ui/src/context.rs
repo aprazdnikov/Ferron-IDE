@@ -281,3 +281,64 @@ fn local_draft_survives_rebinding_only_in_the_same_project_and_checkout() -> any
     assert!(key != DraftKey::new(&project, "3"));
     Ok(())
 }
+
+pub(crate) fn python_checks(
+    project: &project::Project,
+    root: &std::path::Path,
+    cx: &gpui::App,
+) -> Vec<project::ProjectPath> {
+    let Some(tree) = project
+        .visible_worktrees(cx)
+        .find(|tree| tree.read(cx).abs_path().as_ref() == root)
+    else {
+        return Vec::new();
+    };
+    let tree = tree.read(cx);
+    tree.files(false, 0)
+        .filter_map(|entry| {
+            let relative = entry.path.as_unix_str();
+            if !relative.ends_with(".py")
+                || entry.is_private
+                || entry.is_external
+                || entry.canonical_path.is_some()
+                || !safe_path(relative)
+                || relative.starts_with('-')
+                || tree.as_local()?.settings().is_path_private(&entry.path)
+            {
+                return None;
+            }
+            let path = project::ProjectPath {
+                worktree_id: tree.id(),
+                path: entry.path.clone(),
+            };
+            let buffer = project.get_open_buffer(&path, cx);
+            if buffer.is_none()
+                && !(relative.starts_with("verify")
+                    || relative.starts_with("test")
+                    || relative.ends_with("_test.py"))
+            {
+                return None;
+            }
+            (!buffer
+                .as_ref()
+                .is_some_and(|buffer| buffer.read(cx).is_dirty())
+                && agent_hub::policy::Access::project_permitted(project, &path, cx))
+            .then_some(path)
+        })
+        .take(24)
+        .collect()
+}
+
+pub(crate) fn checked_output(result: &agent_hub::review::transfer::PythonResult) -> String {
+    let cleaned = workspace::ferron::clean_hub_message(&result.output);
+    if safe_text(&cleaned) {
+        cleaned
+    } else {
+        format!(
+            "Python · {}",
+            result
+                .status
+                .map_or_else(|| "—".into(), |status| status.to_string())
+        )
+    }
+}

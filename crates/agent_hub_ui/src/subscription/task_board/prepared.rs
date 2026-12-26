@@ -1196,6 +1196,38 @@ impl Board {
                         },
                     ));
                 }
+                if flow.stand.as_ref().is_some_and(Stand::working) {
+                    let source = self.source.read(cx);
+                    let project = source.project.read(cx);
+                    let root = Path::new(&plan.actual_root);
+                    body = body.child(Label::new(if ru {
+                        "Локальная проверка в исходной папке. Откройте нужный файл Python."
+                    } else {
+                        "Local check in the source folder. Open a Python file to choose it."
+                    }));
+                    for (index, path) in crate::context::python_checks(project, root, cx)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let title = if ru {
+                            "Проверить и добавить вывод"
+                        } else {
+                            "Run and add output"
+                        };
+                        body = body.child(
+                            Button::new(
+                                ("run-check", index),
+                                format!("{title} · python3 -B {}", path.path.as_unix_str()),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.check_python(path.clone(), window, cx)
+                                },
+                            )),
+                        );
+                    }
+                }
                 let extras = self.contexts.input(&ready.task_id, cx);
                 let primary = self
                     .contexts

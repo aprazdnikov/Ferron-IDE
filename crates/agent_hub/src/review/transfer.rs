@@ -13,6 +13,13 @@ pub struct RegisteredCopy {
 
 fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
     let common = root.join(".git");
+    if root == copy {
+        ensure!(
+            common.is_dir() && common.canonicalize()? == common,
+            "Invalid primary checkout"
+        );
+        return Ok(common);
+    }
     let link = copy.join(".git");
     ensure!(
         common.canonicalize()? == common && link.canonicalize()? == link && link.is_file(),
@@ -388,6 +395,108 @@ impl Transfer {
     }
 }
 
+pub async fn verify_checkout(root: &Path, copy: &Path, branch: &str, sha: &str) -> Result<()> {
+    ensure!(
+        !branch.is_empty()
+            && !branch.chars().any(char::is_control)
+            && matches!(sha.len(), 40 | 64)
+            && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Invalid checkout"
+    );
+    let registered = if root == copy {
+        None
+    } else {
+        Some(RegisteredCopy::capture(root, copy)?)
+    };
+    let entries = git(root, &["worktree", "list", "--porcelain", "-z"], None).await?;
+    let path = format!("worktree {}", copy.to_str().context("Unsupported path")?);
+    let head = format!("HEAD {sha}");
+    let reference = format!("branch refs/heads/{branch}");
+    let matches = entries
+        .split("\0\0")
+        .filter(|entry| {
+            let mut fields = entry.split('\0');
+            fields.next() == Some(path.as_str())
+                && fields.next() == Some(head.as_str())
+                && fields.next() == Some(reference.as_str())
+        })
+        .count();
+    ensure!(
+        matches == 1
+            && git(copy, &["rev-parse", "HEAD"], None).await?.trim() == sha
+            && git(copy, &["branch", "--show-current"], None).await?.trim() == branch
+            && registered.is_none_or(|pin| pin.matches(root, copy)),
+        "Wrong worktree"
+    );
+    Ok(())
+}
+
+pub struct PythonResult {
+    pub script: crate::memory::ImportedFile,
+    pub status: Option<i32>,
+    pub output: String,
+    pub truncated: bool,
+}
+
+pub async fn run_python(
+    root: &Path,
+    relative: &Path,
+    allowed: impl FnOnce() -> bool,
+) -> Result<PythonResult> {
+    use smol::io::AsyncReadExt;
+    use std::path::Component;
+    ensure!(relative.extension().is_some_and(|ext|ext=="py") && relative.components().all(|part|matches!(part,Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))) && !relative.as_os_str().as_encoded_bytes().starts_with(b"-"),"Invalid Python check");
+    let script = crate::memory::ImportedFile::read(&root.join(relative), 1024 * 1024)?;
+    ensure!(allowed() && script.current(), "Check changed");
+    let mut child = Command::new("/usr/bin/python3")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-B")
+        .arg(relative)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    const LIMIT: usize = 8192;
+    async fn read(mut pipe: impl smol::io::AsyncRead + Unpin) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        (&mut pipe)
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        smol::io::copy(pipe, smol::io::sink()).await?;
+        Ok(bytes)
+    }
+    let stdout = child.stdout.take().context("Missing stdout")?;
+    let stderr = child.stderr.take().context("Missing stderr")?;
+    smol::future::race(
+        async {
+            let (mut output, errors) = smol::future::try_zip(read(stdout), read(stderr)).await?;
+            let status = child.status().await?.code();
+            if !output.is_empty() && !errors.is_empty() {
+                output.push(b'\n');
+            }
+            output.extend(errors);
+            let truncated = output.len() > LIMIT;
+            output.truncate(LIMIT);
+            ensure!(script.current(), "Check changed");
+            Ok(PythonResult {
+                script,
+                status,
+                output: String::from_utf8_lossy(&output).into_owned(),
+                truncated,
+            })
+        },
+        async {
+            smol::Timer::after(std::time::Duration::from_secs(30)).await;
+            anyhow::bail!("Check timed out")
+        },
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +642,36 @@ mod tests {
             Ok(())
         })
     }
+    #[test]
+    fn selected_python_check_stays_in_registered_copy() -> Result<()> {
+        smol::block_on(async {
+            let temporary = tempfile::tempdir()?;
+            let file = "проверка с пробелами.py";
+            let (copy, root, sha) = make(
+                temporary.path(),
+                file,
+                "print('wrong')\nraise SystemExit(1)",
+            )
+            .await?;
+            verify_checkout(&root, &copy, "review/task-2", &sha).await?;
+            assert!(verify_checkout(&root, &copy, "main", &sha).await.is_err());
+            assert!(run_python(&root, Path::new(file), || false).await.is_err());
+            assert!(
+                run_python(&root, Path::new("../test.py"), || true)
+                    .await
+                    .is_err()
+            );
+            let failed = run_python(&root, Path::new(file), || true).await?;
+            assert_eq!(failed.status, Some(1));
+            fs::write(copy.join(file), "print('fixed')")?;
+            let passed = run_python(&copy, Path::new(file), || true).await?;
+            assert_eq!(passed.output.trim(), "fixed");
+            assert_eq!(passed.status, Some(0));
+            assert!(failed.script.current());
+            Ok(())
+        })
+    }
+
     async fn make(root: &Path, file: &str, data: &str) -> Result<(PathBuf, PathBuf, String)> {
         let target = root.join("магазин");
         let source = target.join(".agent-hub-worktrees/2");
