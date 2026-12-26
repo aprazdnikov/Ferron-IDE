@@ -225,6 +225,7 @@ impl Tab {
     pub(super) fn visibility(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         if !visible {
+            self.expiry = None;
             HubIndicators::replace(self.owner, None, cx);
         } else {
             self.next_refresh = Instant::now();
@@ -237,6 +238,7 @@ impl Tab {
             .as_ref()
             .filter(|_| self.visible && self.markers && self.current(cx))
         else {
+            self.expiry = None;
             HubIndicators::replace(self.owner, None, cx);
             return;
         };
@@ -294,6 +296,11 @@ impl Tab {
         if self.busy || !self.current(cx) {
             return;
         }
+        if !matches!(action, Action::Confirm(_) | Action::Poll)
+            && let Some(session) = self.session.as_mut()
+        {
+            session.discard_preview();
+        }
         if let Action::Edit(edit) = action {
             self.preview = None;
             if matches!(edit, Edit::Indicators) {
@@ -318,6 +325,7 @@ impl Tab {
         ) {
             self.form = Form::default();
             self.fields = None;
+            self.expiry = None;
             HubIndicators::replace(self.owner, None, cx);
         }
         let poll = matches!(action, Action::Poll);
@@ -443,7 +451,7 @@ impl Tab {
                             }
                             Action::Preview(draft) => Some(session.preview(*draft)?),
                             Action::Confirm(id) => {
-                                session.confirm(&id)?;
+                                session.confirm(task.as_deref(), &id)?;
                                 None
                             }
                             Action::Stop(plan) => {

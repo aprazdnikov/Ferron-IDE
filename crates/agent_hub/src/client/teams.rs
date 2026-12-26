@@ -69,6 +69,7 @@ pub struct Session {
 }
 #[derive(Clone)]
 pub struct State {
+    selected: Option<String>,
     pub cards: Vec<Card>,
     pub requests: Vec<Pending>,
     pub office: Option<Office>,
@@ -125,6 +126,7 @@ impl Session {
         let project_id = self.project_id.clone();
         let client = &mut self.connection.client;
         let mut state = State {
+            selected: task.map(str::to_owned),
             cards: Vec::new(),
             requests: Vec::new(),
             office: None,
@@ -336,7 +338,28 @@ impl Draft {
             Self::Selection(query) => &query.task_id,
         }
     }
+    fn matches_task(
+        &self,
+        selected: Option<&str>,
+        plan: Option<&str>,
+        attached: Option<&str>,
+    ) -> bool {
+        selected == Some(self.task())
+            && plan.is_none_or(|id| id == self.task())
+            && attached.is_none_or(|id| id == self.task())
+    }
     fn validate(&self, state: &State, preview: Option<&Preview>) -> Result<()> {
+        ensure!(
+            self.matches_task(
+                state.selected.as_deref(),
+                state.plan.as_ref().map(|plan| plan.task_id.as_str()),
+                state
+                    .attached
+                    .as_ref()
+                    .and_then(|catalog| catalog.task_id.as_deref())
+            ),
+            "Task selection changed"
+        );
         let card = state
             .cards
             .iter()
@@ -347,7 +370,8 @@ impl Draft {
                 let attached = state.attached.as_ref().context("No task repositories")?;
                 let catalog = state.catalog.as_ref().context("No catalog")?;
                 ensure!(
-                    attached.project_id == query.project_id
+                    attached.task_id.as_deref() == Some(query.task_id.as_str())
+                        && attached.project_id == query.project_id
                         && attached
                             .revision
                             .is_some_and(|revision| revision.0 == query.expected_revision.0)
@@ -536,10 +560,13 @@ impl Session {
     pub fn pending(&self) -> Option<Uuid> {
         self.pending.as_ref().map(|command| command.operation().0)
     }
-    pub fn confirm(&mut self, id: &str) -> Result<()> {
+    pub fn discard_preview(&mut self) {
+        self.proposal = None;
+    }
+    pub fn confirm(&mut self, selected: Option<&str>, id: &str) -> Result<()> {
         let (draft, preview) = self.proposal.take().context("No preview")?;
         ensure!(
-            preview.preview_id == id && self.pending.is_none(),
+            selected == Some(draft.task()) && preview.preview_id == id && self.pending.is_none(),
             "Expired preview"
         );
         let state = self.read(Some(draft.task()))?;
@@ -729,6 +756,22 @@ mod tests {
             }
         }
         anyhow::bail!("Missing example")
+    }
+    #[test]
+    fn previews_are_bound_to_the_selected_card() -> Result<()> {
+        for draft in [
+            Draft::Team(example("13", "params")?),
+            Draft::Selection(example("5", "params")?),
+        ] {
+            let current = Some(draft.task());
+            let different = Some("987654");
+            assert!(draft.matches_task(current, current, current));
+            assert!(!draft.matches_task(different, current, current));
+            assert!(!draft.matches_task(current, different, current));
+            assert!(!draft.matches_task(current, current, different));
+            assert!(!draft.matches_task(None, None, None));
+        }
+        Ok(())
     }
     #[test]
     fn exact_choices_are_visible_before_consent() -> Result<()> {
