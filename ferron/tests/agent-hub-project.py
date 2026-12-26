@@ -2579,7 +2579,13 @@ def write_scenario(stack, env, data):
                 if terminal := os.getenv("F04_FOREIGN"):
                     (Path(actual["cwd"]) / "target/observed-test").unlink(missing_ok=True)
                     if terminal == "interrupted":
-                        active, = peer("events.subscribe", project_id=detail["project_id"])["active"]
+                        def foreign_active():
+                            view = peer("events.subscribe", project_id=detail["project_id"])
+                            return next((entry for entry in view["active"]
+                                         if entry["task_id"] == detail["task_id"]
+                                         and entry.get("run") == 1), None)
+
+                        active = wait_for(foreign_active, "first foreign run", timeout=12)
                         peer("tasks.stop", **detail, operation_id=str(uuid.uuid4()),
                              expected_revision=str(task()["revision"]), run_token=active["run_token"])
                     else:
