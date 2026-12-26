@@ -81,7 +81,7 @@ mod tests {
     use std::{fs, os::unix::fs::symlink};
 
     #[test]
-    fn equal_paths_are_bound_to_registered_copies() -> Result<()> {
+    fn two_repositories_same_relative_path() -> Result<()> {
         let temporary = tempfile::tempdir()?;
         let parent = temporary.path().canonicalize()?;
         let relative = Path::new("src/main.rs");
@@ -123,6 +123,12 @@ mod tests {
                 );
             }
             let repository = Repository::capture(&parent, id, &root, Some(&copy))?;
+            assert_eq!(
+                fs::read_to_string(repository.resolve(&parent, id, relative, true)?)?,
+                id
+            );
+            let other = if id == "api" { "ui" } else { "api" };
+            assert!(repository.resolve(&parent, other, relative, true).is_err());
             assert_eq!(
                 repository.resolve(&parent, id, relative, true)?,
                 copy.join(relative)

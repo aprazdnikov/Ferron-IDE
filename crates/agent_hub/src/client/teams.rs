@@ -1132,6 +1132,13 @@ mod tests {
             .map_err(|_| anyhow::anyhow!("Missing point"))?;
         plan.resume_steps.truncate(1);
         assert!(verify_resume(&plan, &earlier).is_err());
+        let planning: Plan = example("20", "result")?;
+        assert!(planning.resume_preview(0).is_ok());
+        assert_eq!(resume_label(&planning, 0), "Plan again");
+        Ok(())
+    }
+    #[test]
+    fn team_resume_keeps_plan() -> Result<()> {
         let mut gap: Plan = example("19", "result")?;
         gap.steps.first_mut().context("Step")?.state = "pending".into();
         gap.next_step = Some(0);
@@ -1140,6 +1147,7 @@ mod tests {
             resume_label(&gap, 0),
             "Continue on current files without rollback. Unfinished edits remain."
         );
+        let saved = serde_json::to_value(&gap.steps)?;
         let resume = gap
             .resume_preview(0)
             .map_err(|_| anyhow::anyhow!("Missing resume"))?;
@@ -1147,9 +1155,18 @@ mod tests {
         assert!(resume.steps.is_empty());
         verify_resume(&gap, &resume)?;
         assert!(gap.resume_preview(1).is_err());
-        let planning: Plan = example("20", "result")?;
-        assert!(planning.resume_preview(0).is_ok());
-        assert_eq!(resume_label(&planning, 0), "Plan again");
+        assert_eq!(resume.action, "teams.resume");
+        assert_eq!(resume.task_id, gap.task_id);
+        assert_eq!(resume.expected_revision.0, gap.revision.0);
+        assert_eq!(gap.steps.get(1).context("Second step")?.state, "completed");
+        assert_eq!(serde_json::to_value(&gap.steps)?, saved);
+        let mut replacement = resume;
+        replacement.steps = gap
+            .steps
+            .iter()
+            .map(|progress| progress.step.clone())
+            .collect();
+        assert!(verify_resume(&gap, &replacement).is_err());
         Ok(())
     }
     #[test]

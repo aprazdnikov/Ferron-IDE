@@ -1535,3 +1535,64 @@ fn preview_view(
     }
     body
 }
+
+#[cfg(all(test, feature = "ferron-tests"))]
+#[gpui::test]
+async fn indicator_cleared_on_disconnect(cx: &mut gpui::TestAppContext) {
+    use project::{FakeFs, Project};
+    use settings::{Settings, SettingsStore};
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        project::DisableAiSettings::register(cx);
+        crate::init(cx);
+    });
+    let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+    let (multi, window_context) = cx.add_window_view(|window, cx| {
+        workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+    });
+    let owner = multi.read_with(window_context, |workspace, _| workspace.workspace().clone());
+    let source = cx.new(|cx| Subscription::new(project, None, owner.clone(), cx));
+    let tab = cx.new(|cx| {
+        Tab::new(
+            source.clone(),
+            uuid::Uuid::new_v4(),
+            Receipts::default(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let mut paths = HubPaths::default();
+        paths.changes.insert(
+            "/project/src/main.rs".into(),
+            vec![HubObservation {
+                task: "7".into(),
+                repository: "alpha".into(),
+                backend: "unknown".into(),
+                worktree: "/copy".into(),
+                observed_ms: HubIndicators::now_ms().expect("clock"),
+            }],
+        );
+        HubIndicators::replace(owner.entity_id(), Some(paths), cx);
+        HubIndicators::replace(multi.entity_id(), Some(HubPaths::default()), cx);
+        assert!(
+            cx.global::<HubIndicators>()
+                .0
+                .contains_key(&owner.entity_id())
+        );
+        source.update(cx, |source, cx| {
+            source.session = None;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(!tab.read(cx).current(cx));
+        let store = &cx.global::<HubIndicators>().0;
+        assert!(!store.contains_key(&owner.entity_id()));
+        assert!(store.contains_key(&multi.entity_id()));
+    });
+}
