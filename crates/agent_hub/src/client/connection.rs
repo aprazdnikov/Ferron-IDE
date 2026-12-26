@@ -865,6 +865,73 @@ mod tests {
     }
 
     #[test]
+    fn working_owner_requires_complete_capabilities_before_project_disclosure() -> Result<()> {
+        let capabilities = [
+            "tasks.read",
+            "tasks.write",
+            "agents.select",
+            "context",
+            "context.confirm",
+            "context.snapshot",
+            "git.prepare",
+            "git.context",
+            "review",
+        ];
+        for (version, omitted, review, accepted) in [
+            ("1.0", "", false, false),
+            ("1.5", "", false, false),
+            ("1.6", "agents.select", false, false),
+            ("1.6", "context.confirm", false, false),
+            ("1.6", "context.snapshot", false, false),
+            ("1.6", "tasks.write", false, false),
+            ("1.6", "agents.select", true, false),
+            ("1.6", "review", true, false),
+            ("1.6", "", true, true),
+            ("1.6", "", false, true),
+        ] {
+            let (stream, mut owner) = UnixStream::pair()?;
+            let mut response: serde_json::Value = serde_json::from_str(&reply()?)?;
+            response["result"]["version"] = version.into();
+            response["result"]["capabilities"] = serde_json::to_value(
+                capabilities
+                    .iter()
+                    .filter(|name| **name != omitted)
+                    .collect::<Vec<_>>(),
+            )?;
+            let server = thread::spawn(move || -> Result<()> {
+                owner.set_read_timeout(Some(TIMEOUT))?;
+                let mut reader = BufReader::new(owner.try_clone()?);
+                let mut request = String::new();
+                reader.read_line(&mut request)?;
+                let frame: serde_json::Value = serde_json::from_str(&request)?;
+                assert_eq!(frame["method"], "system.hello");
+                assert_eq!(frame["params"]["max_version"], "1.6");
+                response["id"] = frame["id"].clone();
+                writeln!(owner, "{response}")?;
+                assert_eq!(reader.read_line(&mut request)?, 0);
+                Ok(())
+            });
+            let mode = if review {
+                Negotiation::Review(true)
+            } else {
+                Negotiation::Current(true)
+            };
+            let result =
+                Connection::negotiate(stream, Arc::default(), Instant::now() + TIMEOUT, mode);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{version}, missing {omitted}, review {review}"
+            );
+            drop(result);
+            server
+                .join()
+                .map_err(|_| anyhow::anyhow!("owner stopped"))??;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn empty_capabilities_still_support_access_methods() -> Result<()> {
         let (_home, endpoint, access, selection) = stand()?;
         let listener = listen(&endpoint)?;
