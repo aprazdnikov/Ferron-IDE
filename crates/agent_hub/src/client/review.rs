@@ -55,6 +55,7 @@ pub fn readable(item: &wire::Artifact) -> bool {
 pub struct Session {
     binding: String,
     repository: String,
+    #[cfg(feature = "git-ipc-test")]
     fixture: Fixture,
     endpoint: Endpoint,
     connection: Connection,
@@ -175,6 +176,7 @@ impl Confirmation {
     }
 }
 impl Session {
+    #[cfg(feature = "git-ipc-test")]
     pub fn connect(home: &Path, root: &Path, valid: Arc<AtomicBool>) -> Result<Self> {
         ensure!(
             home.is_absolute()
@@ -183,7 +185,6 @@ impl Session {
                 && root.canonicalize()? == root,
             "Wrong fixture"
         );
-        let directory = Directory::capture(root)?;
         let trace = home.join("trace");
         let endpoint = Endpoint::isolated(
             "review",
@@ -195,7 +196,12 @@ impl Session {
                 home
             },
         )?;
-        let mut connection = endpoint.connect_review_test()?;
+        Self::open(endpoint, root, valid)
+    }
+    pub fn open(endpoint: Endpoint, root: &Path, valid: Arc<AtomicBool>) -> Result<Self> {
+        let directory = Directory::capture(root)?;
+        ensure!(valid.load(Ordering::Acquire), "Access revoked");
+        let mut connection = endpoint.connect_review()?;
         let client = &mut connection.client;
         let path = root.to_str().context("Invalid root")?.to_owned();
         let actions = [
@@ -206,8 +212,10 @@ impl Session {
             "git.prepare",
             "review",
         ]
+        .into_iter()
+        .filter(|name| !endpoint.is_working() || !matches!(*name, "messages" | "interactions"))
         .map(String::from)
-        .to_vec();
+        .collect::<Vec<_>>();
         ensure!(
             valid.load(Ordering::Acquire) && directory.matches(root),
             "Access revoked"
@@ -256,6 +264,7 @@ impl Session {
             connection,
             binding: grant.binding_id.context("Missing review binding")?,
             repository: resolved.repository_id,
+            #[cfg(feature = "git-ipc-test")]
             fixture: Fixture::default(),
             project: resolved.project_id,
             directory,
@@ -323,6 +332,13 @@ impl Session {
             })
             .map_err(review_error)?;
         self.check()?;
+        ensure!(
+            summary
+                .repository_id
+                .as_ref()
+                .is_none_or(|id| id == &self.repository),
+            "Wrong result repository"
+        );
         let delta = self
             .connection
             .client
@@ -598,311 +614,323 @@ fn validate_comments(delta: &str, comments: &[wire::Comment]) -> Result<()> {
     Ok(())
 }
 
-use hub_protocol::{
-    context::{self, ConfirmMethod, ConfirmPreview, ContextPlan, Origin, Source},
-    git,
-};
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Inspect,
-    Prepare,
-    Test,
-    Preview,
-    Start,
-    Repeat,
-}
-#[derive(Default)]
-struct Fixture {
-    git: Option<(git::Preview, git::Plan)>,
-    ready: Option<git::Outcome>,
-    failure: Option<String>,
-    launch: Option<(ConfirmPreview, ContextPlan)>,
-}
-fn run_test(root: &Path) -> Result<String> {
-    let test = root.join("test.py");
-    ensure!(
-        test.canonicalize()? == test
-            && context::text_hash(&std::fs::read_to_string(&test)?)
-                == "26f0878aa679ce0d115292a97b634b5ea4d38fcc4394932f90b5999d3b53dcca",
-        "Unknown test"
-    );
-    let output = smol::block_on(
-        smol::process::Command::new("/usr/bin/python3")
-            .args(["-I", "-B", "test.py"])
-            .current_dir(root)
-            .output(),
-    )?;
-    if output.status.success() {
-        return Ok("price OK".into());
+#[cfg(feature = "git-ipc-test")]
+use stand::Fixture;
+#[cfg(feature = "git-ipc-test")]
+pub use stand::Stage;
+#[cfg(feature = "git-ipc-test")]
+mod stand {
+    use super::*;
+    use hub_protocol::{
+        context::{self, ConfirmMethod, ConfirmPreview, ContextPlan, Origin, Source},
+        git,
+    };
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Stage {
+        Inspect,
+        Prepare,
+        Test,
+        Preview,
+        Start,
+        Repeat,
     }
-    let error = "AssertionError: expected 42, got 41";
-    ensure!(
-        String::from_utf8_lossy(&output.stderr).lines().last() == Some(error),
-        "Unknown test failure"
-    );
-    Ok(error.into())
-}
-impl Session {
-    pub fn stage(
-        &mut self,
-        stage: Stage,
-        sample: String,
-        current: Option<&ResultView>,
-        registration: Option<&crate::review::transfer::RegisteredCopy>,
-    ) -> Result<(Option<Stage>, String)> {
-        self.refresh()?;
-        let project_id = self.project.clone();
-        let task_id = String::from("2");
-        let target = self.root.join(".agent-hub-worktrees/2");
-        let card = self
-            .connection
-            .client
-            .view()
-            .and_then(|view| {
-                view.tasks
-                    .iter()
-                    .find(|task| task.task_id == task_id && !task.archived)
-            })
-            .context("Missing fixture")?
-            .clone();
-        match stage {
-            Stage::Inspect => {
-                ensure!(
-                    card.allowed_actions
+    #[derive(Default)]
+    pub(super) struct Fixture {
+        git: Option<(git::Preview, git::Plan)>,
+        ready: Option<git::Outcome>,
+        failure: Option<String>,
+        launch: Option<(ConfirmPreview, ContextPlan)>,
+    }
+    fn run_test(root: &Path) -> Result<String> {
+        let test = root.join("test.py");
+        ensure!(
+            test.canonicalize()? == test
+                && context::text_hash(&std::fs::read_to_string(&test)?)
+                    == "26f0878aa679ce0d115292a97b634b5ea4d38fcc4394932f90b5999d3b53dcca",
+            "Unknown test"
+        );
+        let output = smol::block_on(
+            smol::process::Command::new("/usr/bin/python3")
+                .args(["-I", "-B", "test.py"])
+                .current_dir(root)
+                .output(),
+        )?;
+        if output.status.success() {
+            return Ok("price OK".into());
+        }
+        let error = "AssertionError: expected 42, got 41";
+        ensure!(
+            String::from_utf8_lossy(&output.stderr).lines().last() == Some(error),
+            "Unknown test failure"
+        );
+        Ok(error.into())
+    }
+    impl Session {
+        pub fn stage(
+            &mut self,
+            stage: Stage,
+            sample: String,
+            current: Option<&ResultView>,
+            registration: Option<&crate::review::transfer::RegisteredCopy>,
+        ) -> Result<(Option<Stage>, String)> {
+            self.refresh()?;
+            let project_id = self.project.clone();
+            let task_id = String::from("2");
+            let target = self.root.join(".agent-hub-worktrees/2");
+            let card = self
+                .connection
+                .client
+                .view()
+                .and_then(|view| {
+                    view.tasks
                         .iter()
-                        .any(|action| action == "git.preview"),
-                    "Git unavailable"
-                );
-                let rules = self
-                    .connection
-                    .client
-                    .call(context::RulesQuery {
-                        project_id: project_id.clone(),
-                    })
-                    .map_err(failure)?;
-                let query = git::Preview {
-                    project_id,
-                    task_id,
-                    expected_revision: card.revision,
-                    rules_revision: rules.rules_revision,
-                    branch: "review/task-2".into(),
-                };
-                let plan = self
-                    .connection
-                    .client
-                    .call(query.clone())
-                    .map_err(failure)?;
-                ensure!(
-                    plan.mode == git::Mode::Isolated
-                        && plan.repository_id == self.repository
-                        && Path::new(&plan.execution_dir) == target
-                        && plan.allowed_actions == ["git.prepare"],
-                    "Wrong plan"
-                );
-                let message = format!(
-                    "{} · {} · {}",
-                    plan.branch, plan.execution_dir, plan.base.cached_sha
-                );
-                self.fixture.git = Some((query, plan));
-                Ok((Some(Stage::Prepare), message))
-            }
-            Stage::Prepare => {
-                let (query, plan) = self.fixture.git.take().context("Review Git")?;
-                let operation_id = OperationId(Uuid::new_v4());
-                let request = query
-                    .confirm(&plan, operation_id.clone())
-                    .map_err(|_| anyhow::anyhow!("Invalid Git plan"))?;
-                self.check()?;
-                self.connection.client.call(request).map_err(failure)?;
-                let deadline = Instant::now() + Duration::from_secs(30);
-                loop {
-                    self.check()?;
-                    let status = self
+                        .find(|task| task.task_id == task_id && !task.archived)
+                })
+                .context("Missing fixture")?
+                .clone();
+            match stage {
+                Stage::Inspect => {
+                    ensure!(
+                        card.allowed_actions
+                            .iter()
+                            .any(|action| action == "git.preview"),
+                        "Git unavailable"
+                    );
+                    let rules = self
                         .connection
                         .client
-                        .call(git::Status {
+                        .call(context::RulesQuery {
                             project_id: project_id.clone(),
-                            operation_id: operation_id.clone(),
                         })
                         .map_err(failure)?;
-                    if status.state == git::State::Ready
-                        && status.task_id == task_id
-                        && status.prepared_sha.as_ref() == Some(&plan.base.cached_sha)
-                    {
-                        self.fixture.ready = Some(status);
-                        return Ok((Some(Stage::Test), format!("Ready · {}", target.display())));
+                    let query = git::Preview {
+                        project_id,
+                        task_id,
+                        expected_revision: card.revision,
+                        rules_revision: rules.rules_revision,
+                        branch: "review/task-2".into(),
+                    };
+                    let plan = self
+                        .connection
+                        .client
+                        .call(query.clone())
+                        .map_err(failure)?;
+                    ensure!(
+                        plan.mode == git::Mode::Isolated
+                            && plan.repository_id == self.repository
+                            && Path::new(&plan.execution_dir) == target
+                            && plan.allowed_actions == ["git.prepare"],
+                        "Wrong plan"
+                    );
+                    let message = format!(
+                        "{} · {} · {}",
+                        plan.branch, plan.execution_dir, plan.base.cached_sha
+                    );
+                    self.fixture.git = Some((query, plan));
+                    Ok((Some(Stage::Prepare), message))
+                }
+                Stage::Prepare => {
+                    let (query, plan) = self.fixture.git.take().context("Review Git")?;
+                    let operation_id = OperationId(Uuid::new_v4());
+                    let request = query
+                        .confirm(&plan, operation_id.clone())
+                        .map_err(|_| anyhow::anyhow!("Invalid Git plan"))?;
+                    self.check()?;
+                    self.connection.client.call(request).map_err(failure)?;
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    loop {
+                        self.check()?;
+                        let status = self
+                            .connection
+                            .client
+                            .call(git::Status {
+                                project_id: project_id.clone(),
+                                operation_id: operation_id.clone(),
+                            })
+                            .map_err(failure)?;
+                        if status.state == git::State::Ready
+                            && status.task_id == task_id
+                            && status.prepared_sha.as_ref() == Some(&plan.base.cached_sha)
+                        {
+                            self.fixture.ready = Some(status);
+                            return Ok((
+                                Some(Stage::Test),
+                                format!("Ready · {}", target.display()),
+                            ));
+                        }
+                        ensure!(
+                            status.state == git::State::Preparing && Instant::now() < deadline,
+                            "Preparation failed"
+                        );
+                        std::thread::sleep(Duration::from_millis(120));
                     }
-                    ensure!(
-                        status.state == git::State::Preparing && Instant::now() < deadline,
-                        "Preparation failed"
-                    );
-                    std::thread::sleep(Duration::from_millis(120));
                 }
-            }
-            Stage::Test => {
-                let output = run_test(&self.root)?;
-                ensure!(output.starts_with("AssertionError"), "Expected failure");
-                self.fixture.failure = Some(output.clone());
-                Ok((
-                    Some(Stage::Preview),
-                    format!("python3 -I -B test.py\n{output}\nsample.txt\n{sample}"),
-                ))
-            }
-            Stage::Preview => {
-                let ready = self.fixture.ready.as_ref().context("No preparation")?;
-                let failure_text = self.fixture.failure.clone().context("No test")?;
-                ensure!(
-                    card.revision.0 == ready.revision.0
-                        && card
-                            .allowed_actions
-                            .iter()
-                            .any(|action| action == "tasks.preview"),
-                    "Task changed"
-                );
-                let rules = self
-                    .connection
-                    .client
-                    .call(context::RulesQuery {
-                        project_id: project_id.clone(),
-                    })
-                    .map_err(failure)?;
-                let preview = context::ContextPreview {
-                    project_id,
-                    task_id,
-                    expected_revision: card.revision,
-                    rules_revision: rules.rules_revision,
-                    action: "start".into(),
-                    agent: "fixture".into(),
-                    options: hub_protocol::TaskOptions {
-                        mode: Some("offline".into()),
-                        model: Some("scripted".into()),
-                        effort: None,
-                    },
-                    target: context::Target {
-                        repository_id: self.repository.clone(),
-                        mode: "isolated".into(),
-                        base: "prepared".into(),
-                    },
-                    sources: vec![
-                        Source {
-                            sha256: context::text_hash(&sample),
-                            text: sample,
-                            unsaved: true,
-                            origin: Origin::File {
-                                path: "sample.txt".into(),
-                            },
-                        },
-                        Source {
-                            sha256: context::text_hash(&failure_text),
-                            text: failure_text,
-                            unsaved: false,
-                            origin: Origin::Command {
-                                command: "python3 -I -B test.py".into(),
-                                exit_code: Some(1),
-                                redacted: true,
-                                truncated: false,
-                                build_system: None,
-                                stack: None,
-                            },
-                        },
-                    ],
-                };
-                let query = ConfirmPreview {
-                    preview,
-                    confirm_method: ConfirmMethod::Start,
-                };
-                self.check()?;
-                let plan = self
-                    .connection
-                    .client
-                    .call(query.clone())
-                    .map_err(failure)?;
-                ensure!(
-                    Path::new(&plan.context.target.actual_root) == target
-                        && plan.context.target.sha == ready.prepared_sha
-                        && plan.context.target.branch.as_deref() == Some("review/task-2")
-                        && plan
-                            .plan
-                            .allowed_actions
-                            .iter()
-                            .flatten()
-                            .any(|name| name == "tasks.start"),
-                    "Wrong target"
-                );
-                let message = format!(
-                    "{} · {}\n{}",
-                    target.display(),
-                    ready.prepared_sha.as_deref().unwrap_or_default(),
-                    plan.plan.prompt
-                );
-                self.fixture.launch = Some((query, plan));
-                Ok((Some(Stage::Start), message))
-            }
-            Stage::Start => {
-                let (query, plan) = self.fixture.launch.take().context("Missing plan")?;
-                ensure!(
-                    query
-                        .preview
-                        .sources
-                        .first()
-                        .is_some_and(|source| source.text == sample)
-                        && query.preview.expected_revision.0 == card.revision.0,
-                    "Changed context"
-                );
-                let request = query
-                    .confirm(&plan, OperationId(Uuid::new_v4()))
-                    .map_err(|_| anyhow::anyhow!("Invalid start"))?;
-                self.check()?;
-                let receipt = self.connection.client.call(request).map_err(failure)?;
-                ensure!(
-                    receipt.task.task_id == task_id && receipt.active.is_some(),
-                    "Missing run"
-                );
-                Ok((None, format!("#2 · {}", receipt.operation_id.0)))
-            }
-            Stage::Repeat => {
-                let result = current.context("Missing snapshot")?;
-                ensure!(
-                    result.summary.task_id == task_id
-                        && target.canonicalize()? == target
-                        && result.summary.actual_root.as_deref().map(Path::new) == Some(&target)
-                        && result
-                            .report
-                            .checks
-                            .iter()
-                            .any(|check| check.command.as_deref() == Some("python3 -I -B test.py")),
-                    "Wrong copy"
-                );
-                for (args, value) in [
-                    (
-                        ["branch", "--show-current"],
-                        result.summary.branch.as_deref(),
-                    ),
-                    (["rev-parse", "HEAD"], result.summary.sha.as_deref()),
-                ] {
-                    let output = smol::block_on(
-                        smol::process::Command::new("git")
-                            .current_dir(&target)
-                            .args(args)
-                            .output(),
-                    )?;
-                    ensure!(
-                        output.status.success()
-                            && Some(String::from_utf8(output.stdout)?.trim()) == value,
-                        "Checkout changed"
-                    );
+                Stage::Test => {
+                    let output = run_test(&self.root)?;
+                    ensure!(output.starts_with("AssertionError"), "Expected failure");
+                    self.fixture.failure = Some(output.clone());
+                    Ok((
+                        Some(Stage::Preview),
+                        format!("python3 -I -B test.py\n{output}\nsample.txt\n{sample}"),
+                    ))
                 }
-                self.check()?;
-                ensure!(
-                    registration.is_some_and(|copy| copy.matches(&self.root, &target)),
-                    "Registration changed"
-                );
-                Ok((None, run_test(&target)?))
+                Stage::Preview => {
+                    let ready = self.fixture.ready.as_ref().context("No preparation")?;
+                    let failure_text = self.fixture.failure.clone().context("No test")?;
+                    ensure!(
+                        card.revision.0 == ready.revision.0
+                            && card
+                                .allowed_actions
+                                .iter()
+                                .any(|action| action == "tasks.preview"),
+                        "Task changed"
+                    );
+                    let rules = self
+                        .connection
+                        .client
+                        .call(context::RulesQuery {
+                            project_id: project_id.clone(),
+                        })
+                        .map_err(failure)?;
+                    let preview = context::ContextPreview {
+                        project_id,
+                        task_id,
+                        expected_revision: card.revision,
+                        rules_revision: rules.rules_revision,
+                        action: "start".into(),
+                        agent: "fixture".into(),
+                        options: hub_protocol::TaskOptions {
+                            mode: Some("offline".into()),
+                            model: Some("scripted".into()),
+                            effort: None,
+                        },
+                        target: context::Target {
+                            repository_id: self.repository.clone(),
+                            mode: "isolated".into(),
+                            base: "prepared".into(),
+                        },
+                        sources: vec![
+                            Source {
+                                sha256: context::text_hash(&sample),
+                                text: sample,
+                                unsaved: true,
+                                origin: Origin::File {
+                                    path: "sample.txt".into(),
+                                },
+                            },
+                            Source {
+                                sha256: context::text_hash(&failure_text),
+                                text: failure_text,
+                                unsaved: false,
+                                origin: Origin::Command {
+                                    command: "python3 -I -B test.py".into(),
+                                    exit_code: Some(1),
+                                    redacted: true,
+                                    truncated: false,
+                                    build_system: None,
+                                    stack: None,
+                                },
+                            },
+                        ],
+                    };
+                    let query = ConfirmPreview {
+                        preview,
+                        confirm_method: ConfirmMethod::Start,
+                    };
+                    self.check()?;
+                    let plan = self
+                        .connection
+                        .client
+                        .call(query.clone())
+                        .map_err(failure)?;
+                    ensure!(
+                        Path::new(&plan.context.target.actual_root) == target
+                            && plan.context.target.sha == ready.prepared_sha
+                            && plan.context.target.branch.as_deref() == Some("review/task-2")
+                            && plan
+                                .plan
+                                .allowed_actions
+                                .iter()
+                                .flatten()
+                                .any(|name| name == "tasks.start"),
+                        "Wrong target"
+                    );
+                    let message = format!(
+                        "{} · {}\n{}",
+                        target.display(),
+                        ready.prepared_sha.as_deref().unwrap_or_default(),
+                        plan.plan.prompt
+                    );
+                    self.fixture.launch = Some((query, plan));
+                    Ok((Some(Stage::Start), message))
+                }
+                Stage::Start => {
+                    let (query, plan) = self.fixture.launch.take().context("Missing plan")?;
+                    ensure!(
+                        query
+                            .preview
+                            .sources
+                            .first()
+                            .is_some_and(|source| source.text == sample)
+                            && query.preview.expected_revision.0 == card.revision.0,
+                        "Changed context"
+                    );
+                    let request = query
+                        .confirm(&plan, OperationId(Uuid::new_v4()))
+                        .map_err(|_| anyhow::anyhow!("Invalid start"))?;
+                    self.check()?;
+                    let receipt = self.connection.client.call(request).map_err(failure)?;
+                    ensure!(
+                        receipt.task.task_id == task_id && receipt.active.is_some(),
+                        "Missing run"
+                    );
+                    Ok((None, format!("#2 · {}", receipt.operation_id.0)))
+                }
+                Stage::Repeat => {
+                    let result = current.context("Missing snapshot")?;
+                    ensure!(
+                        result.summary.task_id == task_id
+                            && target.canonicalize()? == target
+                            && result.summary.actual_root.as_deref().map(Path::new)
+                                == Some(&target)
+                            && result
+                                .report
+                                .checks
+                                .iter()
+                                .any(|check| check.command.as_deref()
+                                    == Some("python3 -I -B test.py")),
+                        "Wrong copy"
+                    );
+                    for (args, value) in [
+                        (
+                            ["branch", "--show-current"],
+                            result.summary.branch.as_deref(),
+                        ),
+                        (["rev-parse", "HEAD"], result.summary.sha.as_deref()),
+                    ] {
+                        let output = smol::block_on(
+                            smol::process::Command::new("git")
+                                .current_dir(&target)
+                                .args(args)
+                                .output(),
+                        )?;
+                        ensure!(
+                            output.status.success()
+                                && Some(String::from_utf8(output.stdout)?.trim()) == value,
+                            "Checkout changed"
+                        );
+                    }
+                    self.check()?;
+                    ensure!(
+                        registration.is_some_and(|copy| copy.matches(&self.root, &target)),
+                        "Registration changed"
+                    );
+                    Ok((None, run_test(&target)?))
+                }
             }
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

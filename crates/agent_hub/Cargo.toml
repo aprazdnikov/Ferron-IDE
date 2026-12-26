@@ -20,8 +20,8 @@ hub-protocol = { path = "../../vendor/agent-hub/crates/hub-protocol" }
 rustix = { workspace = true, features = ["net", "process", "event"] }
 same-file = "1"
 smol.workspace = true
-hex = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+hex.workspace = true
+sha2.workspace = true
 chrono.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 serde = { workspace = true, features = ["derive"] }
@@ -32,7 +32,7 @@ settings = { workspace = true, optional = true }
 util = { workspace = true, optional = true }
 
 [features]
-git-ipc-test = ["dep:sha2", "dep:hex"]
+git-ipc-test = []
 context-confirm-test = []
 context-queue-test = []
 ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]

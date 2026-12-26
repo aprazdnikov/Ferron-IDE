@@ -1,4 +1,4 @@
-#[cfg(all(target_os = "linux", feature = "git-context-test"))]
+#[cfg(target_os = "linux")]
 mod review;
 #[cfg(target_os = "linux")]
 mod context;
@@ -20,7 +20,7 @@ use workspace::Workspace;
 actions!(agent_hub, [OpenMemory]);
 
 pub fn init(cx: &mut App) {
-    #[cfg(all(target_os = "linux", feature = "git-context-test"))]
+    #[cfg(target_os = "linux")]
     review::init(cx);
     cx.bind_keys([gpui::KeyBinding::new(
         "escape",

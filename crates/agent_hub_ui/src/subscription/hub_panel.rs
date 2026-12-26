@@ -541,6 +541,16 @@ impl Render for HubPanel {
                     .child(Icon::new(IconName::ListTodo).color(Color::Accent))
                     .child(Label::new("Agent Hub").weight(gpui::FontWeight::SEMIBOLD))
                     .child(div().flex_1())
+                    .when(
+                        enabled(cx) && source.working_selection(cx).is_some(),
+                        |header| {
+                            header.child(Button::new("review-hub", label("Saved result")).on_click(
+                                |_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::review::OpenReview), cx)
+                                },
+                            ))
+                        },
+                    )
                     .when(enabled(cx) && !self.testing(), |header| {
                         header.child(Button::new("manage-hub", label("Connection")).on_click(
                             |_, window, cx| window.dispatch_action(Box::new(ConnectProject), cx),

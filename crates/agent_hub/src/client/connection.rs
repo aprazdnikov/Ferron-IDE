@@ -69,9 +69,7 @@ pub struct Connection {
 enum Negotiation {
     Read,
     Write,
-    #[cfg(feature = "git-ipc-test")]
     Git,
-    #[cfg(feature = "git-ipc-test")]
     Review,
 }
 
@@ -139,9 +137,7 @@ impl Connection {
             Negotiation::Read => client.hello(),
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
-            #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => client.hello_git_context(),
-            #[cfg(feature = "git-ipc-test")]
             Negotiation::Review => client.hello_review(),
         }
         .map_err(|error| match error {
@@ -171,7 +167,6 @@ impl Connection {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
                     || confirm && welcome.version == "1.3"
             }
-            #[cfg(feature = "git-ipc-test")]
             Negotiation::Review => {
                 welcome.version == "1.6"
                     && [
@@ -189,7 +184,6 @@ impl Connection {
                     .iter()
                     .all(|capability| welcome.capabilities.iter().any(|name| name == capability))
             }
-            #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => {
                 matches!(welcome.version.as_str(), "1.4" | "1.5")
                     && ["tasks.read", "git.prepare"].iter().all(|capability| {
@@ -296,6 +290,9 @@ impl Endpoint {
         Self::new(profile, home, None)
     }
 
+    pub fn is_working(&self) -> bool {
+        self.installed.is_some()
+    }
     pub fn working_profile() -> Option<PathBuf> {
         let data = std::env::var_os("XDG_DATA_HOME")
             .filter(|value| !value.is_empty())
@@ -550,14 +547,12 @@ impl Endpoint {
         self.connect_mode(access, selection, launch, cancelled, false)
     }
 
-    #[cfg(feature = "git-ipc-test")]
-    pub(super) fn connect_review_test(&self) -> Result<Connection> {
+    pub(super) fn connect_review(&self) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Review owner unavailable")?;
         Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Review)
     }
 
-    #[cfg(feature = "git-ipc-test")]
     pub(super) fn connect_git_test(&self) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         ensure!(

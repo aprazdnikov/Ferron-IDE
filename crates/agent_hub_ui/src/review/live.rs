@@ -1,5 +1,8 @@
 use super::*;
-use agent_hub::client::review::{ReviewIssue, RunState, Stage, readable};
+use agent_hub::client::connection::Endpoint;
+#[cfg(feature = "git-context-test")]
+use agent_hub::client::review::Stage;
+use agent_hub::client::review::{ReviewIssue, RunState, readable};
 use agent_hub::review::transfer::{RegisteredCopy, Transfer};
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
@@ -27,64 +30,110 @@ actions!(agent_hub, [OpenReview]);
 
 pub(super) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(|workspace, _: &OpenReview, window, cx| {
-            let Some(home) = std::env::var_os("FERRON_TEST_REVIEW_HOME").map(PathBuf::from) else {
-                return;
-            };
-            let root = home.join("A/магазин");
-            let project = workspace.project().clone();
-            let owner = cx.weak_entity();
-            if !permitted(&project, &root, cx) {
-                return;
-            }
-            let Ok(directory) = Directory::capture(&root) else {
-                return;
-            };
-            let item = cx.new(|cx| {
-                let store = project.read(cx).worktree_store().downgrade();
-                let subscription = TrustedWorktrees::try_get_global(cx).map(|trust| {
-                    cx.subscribe(&trust, move |this: &mut Live, _, event, cx| {
-                        if matches!(event, TrustedWorktreesEvent::Restricted(target, _) if target == &store) {
-                            this.valid.store(false, Ordering::Release);
-                            this.clear_projection();
-                            this.plan = None;
-                            this.transfer = None;
-                            cx.notify();
-                        }
-                    })
-                });
-                Live {
-                    focus: cx.focus_handle(),
-                    owner,
-                    mismatch: None,
-                    project,
-                    home,
-                    root,
-                    directory,copy:None,
-                    _subscription: subscription,
-                    valid: Arc::new(AtomicBool::new(true)),
-                    session: None,
-                    runs: Vec::new(),
-                    saved: BTreeMap::new(),
-                    selected: None,
-                    compare: None,
-                    page: 0,
-                    all: false,
-                    busy: false,
-                    message: "",
-                    stage:None,detail:String::new(),sample:String::new(),fingerprints:BTreeMap::new(),sent_key:None,drafts: BTreeMap::new(),
-                    plan: None,
-                    pending: None,
-                    sent: Vec::new(),
-                    artifact: None,
-                    transfer: None,
-                    selected_blocks: Vec::new(),
-                }
-            });
-            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
-        });
+        workspace.register_action(open_review);
     })
     .detach();
+}
+
+fn open_review(
+    workspace: &mut Workspace,
+    _: &OpenReview,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let source = crate::subscription::panel(cx.entity(), workspace, cx);
+    #[cfg(feature = "git-context-test")]
+    let fixture_home = std::env::var_os("FERRON_TEST_REVIEW_HOME").map(PathBuf::from);
+    let selected = || {
+        #[cfg(feature = "git-context-test")]
+        if let Some(home) = &fixture_home {
+            return Some((
+                Endpoint::isolated("review", home).log_err()?,
+                home.join("A/магазин"),
+            ));
+        }
+        let panel = source.read(cx);
+        let selection = panel.working_selection(cx)?;
+        Some((
+            panel.endpoint(&selection, cx).log_err()?,
+            selection.canonical_root,
+        ))
+    };
+    let Some((endpoint, root)) = selected() else {
+        window.dispatch_action(Box::new(crate::ConnectProject), cx);
+        return;
+    };
+    let project = workspace.project().clone();
+    let owner = cx.weak_entity();
+    if !permitted(&project, &root, cx) {
+        return;
+    }
+    let Ok(directory) = Directory::capture(&root) else {
+        return;
+    };
+    let item = cx.new(|cx| {
+        let store = project.read(cx).worktree_store().downgrade();
+        let subscription = TrustedWorktrees::try_get_global(cx).map(|trust| {
+            cx.subscribe(&trust, move |this: &mut Live, _, event, cx| {
+                if matches!(event, TrustedWorktreesEvent::Restricted(target, _) if target == &store)
+                {
+                    this.valid.store(false, Ordering::Release);
+                    this.clear_projection();
+                    this.plan = None;
+                    this.transfer = None;
+                    cx.notify();
+                }
+            })
+        });
+        let settings_guard = cx.observe_global::<settings::SettingsStore>(|this: &mut Live, cx| {
+            if !this.permitted(cx) {
+                this.valid.store(false, Ordering::Release);
+                this.clear_projection();
+                cx.notify();
+            }
+        });
+        Live {
+            _settings_guard: settings_guard,
+            focus: cx.focus_handle(),
+            owner,
+            mismatch: None,
+            project,
+            endpoint,
+            source,
+            #[cfg(feature = "git-context-test")]
+            fixture_home,
+            root,
+            directory,
+            copy: None,
+            _subscription: subscription,
+            valid: Arc::new(AtomicBool::new(true)),
+            session: None,
+            runs: Vec::new(),
+            saved: BTreeMap::new(),
+            selected: None,
+            compare: None,
+            page: 0,
+            all: false,
+            busy: false,
+            message: "",
+            #[cfg(feature = "git-context-test")]
+            stage: None,
+            #[cfg(feature = "git-context-test")]
+            detail: String::new(),
+            #[cfg(feature = "git-context-test")]
+            sample: String::new(),
+            fingerprints: BTreeMap::new(),
+            sent_key: None,
+            drafts: BTreeMap::new(),
+            plan: None,
+            pending: None,
+            sent: Vec::new(),
+            artifact: None,
+            transfer: None,
+            selected_blocks: Vec::new(),
+        }
+    });
+    workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
 }
 fn permitted(project: &Entity<Project>, root: &Path, cx: &App) -> bool {
     let project = project.read(cx);
@@ -107,11 +156,15 @@ struct Live {
     owner: gpui::WeakEntity<Workspace>,
     mismatch: Option<wire::Comment>,
     project: Entity<Project>,
-    home: PathBuf,
+    endpoint: Endpoint,
+    source: Entity<crate::subscription::Subscription>,
+    #[cfg(feature = "git-context-test")]
+    fixture_home: Option<PathBuf>,
     root: PathBuf,
     directory: Directory,
     copy: Option<RegisteredCopy>,
     _subscription: Option<Subscription>,
+    _settings_guard: Subscription,
     valid: Arc<AtomicBool>,
     session: Option<Session>,
     runs: Vec<Run>,
@@ -122,8 +175,11 @@ struct Live {
     all: bool,
     busy: bool,
     message: &'static str,
+    #[cfg(feature = "git-context-test")]
     stage: Option<Stage>,
+    #[cfg(feature = "git-context-test")]
     detail: String,
+    #[cfg(feature = "git-context-test")]
     sample: String,
     fingerprints: BTreeMap<(String, u32, String), [u8; 32]>,
     sent_key: Option<(String, u32, String)>,
@@ -158,6 +214,7 @@ impl Item for Live {
 #[derive(Clone)]
 enum Action {
     Revoke,
+    #[cfg(feature = "git-context-test")]
     Stage(Stage),
     Grant,
     Load(Run),
@@ -168,6 +225,7 @@ enum Action {
     Lookup,
 }
 enum Response {
+    #[cfg(feature = "git-context-test")]
     Stage(Option<Stage>, String),
     Connected,
     Loaded(Arc<ResultView>),
@@ -176,10 +234,22 @@ enum Response {
     Confirmed,
 }
 impl Live {
+    fn permitted(&self, cx: &App) -> bool {
+        permitted(&self.project, &self.root, cx)
+            && (!self.endpoint.is_working()
+                || self
+                    .source
+                    .read(cx)
+                    .working_selection(cx)
+                    .is_some_and(|selection| selection.canonical_root == self.root))
+    }
     fn clear_projection(&mut self) {
-        self.stage = None;
-        self.detail.clear();
-        self.sample.clear();
+        #[cfg(feature = "git-context-test")]
+        {
+            self.stage = None;
+            self.detail.clear();
+            self.sample.clear();
+        }
         self.session = None;
         self.selected = None;
         self.saved.clear();
@@ -210,10 +280,7 @@ impl Live {
             .collect()
     }
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.busy
-            || !self.directory.matches(&self.root)
-            || !permitted(&self.project, &self.root, cx)
-        {
+        if self.busy || !self.directory.matches(&self.root) || !self.permitted(cx) {
             return;
         }
         if self.pending.is_some()
@@ -229,7 +296,9 @@ impl Live {
         }
         self.transfer = None;
         self.selected_blocks.clear();
+        #[cfg(feature = "git-context-test")]
         let mut sample = String::new();
+        #[cfg(feature = "git-context-test")]
         if let Action::Stage(stage) = action {
             if stage == Stage::Repeat && self.copy_path().is_none() {
                 return;
@@ -290,7 +359,9 @@ impl Live {
         self.plan = None;
         let mut session = self.session.take();
         let mut pending = self.pending.clone();
-        let home = self.home.clone();
+        let endpoint = self.endpoint.clone();
+        #[cfg(feature = "git-context-test")]
+        let fixture_home = self.fixture_home.clone();
         let root = self.root.clone();
         if matches!(action, Action::Revoke) {
             self.clear_projection();
@@ -300,6 +371,7 @@ impl Live {
             self.valid = Arc::new(AtomicBool::new(true));
         }
         let valid = self.valid.clone();
+        #[cfg(feature = "git-context-test")]
         let registration = self.copy.clone();
         let current = self.current().cloned();
         self.busy = true;
@@ -307,7 +379,12 @@ impl Live {
         let job = cx.background_spawn(async move {
             let result = (|| -> Result<Response> {
                 if matches!(action, Action::Grant) {
-                    session = Some(Session::connect(&home, &root, valid)?);
+                    #[cfg(feature = "git-context-test")]
+                    if let Some(home) = fixture_home {
+                        session = Some(Session::connect(&home, &root, valid)?);
+                        return Ok(Response::Connected);
+                    }
+                    session = Some(Session::open(endpoint, &root, valid)?);
                     return Ok(Response::Connected);
                 }
                 let client = session.as_mut().context("Review access required")?;
@@ -315,6 +392,7 @@ impl Live {
                     client.revoke()?;
                     return Ok(Response::Connected);
                 }
+                #[cfg(feature = "git-context-test")]
                 if let Action::Stage(stage) = action {
                     let (next, details) =
                         client.stage(stage, sample, current.as_deref(), registration.as_ref())?;
@@ -355,7 +433,7 @@ impl Live {
                 this.pending = pending;
                 if !this.valid.load(Ordering::Acquire)
                     || !this.directory.matches(&this.root)
-                    || !permitted(&this.project, &this.root, cx)
+                    || !this.permitted(cx)
                 {
                     this.clear_projection();
                     this.message = "Review access required";
@@ -365,7 +443,8 @@ impl Live {
                 this.session = session;
                 this.message = "";
                 match result {
-                    Ok(Response::Stage(stage, text)) => {
+                    #[cfg(feature="git-context-test")]
+Ok(Response::Stage(stage, text)) => {
                         this.stage = stage;
                         this.detail = text;
                     }
@@ -375,16 +454,17 @@ impl Live {
                             .as_ref()
                             .and_then(|session| session.runs().ok())
                             .unwrap_or_default();
-                        if this.runs.is_empty()
-                            && this.home.join("review-stand").is_file()
+                        #[cfg(feature="git-context-test")]
+if this.runs.is_empty()
+                            && this.fixture_home.as_ref().is_some_and(|home|home.join("review-stand").is_file())
                             && this.pending.is_none()
                         {
                             this.stage = Some(Stage::Inspect);
                         }
                     }
                     Ok(Response::Loaded(view)) => {
-                        this.detail.clear();
-                        this.stage = None;
+                        #[cfg(feature="git-context-test")]
+{ this.detail.clear(); this.stage = None; }
                         let key = (view.summary.task_id.clone(), view.summary.run.get());
                         if view.fingerprint().ok().is_none_or(|digest| {
                             *this.fingerprints.entry(view.key()).or_insert(digest) != digest
@@ -501,8 +581,15 @@ impl Render for Live {
             .track_focus(&self.focus)
             .gap_2()
             .p_4();
-        if !permitted(&self.project, &self.root, cx) || !self.directory.matches(&self.root) {
+        if !self.permitted(cx) || !self.directory.matches(&self.root) {
             return view.child(Label::new(label("Review access required")));
+        }
+        if self.endpoint.is_working() {
+            view = view
+                .child(Label::new(self.root.display().to_string()))
+                .child(Label::new(
+                    "tasks.read · tasks.write · git.prepare · review",
+                ));
         }
         view = view.child(
             h_flex()
@@ -541,6 +628,7 @@ impl Render for Live {
                     "Closing this tab discards comments and receipt tracking.",
                 )));
         }
+        #[cfg(feature = "git-context-test")]
         if let Some(stage) = self.stage {
             let title = match stage {
                 Stage::Inspect => "Inspect isolated task #2",
@@ -552,6 +640,7 @@ impl Render for Live {
             };
             view = view.child(self.button(title, Action::Stage(stage), cx));
         }
+        #[cfg(feature = "git-context-test")]
         for line in self.detail.lines() {
             view = view.child(Label::new(line.to_string()));
         }
@@ -801,6 +890,7 @@ impl Render for Live {
                 }
             }
             2 => {
+                #[cfg(feature = "git-context-test")]
                 if self.copy_path().is_some() {
                     view = view.child(self.button(
                         "Repeat in task copy",
@@ -827,7 +917,7 @@ impl Render for Live {
                                 cx.listener(move |this, _, _, cx| {
                                     if this.copy_path().as_ref() == Some(&copy)
                                         && this.valid.load(Ordering::Acquire)
-                                        && permitted(&this.project, &this.root, cx)
+                                        && this.permitted(cx)
                                         && let Some(owner) = this.owner.upgrade()
                                     {
                                         let opening = workspace::open_paths(
@@ -1000,7 +1090,7 @@ impl Live {
         if self.session.is_none()
             || !self.valid.load(Ordering::Acquire)
             || !self.directory.matches(&self.root)
-            || !permitted(&self.project, &self.root, cx)
+            || !self.permitted(cx)
         {
             return false;
         }
@@ -1026,7 +1116,7 @@ impl Live {
         if self.busy
             || self.session.is_none()
             || !self.directory.matches(&self.root)
-            || !permitted(&self.project, &self.root, cx)
+            || !self.permitted(cx)
         {
             return;
         }
@@ -1122,7 +1212,7 @@ impl Live {
             return;
         };
         if !self.valid.load(Ordering::Acquire)
-            || !permitted(&self.project, &self.root, cx)
+            || !self.permitted(cx)
             || !self.directory.matches(&self.root)
             || self.session.is_none()
         {
@@ -1184,7 +1274,7 @@ impl Live {
                     || !identity.matches(&copy)
                     || path.canonicalize().ok().as_ref() != Some(&path)
                     || !this.valid.load(Ordering::Acquire)
-                    || !permitted(&this.project, &this.root, cx)
+                    || !this.permitted(cx)
                 {
                     return;
                 }
