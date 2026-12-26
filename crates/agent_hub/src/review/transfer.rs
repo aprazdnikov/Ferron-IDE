@@ -167,6 +167,20 @@ impl Transfer {
             blocks,
         })
     }
+    pub fn source_branch(&self) -> &str {
+        self.source.branch.trim()
+    }
+    pub fn source_head(&self) -> &str {
+        self.source.head.trim()
+    }
+    pub fn live_patch(&self) -> &str {
+        &self.source.changes
+    }
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        self.blocks
+            .iter()
+            .filter_map(|block| block.lines().nth(3)?.strip_prefix("+++ b/"))
+    }
     pub fn blocks(&self) -> &[String] {
         &self.blocks
     }
@@ -209,6 +223,7 @@ impl Transfer {
         )
         .await?;
         verify().await?;
+        ensure!(allowed(), "review access changed");
         git(
             &self.target.path,
             &["apply", "--whitespace=nowarn", "-"],

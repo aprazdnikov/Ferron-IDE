@@ -1,3 +1,4 @@
+mod live;
 use agent_hub::review::{Draft, Side, Snapshot};
 use editor::Editor;
 use gpui::{App, Context, Entity, EventEmitter, FocusHandle, Focusable, Window, actions};
@@ -11,6 +12,7 @@ use workspace::{
 actions!(agent_hub, [ReviewExample]);
 
 pub fn init(cx: &mut App) {
+    live::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &ReviewExample, window, cx| {
             let review = cx.new(|cx| Review {
@@ -178,7 +180,7 @@ impl Render for Review {
                     .children(content.lines().map(|line| Label::new(line.to_owned()))),
             );
         }
-        if self.page == 1 {
+        if self.page == 1 && !self.all && !self.compare {
             view = view.child(
                 h_flex()
                     .gap_2()

@@ -1,0 +1,989 @@
+use super::*;
+use agent_hub::review::transfer::Transfer;
+use agent_hub::{
+    client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
+    memory::Directory,
+    policy::Access,
+};
+use anyhow::{Context as _, Result, ensure};
+use gpui::Subscription;
+use project::{
+    Project, ProjectPath,
+    trusted_worktrees::{TrustedWorktrees, TrustedWorktreesEvent},
+};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use util::rel_path::RelPath;
+
+actions!(agent_hub, [OpenReview]);
+
+pub(super) fn init(cx: &mut App) {
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        workspace.register_action(|workspace, _: &OpenReview, window, cx| {
+            let Some(home) = std::env::var_os("FERRON_TEST_REVIEW_HOME").map(PathBuf::from) else {
+                return;
+            };
+            let root = home.join("A/магазин");
+            let project = workspace.project().clone();
+            let owner = cx.weak_entity();
+            if !permitted(&project, &root, cx) {
+                return;
+            }
+            let Ok(directory) = Directory::capture(&root) else {
+                return;
+            };
+            let item = cx.new(|cx| {
+                let store = project.read(cx).worktree_store().downgrade();
+                let subscription = TrustedWorktrees::try_get_global(cx).map(|trust| {
+                    cx.subscribe(&trust, move |this: &mut Live, _, event, cx| {
+                        if matches!(event, TrustedWorktreesEvent::Restricted(target, _) if target == &store) {
+                            this.valid.store(false, Ordering::Release);
+                            this.session = None;
+                            this.plan = None;
+                            this.transfer = None;
+                            cx.notify();
+                        }
+                    })
+                });
+                Live {
+                    focus: cx.focus_handle(),
+                    owner,
+                    mismatch: None,
+                    project,
+                    home,
+                    root,
+                    directory,copy:None,
+                    _subscription: subscription,
+                    valid: Arc::new(AtomicBool::new(true)),
+                    session: None,
+                    runs: Vec::new(),
+                    saved: BTreeMap::new(),
+                    selected: None,
+                    compare: None,
+                    page: 0,
+                    all: false,
+                    busy: false,
+                    message: "",
+                    drafts: BTreeMap::new(),
+                    plan: None,
+                    pending: None,
+                    sent: Vec::new(),
+                    artifact: None,
+                    transfer: None,
+                    selected_blocks: Vec::new(),
+                }
+            });
+            workspace.add_item_to_active_pane(Box::new(item), None, true, window, cx);
+        });
+    })
+    .detach();
+}
+fn permitted(project: &Entity<Project>, root: &Path, cx: &App) -> bool {
+    let project = project.read(cx);
+    project.visible_worktrees(cx).any(|tree| {
+        let tree = tree.read(cx);
+        tree.abs_path().as_ref() == root
+            && Access::project_permitted(
+                project,
+                &ProjectPath {
+                    worktree_id: tree.id(),
+                    path: RelPath::empty_arc(),
+                },
+                cx,
+            )
+    })
+}
+type Run = (String, u32);
+struct Live {
+    focus: FocusHandle,
+    owner: gpui::WeakEntity<Workspace>,
+    mismatch: Option<wire::Comment>,
+    project: Entity<Project>,
+    home: PathBuf,
+    root: PathBuf,
+    directory: Directory,
+    copy: Option<Directory>,
+    _subscription: Option<Subscription>,
+    valid: Arc<AtomicBool>,
+    session: Option<Session>,
+    runs: Vec<Run>,
+    saved: BTreeMap<Run, Arc<ResultView>>,
+    selected: Option<Run>,
+    compare: Option<Run>,
+    page: usize,
+    all: bool,
+    busy: bool,
+    message: &'static str,
+    drafts: BTreeMap<String, Vec<(wire::Comment, Entity<Editor>)>>,
+    plan: Option<(Confirmation, Vec<wire::Comment>)>,
+    pending: Option<Pending>,
+    sent: Vec<wire::Comment>,
+    artifact: Option<String>,
+    transfer: Option<Transfer>,
+    selected_blocks: Vec<usize>,
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.valid.store(false, Ordering::Release)
+    }
+}
+impl EventEmitter<ItemEvent> for Live {}
+impl Focusable for Live {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+impl Item for Live {
+    type Event = ItemEvent;
+    fn tab_content_text(&self, _: usize, cx: &App) -> SharedString {
+        UiLanguage::label(cx, "Saved result").into()
+    }
+    fn show_toolbar(&self) -> bool {
+        false
+    }
+}
+#[derive(Clone)]
+enum Action {
+    Grant,
+    Load(Run),
+    File(usize),
+    Preview,
+    Rework,
+    Accept,
+    Lookup,
+}
+enum Response {
+    Connected,
+    Loaded(Arc<ResultView>),
+    File(String),
+    Plan(Confirmation),
+    Confirmed,
+}
+impl Live {
+    fn current(&self) -> Option<&Arc<ResultView>> {
+        self.saved.get(self.selected.as_ref()?)
+    }
+    fn comments(&self, cx: &App) -> Vec<wire::Comment> {
+        self.current()
+            .and_then(|view| self.drafts.get(&view.summary.snapshot_id))
+            .into_iter()
+            .flatten()
+            .filter_map(|(note, editor)| {
+                let text = editor.read(cx).text(cx);
+                (!text.trim().is_empty()).then(|| wire::Comment {
+                    text,
+                    ..note.clone()
+                })
+            })
+            .collect()
+    }
+    fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.busy
+            || !self.directory.matches(&self.root)
+            || !permitted(&self.project, &self.root, cx)
+        {
+            return;
+        }
+        if self.pending.is_some() && !matches!(action, Action::Lookup | Action::Grant) {
+            return;
+        }
+        self.transfer = None;
+        self.selected_blocks.clear();
+        let comments = self.comments(cx);
+        let mut confirmation = None;
+        if matches!(action, Action::Rework) {
+            let Some((accepted, original)) = self.plan.take() else {
+                return;
+            };
+            if original != comments {
+                self.message = "Review changed. Preview again.";
+                cx.notify();
+                return;
+            }
+            confirmation = Some(accepted);
+            self.sent = comments.clone();
+        }
+        if matches!(action, Action::Accept) {
+            self.sent.clear()
+        }
+        if matches!(action, Action::Preview) {
+            self.sent = comments.clone()
+        }
+        self.plan = None;
+        let mut session = self.session.take();
+        let mut pending = self.pending.take();
+        let home = self.home.clone();
+        let root = self.root.clone();
+        if matches!(action, Action::Grant) {
+            self.valid = Arc::new(AtomicBool::new(true));
+        }
+        let valid = self.valid.clone();
+        let current = self.current().cloned();
+        self.busy = true;
+        self.message = "Waiting for Hub";
+        let job = cx.background_spawn(async move {
+            let result = (|| -> Result<Response> {
+                if matches!(action, Action::Grant) {
+                    session = Some(Session::connect(&home, &root, valid)?);
+                    return Ok(Response::Connected);
+                }
+                let client = session.as_mut().context("Review access required")?;
+                if let Action::Load(run) = action {
+                    return Ok(Response::Loaded(Arc::new(client.load(&run.0, run.1)?)));
+                }
+                if matches!(action, Action::Lookup) {
+                    client.reconcile(pending.as_ref().context("Missing operation")?)?;
+                    pending = None;
+                    return Ok(Response::Confirmed);
+                }
+                let current = current.context("Missing snapshot")?;
+                match action {
+                    Action::File(index) => {
+                        let bytes = client.artifact(&current, index)?;
+                        let text = String::from_utf8(bytes)?;
+                        ensure!(!text.contains('\0'), "Binary file");
+                        Ok(Response::File(text))
+                    }
+                    Action::Preview => Ok(Response::Plan(client.preview(&current, comments)?)),
+                    Action::Accept | Action::Rework => {
+                        client.write(&current, confirmation, &mut pending)?;
+                        Ok(Response::Confirmed)
+                    }
+                    _ => anyhow::bail!("Unknown review action"),
+                }
+            })();
+            (session, pending, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (session, pending, result) = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.pending = pending;
+                if !this.valid.load(Ordering::Acquire)
+                    || !this.directory.matches(&this.root)
+                    || !permitted(&this.project, &this.root, cx)
+                {
+                    this.message = "Review access required";
+                    cx.notify();
+                    return;
+                }
+                this.session = session;
+                this.message = "";
+                match result {
+                    Ok(Response::Connected) => {
+                        this.runs = this
+                            .session
+                            .as_ref()
+                            .and_then(|session| session.runs().ok())
+                            .unwrap_or_default();
+                    }
+                    Ok(Response::Loaded(view)) => {
+                        let key = (view.summary.task_id.clone(), view.summary.run.get());
+                        if this
+                            .saved
+                            .get(&key)
+                            .is_some_and(|old| old.summary.snapshot_id != view.summary.snapshot_id)
+                        {
+                            this.message = "Review changed. Preview again.";
+                        } else {
+                            this.copy = view
+                                .summary
+                                .actual_root
+                                .as_deref()
+                                .map(Path::new)
+                                .filter(|path| {
+                                    *path
+                                        == this
+                                            .root
+                                            .join(".agent-hub-worktrees")
+                                            .join(&view.summary.task_id)
+                                })
+                                .and_then(|path| Directory::capture(path).ok());
+                            this.selected = Some(key.clone());
+                            this.saved.insert(key, view);
+                            this.artifact = None;
+                            this.mismatch = None;
+                            this.page = 0;
+                            this.compare = None;
+                        }
+                    }
+                    Ok(Response::File(text)) => this.artifact = Some(text),
+                    Ok(Response::Plan(plan)) => {
+                        this.plan = Some((plan, this.sent.clone()));
+                    }
+                    Ok(Response::Confirmed) => {
+                        if let Some(view) = this.current().cloned() {
+                            if let Some(inputs) = this.drafts.get_mut(&view.summary.snapshot_id) {
+                                inputs.retain(|(note, editor)| {
+                                    let text = editor.read(cx).text(cx);
+                                    !this.sent.iter().any(|sent| {
+                                        sent.path == note.path
+                                            && sent.line == note.line
+                                            && sent.side == note.side
+                                            && sent.text == text
+                                    })
+                                });
+                            }
+                        }
+                        this.sent.clear();
+                        this.message = "Receipt confirmed";
+                    }
+                    Err(error) => {
+                        log::warn!("Review: {error}");
+                        this.session = None;
+                        this.message = if this.pending.is_some() {
+                            "Check receipt"
+                        } else {
+                            "Review unavailable. Request access again."
+                        };
+                    }
+                }
+                cx.notify()
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify()
+    }
+    fn button(&self, title: &'static str, action: Action, cx: &Context<Self>) -> Button {
+        Button::new(title, UiLanguage::label(cx, title))
+            .disabled(self.busy)
+            .on_click(cx.listener(move |this, _, _, cx| this.dispatch(action.clone(), cx)))
+    }
+}
+impl Render for Live {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = UiLanguage::current(cx);
+        let label = move |key: &'static str| language.translate(key);
+        let mut view = v_flex()
+            .size_full()
+            .id("live-review")
+            .overflow_y_scroll()
+            .track_focus(&self.focus)
+            .gap_2()
+            .p_4();
+        if !permitted(&self.project, &self.root, cx) || !self.directory.matches(&self.root) {
+            return view.child(Label::new(label("Review access required")));
+        }
+        view = view.child(
+            h_flex()
+                .gap_2()
+                .child(self.button("Request review access", Action::Grant, cx))
+                .child(Label::new(label(self.message))),
+        );
+        if self.pending.is_some() {
+            return view.child(self.button("Check receipt", Action::Lookup, cx));
+        }
+        for (index, run) in self.runs.iter().enumerate() {
+            let run = run.clone();
+            let step = self
+                .saved
+                .get(&run)
+                .map(|view| format!(" · {} {}", label("Step"), view.summary.attempt.step))
+                .unwrap_or_default();
+            view = view.child(
+                Button::new(
+                    ("run", index),
+                    format!("#{} · {} {}{}", run.0, label("Attempt"), run.1, step),
+                )
+                .disabled(self.busy)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.dispatch(Action::Load(run.clone()), cx)),
+                ),
+            );
+        }
+        let Some(current) = self.current().cloned() else {
+            return view;
+        };
+        let summary = &current.summary;
+        view = view
+            .child(Label::new(format!(
+                "{} · {} · {} · {}",
+                summary.mode,
+                summary.base,
+                summary.branch.as_deref().unwrap_or("—"),
+                summary.sha.as_deref().unwrap_or("—")
+            )))
+            .child(Label::new(format!(
+                "{} · {} — {}",
+                summary.actual_root.as_deref().unwrap_or("—"),
+                summary.started_at.as_deref().unwrap_or("—"),
+                summary.finished_at.as_deref().unwrap_or("—")
+            )))
+            .child(
+                h_flex().gap_2().children(
+                    [
+                        "Result summary",
+                        "Result changes",
+                        "Result checks",
+                        "Saved files",
+                        "Run history",
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        Button::new(("section", index), label(name))
+                            .toggle_state(self.page == index)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.page = index;
+                                cx.notify();
+                            }))
+                    }),
+                ),
+            );
+        match self.page {
+            0 => {
+                view = view
+                    .child(Label::new(summary.summary.clone()))
+                    .child(Label::new(summary.snapshot_id.clone()));
+                if current.allows("tasks.accept") {
+                    view = view.child(self.button("Accept status only", Action::Accept, cx))
+                }
+            }
+            1 => {
+                view = view.child(
+                    h_flex().children(["Run delta", "All changes"].into_iter().enumerate().map(
+                        |(index, title)| {
+                            Button::new(("scope", index), label(title))
+                                .toggle_state(self.all == (index == 1))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.all = index == 1;
+                                    this.plan = None;
+                                    cx.notify()
+                                }))
+                        },
+                    )),
+                );
+                for (index, run) in self
+                    .saved
+                    .keys()
+                    .filter(|run| run.0 == summary.task_id && run.1 != summary.run.get())
+                    .enumerate()
+                {
+                    let run = run.clone();
+                    view = view.child(
+                        Button::new(
+                            ("compare", index),
+                            format!("{} · {}", label("Compare attempts"), run.1),
+                        )
+                        .toggle_state(self.compare.as_ref() == Some(&run))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.compare = if this.compare.as_ref() == Some(&run) {
+                                None
+                            } else {
+                                Some(run.clone())
+                            };
+                            cx.notify()
+                        })),
+                    );
+                }
+                for result in std::iter::once(&current)
+                    .chain(self.compare.as_ref().and_then(|run| self.saved.get(run)))
+                {
+                    let diff = if self.all { &result.all } else { &result.delta };
+                    let status = match diff.state {
+                        State::Complete => "Saved result",
+                        State::Unavailable => "Snapshot data unavailable",
+                        State::Empty => "No changes",
+                        State::Legacy => "Legacy snapshot",
+                        State::Truncated => "Incomplete snapshot",
+                    };
+                    view = view
+                        .child(Label::new(format!(
+                            "{} {} · {}",
+                            label("Attempt"),
+                            result.summary.run,
+                            label(status)
+                        )))
+                        .children(diff.text.lines().map(|line| Label::new(line.to_owned())));
+                }
+                if self.all {
+                    view = view.child(Label::new(label("Switch to run delta to comment")))
+                } else if self.compare.is_none()
+                    && current.delta.state == State::Complete
+                    && current.allows("review.preview")
+                {
+                    for (index, note) in changed_lines(&current.delta.text).into_iter().enumerate()
+                    {
+                        let title = format!(
+                            "{} · {}:{} · {}",
+                            label(if note.side == wire::Side::Old {
+                                "Before"
+                            } else {
+                                "After"
+                            }),
+                            note.path,
+                            note.line,
+                            note.fragment
+                        );
+                        let snapshot = summary.snapshot_id.clone();
+                        view = view.child(Button::new(("line", index), title).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                let entries = this.drafts.entry(snapshot.clone()).or_default();
+                                if entries.len() < 32
+                                    && !entries.iter().any(|(line, _)| line == &note)
+                                {
+                                    entries.push((
+                                        note.clone(),
+                                        cx.new(|cx| Editor::single_line(window, cx)),
+                                    ));
+                                }
+                                this.plan = None;
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                    if let Some(inputs) = self.drafts.get(&summary.snapshot_id) {
+                        for (note, editor) in inputs {
+                            view = view
+                                .child(Label::new(format!(
+                                    "{}:{} · {}",
+                                    note.path, note.line, note.fragment
+                                )))
+                                .child(editor.clone());
+                        }
+                        view = view.child(self.button("Review comments", Action::Preview, cx));
+                    }
+                    if let Some((plan, _)) = &self.plan {
+                        view = view
+                            .children(
+                                plan.prompt()
+                                    .lines()
+                                    .map(|line| Label::new(line.to_owned())),
+                            )
+                            .child(self.button("Confirm rework", Action::Rework, cx));
+                    }
+                }
+            }
+            2 => {
+                for check in &current.report.checks {
+                    view = view
+                        .child(Label::new(format!(
+                            "{} {}",
+                            if check.passed { "✓" } else { "×" },
+                            check.command.as_deref().unwrap_or("—")
+                        )))
+                        .children(check.output.lines().map(|line| Label::new(line.to_owned())));
+                }
+                view = view.child(Label::new(current.report.review.clone()));
+            }
+            3 => {
+                if self.session.is_some() {
+                    if let Some(copy) = self.copy_path() {
+                        view = view.child(
+                            Button::new("worktree", label("Open registered worktree")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.copy_path().as_ref() == Some(&copy)
+                                        && this.valid.load(Ordering::Acquire)
+                                        && permitted(&this.project, &this.root, cx)
+                                        && let Some(owner) = this.owner.upgrade()
+                                    {
+                                        let opening = workspace::open_paths(
+                                            std::slice::from_ref(&copy),
+                                            owner.read(cx).app_state().clone(),
+                                            workspace::OpenOptions {
+                                                open_mode: workspace::OpenMode::NewWindow,
+                                                ..Default::default()
+                                            },
+                                            cx,
+                                        );
+                                        opening.detach_and_log_err(cx);
+                                    }
+                                }),
+                            ),
+                        );
+                        if let Some(note) = self.mismatch.clone() {
+                            view = view.child(
+                                Button::new("current", label("Open current version")).on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.visit(note.clone(), Visit::Current, window, cx)
+                                    }),
+                                ),
+                            );
+                        }
+                        for (index, note) in changed_lines(&current.delta.text)
+                            .into_iter()
+                            .filter(|note| note.side == wire::Side::New)
+                            .enumerate()
+                        {
+                            view = view.child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(Label::new(format!("{}:{}", note.path, note.line)))
+                                    .children(
+                                        [
+                                            (Visit::File, "Open file"),
+                                            (Visit::Definition, "Go to definition"),
+                                            (Visit::References, "Find references"),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(visit, title)| {
+                                                let note = note.clone();
+                                                Button::new((title, index), label(title)).on_click(
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.visit(note.clone(), visit, window, cx)
+                                                    }),
+                                                )
+                                            },
+                                        ),
+                                    ),
+                            );
+                        }
+                    } else {
+                        view = view.child(Label::new(label("File unavailable")));
+                    }
+                }
+                for file in &summary.files {
+                    view = view.child(Label::new(format!("{} · {}", file.path, file.status)))
+                }
+                for (index, item) in summary.attachments.iter().enumerate() {
+                    view =
+                        view.child(
+                            Button::new(
+                                ("attachment", index),
+                                format!("{} · {} · {} B", item.path, item.kind, item.size),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.dispatch(Action::File(index), cx),
+                            )),
+                        );
+                }
+                if let Some(text) = &self.artifact {
+                    view = view.children(text.lines().map(|line| Label::new(line.to_owned())))
+                }
+            }
+            _ => {
+                for attempt in &summary.history {
+                    view = view.child(Label::new(format!(
+                        "{} {} · {} {}",
+                        label("Step"),
+                        attempt.step,
+                        label("Attempt"),
+                        attempt.run
+                    )))
+                }
+            }
+        }
+        if self.page == 1 && self.session.is_some() && self.compare.is_none() {
+            view = view.child(
+                Button::new("inspect", label("Review live Git changes"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.inspect(cx))),
+            );
+            if let Some(transfer) = &self.transfer {
+                view = view.child(Label::new(format!(
+                    "{} · {}",
+                    label("Target branch"),
+                    transfer.branch()
+                )));
+                if transfer.live_patch() != current.all.text {
+                    view = view.child(
+                        Label::new(label("Live patch differs from saved text"))
+                            .color(Color::Warning),
+                    );
+                }
+                for (index, block) in transfer.blocks().iter().enumerate() {
+                    view = view
+                        .child(
+                            Button::new(
+                                ("block", index),
+                                format!(
+                                    "{} {}",
+                                    if self.selected_blocks.contains(&index) {
+                                        "☑"
+                                    } else {
+                                        "☐"
+                                    },
+                                    index + 1
+                                ),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.selected_blocks.contains(&index) {
+                                        this.selected_blocks.retain(|number| *number != index)
+                                    } else {
+                                        this.selected_blocks.push(index)
+                                    }
+                                    cx.notify()
+                                },
+                            )),
+                        )
+                        .children(block.lines().map(|line| Label::new(line.to_owned())));
+                }
+                view = view.child(
+                    Button::new("apply", label("Apply selected hunks"))
+                        .disabled(self.busy || self.selected_blocks.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                );
+            }
+        }
+        view
+    }
+}
+impl Live {
+    fn copy_path(&self) -> Option<PathBuf> {
+        let view = self.current()?;
+        let copy = PathBuf::from(view.summary.actual_root.as_ref()?);
+        let registered = self
+            .root
+            .join(".agent-hub-worktrees")
+            .join(&view.summary.task_id);
+        (copy == registered
+            && view
+                .summary
+                .task_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            && self.copy.as_ref()?.matches(&copy))
+        .then_some(copy)
+    }
+    fn can_apply(&self, transfer: &Transfer, cx: &App) -> bool {
+        let Some(copy) = self.copy_path() else {
+            return false;
+        };
+        if self.session.is_none()
+            || !self.valid.load(Ordering::Acquire)
+            || !self.directory.matches(&self.root)
+            || !permitted(&self.project, &self.root, cx)
+        {
+            return false;
+        }
+        !self
+            .project
+            .read(cx)
+            .opened_buffers(cx)
+            .iter()
+            .any(|buffer| {
+                let buffer = buffer.read(cx);
+                buffer.is_dirty()
+                    && buffer
+                        .file()
+                        .and_then(|file| file.file_system_abs_path(cx))
+                        .is_some_and(|path| {
+                            transfer
+                                .paths()
+                                .any(|file| path == self.root.join(file) || path == copy.join(file))
+                        })
+            })
+    }
+    fn inspect(&mut self, cx: &mut Context<Self>) {
+        if self.busy
+            || self.session.is_none()
+            || !self.directory.matches(&self.root)
+            || !permitted(&self.project, &self.root, cx)
+        {
+            return;
+        }
+        self.transfer = None;
+        self.selected_blocks.clear();
+        self.message = "Use manual Git";
+        let (Some(copy), Some(view)) = (self.copy_path(), self.current().cloned()) else {
+            cx.notify();
+            return;
+        };
+        if view.all.state != State::Complete
+            || view.delta.state != State::Complete
+            || view.all.files.iter().any(|file| file.binary)
+        {
+            cx.notify();
+            return;
+        }
+        let root = self.root.clone();
+        self.busy = true;
+        let job = cx.background_spawn(async move {
+            let sha = view.summary.sha.as_deref().context("Missing SHA")?;
+            let transfer = Transfer::inspect(&copy, &root, sha).await?;
+            ensure!(
+                transfer.source_head() == sha
+                    && Some(transfer.source_branch()) == view.summary.branch.as_deref(),
+                "Wrong checkout"
+            );
+            Ok::<_, anyhow::Error>(transfer)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if let Ok(transfer) = result
+                    && this.can_apply(&transfer, cx)
+                {
+                    this.transfer = Some(transfer);
+                    this.message = "";
+                }
+                cx.notify()
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify();
+    }
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(transfer) = self.transfer.take() else {
+            return;
+        };
+        let choice = std::mem::take(&mut self.selected_blocks);
+        self.busy = true;
+        cx.spawn(async move |this, cx| {
+            let result = transfer
+                .apply(&choice, || {
+                    this.read_with(cx, |this, cx| this.can_apply(&transfer, cx))
+                        .unwrap_or(false)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.message = if result.is_ok() {
+                    "Selected hunks applied"
+                } else {
+                    "Use manual Git"
+                };
+                cx.notify()
+            })
+        })
+        .detach_and_log_err(cx);
+        cx.notify()
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    File,
+    Definition,
+    References,
+    Current,
+}
+impl Live {
+    fn visit(
+        &mut self,
+        note: wire::Comment,
+        visit: Visit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(copy) = self.copy_path() else { return };
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        if !self.valid.load(Ordering::Acquire)
+            || !permitted(&self.project, &self.root, cx)
+            || !self.directory.matches(&self.root)
+            || self.session.is_none()
+        {
+            return;
+        }
+        let path = copy.join(&note.path);
+        if !path.starts_with(&copy)
+            || !path.is_file()
+            || path.canonicalize().ok().as_ref() != Some(&path)
+        {
+            self.message = "File unavailable";
+            cx.notify();
+            return;
+        }
+        let Ok(identity) = Directory::capture(&copy) else {
+            return;
+        };
+        let Ok(file) = std::fs::read_to_string(&path) else {
+            self.message = "File unavailable";
+            cx.notify();
+            return;
+        };
+        let line = note.line.get() as usize - 1;
+        if visit != Visit::Current
+            && (file.lines().nth(line) != Some(note.fragment.as_str())
+                || self
+                    .project
+                    .read(cx)
+                    .opened_buffers(cx)
+                    .iter()
+                    .any(|buffer| {
+                        let buffer = buffer.read(cx);
+                        buffer
+                            .file()
+                            .and_then(|file| file.file_system_abs_path(cx))
+                            .as_ref()
+                            == Some(&path)
+                            && buffer.is_dirty()
+                    }))
+        {
+            self.mismatch = Some(note);
+            self.message = "File differs from snapshot";
+            cx.notify();
+            return;
+        }
+        self.mismatch = None;
+        self.message = "";
+        let job = owner.update(cx, |workspace, cx| {
+            workspace.open_abs_path(path.clone(), workspace::OpenOptions::default(), window, cx)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let item = job.await?;
+            if visit == Visit::Current {
+                return Ok::<(),anyhow::Error>(());
+            }
+            let editor = item.downcast::<Editor>().context("Expected text editor")?;
+            this.update_in(cx, |this, window, cx| {
+                if !identity.matches(&copy)
+                    || path.canonicalize().ok().as_ref() != Some(&path)
+                    || !this.valid.load(Ordering::Acquire)
+                    || !permitted(&this.project, &this.root, cx)
+                {
+                    return;
+                }
+                editor.update(cx, |editor, cx| {
+                    let text = editor.text(cx);
+                    if text.lines().nth(line) != Some(note.fragment.as_str()) {
+                        return;
+                    }
+                    let offset = text
+                        .split_inclusive('\n')
+                        .take(line)
+                        .map(str::len)
+                        .sum::<usize>()
+                        + note.fragment.len()
+                        - note.fragment.trim_start().len();
+                    editor.change_selections(
+                        editor::SelectionEffects::default(),
+                        window,
+                        cx,
+                        |selections| {
+                            selections.select_ranges(std::iter::once(
+                                editor::MultiBufferOffset(offset)
+                                    ..editor::MultiBufferOffset(offset),
+                            ))
+                        },
+                    );
+                    match visit {
+                        Visit::Definition => editor
+                            .go_to_definition(
+                                &editor::actions::GoToDefinition::default(),
+                                window,
+                                cx,
+                            )
+                            .detach_and_log_err(cx),
+                        Visit::References => {
+                            if let Some(job) = editor.find_all_references(
+                                &editor::actions::FindAllReferences::default(),
+                                window,
+                                cx,
+                            ) {
+                                job.detach_and_log_err(cx)
+                            }
+                        }
+                        _ => {}
+                    }
+                })
+            })?;
+            Ok(())
+        })
+        .detach_and_log_err(cx);
+    }
+}

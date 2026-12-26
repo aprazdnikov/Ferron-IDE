@@ -19,7 +19,7 @@ def main():
     (config / "keymap.json").write_text(json.dumps([
         {"bindings": {"ctrl-alt-j": "agent_hub::ReviewExample"}}]))
     project = Path("/tmp/A/магазин")
-    project.mkdir(parents=True)
+    project.mkdir(parents=True, exist_ok=True)
     source = project / "answer.py"
     source.write_text("answer = 0\n")
     with subprocess.Popen(["target/debug/ferron", project, source]) as process:
