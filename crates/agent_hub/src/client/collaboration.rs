@@ -1,0 +1,473 @@
+use super::{
+    acp::Chat,
+    connection::{Connection, Endpoint},
+    git_preview::{available_agents, failure},
+    review::grant,
+};
+use crate::memory::Directory;
+use anyhow::{Context, Result, bail, ensure};
+pub use hub_protocol::{AgentInfo, Counter, TaskOptions, context::Source, g06 as wire};
+use hub_protocol::{
+    GetTask, GetTaskReply, OperationId, Receipt, Resolved,
+    context::{Rules, RulesQuery},
+    review::Execution,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    Chat,
+    Handoff,
+    Templates,
+}
+impl Feature {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Chat => "acp",
+            Self::Handoff => "handoff",
+            Self::Templates => "templates",
+        }
+    }
+    fn actions(self) -> Vec<String> {
+        let mut names = vec!["tasks.read", "tasks.write"];
+        if self == Self::Chat {
+            names.push("interactions");
+        }
+        names.push(self.name());
+        names.into_iter().map(String::from).collect()
+    }
+}
+
+pub struct Session {
+    endpoint: Endpoint,
+    connection: Connection,
+    project: Resolved,
+    binding: String,
+    feature: Feature,
+    root: PathBuf,
+    directory: Directory,
+    valid: Arc<AtomicBool>,
+    proposal: Option<(wire::Preview, wire::Plan)>,
+    pending: Option<Write>,
+}
+enum Write {
+    Assign(wire::Assign),
+    Opinion(wire::SecondOpinion),
+    Save(wire::Save),
+    Delete(wire::Delete),
+}
+
+impl Session {
+    pub fn open(
+        endpoint: Endpoint,
+        root: &Path,
+        valid: Arc<AtomicBool>,
+        feature: Feature,
+    ) -> Result<Self> {
+        let directory = Directory::capture(root)?;
+        ensure!(valid.load(Ordering::Acquire), "Access revoked");
+        let mut connection = endpoint.extension(feature.name())?;
+        let (project, binding) =
+            grant(&mut connection, root, &directory, &valid, feature.actions())?;
+        let mut session = Self {
+            endpoint,
+            connection,
+            project,
+            binding,
+            feature,
+            root: root.into(),
+            directory,
+            valid,
+            proposal: None,
+            pending: None,
+        };
+        session.refresh(feature)?;
+        Ok(session)
+    }
+    fn check(&self, feature: Feature) -> Result<()> {
+        self.endpoint.validate()?;
+        ensure!(
+            self.feature == feature
+                && self.valid.load(Ordering::Acquire)
+                && self.directory.matches(&self.root),
+            "Access changed"
+        );
+        Ok(())
+    }
+    fn refresh(&mut self, feature: Feature) -> Result<()> {
+        self.check(feature)?;
+        self.connection
+            .client
+            .subscribe(self.project.project_id.clone())
+            .map_err(failure)
+    }
+    pub fn task(&mut self, id: &str) -> Result<GetTaskReply> {
+        ensure!(
+            self.feature != Feature::Templates,
+            "Task access unavailable"
+        );
+        self.refresh(self.feature)?;
+        let project_id = self.project.project_id.clone();
+        let reply = self
+            .connection
+            .client
+            .call(GetTask {
+                project_id: project_id.clone(),
+                task_id: id.into(),
+            })
+            .map_err(failure)?;
+        let view = self.connection.client.view().context("No subscription")?;
+        let mut matching = view.tasks.iter().filter(|row| row.task_id == id);
+        let row = matching.next().context("Missing task")?;
+        ensure!(
+            matching.next().is_none()
+                && reply.project_id == project_id
+                && view.project_id == project_id
+                && reply.task.task_id == id
+                && !reply.task.archived
+                && reply.task.revision.0 == row.revision.0
+                && reply.task.opinion_of == row.opinion_of,
+            "Task changed"
+        );
+        let mut reply = reply;
+        reply
+            .task
+            .allowed_actions
+            .retain(|name| row.allowed_actions.contains(name));
+        self.check(self.feature)?;
+        Ok(reply)
+    }
+    pub fn chat(&mut self, id: &str, resume: bool) -> Result<Arc<Chat>> {
+        self.check(Feature::Chat)?;
+        let detail = self.task(id)?;
+        ensure!(
+            detail
+                .task
+                .allowed_actions
+                .iter()
+                .any(|action| action == "acp")
+                && detail.git_mode.as_deref() == Some("workspace"),
+            "Chat unavailable"
+        );
+        let prompt = if resume {
+            String::new()
+        } else {
+            detail
+                .prompt
+                .filter(|text| !text.is_empty())
+                .context("Missing task prompt")?
+        };
+        Ok(Arc::new(Chat::new(
+            self.endpoint.installation()?,
+            self.root.clone(),
+            self.binding.clone(),
+            self.project.project_id.0.clone(),
+            id.into(),
+            prompt,
+            self.valid.clone(),
+        )?))
+    }
+    pub fn agents(&mut self) -> Result<Vec<AgentInfo>> {
+        self.refresh(self.feature)?;
+        available_agents(&mut self.connection, &self.project)
+    }
+    pub fn rules(&mut self) -> Result<Rules> {
+        self.check(self.feature)?;
+        let rules = self
+            .connection
+            .client
+            .call(RulesQuery {
+                project_id: self.project.project_id.clone(),
+            })
+            .map_err(failure)?;
+        ensure!(rules.project_id == self.project.project_id, "Wrong project");
+        Ok(rules)
+    }
+    fn verify(&mut self, execution: &Execution, revision: u64, verify: bool) -> Result<()> {
+        let rules = self.rules()?;
+        ensure!(rules.rules_revision.0 == revision, "Rules changed");
+        let command = rules
+            .workflow
+            .as_ref()
+            .and_then(|workflow| workflow.get("command"))
+            .and_then(|command| command.as_str());
+        ensure!(
+            (!verify || rules.workflow.is_none()) && execution.checks.is_empty()
+                || verify
+                    && matches!(execution.checks.as_slice(),[only] if !only.is_empty() && Some(only.as_str())==command),
+            "Verification changed"
+        );
+        ensure!(
+            execution.policy == "configured"
+                && execution.approval == "provider"
+                && execution.network
+                && self
+                    .agents()?
+                    .iter()
+                    .any(|item| item.backend == execution.agent
+                        && item.cli.as_ref() == Some(&execution.cli)),
+            "Executor changed"
+        );
+        Ok(())
+    }
+    pub fn catalog(&mut self) -> Result<Vec<wire::Version>> {
+        self.refresh(Feature::Templates)?;
+        let catalog = self
+            .connection
+            .client
+            .call(wire::List {
+                project_id: self.project.project_id.clone(),
+            })
+            .map_err(failure)?;
+        self.check(Feature::Templates)?;
+        Ok(catalog.items)
+    }
+    pub fn template(
+        &mut self,
+        template: wire::Template,
+        revision: u64,
+    ) -> Result<wire::TemplatePlan> {
+        self.refresh(Feature::Templates)?;
+        let rules_revision = self.rules()?.rules_revision;
+        self.check(Feature::Templates)?;
+        let plan = self
+            .connection
+            .client
+            .call(wire::TemplatePreview {
+                project_id: self.project.project_id.clone(),
+                expected_revision: Counter(revision),
+                rules_revision,
+                template,
+            })
+            .map_err(failure)?;
+        self.verify(
+            &plan.execution,
+            plan.rules_revision.0,
+            plan.template.verification,
+        )?;
+        Ok(plan)
+    }
+    pub fn save(&mut self, plan: wire::TemplatePlan) -> Result<wire::Change> {
+        self.check(Feature::Templates)?;
+        ensure!(self.pending.is_none(), "Unresolved write");
+        self.verify(
+            &plan.execution,
+            plan.rules_revision.0,
+            plan.template.verification,
+        )?;
+        self.pending = Some(Write::Save(wire::Save {
+            project_id: self.project.project_id.clone(),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: plan.revision,
+            rules_revision: plan.rules_revision,
+            template: plan.template,
+        }));
+        self.reconcile_template()
+    }
+    pub fn delete(&mut self, version: &wire::Version) -> Result<wire::Change> {
+        self.check(Feature::Templates)?;
+        ensure!(
+            self.pending.is_none() && !version.builtin && version.template.is_some(),
+            "Unavailable"
+        );
+        self.pending = Some(Write::Delete(wire::Delete {
+            project_id: self.project.project_id.clone(),
+            operation_id: OperationId(Uuid::new_v4()),
+            expected_revision: version.revision.clone(),
+            template_id: version.template_id.clone(),
+        }));
+        self.reconcile_template()
+    }
+    pub fn reconcile_template(&mut self) -> Result<wire::Change> {
+        self.check(Feature::Templates)?;
+        let result = match &self.pending {
+            Some(Write::Save(request)) => self.connection.client.call(request.clone()),
+            Some(Write::Delete(request)) => self.connection.client.call(request.clone()),
+            _ => bail!("Missing template operation"),
+        };
+        if result.is_ok() || result.as_ref().is_err_and(rejected) {
+            self.pending = None;
+        }
+        result.map_err(failure)
+    }
+}
+
+fn rejected(error: &hub_client::Error) -> bool {
+    matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,hub_protocol::Kind::OutcomeUnknown|hub_protocol::Kind::Unknown))
+}
+pub struct Selection {
+    pub task_id: String,
+    pub revision: u64,
+    pub rules_revision: u64,
+    pub opinion: bool,
+    pub backend: String,
+    pub options: TaskOptions,
+    pub summary: String,
+    pub runs: Vec<u32>,
+    pub sources: Vec<Source>,
+}
+
+impl Session {
+    fn eligible(&mut self, request: &wire::Preview) -> Result<()> {
+        self.check(Feature::Handoff)?;
+        let task = self.task(&request.task_id)?;
+        ensure!(
+            task.task.allowed_actions.contains(&request.action)
+                && task.task.revision.0 == request.expected_revision.0
+                && request
+                    .runs
+                    .iter()
+                    .all(|run| task
+                        .attempts
+                        .iter()
+                        .any(|attempt| attempt.run.get() == *run
+                            && attempt.task_id == request.task_id)),
+            "Task changed"
+        );
+        ensure!(
+            self.rules()?.rules_revision.0 == request.rules_revision.0,
+            "Rules changed"
+        );
+        ensure!(
+            self.agents()?
+                .iter()
+                .any(|agent| agent.backend == request.backend),
+            "Executor unavailable"
+        );
+        self.check(Feature::Handoff)
+    }
+    pub fn preview(&mut self, selection: Selection) -> Result<wire::Plan> {
+        self.proposal = None;
+        ensure!(self.pending.is_none(), "Unresolved write");
+        let request = wire::Preview {
+            project_id: self.project.project_id.clone(),
+            task_id: selection.task_id,
+            expected_revision: Counter(selection.revision),
+            rules_revision: Counter(selection.rules_revision),
+            action: if selection.opinion {
+                "tasks.second_opinion"
+            } else {
+                "tasks.assign"
+            }
+            .into(),
+            backend: selection.backend,
+            options: selection.options,
+            summary: selection.summary,
+            runs: selection.runs,
+            sources: selection.sources,
+        };
+        self.eligible(&request)?;
+        let plan = self
+            .connection
+            .client
+            .call(request.clone())
+            .map_err(failure)?;
+        self.verify(&plan.execution, plan.rules_revision.0, !selection.opinion)?;
+        self.proposal = Some((request, plan.clone()));
+        Ok(plan)
+    }
+    pub fn unresolved(&self) -> Option<Uuid> {
+        self.pending.as_ref().map(|command| match command {
+            Write::Assign(request) => request.operation_id.0,
+            Write::Opinion(request) => request.operation_id.0,
+            Write::Save(request) => request.operation_id.0,
+            Write::Delete(request) => request.operation_id.0,
+        })
+    }
+    pub fn confirm(&mut self, preview_id: &str) -> Result<String> {
+        let (request, plan) = self.proposal.take().context("Preview required")?;
+        ensure!(
+            self.pending.is_none() && plan.preview_id == preview_id,
+            "Preview changed"
+        );
+        self.eligible(&request)?;
+        let assign = request.action == "tasks.assign";
+        self.verify(&plan.execution, plan.rules_revision.0, assign)?;
+        self.check(Feature::Handoff)?;
+        let operation = OperationId(Uuid::new_v4());
+        let result = if assign {
+            let command = wire::Assign::new(request, &plan, operation)
+                .map_err(|_| anyhow::anyhow!("Assignment unavailable"))?;
+            self.pending = Some(Write::Assign(command.clone()));
+            self.connection.client.call(command)
+        } else {
+            let command = wire::SecondOpinion::new(request, &plan, operation)
+                .map_err(|_| anyhow::anyhow!("Second opinion unavailable"))?;
+            self.pending = Some(Write::Opinion(command.clone()));
+            self.connection.client.call(command)
+        };
+        if result.as_ref().is_err_and(rejected) {
+            self.pending = None;
+        }
+        self.verify_result(result.map_err(failure)?)
+    }
+    fn verify_result(&mut self, receipt: Receipt) -> Result<String> {
+        let card = self.task(&receipt.task.task_id)?;
+        ensure!(
+            receipt.active.is_none()
+                && card.task.opinion_of == receipt.task.opinion_of
+                && card.task.revision.0 >= receipt.task.revision.0,
+            "Receipt mismatch"
+        );
+        self.pending = None;
+        Ok(receipt.task.task_id)
+    }
+    pub fn recover(&mut self) -> Result<String> {
+        self.refresh(Feature::Handoff)?;
+        let client = &mut self.connection.client;
+        let receipt = match &self.pending {
+            Some(Write::Assign(command)) => client.recover_assign(command),
+            Some(Write::Opinion(command)) => client.recover_second_opinion(command),
+            _ => bail!("Missing handoff operation"),
+        }
+        .map_err(failure)?;
+        self.verify_result(receipt)
+    }
+    pub fn reconnect(&mut self, valid: Arc<AtomicBool>) -> Result<()> {
+        ensure!(self.directory.matches(&self.root), "Project changed");
+        let mut fresh = Self::open(self.endpoint.clone(), &self.root, valid, self.feature)?;
+        ensure!(
+            self.directory.matches(&fresh.root)
+                && self.project.repository_id == fresh.project.repository_id,
+            "Project changed"
+        );
+        let project = fresh.project.project_id.clone();
+        fresh.pending = self.pending.take();
+        match &mut fresh.pending {
+            Some(Write::Assign(command)) => command.preview.project_id = project,
+            Some(Write::Opinion(command)) => command.preview.project_id = project,
+            Some(Write::Save(command)) => command.project_id = project,
+            Some(Write::Delete(command)) => command.project_id = project,
+            None => {}
+        }
+        *self = fresh;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn permission_groups_are_independent() {
+        assert_eq!(
+            Feature::Chat.actions(),
+            ["tasks.read", "tasks.write", "interactions", "acp"]
+        );
+        assert_eq!(
+            Feature::Handoff.actions(),
+            ["tasks.read", "tasks.write", "handoff"]
+        );
+        assert_eq!(
+            Feature::Templates.actions(),
+            ["tasks.read", "tasks.write", "templates"]
+        );
+    }
+}

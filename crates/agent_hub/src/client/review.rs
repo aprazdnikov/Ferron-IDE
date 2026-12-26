@@ -235,6 +235,59 @@ impl Confirmation {
         &self.plan.prompt
     }
 }
+pub(super) fn grant(
+    connection: &mut Connection,
+    root: &Path,
+    directory: &Directory,
+    valid: &AtomicBool,
+    actions: Vec<String>,
+) -> Result<(hub_protocol::Resolved, String)> {
+    let client = &mut connection.client;
+    let path = root.to_str().context("Invalid root")?.to_owned();
+    ensure!(
+        valid.load(Ordering::Acquire) && directory.matches(root),
+        "Access revoked"
+    );
+    let request = client
+        .call(AccessRequest {
+            root: path.clone(),
+            operation_id: OperationId(Uuid::new_v4()),
+            actions: actions.clone(),
+        })
+        .map_err(failure)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let grant = loop {
+        ensure!(
+            valid.load(Ordering::Acquire) && directory.matches(root) && Instant::now() < deadline,
+            "Access expired"
+        );
+        let status = client
+            .call(AccessStatus {
+                request_id: request.request_id.clone(),
+            })
+            .map_err(failure)?;
+        if status.state != AccessState::Pending {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    };
+    ensure!(
+        grant.state == AccessState::Granted && grant.actions == actions,
+        "Access denied"
+    );
+    let resolved = client
+        .call(Resolve { root: path.clone() })
+        .map_err(failure)?;
+    ensure!(
+        resolved.confirmed
+            && resolved.canonical_root == path
+            && resolved.actual_root == path
+            && grant.project_id.as_ref() == Some(&resolved.project_id),
+        "Wrong project"
+    );
+    Ok((resolved, grant.binding_id.context("Missing Hub binding")?))
+}
+
 impl Session {
     #[cfg(feature = "git-ipc-test")]
     pub fn connect(home: &Path, root: &Path, valid: Arc<AtomicBool>) -> Result<Self> {
@@ -262,8 +315,6 @@ impl Session {
         let directory = Directory::capture(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.connect_review()?;
-        let client = &mut connection.client;
-        let path = root.to_str().context("Invalid root")?.to_owned();
         let actions = [
             "tasks.read",
             "tasks.write",
@@ -276,53 +327,11 @@ impl Session {
         .filter(|name| !endpoint.is_working() || !matches!(*name, "messages" | "interactions"))
         .map(String::from)
         .collect::<Vec<_>>();
-        ensure!(
-            valid.load(Ordering::Acquire) && directory.matches(root),
-            "Access revoked"
-        );
-        let request = client
-            .call(AccessRequest {
-                root: path.clone(),
-                operation_id: OperationId(Uuid::new_v4()),
-                actions: actions.clone(),
-            })
-            .map_err(failure)?;
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let grant = loop {
-            ensure!(
-                valid.load(Ordering::Acquire)
-                    && directory.matches(root)
-                    && Instant::now() < deadline,
-                "Access expired"
-            );
-            let status = client
-                .call(AccessStatus {
-                    request_id: request.request_id.clone(),
-                })
-                .map_err(failure)?;
-            if status.state != AccessState::Pending {
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(150));
-        };
-        ensure!(
-            grant.state == AccessState::Granted && grant.actions == actions,
-            "Access denied"
-        );
-        let resolved = client
-            .call(Resolve { root: path.clone() })
-            .map_err(failure)?;
-        ensure!(
-            resolved.confirmed
-                && resolved.canonical_root == path
-                && resolved.actual_root == path
-                && grant.project_id.as_ref() == Some(&resolved.project_id),
-            "Wrong project"
-        );
+        let (resolved, binding) = grant(&mut connection, root, &directory, &valid, actions)?;
         let mut session = Self {
             endpoint,
             connection,
-            binding: grant.binding_id.context("Missing review binding")?,
+            binding,
             repository: resolved.repository_id,
             #[cfg(feature = "git-ipc-test")]
             fixture: Fixture::default(),

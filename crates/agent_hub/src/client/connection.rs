@@ -72,6 +72,7 @@ enum Negotiation {
     Write,
     Git,
     Review(bool),
+    Extension(&'static str),
 }
 
 impl Connection {
@@ -156,6 +157,7 @@ impl Connection {
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
+            Negotiation::Extension(_) => client.hello_g06(),
             Negotiation::Read => client.hello(),
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
@@ -197,6 +199,12 @@ impl Connection {
                         ]
                         .iter()
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
+            }
+            Negotiation::Extension(feature) => {
+                let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
+                welcome.version == "1.7"
+                    && ["tasks.read", "tasks.write", feature].into_iter().all(has)
+                    && (feature != "acp" || has("interactions"))
             }
             Negotiation::Read => true,
             Negotiation::Write => {
@@ -587,6 +595,21 @@ impl Endpoint {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Connection> {
         self.connect_mode(access, selection, launch, cancelled, false)
+    }
+
+    pub(super) fn extension(&self, feature: &'static str) -> Result<Connection> {
+        ensure!(self.is_working(), "Working profile required");
+        let deadline = Instant::now() + TIMEOUT;
+        Connection::negotiate(
+            self.attach()?.context("Hub unavailable")?,
+            Arc::default(),
+            deadline,
+            Negotiation::Extension(feature),
+        )
+    }
+
+    pub(super) fn installation(&self) -> Result<Installation> {
+        self.installed.clone().context("Missing Hub installation")
     }
 
     pub(super) fn connect_review(&self) -> Result<Connection> {

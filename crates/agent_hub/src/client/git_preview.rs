@@ -1522,12 +1522,19 @@ fn default_options() -> hub_protocol::TaskOptions {
         effort: None,
     }
 }
-fn available_agents(
+pub(super) fn available_agents(
     connection: &mut Connection,
     project: &Resolved,
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
     ensure!(
-        connection.configured_context() && connection.client.view().is_some(),
+        (connection.configured_context()
+            || (connection.welcome().version == "1.7"
+                && connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "agents.select")))
+            && connection.client.view().is_some(),
         "Subscription required"
     );
     let reply = connection
