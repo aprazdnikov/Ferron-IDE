@@ -71,7 +71,7 @@ enum Negotiation {
     Read,
     Write,
     Git,
-    Review,
+    Review(bool),
 }
 
 impl Connection {
@@ -160,7 +160,7 @@ impl Connection {
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
             Negotiation::Git => client.hello_git_context(),
-            Negotiation::Current(_) | Negotiation::Review => client.hello_review(),
+            Negotiation::Current(_) | Negotiation::Review(_) => client.hello_review(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -184,13 +184,25 @@ impl Connection {
             "Invalid Hub limits"
         );
         let compatible = match mode {
-            Negotiation::Current(_) => welcome.version != "1.0",
+            Negotiation::Current(_) => {
+                !write
+                    || (welcome.version == "1.6"
+                        && ["agents.select", "tasks.read"]
+                            .iter()
+                            .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
+            }
             Negotiation::Read => true,
             Negotiation::Write => {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
                     || confirm && welcome.version == "1.3"
             }
-            Negotiation::Review => {
+            Negotiation::Review(true) => {
+                welcome.version == "1.6"
+                    && ["review", "agents.select", "tasks.read", "git.prepare"]
+                        .iter()
+                        .all(|cap| welcome.capabilities.iter().any(|name| name == cap))
+            }
+            Negotiation::Review(false) => {
                 welcome.version == "1.6"
                     && [
                         "review",
@@ -573,7 +585,12 @@ impl Endpoint {
     pub(super) fn connect_review(&self) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Review owner unavailable")?;
-        Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Review)
+        Connection::negotiate(
+            stream,
+            Arc::default(),
+            deadline,
+            Negotiation::Review(self.is_working()),
+        )
     }
 
     pub(super) fn connect_configured(&self) -> Result<Connection> {

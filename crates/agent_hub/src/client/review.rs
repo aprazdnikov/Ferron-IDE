@@ -452,6 +452,10 @@ impl Session {
             _ => review_error(error),
         })?;
         self.check()?;
+        ensure!(
+            !self.endpoint.is_working() || plan.execution.is_some(),
+            "Review execution unavailable"
+        );
         Ok(Confirmation { plan, issued })
     }
     pub fn write(
