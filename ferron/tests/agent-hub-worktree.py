@@ -114,17 +114,20 @@ def check_sharing(open_row):
     def hits(root):
         return memory("memory_search", root=root, query="Decimal")["hits"]
 
+    def sharing_prompt():
+        return xdo("search", "--onlyvisible", "--name", "Подключить", check=False)
+
     assert hits(project) and not hits(worktree)
     for answer in ["Escape", "Return"]:
         click(540, open_row + (44 if answer == "Escape" else 71))
+        dialog = wait_for(sharing_prompt, "Hub sharing prompt").splitlines()[0].decode()
         capture("dialog-" + answer)
-        dialog = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Подключить", check=False),
-                          "Hub sharing prompt").splitlines()[0].decode()
         xdo("windowfocus", dialog)
         xdo("key", answer)
-        time.sleep(0.8)
+        wait_for(lambda: not sharing_prompt(), "sharing prompt to close")
         if answer == "Escape":
             assert not Path("/tmp/arguments").exists() and not hits(worktree)
+    wait_for(Path("/tmp/arguments").exists, "confirmed worktree launch")
     assert hits(worktree) and not hits(clone)
 
 
