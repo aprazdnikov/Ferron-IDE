@@ -828,7 +828,9 @@ mod tests {
     }
     #[test]
     fn pending_receipt_survives_session_loss_only_for_the_original_directories() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700))?;
         let first = tempfile::tempdir()?;
         let second = tempfile::tempdir()?;
         let root = first.path().join("shop");

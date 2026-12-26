@@ -896,7 +896,7 @@ impl Render for Tab {
                 for dispatch in plan.dispatches.iter().filter(|_| start) {
                     body = body.child(
                         button(
-                            dispatch.clone(),
+                            term(language, dispatch),
                             Action::Edit(Edit::Dispatch(dispatch.clone())),
                         )
                         .toggle_state(self.form.dispatch == *dispatch),
@@ -1013,7 +1013,11 @@ impl Render for Tab {
                     }
                 }
                 if handoff && let Some(dispatch) = &plan.dispatch {
-                    body = body.child(Label::new(format!("{} · {dispatch}", tr("Dispatch"))));
+                    body = body.child(Label::new(format!(
+                        "{} · {}",
+                        tr("Dispatch"),
+                        term(language, dispatch)
+                    )));
                     if let Some(transfer) = &plan.transfer
                         && let Ok(query) = plan.handoff_preview(None)
                     {
@@ -1064,7 +1068,11 @@ impl Render for Tab {
             }
         }
         if let Some(plan) = &state.plan {
-            body = body.child(Label::new(format!("{} · {}", tr("Plan steps"), plan.stage)));
+            body = body.child(Label::new(format!(
+                "{} · {}",
+                tr("Plan steps"),
+                term(language, &plan.stage)
+            )));
             if let Some(reason) = &plan.wait_reason {
                 body = body.child(Label::new(format!("{} · {reason}", tr("Waiting for"))));
             }
@@ -1077,7 +1085,7 @@ impl Render for Tab {
                         step.title,
                         step.group,
                         item.backend.as_deref().unwrap_or("—"),
-                        item.state
+                        term(language, &item.state)
                     )))
                     .child(Label::new(format!(
                         "{} · {}",
@@ -1132,7 +1140,11 @@ impl Render for Tab {
                 for check in &repo.checks {
                     body = body.child(Label::new(format!(
                         "{} · {}",
-                        if check.passed { "✓" } else { "×" },
+                        tr(if check.passed {
+                            "Check passed"
+                        } else {
+                            "Check failed"
+                        }),
                         check.command
                     )));
                 }
@@ -1156,7 +1168,13 @@ impl Render for Tab {
         for team in state.office.iter().flat_map(|office| &office.teams) {
             body = body.child(Label::new(format!(
                 "{} · {} · {}",
-                team.group, team.name, team.specialty
+                term(language, &team.group),
+                team.name,
+                format_args!(
+                    "{} · {}",
+                    team.specialty,
+                    availability(language, team.available)
+                )
             )));
             if let Some(reason) = &team.reason {
                 body = body.child(Label::new(reason.clone()));
@@ -1164,7 +1182,12 @@ impl Render for Tab {
             for role in &team.roles {
                 body = body.child(Label::new(format!(
                     "{} · {} · {}",
-                    role.role,
+                    format_args!(
+                        "{} · {} · {}",
+                        term(language, &role.role),
+                        availability(language, role.available),
+                        tr("Provider unknown")
+                    ),
                     role.backend,
                     role.model.as_deref().unwrap_or("—")
                 )));
@@ -1174,6 +1197,44 @@ impl Render for Tab {
     }
 }
 
+fn term(language: UiLanguage, code: &str) -> String {
+    let label = match code {
+        "manual" => "Manual dispatch",
+        "parallel" => "Parallel dispatch",
+        "sequential" => "Sequential dispatch",
+        "planner" => "Planner",
+        "reviewer" => "Reviewer",
+        "implementer" => "Implementer",
+        "team" => "Team",
+        "draft" => "Draft",
+        "planning" => "Planning",
+        "executing" => "Executing",
+        "interrupted" => "Interrupted",
+        "pending" => "Pending",
+        "running" => "Running",
+        "completed" => "Completed",
+        "failed" => "Failed",
+        "cancelled" => "Cancelled",
+        "stopped" => "Stopped",
+        "waiting" => "Waiting",
+        "blocked" => "Blocked",
+        "skipped" => "Skipped",
+        "checking" => "Checking",
+        "reviewing" => "Reviewing",
+        "north" => "North",
+        "south" => "South",
+        "lobby" => "Lobby",
+        _ => "Unknown status",
+    };
+    format!("{} ({code})", language.translate(label))
+}
+fn availability(language: UiLanguage, available: bool) -> &'static str {
+    language.translate(if available {
+        "Available"
+    } else {
+        "Unavailable"
+    })
+}
 fn preview_view(
     draft: &Draft,
     preview: &Preview,
@@ -1198,6 +1259,11 @@ fn preview_view(
         );
     }
     for (name, value) in draft.choices() {
+        let value = if matches!(name, "Dispatch" | "Team floor") {
+            term(language, &value)
+        } else {
+            value
+        };
         body = body.child(
             Label::new(format!("{} · {value}", tr(name))).weight(gpui::FontWeight::SEMIBOLD),
         );
@@ -1205,15 +1271,24 @@ fn preview_view(
     for team in &preview.teams {
         body = body.child(Label::new(format!(
             "{} · {} · {}",
-            team.group,
+            format_args!(
+                "{} · {} · {}",
+                term(language, &team.group),
+                team.name,
+                availability(language, team.available)
+            ),
             team.specialty,
             team.reason.as_deref().unwrap_or("—")
         )));
         for role in &team.roles {
             body = body.child(Label::new(format!(
                 "{} {} · {} · CLI {} · {} {} · {} {} · {} {}",
-                if role.available { "✓" } else { "×" },
-                role.role,
+                availability(language, role.available),
+                format_args!(
+                    "{} · {}",
+                    term(language, &role.role),
+                    tr("Provider unknown")
+                ),
                 role.backend,
                 role.cli.as_deref().unwrap_or("—"),
                 tr("Model"),
