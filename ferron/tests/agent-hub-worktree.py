@@ -102,7 +102,7 @@ def windows():
     return xdo("search", "--onlyvisible", "--pid", pid, check=False)
 
 
-def check_sharing():
+def check_sharing(open_row):
     from runpy import run_path
     memory = run_path("ferron/tests/agent-hub-memory.py")["memory"]
     memory("memory_write", root=project, key="pricing", title="Decimal",
@@ -116,7 +116,7 @@ def check_sharing():
 
     assert hits(project) and not hits(worktree)
     for answer in ["Escape", "Return"]:
-        click(540, 580 if answer == "Escape" else 607)
+        click(540, open_row + (44 if answer == "Escape" else 71))
         capture("dialog-" + answer)
         dialog = wait_for(lambda: xdo("search", "--onlyvisible", "--name", "Подключить", check=False),
                           "Hub sharing prompt").splitlines()[0].decode()
@@ -155,19 +155,23 @@ def main():
     before = git("worktree", "list", "--porcelain")
     with subprocess.Popen([hub]) as desktop:
         try:
-            wait_for(
-                lambda: xdo("search", "--onlyvisible", "--name", "agent-hub", check=False),
+            desktop_windows = wait_for(
+                lambda: xdo("search", "--onlyvisible", "--pid", str(desktop.pid), check=False),
                 "Agent Hub",
             )
+            window = desktop_windows.splitlines()[0].decode()
+            title = xdo("getwindowname", window)
+            open_row = 536 if title.lower() == b"agent-hub" else 499
+            print("Desktop", title, "open row", open_row)
             capture("inbox")
             click(232, 78)  # Задачи
             click(452, 295)  # Параметры и контекст
             xdo("mousemove", "580", "468", "click", "--repeat", "18", "--delay", "40", "5")
             capture("worktree")
             if sharing:
-                check_sharing()
+                check_sharing(open_row)
             else:
-                click(831, 536)  # Открыть в Ferron
+                click(831, open_row)  # Открыть в Ferron
             arguments = Path("/tmp/arguments")
             wait_for(arguments.exists, "Ferron launcher")
             assert arguments.read_bytes() == os.fsencode(worktree) + b"\0"
