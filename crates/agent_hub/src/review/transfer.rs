@@ -231,6 +231,15 @@ impl Transfer {
     pub fn source_head(&self) -> &str {
         self.source.head.trim()
     }
+    pub fn matches_patch(&self, saved: &str) -> bool {
+        let content = |patch: &str| {
+            patch
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with("index "))
+                .collect::<String>()
+        };
+        content(self.live_patch()) == content(saved)
+    }
     pub fn live_patch(&self) -> &str {
         &self.source.changes
     }
@@ -420,6 +429,14 @@ mod tests {
             assert!(passes(&source).await?);
             let plan = Transfer::inspect(&source, &target, head.trim()).await?;
             assert_eq!(plan.blocks().len(), 2);
+            let saved = plan
+                .live_patch()
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with("index "))
+                .collect::<String>();
+            assert!(plan.matches_patch(&saved));
+            assert!(!plan.matches_patch(&saved.replace("42", "43")));
+            assert!(!plan.matches_patch(&format!("{saved}diff --git a/new b/new\n")));
             fs::write(source.join("notes"), "late")?;
             assert!(plan.apply(&[0], || true).await.is_err());
             assert!(!passes(&target).await?);

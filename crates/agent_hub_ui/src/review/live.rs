@@ -1,4 +1,5 @@
 use super::*;
+use agent_hub::client::review::Stage;
 use agent_hub::review::transfer::Transfer;
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
@@ -19,6 +20,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use util::ResultExt;
 use util::rel_path::RelPath;
 
 actions!(agent_hub, [OpenReview]);
@@ -70,7 +72,7 @@ pub(super) fn init(cx: &mut App) {
                     all: false,
                     busy: false,
                     message: "",
-                    fingerprints:BTreeMap::new(),sent_key:None,drafts: BTreeMap::new(),
+                    stage:None,detail:String::new(),sample:String::new(),fingerprints:BTreeMap::new(),sent_key:None,drafts: BTreeMap::new(),
                     plan: None,
                     pending: None,
                     sent: Vec::new(),
@@ -120,6 +122,9 @@ struct Live {
     all: bool,
     busy: bool,
     message: &'static str,
+    stage: Option<Stage>,
+    detail: String,
+    sample: String,
     fingerprints: BTreeMap<Run, [u8; 32]>,
     sent_key: Option<(String, u32, String)>,
     drafts: BTreeMap<(String, u32, String), Vec<(wire::Comment, Entity<Editor>)>>,
@@ -152,6 +157,7 @@ impl Item for Live {
 }
 #[derive(Clone)]
 enum Action {
+    Stage(Stage),
     Grant,
     Load(Run),
     File(usize),
@@ -161,6 +167,7 @@ enum Action {
     Lookup,
 }
 enum Response {
+    Stage(Option<Stage>, String),
     Connected,
     Loaded(Arc<ResultView>),
     File(String),
@@ -169,6 +176,9 @@ enum Response {
 }
 impl Live {
     fn clear_projection(&mut self) {
+        self.stage = None;
+        self.detail.clear();
+        self.sample.clear();
         self.session = None;
         self.selected = None;
         self.saved.clear();
@@ -212,6 +222,38 @@ impl Live {
         }
         self.transfer = None;
         self.selected_blocks.clear();
+        let mut sample = String::new();
+        if let Action::Stage(stage) = action {
+            if stage == Stage::Repeat && self.copy_path().is_none() {
+                return;
+            }
+            if matches!(stage, Stage::Test | Stage::Preview | Stage::Start) {
+                sample = self
+                    .project
+                    .read(cx)
+                    .opened_buffers(cx)
+                    .iter()
+                    .find_map(|buffer| {
+                        let buffer = buffer.read(cx);
+                        (buffer.is_dirty()
+                            && buffer.file()?.file_system_abs_path(cx)?
+                                == self.root.join("sample.txt"))
+                        .then(|| buffer.text())
+                    })
+                    .unwrap_or_default();
+                if !crate::context::safe_text(&sample)
+                    || sample.len() > 8192
+                    || stage != Stage::Test && sample != self.sample
+                {
+                    self.stage = Some(Stage::Test);
+                    self.detail.clear();
+                    self.message = "Review changed. Preview again.";
+                    cx.notify();
+                    return;
+                }
+                self.sample = sample.clone();
+            }
+        }
         let comments = self.comments(cx);
         if matches!(action, Action::Preview) && comments.is_empty() {
             self.message = "Add comment";
@@ -258,6 +300,10 @@ impl Live {
                     return Ok(Response::Connected);
                 }
                 let client = session.as_mut().context("Review access required")?;
+                if let Action::Stage(stage) = action {
+                    let (next, details) = client.stage(stage, sample, current.as_deref())?;
+                    return Ok(Response::Stage(next, details));
+                }
                 if let Action::Load(run) = action {
                     return Ok(Response::Loaded(Arc::new(client.load(&run.0, run.1)?)));
                 }
@@ -301,14 +347,26 @@ impl Live {
                 this.session = session;
                 this.message = "";
                 match result {
+                    Ok(Response::Stage(stage, text)) => {
+                        this.stage = stage;
+                        this.detail = text;
+                    }
                     Ok(Response::Connected) => {
                         this.runs = this
                             .session
                             .as_ref()
                             .and_then(|session| session.runs().ok())
                             .unwrap_or_default();
+                        if this.runs.is_empty()
+                            && this.home.join("review-stand").is_file()
+                            && this.pending.is_none()
+                        {
+                            this.stage = Some(Stage::Inspect);
+                        }
                     }
                     Ok(Response::Loaded(view)) => {
+                        this.detail.clear();
+                        this.stage = None;
                         let key = (view.summary.task_id.clone(), view.summary.run.get());
                         if view.fingerprint().ok().is_none_or(|digest| {
                             *this.fingerprints.entry(key.clone()).or_insert(digest) != digest
@@ -422,6 +480,20 @@ impl Render for Live {
                             cx.notify();
                         })),
                 );
+        }
+        if let Some(stage) = self.stage {
+            let title = match stage {
+                Stage::Inspect => "Inspect isolated task #2",
+                Stage::Prepare => "Confirm preparation",
+                Stage::Test => "Run local test",
+                Stage::Preview => "Send failure and unsaved sample for preview",
+                Stage::Start => "Confirm test run",
+                Stage::Repeat => "Repeat in task copy",
+            };
+            view = view.child(self.button(title, Action::Stage(stage), cx));
+        }
+        for line in self.detail.lines() {
+            view = view.child(Label::new(line.to_string()));
         }
         for (index, run) in self.runs.iter().enumerate() {
             let run = run.clone();
@@ -643,6 +715,13 @@ impl Render for Live {
                 }
             }
             2 => {
+                if self.copy_path().is_some() {
+                    view = view.child(self.button(
+                        "Repeat in task copy",
+                        Action::Stage(Stage::Repeat),
+                        cx,
+                    ));
+                }
                 for check in &current.report.checks {
                     view = view
                         .child(Label::new(format!(
@@ -765,7 +844,7 @@ impl Render for Live {
                     label("Target branch"),
                     transfer.branch()
                 )));
-                if transfer.live_patch() != current.all.text {
+                if !transfer.matches_patch(&current.all.text) {
                     view = view.child(
                         Label::new(label("Live patch differs from saved text"))
                             .color(Color::Warning),

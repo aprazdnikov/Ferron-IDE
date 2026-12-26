@@ -173,11 +173,20 @@ impl Connection {
             #[cfg(feature = "git-ipc-test")]
             Negotiation::Review => {
                 welcome.version == "1.6"
-                    && ["review", "tasks.read", "git.prepare"]
-                        .iter()
-                        .all(|capability| {
-                            welcome.capabilities.iter().any(|name| name == capability)
-                        })
+                    && [
+                        "review",
+                        "tasks.read",
+                        "tasks.write",
+                        "messages",
+                        "interactions",
+                        "git.prepare",
+                        "git.context",
+                        "context",
+                        "context.confirm",
+                        "context.snapshot",
+                    ]
+                    .iter()
+                    .all(|capability| welcome.capabilities.iter().any(|name| name == capability))
             }
             #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => {
