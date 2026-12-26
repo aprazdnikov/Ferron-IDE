@@ -26,6 +26,9 @@ workspace = true
 path = "src/agent_servers.rs"
 doctest = false
 
+[target.'cfg(target_os = "linux")'.dependencies]
+agent_hub = { workspace = true, features = ["ferron"] }
+
 [dependencies]
 acp_thread.workspace = true
 action_log.workspace = true

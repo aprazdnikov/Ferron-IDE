@@ -21,6 +21,7 @@ pub struct Link {
 
 #[derive(Default)]
 struct State {
+    permission: Option<(Value, String)>,
     opening: Option<Value>,
     session: Option<String>,
     link: Option<Link>,
@@ -155,14 +156,31 @@ impl Chat {
                     frame["params"] = json!({"sessionId":session,"prompt":[{"type":"text","text":text}],"_meta":{"hub":{"operation_id":operation}}});
                 } else {
                     ensure!(
-                        link.run.is_some() || state.prompt.is_some(),
+                        link.run_token.is_some() || (link.run.is_none() && state.prompt.is_some()),
                         "No linked run"
                     );
                     frame["params"] = json!({"sessionId":session});
                 }
             }
             None if frame.get("id").is_some()
-                && (frame.get("result").is_some() || frame.get("error").is_some()) => {}
+                && (frame.get("result").is_some() || frame.get("error").is_some()) =>
+            {
+                let Some((id, _)) = &state.permission else {
+                    return Ok(String::new());
+                };
+                ensure!(Some(id) == frame.get("id"), "Wrong permission response");
+                let outcome = &frame["result"]["outcome"];
+                ensure!(
+                    outcome["outcome"] == "cancelled"
+                        || (outcome["outcome"] == "selected"
+                            && matches!(
+                                outcome["optionId"].as_str(),
+                                Some("allow_once" | "reject_once")
+                            )),
+                    "Invalid permission decision"
+                );
+                state.permission = None;
+            }
             _ => bail!("Unsupported Hub chat method"),
         }
         Ok(serde_json::to_string(&frame)?)
@@ -176,14 +194,7 @@ impl Chat {
         let opening = response && state.opening.as_ref() == frame.get("id");
         let prompted = response && state.prompt.as_ref().map(|(id, _)| id) == frame.get("id");
         let payload = match frame["method"].as_str() {
-            Some("session/update") => &frame["params"],
-            Some("session/request_permission") => {
-                ensure!(
-                    Some(session_id(&frame["params"])?) == state.session.as_deref(),
-                    "Wrong permission session"
-                );
-                return Ok(());
-            }
+            Some("session/update" | "session/request_permission") => &frame["params"],
             Some(_) => bail!("Unsupported Hub chat event"),
             None if frame.get("error").is_some() => {
                 if opening || prompted {
@@ -195,9 +206,9 @@ impl Chat {
             None => return Ok(()),
         };
         let session = if prompted {
-            state.session.as_deref().context("No linked session")?
+            state.session.clone().context("No linked session")?
         } else {
-            session_id(payload)?
+            session_id(payload)?.to_owned()
         };
         ensure!(
             state
@@ -213,17 +224,80 @@ impl Chat {
         );
         ensure!(
             link.run != Some(0)
-                && link.run.is_some() == link.run_token.is_some()
+                && (link.run.is_some() || link.run_token.is_none())
                 && link.run_token.as_deref() != Some(""),
             "Invalid run"
         );
-        if let Some(current) = &state.link
-            && current.run.is_some()
+        let permission = frame["method"] == "session/request_permission";
+        let metadata = &payload["_meta"]["hub"];
+        if let Some(current) = &state.link {
+            if current.run_token.is_some() {
+                ensure!(
+                    current == &link
+                        || (!permission && current.run == link.run && link.run_token.is_none()),
+                    "Run changed"
+                );
+            } else if current != &link {
+                ensure!(
+                    state.prompt.is_some()
+                        && link.run == current.run.unwrap_or_default().checked_add(1)
+                        && link.run.is_some(),
+                    "Unexpected run"
+                );
+            }
+        }
+        if permission {
+            ensure!(
+                state.opening.is_none() && state.permission.is_none(),
+                "Unexpected permission"
+            );
+            let tool = payload["toolCall"]["toolCallId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .context("Missing tool ID")?;
+            match metadata["kind"].as_str() {
+                Some("tool") => ensure!(
+                    link.run_token.is_some()
+                        && metadata["request_id"] == tool
+                        && metadata["deadline"].as_u64().is_some(),
+                    "Wrong tool request"
+                ),
+                Some("plan") => ensure!(
+                    state.prompt.is_some()
+                        && link.run_token.is_none()
+                        && metadata["prompt"]
+                            .as_str()
+                            .is_some_and(|text| !text.is_empty())
+                        && metadata["execution"].is_object(),
+                    "Missing launch plan"
+                ),
+                _ => bail!("Unknown permission type"),
+            }
+            let options = payload["options"]
+                .as_array()
+                .context("Missing permission options")?;
+            ensure!(
+                options.len() == 2
+                    && ["allow_once", "reject_once"].iter().all(|kind| options
+                        .iter()
+                        .any(|option| option["kind"] == *kind && option["optionId"] == *kind)),
+                "Unexpected permission options"
+            );
+            state.permission = Some((request_id(&frame)?, tool.to_owned()));
+        }
+        let update = &payload["update"];
+        if prompted
+            || (update["sessionUpdate"] == "tool_call_update"
+                && update["status"] == "completed"
+                && state
+                    .permission
+                    .as_ref()
+                    .is_some_and(|(_, tool)| update["toolCallId"] == *tool))
         {
-            ensure!(current == &link, "Run changed");
+            state.permission = None;
         }
         if opening {
-            state.session = Some(session.to_owned());
+            state.session = Some(session);
             state.opening = None;
         }
         state.link = Some(link);
@@ -326,6 +400,31 @@ mod tests {
         );
         assert!(chat.outgoing(&prompt).is_err());
         assert_eq!(chat.pending()?, Some(operation));
+        Ok(())
+    }
+
+    #[test]
+    fn panel_completion_retires_permission_and_history_cannot_cancel() -> Result<()> {
+        let (_directory, chat) = chat()?;
+        open(&chat, "session/load")?;
+        let meta = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":"one","kind":"tool","request_id":"r","deadline":1234567890}});
+        chat.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":meta}}).to_string())?;
+        let permission=json!({"id":9,"method":"session/request_permission","params":{"sessionId":"s","_meta":meta,"toolCall":{"toolCallId":"r"},"options":[{"optionId":"allow_once","kind":"allow_once"},{"optionId":"reject_once","kind":"reject_once"}]}}).to_string();
+        for (from, to) in [("one", "two"), ("p1", "p2"), ("7", "8")] {
+            assert!(chat.incoming(&permission.replace(from, to)).is_err());
+        }
+        chat.incoming(&permission)?;
+        let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
+        chat.incoming(&completed.to_string())?;
+        assert!(chat.outgoing(&json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}).to_string())?.is_empty());
+        let historic = completed.to_string().replace("\"one\"", "null");
+        chat.incoming(&historic)?;
+        assert!(
+            chat.outgoing(
+                &json!({"method":"session/cancel","params":{"sessionId":"s"}}).to_string()
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

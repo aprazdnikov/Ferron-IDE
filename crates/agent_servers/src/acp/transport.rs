@@ -98,43 +98,84 @@ pub(super) fn spawn_stdio(
     }) {
         child.current_dir(cwd);
     }
-    let mut child = Child::spawn(child, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
+    spawn_command(child, command_input, Wire::External)
+}
+
+#[derive(Clone)]
+pub(super) enum Wire {
+    External,
+    #[cfg(target_os = "linux")]
+    Hub(std::sync::Arc<agent_hub::client::acp::Chat>),
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn spawn_hub(
+    chat: std::sync::Arc<agent_hub::client::acp::Chat>,
+) -> Result<StdioProcess> {
+    chat.check()?;
+    let mut command = chat.installation.command()?;
+    command.arg("--acp");
+    spawn_command(command, None, Wire::Hub(chat))
+}
+
+fn spawn_command(
+    command: std::process::Command,
+    command_input: Option<Vec<u8>>,
+    wire: Wire,
+) -> Result<StdioProcess> {
+    let mut child = Child::spawn(command, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
 
     let stdout = child.stdout.take().context("Failed to take stdout")?;
     let stdin = child.stdin.take().context("Failed to take stdin")?;
     let stderr = child.stderr.take().context("Failed to take stderr")?;
-    log::debug!(
-        "Spawning external agent server: {:?}, {:?}",
-        path,
-        arguments
-    );
     log::trace!("Spawned (pid: {})", child.id());
 
     let debug_log = AcpDebugLog::default();
     let incoming = BufReader::new(stdout)
         .lines()
-        .inspect({
+        .map({
+            let wire = wire.clone();
             let debug_log = debug_log.clone();
-            move |result| match result {
-                Ok(line) => debug_log.record_line(AcpDebugMessageDirection::Incoming, line),
-                Err(error) => {
-                    log::warn!("ACP transport read error: {error}");
+            move |result| {
+                let line = result?;
+                match &wire {
+                    Wire::External => {
+                        debug_log.record_line(AcpDebugMessageDirection::Incoming, &line)
+                    }
+                    #[cfg(target_os = "linux")]
+                    Wire::Hub(chat) => chat.incoming(&line).map_err(io::Error::other)?,
                 }
+                Ok(line)
             }
         })
         .boxed();
 
     let outgoing = Box::pin(futures::sink::unfold(
-        (Box::pin(stdin), debug_log.clone(), command_input),
-        async move |(mut writer, debug_log, mut command_input), line: String| {
+        (
+            Box::pin(stdin),
+            debug_log.clone(),
+            command_input,
+            wire.clone(),
+        ),
+        async move |(mut writer, debug_log, mut command_input, wire), line: String| {
             if let Some(input) = command_input.take() {
                 writer.write_all(&input).await?;
             }
-            debug_log.record_line(AcpDebugMessageDirection::Outgoing, &line);
+            let line = match &wire {
+                Wire::External => {
+                    debug_log.record_line(AcpDebugMessageDirection::Outgoing, &line);
+                    line
+                }
+                #[cfg(target_os = "linux")]
+                Wire::Hub(chat) => chat.outgoing(&line).map_err(io::Error::other)?,
+            };
+            if line.is_empty() && !matches!(wire, Wire::External) {
+                return Ok((writer, debug_log, command_input, wire));
+            }
             let mut bytes = line.into_bytes();
             bytes.push(b'\n');
             writer.write_all(&bytes).await?;
-            Ok::<_, io::Error>((writer, debug_log, command_input))
+            Ok::<_, io::Error>((writer, debug_log, command_input, wire))
         },
     ));
 
@@ -142,6 +183,11 @@ pub(super) fn spawn_stdio(
         let debug_log = debug_log.clone();
         async move {
             let mut stderr = BufReader::new(stderr);
+            if !matches!(wire, Wire::External) {
+                // A failed adapter may echo the binding from stdin on stderr.
+                futures::io::copy(stderr, &mut futures::io::sink()).await?;
+                return Ok(());
+            }
             let mut line = String::new();
             while let Ok(bytes_read) = stderr.read_line(&mut line).await
                 && bytes_read > 0

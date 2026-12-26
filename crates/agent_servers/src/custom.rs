@@ -435,3 +435,64 @@ mod tests {
         });
     }
 }
+
+#[cfg(target_os = "linux")]
+pub struct HubAgentServer {
+    pub id: AgentId,
+    pub chat: Arc<agent_hub::client::acp::Chat>,
+}
+
+#[cfg(target_os = "linux")]
+impl AgentServer for HubAgentServer {
+    fn agent_id(&self) -> AgentId {
+        self.id.clone()
+    }
+    fn logo(&self) -> IconName {
+        IconName::Terminal
+    }
+    fn into_any(self: Rc<Self>) -> Rc<dyn std::any::Any> {
+        self
+    }
+
+    fn connect(
+        &self,
+        delegate: AgentServerDelegate,
+        project: Entity<Project>,
+        cx: &mut App,
+    ) -> Task<Result<Rc<dyn AgentConnection>>> {
+        let project = project.read(cx);
+        let allowed = project.is_local()
+            && project.visible_worktrees(cx).any(|tree| {
+                let tree = tree.read(cx);
+                tree.abs_path().as_ref() == self.chat.root
+                    && agent_hub::policy::Access::project_permitted(
+                        project,
+                        &project::ProjectPath {
+                            worktree_id: tree.id(),
+                            path: util::rel_path::RelPath::empty_arc(),
+                        },
+                        cx,
+                    )
+            })
+            && cx
+                .global::<SettingsStore>()
+                .merged_settings()
+                .agent_hub
+                .as_ref()
+                .is_some_and(|settings| settings.enabled == Some(true));
+        if !allowed {
+            self.chat.revoke();
+            return Task::ready(Err(anyhow::anyhow!("Hub chat unavailable")));
+        }
+        let store = delegate.store.downgrade();
+        let id = self.id.clone();
+        let chat = self.chat.clone();
+        cx.spawn(async move |cx| {
+            chat.check()?;
+            Ok(
+                Rc::new(crate::acp::AcpConnection::hub(id, chat, store, cx).await?)
+                    as Rc<dyn AgentConnection>,
+            )
+        })
+    }
+}

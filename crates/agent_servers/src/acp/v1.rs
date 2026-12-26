@@ -75,6 +75,7 @@ async fn close_session_and_drain(
 }
 
 pub struct AcpConnection {
+    hub_chat: bool,
     id: AgentId,
     telemetry_id: SharedString,
     agent_version: Option<SharedString>,
@@ -581,18 +582,69 @@ impl AcpConnection {
         default_config_options: HashMap<String, AgentConfigOptionValue>,
         cx: &mut AsyncApp,
     ) -> Result<Self> {
-        let ResolvedAgentServerCommand {
+        let process = transport::spawn_stdio(&project, command.command.clone(), cx)?;
+        Self::from_process(
+            agent_id,
             command,
+            agent_server_store,
+            default_mode,
+            default_config_options,
+            process,
+            false,
+            cx,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn hub(
+        agent_id: AgentId,
+        chat: Arc<agent_hub::client::acp::Chat>,
+        store: WeakEntity<AgentServerStore>,
+        cx: &mut AsyncApp,
+    ) -> Result<Self> {
+        let process = transport::spawn_hub(chat.clone())?;
+        let command = ResolvedAgentServerCommand::without_installation_lease(
+            project::agent_server_store::AgentServerCommand {
+                path: chat.installation.path().to_owned(),
+                args: vec!["--acp".into()],
+                env: None,
+            },
+        );
+        Self::from_process(
+            agent_id,
+            command,
+            store,
+            None,
+            HashMap::default(),
+            process,
+            true,
+            cx,
+        )
+        .await
+    }
+
+    async fn from_process(
+        agent_id: AgentId,
+        command: ResolvedAgentServerCommand,
+        agent_server_store: WeakEntity<AgentServerStore>,
+        default_mode: Option<acp_v2::SessionConfigValueId>,
+        default_config_options: HashMap<String, AgentConfigOptionValue>,
+        process: transport::StdioProcess,
+        hub_chat: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<Self> {
+        let ResolvedAgentServerCommand {
+            command: original_command,
             installation_lease,
         } = command;
-        let original_command = command.clone();
         let transport::StdioProcess {
             child,
             incoming,
             outgoing,
             stderr,
             debug_log,
-        } = transport::spawn_stdio(&project, command, cx)?;
+        } = process;
         let mut child = transport::OwnedChild(child);
         let sessions = Rc::new(RefCell::new(HashMap::default()));
 
@@ -679,7 +731,11 @@ impl AcpConnection {
         let (response, status_fut, drained) =
             runtime::race_startup(initialize_response, status_fut, drained, &debug_log, cx).await?;
 
-        if response.protocol_version < MINIMUM_SUPPORTED_VERSION {
+        if response.protocol_version < MINIMUM_SUPPORTED_VERSION
+            || (hub_chat
+                && (response.protocol_version != ProtocolVersion::V1
+                    || !response.agent_capabilities.load_session))
+        {
             return Err(UnsupportedVersion.into());
         }
 
@@ -761,6 +817,7 @@ impl AcpConnection {
             .is_some()
             .then_some(auth_status);
         let result = Self {
+            hub_chat,
             id: agent_id,
             auth_methods,
             auth_status,
@@ -811,6 +868,7 @@ impl AcpConnection {
         let settings_subscription = defaults.observe_settings(agent_id.clone(), cx);
 
         Self {
+            hub_chat: false,
             id: agent_id,
             telemetry_id: "test".into(),
             agent_version: None,
@@ -848,6 +906,9 @@ impl AcpConnection {
     }
 
     fn mcp_servers_for_project(&self, project: &Entity<Project>, cx: &App) -> Vec<acp::McpServer> {
+        if self.hub_chat {
+            return Vec::new();
+        }
         let capabilities = &self.agent_capabilities.mcp_capabilities;
         mcp_configurations_for_project(project, cx)
             .into_iter()
