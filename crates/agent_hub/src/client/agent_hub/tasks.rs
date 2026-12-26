@@ -141,6 +141,19 @@ impl Command {
     }
 
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
+        if snapshot.configured_context
+            && matches!(
+                self,
+                Self::Create(_)
+                    | Self::CreateFromEditor(_)
+                    | Self::Start(_)
+                    | Self::QueueEnqueue(_)
+                    | Self::StartSelection(_)
+                    | Self::QueueSelection(_)
+            )
+        {
+            return false;
+        }
         let decision = match self {
             Self::Approve(value) => Some((
                 &value.project_id,

@@ -187,9 +187,16 @@ impl Connection {
             Negotiation::Current(_) => {
                 !write
                     || (welcome.version == "1.6"
-                        && ["agents.select", "tasks.read"]
-                            .iter()
-                            .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
+                        && [
+                            "agents.select",
+                            "tasks.read",
+                            "tasks.write",
+                            "context",
+                            "context.confirm",
+                            "context.snapshot",
+                        ]
+                        .iter()
+                        .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
             }
             Negotiation::Read => true,
             Negotiation::Write => {
