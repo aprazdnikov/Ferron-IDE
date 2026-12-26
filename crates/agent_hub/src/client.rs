@@ -7,3 +7,4 @@ pub mod repositories;
 pub mod review;
 #[cfg(feature = "context-queue-test")]
 pub mod selection_queue;
+pub mod teams;

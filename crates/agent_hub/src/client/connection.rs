@@ -73,6 +73,7 @@ enum Negotiation {
     Git,
     Review(bool),
     Extension(&'static str),
+    Office(super::teams::Scope),
 }
 
 impl Connection {
@@ -157,6 +158,7 @@ impl Connection {
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
+            Negotiation::Office(_) => client.hello_g07(),
             Negotiation::Extension(_) => client.hello_g06(),
             Negotiation::Read => client.hello(),
             Negotiation::Write if confirm => client.hello_confirm(),
@@ -200,6 +202,7 @@ impl Connection {
                         .iter()
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
             }
+            Negotiation::Office(scope) => scope.supported(&welcome),
             Negotiation::Extension(feature) => {
                 let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
                 welcome.version == "1.7"
@@ -595,6 +598,17 @@ impl Endpoint {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Connection> {
         self.connect_mode(access, selection, launch, cancelled, false)
+    }
+
+    pub(super) fn office(&self, scope: super::teams::Scope) -> Result<Connection> {
+        ensure!(self.is_working(), "Working profile required");
+        let deadline = Instant::now() + TIMEOUT;
+        Connection::negotiate(
+            self.attach()?.context("Hub unavailable")?,
+            Arc::default(),
+            deadline,
+            Negotiation::Office(scope),
+        )
     }
 
     pub(super) fn extension(&self, feature: &'static str) -> Result<Connection> {
