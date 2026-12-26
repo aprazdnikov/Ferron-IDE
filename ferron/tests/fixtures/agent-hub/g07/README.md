@@ -36,6 +36,15 @@ repository_id, worktree and relative path. source git means observed Git
 changes, not proof of authorship. observed_at is Unix milliseconds as a
 decimal string. Clear after 15 seconds, disconnect, revoke or project change.
 Empty changes are conclusive only with complete=true.
+For explicit routing, changes[].backend is the saved implementer of the
+corresponding step, including after transfer or restart. Without routing it
+is shown only once every step has a report and all implementers agree.
+Otherwise the string is "unknown". This identifies execution, never the
+author of a line. The draft backend is not evidence.
+A stale selection revision returns stale_revision even after restart.
+A matching confirmation consumes its ticket even on HEAD drift. Restoring
+the previous SHA requires a fresh preview. Manual work uses prepared copies
+without dynamic tools. Only agent selection offers task_repositories.
 
 Read Catalog.rules_revision and Catalog.revision (present with task_id)
 for repositories.preview independently of teams. Card offers teams.plan
@@ -85,3 +94,10 @@ the selected index will be repeated on current files without rollback.
 Use Plan::resume_preview(index), display the returned preview including
 limitations, then require separate confirmation. A live transfer uses
 the current job's own floor without treating it as another job.
+
+Repository checks belong to the current attempt only. At the durable start
+of a continuation the previous checks are cleared together. A cancelled
+check has no verdict. Exit code zero means passed, other exit codes mean
+failed. On failure the remaining copies have no verdict and review does
+not start. Resuming at the check boundary preserves step reports and runs
+checks again in all attached copies before review.

@@ -137,7 +137,7 @@ impl Plan {
             && self.allowed_actions.iter().any(|a| a == "teams.resume")
             && self.resume_steps.first() == Some(&next)
             && self.steps.iter().take_while(|s| s.state == "completed").count() == next
-            && self.resume_steps.windows(2).all(|pair| pair[0] > pair[1])
+            && self.resume_steps.windows(2).all(|pair| matches!(pair,[a,b] if a>b))
     }
     /// The caller must display a repeat warning for an earlier point.
     pub fn resume_preview(&self, step: usize) -> Result<TeamPreview, Kind> {
@@ -177,9 +177,11 @@ impl Plan {
         if let Some(t) = &transfer
             && (!valid_transfer(t, self.steps.len())
                 || t.steps.as_ref().is_some_and(|indices| {
-                    indices
-                        .iter()
-                        .any(|&i| self.steps[i].index != i || self.steps[i].state != "pending")
+                    indices.iter().any(|&i| {
+                        self.steps
+                            .get(i)
+                            .is_none_or(|step| step.index != i || step.state != "pending")
+                    })
                 }))
         {
             return Err(Kind::StaleResult);
@@ -207,8 +209,7 @@ fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
         && r.teams.iter().all(|t| {
             matches!(t.group.as_str(), "north" | "south" | "lobby") && groups.insert(&t.group)
         })
-        && r.teams[0].group == q.group
-        && r.teams[0].available
+        && r.teams.first().is_some_and(|t| t.group == q.group && t.available)
         && match q.action.as_str() {
             "teams.start" => {
                 serde_json::to_value(&q.steps).ok() == serde_json::to_value(&r.steps).ok()
