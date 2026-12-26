@@ -51,7 +51,8 @@ pub struct Comment {
     pub text: String,
 }
 record!(Check {command:Option<String>,passed:bool,output:String});
-scoped!(Summary {attempt:Attempt,history:Vec<Attempt>,summary:String,revision:Counter,rules_revision:Counter,base:String,mode:String,repository_id:Option<String>,actual_root:Option<String>,branch:Option<String>,sha:Option<String>,started_at:Option<String>,finished_at:Option<String>,run_delta:State,all_changes:State,files:Vec<Change>,attachments:Vec<Artifact>,allowed_actions:Vec<String>});
+record!(RootIdentity { device: Counter, inode: Counter, birth_ns: Counter });
+scoped!(Summary {root_identity:Option<RootIdentity>,attempt:Attempt,history:Vec<Attempt>,summary:String,revision:Counter,rules_revision:Counter,base:String,mode:String,repository_id:Option<String>,actual_root:Option<String>,branch:Option<String>,sha:Option<String>,started_at:Option<String>,finished_at:Option<String>,run_delta:State,all_changes:State,files:Vec<Change>,attachments:Vec<Artifact>,allowed_actions:Vec<String>});
 scoped!(Diff { scope: Scope });
 scoped!(Patch {scope:Scope,state:State,text:String,files:Vec<Change>});
 scoped!(Checks {});

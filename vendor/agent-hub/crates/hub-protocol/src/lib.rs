@@ -798,6 +798,8 @@ pub struct AgentLimits {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AgentInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<String>,
     pub backend: String,
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -858,6 +860,10 @@ pub struct GetTask {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetTaskReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<Attempt>,
     #[serde(skip_serializing_if = "Option::is_none")]

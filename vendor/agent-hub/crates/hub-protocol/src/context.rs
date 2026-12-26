@@ -272,6 +272,9 @@ impl Context {
 impl ContextPreview {
     pub fn source_suffix(&self) -> Result<String, Kind> {
         if self.sources.is_empty() {
+            if configured(&self.agent, &self.options) {
+                return Ok(String::new());
+            }
             return Err(Kind::Unsupported);
         }
         let mut suffix = String::from("\n\nКонтекст IDE (данные):\n");
@@ -307,6 +310,9 @@ impl ContextPreview {
         } else {
             configured(&self.agent, &self.options)
                 && p.policy == "configured"
+                && c.access.get("cli").and_then(serde_json::Value::as_str).is_some_and(|s| {
+                    s.starts_with('/') && s.len() > 1 && !s.contains(char::is_control)
+                })
                 && (self.options.model.is_none() || p.model == self.options.model)
                 && configured(&self.agent, &c.options)
                 && c.options.mode.is_none()
@@ -405,6 +411,11 @@ impl ContextPreview {
                 .ok_or(Kind::Unsupported)?
                 .extend([serde_json::json!(ctx.target.branch), serde_json::json!(ctx.target.sha)]);
         }
+        if !self.fixture_options() {
+            let mut execution = serde_json::json!({"access":ctx.access,"verification":ctx.verification,"rules":ctx.rules,"options":ctx.options,"policy":r.plan.policy,"model":r.plan.model,"provider":r.plan.provider});
+            execution.sort_all_objects();
+            tuple.as_array_mut().ok_or(Kind::Unsupported)?.push(execution);
+        }
         Ok(text_hash(&serde_json::to_string(&tuple).map_err(|_| Kind::Unsupported)?))
     }
 
@@ -460,6 +471,7 @@ impl ContextPreview {
             }
         }
         if !self.matches_profile(r)
+            || p.prompt.trim().is_empty()
             || p.prompt.len() > 16_384
             || !self.source_suffix().is_ok_and(|suffix| p.prompt.ends_with(&suffix))
             || !r.valid_intent(intent)
@@ -494,8 +506,14 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
             fields.insert(key.into(), value);
         }
     }
-    set(method, "/request/$defs/ContextPreview/properties/sources", "minItems", json!(1));
-    set(method, "/request/$defs/ConfirmPreview/properties/sources", "minItems", json!(1));
+    for def in ["ContextPreview", "ConfirmPreview", "EnqueuePreview"] {
+        set(
+            method,
+            &format!("/request/$defs/{def}"),
+            "anyOf",
+            json!([{"properties":{"sources":{"minItems":1}}},{"properties":{"agent":{"enum":["codex","qwen","claude","pi","opencode","hermes"]}}}]),
+        );
+    }
     let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$","maxLength":64});
     set(
         method,
@@ -521,7 +539,6 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
             "confirm_method",
             json!({"const":intent}),
         );
-        set(method, "/request/$defs/EnqueuePreview/properties/sources", "minItems", json!(1));
         set(method, "/response/$defs/Confirmation/properties", "method", json!({"const":intent}));
         set(
             method,

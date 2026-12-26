@@ -1164,6 +1164,12 @@
               "backend": {
                 "type": "string"
               },
+              "cli": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "limits": {
                 "anyOf": [
                   {
@@ -6671,6 +6677,18 @@
                 },
                 "type": "array"
               },
+              "backend": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "git_mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "options": {
                 "anyOf": [
                   {
@@ -6946,6 +6964,29 @@
               "type": "string"
             },
             "ConfirmPreview": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "sources": {
+                      "minItems": 1
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "agent": {
+                      "enum": [
+                        "codex",
+                        "qwen",
+                        "claude",
+                        "pi",
+                        "opencode",
+                        "hermes"
+                      ]
+                    }
+                  }
+                }
+              ],
               "properties": {
                 "action": {
                   "type": "string"
@@ -6972,7 +7013,6 @@
                   "items": {
                     "$ref": "#/$defs/Source"
                   },
-                  "minItems": 1,
                   "type": "array"
                 },
                 "target": {
@@ -7685,6 +7725,29 @@
           "$defs": {
             "ContextPreview": {
               "additionalProperties": false,
+              "anyOf": [
+                {
+                  "properties": {
+                    "sources": {
+                      "minItems": 1
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "agent": {
+                      "enum": [
+                        "codex",
+                        "qwen",
+                        "claude",
+                        "pi",
+                        "opencode",
+                        "hermes"
+                      ]
+                    }
+                  }
+                }
+              ],
               "properties": {
                 "action": {
                   "type": "string"
@@ -7708,7 +7771,6 @@
                   "items": {
                     "$ref": "#/$defs/Source"
                   },
-                  "minItems": 1,
                   "type": "array"
                 },
                 "target": {
@@ -8435,6 +8497,29 @@
               "type": "string"
             },
             "EnqueuePreview": {
+              "anyOf": [
+                {
+                  "properties": {
+                    "sources": {
+                      "minItems": 1
+                    }
+                  }
+                },
+                {
+                  "properties": {
+                    "agent": {
+                      "enum": [
+                        "codex",
+                        "qwen",
+                        "claude",
+                        "pi",
+                        "opencode",
+                        "hermes"
+                      ]
+                    }
+                  }
+                }
+              ],
               "description": "Explicit queue intent, negotiated independently of direct start.",
               "properties": {
                 "action": {
@@ -8462,7 +8547,6 @@
                   "items": {
                     "$ref": "#/$defs/Source"
                   },
-                  "minItems": 1,
                   "type": "array"
                 },
                 "target": {
@@ -11641,6 +11725,25 @@
             "ProjectId": {
               "type": "string"
             },
+            "RootIdentity": {
+              "properties": {
+                "birth_ns": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "device": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "inode": {
+                  "$ref": "#/$defs/Counter"
+                }
+              },
+              "required": [
+                "device",
+                "inode",
+                "birth_ns"
+              ],
+              "type": "object"
+            },
             "Rpc": {
               "enum": [
                 "2.0"
@@ -11734,6 +11837,16 @@
                 },
                 "revision": {
                   "$ref": "#/$defs/Counter"
+                },
+                "root_identity": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RootIdentity"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "rules_revision": {
                   "$ref": "#/$defs/Counter"
