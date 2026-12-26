@@ -367,6 +367,10 @@ fn can_request_git(snapshot: &Snapshot, card: &Card) -> bool {
             .any(|entry| entry.task_id == card.task_id)
 }
 
+fn can_open_card(card: &Card, configured: bool) -> bool {
+    actionable(card) || (configured && !card.archived)
+}
+
 fn actionable(card: &Card) -> bool {
     allowed(card, "tasks.preview") || allowed(card, "tasks.edit")
 }
@@ -578,6 +582,25 @@ impl Board {
             .tasks
             .iter()
             .find(|card| card.task_id == *id && card.revision.0 == revision.0)
+    }
+    fn clean_chat_form(&self, card: &Card, old: Counter, cx: &App) -> bool {
+        !self.drafts.contains_key(&Some(card.task_id.clone()))
+            && self.title.read(cx).text(cx) == card.title
+            && matches!(self.action, Action::Start | Action::Resume)
+            && {
+                let base = Fields::for_revision(self.known.get(&card.task_id), old);
+                let prompt = if self.action == Action::Start {
+                    base.and_then(|fields| fields.prompt.as_deref())
+                        .unwrap_or_default()
+                } else {
+                    ""
+                };
+                self.prompt.read(cx).text(cx) == prompt
+                    && self.values(cx)
+                        == base
+                            .and_then(|fields| fields.options.clone())
+                            .unwrap_or_default()
+            }
     }
     fn visible<'a>(&self, snapshot: &'a Snapshot, cx: &App) -> Vec<&'a Card> {
         let view = &snapshot.view;
@@ -1784,7 +1807,8 @@ impl Form<Control> for Board {
             }
             Control::Search | Control::ProjectQuery | Control::Open(_) | Control::Step(_, _) => {
                 if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
-                    (actionable(card) || can_request_git(&snapshot, card))
+                    (can_open_card(card, snapshot.configured_context)
+                        || can_request_git(&snapshot, card))
                         && match &control {
                             Control::Open(id) | Control::Step(id, _) => card.task_id == *id,
                             _ => true,
@@ -2094,23 +2118,7 @@ impl Render for Board {
             && self.chats.contains_key(id)
             && self.card(&snapshot).is_none()
             && let Some(card) = snapshot.view.tasks.iter().find(|card| card.task_id == *id)
-            && !self.drafts.contains_key(&Some(id.clone()))
-            && self.title.read(cx).text(cx) == card.title
-            && matches!(self.action, Action::Start | Action::Resume)
-            && {
-                let base = Fields::for_revision(self.known.get(id), *old);
-                let prompt = if self.action == Action::Start {
-                    base.and_then(|fields| fields.prompt.as_deref())
-                        .unwrap_or_default()
-                } else {
-                    ""
-                };
-                self.prompt.read(cx).text(cx) == prompt
-                    && self.values(cx)
-                        == base
-                            .and_then(|fields| fields.options.clone())
-                            .unwrap_or_default()
-            }
+            && self.clean_chat_form(card, *old, cx)
         {
             self.open(Some(card), &snapshot, window, cx);
         }
@@ -2484,7 +2492,9 @@ impl Render for Board {
                         .size(LabelSize::Small),
                     );
                 }
-                if actionable(card) || can_request_git(&snapshot, card) {
+                if can_open_card(card, snapshot.configured_context)
+                    || can_request_git(&snapshot, card)
+                {
                     row = row.child(route.button(
                         Control::Open(id.clone()),
                         Button::new(
@@ -2948,6 +2958,19 @@ mod tests {
             assert!(!ordered(&cards, true, query).into_iter().any(actionable));
             assert!(ordered(&cards, false, "missing").is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn collaboration_card_opens_before_grant_without_editing_rights() -> anyhow::Result<()> {
+        let mut card: Card = serde_json::from_value(
+            json!({"task_id":"6","title":"Transferred","revision":"3","status":"planned","archived":false,"allowed_actions":["tasks.archive"]}),
+        )?;
+        assert!(can_open_card(&card, true));
+        assert!(!can_open_card(&card, false));
+        assert!(!actionable(&card));
+        card.archived = true;
+        assert!(!can_open_card(&card, true));
         Ok(())
     }
 

@@ -329,6 +329,24 @@ impl Board {
         if action == Click::Back {
             if let Some(form) = self.collaboration.take() {
                 form.valid.store(false, Ordering::Release);
+                if form.feature == Feature::Handoff
+                    && let Some(Output::Saved(target)) = form.preview
+                    && let Some((id, old)) = &self.selected
+                    && id == &form.id
+                    && let Some(source) = snapshot.view.tasks.iter().find(|row| row.task_id == *id)
+                    && self.clean_chat_form(source, *old, cx)
+                {
+                    if let Some(card) = snapshot.view.tasks.iter().find(|row| {
+                        row.task_id == target
+                            && !row.archived
+                            && (target != form.id || row.revision.0 > old.0)
+                    }) {
+                        self.open(Some(card), snapshot, window, cx);
+                    } else {
+                        self.editing = false;
+                        self.selected = None;
+                    }
+                }
             }
             return Ok(());
         }
@@ -545,6 +563,15 @@ impl Board {
                         }
                         form.data = data;
                     }
+                    Ok(Output::Saved(target)) => {
+                        if form.feature == Feature::Handoff && target == form.id {
+                            if let Some(previous) = this.chats.remove(&target) {
+                                previous.revoke();
+                            }
+                            this.bookmarks.borrow_mut().remove(&target);
+                        }
+                        form.preview = Some(Output::Saved(target));
+                    }
                     Ok(output) => form.preview = Some(output),
                     Err(error) => {
                         form.conflict =
@@ -717,7 +744,7 @@ impl Board {
         } else {
             body = body.child(Label::new(format!("#{} · {}", form.id, form.data.revision)));
             if let Some(backend) = &form.data.exhausted {
-                body = body.child(Label::new(format!("{backend} · {}", if form.data.agents.is_empty() {
+                body = body.child(Label::new(format!("{backend} · {}", if form.data.agents.is_empty() || !form.data.actions.iter().any(|action| action == "tasks.assign") {
                     tr("Quota exhausted. No alternative available.", "Квота исчерпана. Других доступных исполнителей нет.")
                 } else {
                     tr("Quota exhausted. Choose another agent or refresh.", "Квота исчерпана. Выберите другого исполнителя или обновите список.")
