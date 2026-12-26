@@ -105,14 +105,39 @@ def exercise(processes):
         assert len(matches) >= 5 and matches[-1] - matches[-5] == 4, frame
         click(100, matches[-3], delay)
 
-    def grant(y, scroll=0):
+    def grant():
         time.sleep(2)
         xdo("search", "--name", "Agent Hub", "windowraise")
         time.sleep(0.6)
-        if scroll:
-            xdo("mousemove", "210", "560", "click", "--repeat", str(scroll), "5")
-            time.sleep(0.5)
-        click(209, y)
+        # Desktop can place a pending request before or after existing grants.
+        # Only the pending card has adjacent reject and allow buttons.
+        for direction in (None, "4", "5"):
+            if direction:
+                xdo("mousemove", "460", "560", "click", "--repeat", "12", direction)
+                time.sleep(0.5)
+            raw = Path("/tmp/Xvfb_screen0").read_bytes()
+            header = struct.unpack(">25I", raw[:100])
+            assert header[4:6] == (1400, 960) and header[11] == 32
+            pixels = raw[header[0] + header[19] * 12:]
+
+            def pixel(x, y):
+                offset = (1400 * y + x) * 4
+                return pixels[offset:offset + 3]
+
+            def border(y):
+                stroke = pixel(50, y)
+                return (stroke != pixel(101, y) and stroke != pixel(50, y - 1)
+                        and all(pixel(x, y) == stroke for x in (34, 76, 136, 209, 272)))
+
+            rows = [y + 16 for y in range(110, 610) if border(y) and border(y + 31)]
+            if rows:
+                assert len(rows) == 1, rows
+                print("Desktop grant row", rows[0])
+                click(209, rows[0])
+                break
+        else:
+            capture("missing-grant")
+            raise AssertionError("No visible Desktop request")
         xdo("search", "--name", "quote.py", "windowraise", "windowfocus")
         time.sleep(3)
 
@@ -131,13 +156,13 @@ def exercise(processes):
     xdo("key", "ctrl+alt+shift+j")
     time.sleep(3)
     click(1111, 162)
-    grant(247)
+    grant()
     click(1111, 162)
     xdo("type", "Repair total")
     click(1100, 201)
     xdo("type", "Fix total without selection")
     click(1121, 320)
-    grant(417)
+    grant()
     click(1075, 242)
     click(1105, 413 if russian else 390, 2.2)
     wait_for(book.exists, "created task")
@@ -145,7 +170,7 @@ def exercise(processes):
     click(1111, 326, 1.3)
     capture("card")
     click(1090, 440)
-    grant(609, 4)
+    grant()
     xdo("key", "Return")
     time.sleep(2)
     capture("plan")
@@ -154,7 +179,7 @@ def exercise(processes):
         allow_once("plan", 2.7)
         wait_for(lambda: run_state("completed"), "quota notification")
         click(1093, 305)
-        grant(609, 12)
+        grant()
         capture("quota")
         click(1090, 275)
         click(1092, 407)
@@ -179,14 +204,14 @@ def exercise(processes):
         xdo("key", "ctrl+alt+shift+j")
         time.sleep(3)
         click(1111, 162)
-        grant(609, 12)
+        grant()
         capture("pending-list")
         assert run_state("running")
         print("PASS pending turn survives Ferron restart")
         return
     if russian:
         click(1082, 251)
-        grant(609, 12)
+        grant()
         capture("loaded")
         assert run_state("running")
         allow_once("loaded", 0.6)
@@ -205,7 +230,7 @@ def exercise(processes):
     if os.environ.get("G06_CASE") == "reload":
         assert russian
         click(1082, 251)
-        grant(609, 12)
+        grant()
         capture("historical")
         xdo("type", "Check result again")
         xdo("key", "Return")
@@ -220,7 +245,7 @@ def exercise(processes):
         print("PASS completed resume reopens and allows one new turn")
     if transfer:
         click(1093, 305)
-        grant(609, 12)
+        grant()
         capture("handoff")
         click(1088, 218)
         click(1082, 323)
@@ -243,12 +268,12 @@ def exercise(processes):
         xdo("key", "ctrl+alt+shift+j")
         time.sleep(3)
         click(1111, 162)
-        grant(609, 12)
+        grant()
         capture("cold-list")
         click(1100, 400, 1.2)
         capture("cold-card")
         click(1092, 252)
-        grant(609, 12)
+        grant()
         capture("cold-chat")
         xdo("type", "Verify the result again")
         xdo("key", "Return")
