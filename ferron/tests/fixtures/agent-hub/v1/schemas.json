@@ -6699,6 +6699,16 @@
                   }
                 ]
               },
+              "prepared": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PreparedCheckout"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "project_id": {
                 "$ref": "#/$defs/ProjectId"
               },
@@ -6721,6 +6731,45 @@
           "OperationId": {
             "format": "uuid",
             "type": "string"
+          },
+          "PreparedCheckout": {
+            "properties": {
+              "actual_root": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "repository_id": {
+                "type": "string"
+              },
+              "revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "rules_revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "sha": {
+                "type": "string"
+              },
+              "task_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id",
+              "revision",
+              "rules_revision",
+              "repository_id",
+              "actual_root",
+              "mode",
+              "branch",
+              "sha"
+            ],
+            "type": "object"
           },
           "ProjectId": {
             "type": "string"

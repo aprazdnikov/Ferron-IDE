@@ -859,7 +859,20 @@ pub struct GetTask {
     pub task_id: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PreparedCheckout {
+    pub task_id: String,
+    pub revision: Counter,
+    pub rules_revision: Counter,
+    pub repository_id: String,
+    pub actual_root: String,
+    pub mode: String,
+    pub branch: String,
+    pub sha: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetTaskReply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<PreparedCheckout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -872,6 +885,25 @@ pub struct GetTaskReply {
     pub options: Option<TaskOptions>,
     pub project_id: ProjectId,
     pub task: Card,
+}
+impl GetTaskReply {
+    fn matches_task(&self, id: &str) -> bool {
+        self.task.task_id == id
+            && self.attempts.iter().all(|a| a.task_id == id)
+            && self.prepared.as_ref().is_none_or(|p| {
+                p.task_id == id
+                    && p.revision.0 == self.task.revision.0
+                    && !p.repository_id.is_empty()
+                    && p.actual_root.starts_with('/')
+                    && !p.branch.trim().is_empty()
+                    && git::sha(&p.sha)
+                    && matches!(p.mode.as_str(), "shared" | "isolated")
+                    && self.git_mode.as_ref() == Some(&p.mode)
+                    && self.prompt.is_some()
+                    && self.options.is_some()
+                    && self.attempts.is_empty()
+            })
+    }
 }
 impl Response for GetTaskReply {
     fn restrict_actions(&mut self) {
@@ -1036,7 +1068,7 @@ Health => HealthReply, "system.health", "";
 Projects => ProjectsReply, "projects.list", "tasks.read";
 Agents => AgentsReply, "agents.list", "tasks.read", project_id;
 Tasks => TasksReply, "tasks.list", "tasks.read", project_id;
-GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id => |q:&GetTask,r:&GetTaskReply| correlate(q.task_id==r.task.task_id && r.attempts.iter().all(|a| a.task_id == q.task_id),Kind::WrongProject);
+GetTask => GetTaskReply, "tasks.get", "tasks.read", project_id => |q:&GetTask,r:&GetTaskReply| correlate(r.matches_task(&q.task_id),Kind::WrongProject);
 Queue => QueueReply, "queue.list", "tasks.read", project_id;
 Worktrees => WorktreesReply, "worktrees.list", "tasks.read", project_id => |q:&Worktrees,r:&WorktreesReply| correlate(r.worktrees.iter().all(|w|w.confirmed && w.project_id==q.project_id),Kind::WrongProject);
 Hello => Welcome, "system.hello", "";
