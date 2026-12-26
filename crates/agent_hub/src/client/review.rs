@@ -577,6 +577,7 @@ impl Session {
         stage: Stage,
         sample: String,
         current: Option<&ResultView>,
+        registration: Option<&crate::review::transfer::RegisteredCopy>,
     ) -> Result<(Option<Stage>, String)> {
         self.refresh()?;
         let project_id = self.project.clone();
@@ -821,6 +822,10 @@ impl Session {
                     );
                 }
                 self.check()?;
+                ensure!(
+                    registration.is_some_and(|copy| copy.matches(&self.root, &target)),
+                    "Registration changed"
+                );
                 Ok((None, run_test(&target)?))
             }
         }

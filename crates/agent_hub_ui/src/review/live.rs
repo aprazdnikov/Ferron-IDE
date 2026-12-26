@@ -1,6 +1,6 @@
 use super::*;
 use agent_hub::client::review::Stage;
-use agent_hub::review::transfer::Transfer;
+use agent_hub::review::transfer::{RegisteredCopy, Transfer};
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
     memory::Directory,
@@ -110,7 +110,7 @@ struct Live {
     home: PathBuf,
     root: PathBuf,
     directory: Directory,
-    copy: Option<Directory>,
+    copy: Option<RegisteredCopy>,
     _subscription: Option<Subscription>,
     valid: Arc<AtomicBool>,
     session: Option<Session>,
@@ -297,6 +297,7 @@ impl Live {
             self.valid = Arc::new(AtomicBool::new(true));
         }
         let valid = self.valid.clone();
+        let registration = self.copy.clone();
         let current = self.current().cloned();
         self.busy = true;
         self.message = "Waiting for Hub";
@@ -312,7 +313,8 @@ impl Live {
                     return Ok(Response::Connected);
                 }
                 if let Action::Stage(stage) = action {
-                    let (next, details) = client.stage(stage, sample, current.as_deref())?;
+                    let (next, details) =
+                        client.stage(stage, sample, current.as_deref(), registration.as_ref())?;
                     return Ok(Response::Stage(next, details));
                 }
                 if let Action::Load(run) = action {
@@ -398,7 +400,7 @@ impl Live {
                                             .join(".agent-hub-worktrees")
                                             .join(&view.summary.task_id)
                                 })
-                                .and_then(|path| Directory::capture(path).ok());
+                                .and_then(|path| RegisteredCopy::capture(&this.root, path).ok());
                             this.selected = Some(key.clone());
                             this.saved.insert(key, view);
                             this.artifact = None;
@@ -852,7 +854,8 @@ impl Render for Live {
                 }
             }
         }
-        if self.page == 1 && self.session.is_some() && self.compare.is_none() {
+        if self.page == 1 && self.session.is_some() && self.copy.is_some() && self.compare.is_none()
+        {
             view = view.child(
                 Button::new("inspect", label("Review live Git changes"))
                     .disabled(self.busy)
@@ -922,7 +925,7 @@ impl Live {
                 .task_id
                 .bytes()
                 .all(|byte| byte.is_ascii_digit())
-            && self.copy.as_ref()?.matches(&copy))
+            && self.copy.as_ref()?.matches(&self.root, &copy))
         .then_some(copy)
     }
     fn can_apply(&self, transfer: &Transfer, cx: &App) -> bool {
@@ -1112,7 +1115,8 @@ impl Live {
             }
             let editor = item.downcast::<Editor>().context("Expected text editor")?;
             this.update_in(cx, |this, window, cx| {
-                if !identity.matches(&copy)
+                if this.copy_path().as_ref() != Some(&copy)
+                    || !identity.matches(&copy)
                     || path.canonicalize().ok().as_ref() != Some(&path)
                     || !this.valid.load(Ordering::Acquire)
                     || !permitted(&this.project, &this.root, cx)

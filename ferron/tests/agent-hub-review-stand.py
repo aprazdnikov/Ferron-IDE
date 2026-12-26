@@ -337,12 +337,39 @@ def main():
     cap("revoked")
     close()
     remove_copy()
+    if os.getenv("F05_REPLACE_COPY"):
+        sp.run(["git", "-C", root, "worktree", "prune", "--expire", "now"], check=True)
+        sp.run(
+            [
+                "git",
+                "clone",
+                "-q",
+                "--no-local",
+                "--branch",
+                "review/task-2",
+                root,
+                work,
+            ],
+            check=True,
+        )
+        assert str(work) not in sp.check_output(
+            ["git", "-C", root, "worktree", "list", "--porcelain"], text=True
+        )
+        assert sp.check_output(
+            ["git", "-C", work, "rev-parse", "HEAD"]
+        ) == sp.check_output(["git", "-C", root, "rev-parse", "HEAD"])
+        (work / "price.txt").write_text("47\n")
     restart()
     click(110, 171)
     click(404, 265)
     cap("gone")
     click(150, 506)
     cap("recovered")
+    click(314, 265)
+    cap("unavailable-test")
+    click(219, 265)
+    cap("unavailable-transfer")
+    assert (root / "price.txt").read_text() == "042\n"
     close()
     stop()
     verify()

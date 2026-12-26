@@ -5,12 +5,67 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
+#[derive(Clone, Debug)]
+pub struct RegisteredCopy {
+    folder: crate::memory::Directory,
+    metadata: crate::memory::Directory,
+}
+
+fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
+    let common = root.join(".git");
+    let link = copy.join(".git");
+    ensure!(
+        common.canonicalize()? == common && link.canonicalize()? == link && link.is_file(),
+        "Missing linked worktree"
+    );
+    let pointer = std::fs::read_to_string(&link)?;
+    let directory = copy
+        .join(
+            pointer
+                .trim_end_matches(['\n', '\r'])
+                .strip_prefix("gitdir: ")
+                .context("Not a Git worktree")?,
+        )
+        .canonicalize()?;
+    ensure!(
+        directory.parent() == Some(common.join("worktrees").as_path()),
+        "Unrelated worktree"
+    );
+    let backlink = std::fs::read_to_string(directory.join("gitdir"))?;
+    let shared = std::fs::read_to_string(directory.join("commondir"))?;
+    ensure!(
+        directory
+            .join(backlink.trim_end_matches(['\n', '\r']))
+            .canonicalize()?
+            == link
+            && directory
+                .join(shared.trim_end_matches(['\n', '\r']))
+                .canonicalize()?
+                == common,
+        "Registration changed"
+    );
+    Ok(directory)
+}
+impl RegisteredCopy {
+    pub fn capture(root: &Path, copy: &Path) -> Result<Self> {
+        let folder = crate::memory::Directory::capture(copy)?;
+        let metadata = crate::memory::Directory::capture(&registration(root, copy)?)?;
+        Ok(Self { folder, metadata })
+    }
+    pub fn matches(&self, root: &Path, copy: &Path) -> bool {
+        self.folder.matches(copy)
+            && registration(root, copy).is_ok_and(|directory| self.metadata.matches(&directory))
+    }
+}
+
 async fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String> {
     let mut child = Command::new("git")
         .current_dir(root)
         .args([
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "diff.autoRefreshIndex=false",
             "-c",
             "core.quotePath=false",
             "-c",
@@ -153,6 +208,7 @@ async fn exact_range(root: &Path, block: &str) -> Result<()> {
 
 #[derive(Debug)]
 pub struct Transfer {
+    registration: Option<RegisteredCopy>,
     source: CopyState,
     target: CopyState,
     base: String,
@@ -164,6 +220,10 @@ impl Transfer {
             matches!(base.len(), 40 | 64) && base.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "missing base"
         );
+        let registration = source
+            .starts_with(target.join(".agent-hub-worktrees"))
+            .then(|| RegisteredCopy::capture(target, source))
+            .transpose()?;
         let source = CopyState::read(source, base).await?;
         let target = CopyState::read(target, base).await?;
         ensure!(
@@ -219,6 +279,7 @@ impl Transfer {
             "Unsupported path"
         );
         Ok(Self {
+            registration,
             source,
             target,
             base: base.into(),
@@ -274,6 +335,10 @@ impl Transfer {
         let verify = async || -> Result<()> {
             ensure!(
                 allowed()
+                    && self
+                        .registration
+                        .as_ref()
+                        .is_none_or(|copy| copy.matches(&self.target.path, &self.source.path))
                     && CopyState::read(&self.source.path, &self.base).await? == self.source
                     && CopyState::read(&self.target.path, &self.base).await? == self.target,
                 "stale selection"
@@ -305,7 +370,14 @@ impl Transfer {
         )
         .await?;
         verify().await?;
-        ensure!(allowed(), "review access changed");
+        ensure!(
+            allowed()
+                && self
+                    .registration
+                    .as_ref()
+                    .is_none_or(|copy| copy.matches(&self.target.path, &self.source.path)),
+            "review access changed"
+        );
         git(
             &self.target.path,
             &["apply", "--whitespace=nowarn", "-"],
@@ -555,6 +627,32 @@ mod tests {
             let fresh = Transfer::inspect(&source, &target, &base).await;
             let res = plan.apply(&[0], || true).await;
             assert!(fresh.is_err() && res.is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn same_branch_clone_cannot_replace_the_registered_checkout() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let (source, target, base) = make(home.path(), "calc", "41\n").await?;
+            let name = source.to_str().context("missing path")?;
+            let parent = target.to_str().context("missing parent")?;
+            fs::write(source.join("calc"), "47\n")?;
+            let plan = Transfer::inspect(&source, &target, &base).await?;
+            fs::write(source.join("calc"), "41\n")?;
+            git(&target, &["worktree", "remove", name], None).await?;
+            git(
+                home.path(),
+                &["clone", "-q", "--no-local", parent, name],
+                None,
+            )
+            .await?;
+            git(&source, &["switch", "review/task-2"], None).await?;
+            fs::write(source.join("calc"), "47\n")?;
+            assert!(plan.apply(&[0], || true).await.is_err());
+            assert!(Transfer::inspect(&source, &target, &base).await.is_err());
+            assert_eq!(fs::read_to_string(target.join("calc"))?, "41\n");
             Ok(())
         })
     }
