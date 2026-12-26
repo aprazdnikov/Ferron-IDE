@@ -827,6 +827,40 @@ mod tests {
         anyhow::bail!("Missing example")
     }
     #[test]
+    fn pending_receipt_survives_session_loss_only_for_the_original_directories() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        let root = first.path().join("shop");
+        let other = second.path().join("shop");
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(&other)?;
+        let command = Command::Start(example("8", "params")?);
+        let operation = command.operation().0;
+        let receipts = Receipts::default();
+        receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?
+            .push(Outstanding {
+                endpoint: Endpoint::isolated("test", home.path())?,
+                directory: Directory::capture(&root)?,
+                scope: Scope::Teams,
+                command,
+            });
+        let renewed = Endpoint::isolated("test", home.path())?;
+        assert_eq!(receipts.operation(&renewed, &root)?, Some(operation));
+        assert_eq!(receipts.operation(&renewed, &other)?, None);
+        assert_eq!(
+            receipts.operation(&Endpoint::isolated("other", home.path())?, &root)?,
+            None
+        );
+        std::fs::rename(&root, first.path().join("previous"))?;
+        std::fs::create_dir(&root)?;
+        assert_eq!(receipts.operation(&renewed, &root)?, None);
+        Ok(())
+    }
+    #[test]
     fn previews_are_bound_to_the_selected_card() -> Result<()> {
         for draft in [
             Draft::Team(example("13", "params")?),

@@ -6526,7 +6526,11 @@ impl ProjectPanel {
                                 "Hub"
                             })
                             .size(LabelSize::Small)
-                            .color(Color::Accent),
+                            .color(if observed {
+                                Color::Accent
+                            } else {
+                                Color::Muted
+                            }),
                         )
                         .tooltip(Tooltip::text(messages.join("\n"))),
                 )
