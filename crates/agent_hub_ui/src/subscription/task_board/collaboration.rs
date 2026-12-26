@@ -24,6 +24,7 @@ pub(super) enum ButtonAction {
     Remove(usize),
     Delete,
     Refresh,
+    Regrant,
     Adopt(usize),
     Recover,
 }
@@ -131,6 +132,7 @@ pub(super) struct FormState {
     deleting: Option<Version>,
     failed: bool,
     conflict: bool,
+    needs_grant: bool,
     revision: u64,
     original: String,
     options: TaskOptions,
@@ -317,6 +319,7 @@ impl Board {
                 deleting: None,
                 failed: false,
                 conflict: false,
+                needs_grant: false,
                 revision: 0,
                 original: String::new(),
                 options: TaskOptions {
@@ -364,13 +367,28 @@ impl Board {
             ensure!(self.source_current(snapshot, source, cx), "Source changed");
         }
         let form = self.collaboration.as_mut().context("No form")?;
+        let regrant = action == Click::Regrant;
+        ensure!(
+            !form.needs_grant || matches!(action, Click::Regrant | Click::Recover),
+            "New grant required"
+        );
+        if regrant {
+            ensure!(
+                form.needs_grant
+                    && form
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.unresolved().is_none()),
+                "No renewable grant"
+            );
+        }
         let feature = form.feature;
         let id = form.id.clone();
         if !matches!(action, Click::Confirm | Click::Delete | Click::Field(_)) {
             form.invalidate();
         }
         let job = match action {
-            Click::Access(_) | Click::Refresh => Job::Load,
+            Click::Access(_) | Click::Refresh | Click::Regrant => Job::Load,
             Click::Agent(agent) => {
                 form.agent = agent;
                 return Ok(());
@@ -518,11 +536,11 @@ impl Board {
                     let result = (|| {
                         if session.is_none() {
                             session = Some(Session::open(endpoint, &root, valid, feature)?);
-                        } else if matches!(job, Job::Recover) {
+                        } else if regrant || matches!(job, Job::Recover) {
                             session
                                 .as_mut()
                                 .context("Missing session")?
-                                .reconnect(valid)?;
+                                .reconnect(&root, valid)?;
                         }
                         job.execute(
                             session.as_mut().context("Missing session")?,
@@ -545,6 +563,10 @@ impl Board {
                 };
                 form.session = session;
                 form.failed = result.is_err();
+                if result.is_ok() {
+                    form.needs_grant = false;
+                    form.conflict = false;
+                }
                 match result {
                     Ok(Output::Chat(chat, resume)) => {
                         if let Some(previous) =
@@ -578,6 +600,8 @@ impl Board {
                             error.is::<agent_hub::client::collaboration::TemplateChanged>();
                         if agent_hub::client::git_preview::needs_access(&error) {
                             form.data = Data::default();
+                            form.deleting = None;
+                            form.needs_grant = true;
                         }
                         form.preview = None;
                     }
@@ -628,6 +652,14 @@ impl Board {
                 ))
                 .color(Color::Warning),
             );
+        } else if form.needs_grant {
+            body = body.child(
+                Label::new(tr(
+                    "Access expired. Draft retained. Preview again after granting access.",
+                    "Доступ прерван. Черновик сохранён. После разрешения нужен новый просмотр.",
+                ))
+                .color(Color::Warning),
+            );
         } else if form.conflict {
             body = body.child(
                 Label::new(tr(
@@ -653,6 +685,14 @@ impl Board {
             return body.child(Label::new(format!("✓ {id}")));
         }
         if form.session.is_none() || form.feature == Feature::Chat {
+            return body;
+        }
+        if form.needs_grant {
+            button!(
+                Click::Regrant,
+                tr("Request access again", "Запросить доступ снова"),
+                false
+            );
             return body;
         }
         button!(

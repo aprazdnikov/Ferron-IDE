@@ -606,10 +606,13 @@ impl Session {
         .map_err(failure)?;
         self.verify_result(receipt)
     }
-    pub fn reconnect(&mut self, valid: Arc<AtomicBool>) -> Result<()> {
+    pub fn reconnect(&mut self, root: &std::path::Path, valid: Arc<AtomicBool>) -> Result<()> {
         self.proposal = None;
         self.endpoint.validate()?;
-        ensure!(self.directory.matches(&self.root), "Project changed");
+        ensure!(
+            self.root == root && self.directory.matches(root) && valid.load(Ordering::Acquire),
+            "Project changed"
+        );
         let mut fresh = Self::open(self.endpoint.clone(), &self.root, valid, self.feature)?;
         ensure!(
             self.directory.matches(&fresh.root)
