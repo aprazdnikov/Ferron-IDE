@@ -668,16 +668,7 @@ impl Board {
                         version.revision.0
                     )));
                     if let Some(saved) = &version.template {
-                        body = body.child(Label::new(format!(
-                            "{} · {} · {} · {:?} · {} · {}\n{}",
-                            saved.title,
-                            saved.backend,
-                            saved.git_mode,
-                            saved.options,
-                            saved.verification,
-                            saved.reviewer.as_deref().unwrap_or("—"),
-                            saved.instruction
-                        )));
+                        body = body.child(Label::new(saved_description(saved, russian)));
                     } else {
                         body = body.child(Label::new(tr("Deleted", "Удалён")));
                     }
@@ -880,5 +871,89 @@ impl Board {
             }
         }
         body
+    }
+}
+
+fn saved_description(saved: &api::Template, russian: bool) -> String {
+    let tr =
+        |english: &'static str, localized: &'static str| if russian { localized } else { english };
+    let inherited = tr("Project default", "Настройка проекта");
+    let policy = match saved.git_mode.as_str() {
+        "workspace" => tr("Workspace", "Рабочая папка"),
+        "shared" => tr("Shared checkout", "Общая копия"),
+        "isolated" => tr("Isolated checkout", "Отдельная копия"),
+        other => other,
+    };
+    let verification = if saved.verification {
+        tr("Approved command required", "Нужна одобренная команда")
+    } else {
+        tr("Follow project rules", "По правилам проекта")
+    };
+    [
+        (tr("Title", "Название"), saved.title.as_str()),
+        (tr("Agent", "Исполнитель"), saved.backend.as_str()),
+        (tr("Checkout", "Копия"), policy),
+        (
+            tr("Model", "Модель"),
+            saved.options.model.as_deref().unwrap_or(inherited),
+        ),
+        (
+            tr("Mode", "Режим"),
+            saved.options.mode.as_deref().unwrap_or(inherited),
+        ),
+        (
+            tr("Effort", "Усилие"),
+            saved.options.effort.as_deref().unwrap_or(inherited),
+        ),
+        (tr("Verification", "Проверка"), verification),
+        (
+            tr("Reviewer", "Рецензент"),
+            saved
+                .reviewer
+                .as_deref()
+                .unwrap_or(tr("None selected", "Не выбран")),
+        ),
+        (tr("Instructions", "Поручение"), saved.instruction.as_str()),
+    ]
+    .into_iter()
+    .map(|(name, value)| format!("{name} · {value}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_template_uses_localized_settings_and_verbatim_instructions() {
+        let mut saved = api::Template {
+            template_id: "local".into(),
+            title: "Test".into(),
+            backend: "qwen".into(),
+            options: TaskOptions {
+                mode: None,
+                model: Some("exact-model".into()),
+                effort: None,
+            },
+            git_mode: "isolated".into(),
+            instruction: "python3 -B проверка.py".into(),
+            verification: false,
+            reviewer: None,
+        };
+        for (russian, expected, required) in [
+            (true, "По правилам проекта", "Нужна одобренная команда"),
+            (false, "Follow project rules", "Approved command required"),
+        ] {
+            saved.verification = false;
+            let shown = saved_description(&saved, russian);
+            assert!(
+                shown.contains(expected)
+                    && shown.contains("exact-model")
+                    && shown.ends_with(&saved.instruction)
+            );
+            assert!(!shown.contains("TaskOptions") && !shown.contains("false"));
+            saved.verification = true;
+            assert!(saved_description(&saved, russian).contains(required));
+        }
     }
 }
