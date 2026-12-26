@@ -76,6 +76,8 @@ fn saved_summary(summary: &wire::Summary) -> Result<[u8; 32]> {
         &summary.snapshot_id,
         &summary.attempt,
         &summary.actual_root,
+        &summary.root_identity,
+        &summary.mode,
         &summary.started_at,
         &summary.finished_at,
         &summary.summary,
@@ -89,7 +91,62 @@ fn saved_summary(summary: &wire::Summary) -> Result<[u8; 32]> {
     ))?)
     .into())
 }
+#[cfg(target_os = "linux")]
+fn identity_matches(path: &Path, identity: &wire::RootIdentity) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+        metadata.is_dir()
+            && metadata.dev() == identity.device.0
+            && metadata.ino() == identity.inode.0
+            && metadata
+                .created()
+                .ok()
+                .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|age| age.as_nanos() == u128::from(identity.birth_ns.0))
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn same_path_and_branch_do_not_identify_a_recreated_copy() -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = tempfile::tempdir()?;
+    let path = parent.path().join("checkout");
+    std::fs::create_dir(&path)?;
+    let metadata = path.metadata()?;
+    let mut identity = wire::RootIdentity {
+        device: hub_protocol::Counter(metadata.dev()),
+        inode: hub_protocol::Counter(metadata.ino()),
+        birth_ns: hub_protocol::Counter(
+            metadata
+                .created()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .try_into()?,
+        ),
+    };
+    assert!(identity_matches(&path, &identity));
+    identity.birth_ns.0 ^= 1;
+    assert!(!identity_matches(&path, &identity));
+    identity.birth_ns.0 ^= 1;
+    std::fs::rename(&path, parent.path().join("old"))?;
+    std::fs::create_dir(&path)?;
+    assert!(!identity_matches(&path, &identity));
+    Ok(())
+}
+
 impl ResultView {
+    pub fn checkout_matches(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        return self
+            .summary
+            .root_identity
+            .as_ref()
+            .is_some_and(|identity| identity_matches(path, identity));
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     pub fn key(&self) -> (String, u32, String) {
         (
             self.summary.task_id.clone(),

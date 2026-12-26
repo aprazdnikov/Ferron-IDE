@@ -8,7 +8,7 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct RegisteredCopy {
     folder: crate::memory::Directory,
-    metadata: crate::memory::Directory,
+    metadata: Option<crate::memory::Directory>,
 }
 
 fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
@@ -54,14 +54,29 @@ fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
     Ok(directory)
 }
 impl RegisteredCopy {
+    pub fn workspace(root: &Path) -> Result<Self> {
+        Ok(Self {
+            folder: crate::memory::Directory::capture(root)?,
+            metadata: None,
+        })
+    }
+
     pub fn capture(root: &Path, copy: &Path) -> Result<Self> {
         let folder = crate::memory::Directory::capture(copy)?;
         let metadata = crate::memory::Directory::capture(&registration(root, copy)?)?;
-        Ok(Self { folder, metadata })
+        Ok(Self {
+            folder,
+            metadata: Some(metadata),
+        })
     }
     pub fn matches(&self, root: &Path, copy: &Path) -> bool {
         self.folder.matches(copy)
-            && registration(root, copy).is_ok_and(|directory| self.metadata.matches(&directory))
+            && match &self.metadata {
+                None => root == copy,
+                Some(metadata) => {
+                    registration(root, copy).is_ok_and(|directory| metadata.matches(&directory))
+                }
+            }
     }
 }
 
@@ -441,6 +456,7 @@ pub struct PythonResult {
 pub async fn run_python(
     root: &Path,
     relative: &Path,
+    timeout: impl std::future::Future,
     allowed: impl FnOnce() -> bool,
 ) -> Result<PythonResult> {
     use smol::io::AsyncReadExt;
@@ -490,7 +506,7 @@ pub async fn run_python(
             })
         },
         async {
-            smol::Timer::after(std::time::Duration::from_secs(30)).await;
+            drop(timeout.await);
             anyhow::bail!("Check timed out")
         },
     )
@@ -655,16 +671,33 @@ mod tests {
             .await?;
             verify_checkout(&root, &copy, "review/task-2", &sha).await?;
             assert!(verify_checkout(&root, &copy, "main", &sha).await.is_err());
-            assert!(run_python(&root, Path::new(file), || false).await.is_err());
             assert!(
-                run_python(&root, Path::new("../test.py"), || true)
-                    .await
-                    .is_err()
+                run_python(&root, Path::new(file), std::future::pending::<()>(), || {
+                    false
+                })
+                .await
+                .is_err()
             );
-            let failed = run_python(&root, Path::new(file), || true).await?;
+            assert!(
+                run_python(
+                    &root,
+                    Path::new("../test.py"),
+                    std::future::pending::<()>(),
+                    || true
+                )
+                .await
+                .is_err()
+            );
+            let failed = run_python(&root, Path::new(file), std::future::pending::<()>(), || {
+                true
+            })
+            .await?;
             assert_eq!(failed.status, Some(1));
             fs::write(copy.join(file), "print('fixed')")?;
-            let passed = run_python(&copy, Path::new(file), || true).await?;
+            let passed = run_python(&copy, Path::new(file), std::future::pending::<()>(), || {
+                true
+            })
+            .await?;
             assert_eq!(passed.output.trim(), "fixed");
             assert_eq!(passed.status, Some(0));
             assert!(failed.script.current());

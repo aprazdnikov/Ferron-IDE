@@ -2546,6 +2546,8 @@ impl Board {
             let result = agent_hub::review::transfer::run_python(
                 &root,
                 std::path::Path::new(&relative),
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30)),
                 || {
                     this.read_with(cx, |board, cx| {
                         board.snapshot(cx).is_some_and(|current| {

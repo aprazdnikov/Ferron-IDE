@@ -382,7 +382,7 @@ impl Live {
                         session = Some(Session::connect(&home, &root, valid)?);
                         return Ok(Response::Connected);
                     }
-                    session = Some(Session::open(endpoint, &root, valid)?);
+                    session = Some(Session::open(endpoint.clone(), &root, valid)?);
                     return Ok(Response::Connected);
                 }
                 let client = session.as_mut().context("Review access required")?;
@@ -400,6 +400,25 @@ impl Live {
                     let view = Arc::new(client.load(&run.0, run.1)?);
                     let registration = (|| {
                         let copy = Path::new(view.summary.actual_root.as_deref()?);
+                        if endpoint.is_working()
+                            && (!view.checkout_matches(copy)
+                                || view.summary.repository_id.is_none())
+                        {
+                            return None;
+                        }
+                        if view.summary.mode == "workspace"
+                            && copy == root
+                            && view.summary.branch.is_none()
+                            && view.summary.sha.is_none()
+                        {
+                            return RegisteredCopy::workspace(&root).ok();
+                        }
+                        if !matches!(
+                            (view.summary.mode.as_str(), copy == root),
+                            ("isolated", false) | ("shared", true)
+                        ) {
+                            return None;
+                        }
                         let pin = RegisteredCopy::capture(&root, copy).ok()?;
                         futures::executor::block_on(agent_hub::review::transfer::verify_checkout(
                             &root,
@@ -962,22 +981,41 @@ impl Render for Live {
                         view = view.child(
                             Button::new("worktree", label("Open registered worktree")).on_click(
                                 cx.listener(move |this, _, _, cx| {
-                                    if this.copy_path().as_ref() == Some(&copy)
-                                        && this.valid.load(Ordering::Acquire)
-                                        && this.permitted(cx)
-                                        && let Some(owner) = this.owner.upgrade()
-                                    {
-                                        let opening = workspace::open_paths(
-                                            std::slice::from_ref(&copy),
-                                            owner.read(cx).app_state().clone(),
-                                            workspace::OpenOptions {
-                                                open_mode: workspace::OpenMode::NewWindow,
-                                                ..Default::default()
-                                            },
-                                            cx,
-                                        );
-                                        opening.detach_and_log_err(cx);
-                                    }
+                                    let Some(view) = this.current().cloned() else {
+                                        return;
+                                    };
+                                    let root = this.root.clone();
+                                    let copy = copy.clone();
+                                    cx.spawn(async move |this, cx| {
+                                        let checked = validate_live_copy(&view, &root, &copy).await;
+                                        this.update(cx, |this, cx| {
+                                            if checked.is_ok()
+                                                && this.current().is_some_and(|active| {
+                                                    Arc::ptr_eq(active, &view)
+                                                })
+                                                && this.copy_path().as_ref() == Some(&copy)
+                                                && this.valid.load(Ordering::Acquire)
+                                                && this.permitted(cx)
+                                                && this.session.is_some()
+                                                && let Some(owner) = this.owner.upgrade()
+                                            {
+                                                workspace::open_paths(
+                                                    std::slice::from_ref(&copy),
+                                                    owner.read(cx).app_state().clone(),
+                                                    workspace::OpenOptions {
+                                                        open_mode: workspace::OpenMode::NewWindow,
+                                                        ..Default::default()
+                                                    },
+                                                    cx,
+                                                )
+                                                .detach_and_log_err(cx);
+                                            } else {
+                                                this.message = "File unavailable";
+                                                cx.notify();
+                                            }
+                                        })
+                                    })
+                                    .detach_and_log_err(cx);
                                 }),
                             ),
                         );
@@ -1120,6 +1158,9 @@ impl Live {
     fn copy_path(&self) -> Option<PathBuf> {
         let view = self.current()?;
         let copy = PathBuf::from(view.summary.actual_root.as_ref()?);
+        if self.endpoint.is_working() && !view.checkout_matches(&copy) {
+            return None;
+        }
         self.copy
             .as_ref()?
             .matches(&self.root, &copy)
@@ -1132,45 +1173,47 @@ impl Live {
         if self.busy || self.session.is_none() || !self.permitted(cx) {
             return;
         }
-        let (Some(branch), Some(sha)) = (view.summary.branch.clone(), view.summary.sha.clone())
-        else {
-            return;
-        };
         let root = self.root.clone();
         let relative = PathBuf::from(path.path.as_unix_str());
         self.busy = true;
         self.detail.clear();
         cx.spawn(async move |this, cx| {
             let result = async {
-                agent_hub::review::transfer::verify_checkout(&root, &copy, &branch, &sha).await?;
-                agent_hub::review::transfer::run_python(&copy, &relative, || {
-                    this.read_with(cx, |live, cx| {
-                        live.valid.load(Ordering::Acquire)
-                            && live.permitted(cx)
-                            && live.directory.matches(&root)
-                            && live.copy_path().as_ref() == Some(&copy)
-                            && live.session.is_some()
-                            && live
-                                .current()
-                                .is_some_and(|active| Arc::ptr_eq(active, &view))
-                            && crate::context::python_checks(live.project.read(cx), &root, cx)
-                                .contains(&path)
-                            && !live
-                                .project
-                                .read(cx)
-                                .opened_buffers(cx)
-                                .iter()
-                                .any(|buffer| {
-                                    let buffer = buffer.read(cx);
-                                    buffer.is_dirty()
-                                        && buffer
-                                            .file()
-                                            .and_then(|file| file.file_system_abs_path(cx))
-                                            .is_some_and(|file| file.starts_with(&copy))
-                                })
-                    })
-                    .unwrap_or(false)
-                })
+                validate_live_copy(&view, &root, &copy).await?;
+                agent_hub::review::transfer::run_python(
+                    &copy,
+                    &relative,
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30)),
+                    || {
+                        this.read_with(cx, |live, cx| {
+                            live.valid.load(Ordering::Acquire)
+                                && live.permitted(cx)
+                                && live.directory.matches(&root)
+                                && live.copy_path().as_ref() == Some(&copy)
+                                && live.session.is_some()
+                                && live
+                                    .current()
+                                    .is_some_and(|active| Arc::ptr_eq(active, &view))
+                                && crate::context::python_checks(live.project.read(cx), &root, cx)
+                                    .contains(&path)
+                                && !live
+                                    .project
+                                    .read(cx)
+                                    .opened_buffers(cx)
+                                    .iter()
+                                    .any(|buffer| {
+                                        let buffer = buffer.read(cx);
+                                        buffer.is_dirty()
+                                            && buffer
+                                                .file()
+                                                .and_then(|file| file.file_system_abs_path(cx))
+                                                .is_some_and(|file| file.starts_with(&copy))
+                                    })
+                        })
+                        .unwrap_or(false)
+                    },
+                )
                 .await
             }
             .await;
@@ -1258,6 +1301,7 @@ impl Live {
         self.busy = true;
         let job = cx.background_spawn(async move {
             let sha = view.summary.sha.as_deref().context("Missing SHA")?;
+            validate_live_copy(&view, &root, &copy).await?;
             let transfer = Transfer::inspect(&copy, &root, sha).await?;
             ensure!(
                 transfer.source_head() == sha
@@ -1319,8 +1363,51 @@ enum Visit {
     References,
     Current,
 }
+async fn validate_live_copy(view: &ResultView, root: &Path, copy: &Path) -> Result<()> {
+    if view.summary.mode == "workspace" {
+        ensure!(root == copy, "Wrong workspace");
+        return Ok(());
+    }
+    agent_hub::review::transfer::verify_checkout(
+        root,
+        copy,
+        view.summary.branch.as_deref().context("Missing branch")?,
+        view.summary.sha.as_deref().context("Missing SHA")?,
+    )
+    .await
+}
+
 impl Live {
     fn visit(
+        &mut self,
+        note: wire::Comment,
+        visit: Visit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(copy), Some(view)) = (self.copy_path(), self.current().cloned()) else {
+            return;
+        };
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let checked = validate_live_copy(&view, &root, &copy).await;
+            this.update_in(cx, |live, window, cx| {
+                if checked.is_ok()
+                    && live
+                        .current()
+                        .is_some_and(|current| Arc::ptr_eq(current, &view))
+                    && live.copy_path().as_ref() == Some(&copy)
+                {
+                    live.visit_verified(note, visit, window, cx);
+                } else {
+                    live.message = "File unavailable";
+                    cx.notify();
+                }
+            })
+        })
+        .detach_and_log_err(cx)
+    }
+    fn visit_verified(
         &mut self,
         note: wire::Comment,
         visit: Visit,
