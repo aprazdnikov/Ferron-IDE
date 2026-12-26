@@ -32,6 +32,7 @@ use ButtonAction as Click;
 #[derive(Default)]
 struct Data {
     agents: Vec<String>,
+    exhausted: Option<String>,
     catalog: Vec<Version>,
     runs: Vec<u32>,
     actions: Vec<String>,
@@ -71,18 +72,21 @@ impl Job {
                     ));
                 }
                 let mut data = Data {
-                    agents: session
-                        .agents()?
-                        .into_iter()
-                        .map(|agent| agent.backend)
-                        .collect(),
                     rules: session.rules()?.rules_revision.0,
                     ..Default::default()
                 };
                 if feature == Feature::Templates {
+                    data.agents = session
+                        .agents()?
+                        .into_iter()
+                        .map(|agent| agent.backend)
+                        .collect();
                     data.catalog = session.catalog()?;
                 } else {
                     let detail = session.task(id)?;
+                    let (agents, exhausted) = session.alternatives(detail.backend.as_deref())?;
+                    data.exhausted = exhausted;
+                    data.agents = agents.into_iter().map(|agent| agent.backend).collect();
                     data.revision = detail.task.revision.0;
                     data.actions = detail.task.allowed_actions;
                     data.runs = detail
@@ -533,7 +537,14 @@ impl Board {
                         this.collaboration = None;
                         window.dispatch_action(Box::new(OpenChat { chat, resume }), cx);
                     }
-                    Ok(Output::Loaded(data)) => form.data = data,
+                    Ok(Output::Loaded(data)) => {
+                        if data.exhausted != form.data.exhausted
+                            || !data.agents.contains(&form.agent)
+                        {
+                            form.agent.clear();
+                        }
+                        form.data = data;
+                    }
                     Ok(output) => form.preview = Some(output),
                     Err(error) => {
                         form.conflict =
@@ -714,6 +725,13 @@ impl Board {
             }
         } else {
             body = body.child(Label::new(format!("#{} · {}", form.id, form.data.revision)));
+            if let Some(backend) = &form.data.exhausted {
+                body = body.child(Label::new(format!("{backend} · {}", if form.data.agents.is_empty() {
+                    tr("Quota exhausted. No alternative available.", "Квота исчерпана. Других доступных исполнителей нет.")
+                } else {
+                    tr("Quota exhausted. Choose another agent or refresh.", "Квота исчерпана. Выберите другого исполнителя или обновите список.")
+                })).color(Color::Warning));
+            }
             for (opinion, action, title) in [
                 (false, "tasks.assign", tr("Switch agent", "Сменить агента")),
                 (

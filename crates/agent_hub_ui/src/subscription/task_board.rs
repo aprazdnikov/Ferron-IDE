@@ -264,6 +264,12 @@ struct Fields {
     options: Option<[String; 3]>,
 }
 impl Fields {
+    fn for_revision(known: Option<&(Counter, Fields)>, revision: Counter) -> Option<&Fields> {
+        known
+            .filter(|(saved, _)| saved.0 == revision.0)
+            .map(|(_, fields)| fields)
+    }
+
     fn from_reply(reply: GetTaskReply) -> Self {
         Self {
             prompt: reply.prompt,
@@ -812,9 +818,7 @@ impl Board {
             {
                 self.action = Action::Resume;
             }
-            if let Some((revision, base)) = self.known.get(&card.task_id)
-                && revision.0 == card.revision.0
-            {
+            if let Some(base) = Fields::for_revision(self.known.get(&card.task_id), card.revision) {
                 if self.action == Action::Start {
                     prompt = base.prompt.clone().unwrap_or_default();
                 }
@@ -2092,15 +2096,21 @@ impl Render for Board {
             && let Some(card) = snapshot.view.tasks.iter().find(|card| card.task_id == *id)
             && !self.drafts.contains_key(&Some(id.clone()))
             && self.title.read(cx).text(cx) == card.title
-            && let Some((revision, base)) = self.known.get(id)
-            && revision.0 == old.0
-            && base.options.clone().unwrap_or_default() == self.values(cx)
-            && self.prompt.read(cx).text(cx)
-                == if self.action == Action::Start {
-                    base.prompt.as_deref().unwrap_or_default()
+            && matches!(self.action, Action::Start | Action::Resume)
+            && {
+                let base = Fields::for_revision(self.known.get(id), *old);
+                let prompt = if self.action == Action::Start {
+                    base.and_then(|fields| fields.prompt.as_deref())
+                        .unwrap_or_default()
                 } else {
                     ""
-                }
+                };
+                self.prompt.read(cx).text(cx) == prompt
+                    && self.values(cx)
+                        == base
+                            .and_then(|fields| fields.options.clone())
+                            .unwrap_or_default()
+            }
         {
             self.open(Some(card), &snapshot, window, cx);
         }
@@ -2939,6 +2949,23 @@ mod tests {
             assert!(ordered(&cards, false, "missing").is_empty());
         }
         Ok(())
+    }
+
+    #[test]
+    fn chat_refresh_uses_only_the_opened_revision() {
+        let known = (
+            Counter(1),
+            Fields {
+                prompt: Some("initial".into()),
+                options: None,
+            },
+        );
+        assert_eq!(
+            Fields::for_revision(Some(&known), Counter(1))
+                .and_then(|fields| fields.prompt.as_deref()),
+            Some("initial")
+        );
+        assert!(Fields::for_revision(Some(&known), Counter(2)).is_none());
     }
 
     #[test]

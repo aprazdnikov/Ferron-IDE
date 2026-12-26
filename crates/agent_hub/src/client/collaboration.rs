@@ -1,7 +1,7 @@
 use super::{
     acp::Chat,
     connection::{Connection, Endpoint},
-    git_preview::{available_agents, failure},
+    git_preview::{agent_list, available_agents, failure, selectable},
     review::grant,
 };
 use crate::memory::Directory;
@@ -234,6 +234,15 @@ impl Session {
         chat.opinion = detail.task.opinion_of.is_some();
         Ok(Arc::new(chat))
     }
+    pub fn alternatives(
+        &mut self,
+        current: Option<&str>,
+    ) -> Result<(Vec<AgentInfo>, Option<String>)> {
+        self.check(Feature::Handoff)?;
+        let agents = agent_list(&mut self.connection, &self.project)?;
+        let exhausted = exhausted_backend(current, &agents);
+        Ok((selectable(agents), exhausted))
+    }
     pub fn agents(&mut self) -> Result<Vec<AgentInfo>> {
         self.refresh(self.feature)?;
         available_agents(&mut self.connection, &self.project)
@@ -436,6 +445,18 @@ fn template_error(error: hub_client::Error) -> anyhow::Error {
     }
 }
 
+fn exhausted_backend(current: Option<&str>, agents: &[AgentInfo]) -> Option<String> {
+    let backend = current?;
+    agents
+        .iter()
+        .any(|agent| {
+            agent.backend == backend
+                && agent.state == "unavailable"
+                && agent.reason.as_deref() == Some("quota_exhausted")
+        })
+        .then(|| backend.to_owned())
+}
+
 fn rejected(error: &hub_client::Error) -> bool {
     matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,hub_protocol::Kind::OutcomeUnknown|hub_protocol::Kind::Unknown))
 }
@@ -622,6 +643,27 @@ mod tests {
         assert!(item.check(origin).is_ok());
         assert!(item.check(Uuid::new_v4()).is_err());
     }
+    #[test]
+    fn quota_requires_explicit_signal_for_current_backend() -> Result<()> {
+        for reason in [
+            "quota_exhausted",
+            "max_tokens",
+            "limit_exceeded",
+            "capacity",
+        ] {
+            let agent: AgentInfo = serde_json::from_value(
+                serde_json::json!({"backend":"codex","state":"unavailable","reason":reason}),
+            )?;
+            let agents = [agent];
+            assert_eq!(
+                exhausted_backend(Some("codex"), &agents).is_some(),
+                reason == "quota_exhausted"
+            );
+            assert!(exhausted_backend(Some("other"), &agents).is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn effective_model_must_still_match() {
         assert!(same_model(None, Some("M1"), Some("M1")));

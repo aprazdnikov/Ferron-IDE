@@ -1526,6 +1526,12 @@ pub(super) fn available_agents(
     connection: &mut Connection,
     project: &Resolved,
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
+    Ok(selectable(agent_list(connection, project)?))
+}
+pub(super) fn agent_list(
+    connection: &mut Connection,
+    project: &Resolved,
+) -> Result<Vec<hub_protocol::AgentInfo>> {
     ensure!(
         (connection.configured_context()
             || (connection.welcome().version == "1.7"
@@ -1544,8 +1550,10 @@ pub(super) fn available_agents(
         })
         .map_err(failure)?;
     ensure!(reply.project_id == project.project_id, "Wrong project");
-    Ok(reply
-        .agents
+    Ok(reply.agents)
+}
+pub(super) fn selectable(agents: Vec<hub_protocol::AgentInfo>) -> Vec<hub_protocol::AgentInfo> {
+    agents
         .into_iter()
         .filter(|agent| {
             agent
@@ -1556,7 +1564,7 @@ pub(super) fn available_agents(
                 && agent.authorization.as_deref() != Some("unauthorized")
                 && hub_protocol::context::configured(&agent.backend, &default_options())
         })
-        .collect())
+        .collect()
 }
 fn verify_creation(command: &git::SelectedCreate, receipt: &Receipt) -> Result<()> {
     let revision = 1
