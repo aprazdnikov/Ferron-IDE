@@ -97,6 +97,60 @@ impl CopyState {
         })
     }
 }
+fn patch_path(block: &str) -> Option<&str> {
+    let path = block.lines().nth(3)?.strip_prefix("+++ b/")?;
+    let path = path.strip_suffix('\t').unwrap_or(path);
+    (!path.is_empty()
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && !path.chars().any(char::is_control))
+    .then_some(path)
+}
+
+async fn exact_range(root: &Path, block: &str) -> Result<()> {
+    let path = root.join(patch_path(block).context("Unsupported path")?);
+    ensure!(path.canonicalize()? == path, "Replaced path");
+    let file = smol::fs::read_to_string(path).await?;
+    let (_, body) = block.split_once("\n@@ -").context("Missing range")?;
+    let (range, changes) = body.split_once('\n').context("Missing changes")?;
+    let range = range.split_once(' ').context("Missing end")?.0;
+    let (first, count) = range.split_once(',').unwrap_or((range, "1"));
+    let count = count.parse::<usize>()?;
+    let mut before = String::new();
+    let mut old = false;
+    for line in changes.split_inclusive('\n') {
+        if line.starts_with('\\') {
+            if old {
+                ensure!(before.pop() == Some('\n'), "Missing newline");
+            }
+        } else {
+            old = line.starts_with([' ', '-']);
+            if old {
+                before.push_str(line.get(1..).context("Invalid line")?);
+            }
+        }
+    }
+    let lines: Vec<_> = file.split_inclusive('\n').collect();
+    let expected: Vec<_> = before.split_inclusive('\n').collect();
+    ensure!(expected.len() == count, "Incomplete range");
+    if count == 0 {
+        ensure!(file.is_empty() && first == "0", "Ambiguous insertion");
+    } else {
+        let start = first
+            .parse::<usize>()?
+            .checked_sub(1)
+            .context("Invalid range")?;
+        let mut matches = lines
+            .windows(count)
+            .enumerate()
+            .filter(|(_, slice)| *slice == expected);
+        ensure!(
+            matches.next().map(|(index, _)| index) == Some(start) && matches.next().is_none(),
+            "Conflict or ambiguous range"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct Transfer {
     source: CopyState,
@@ -160,6 +214,10 @@ impl Transfer {
             }
         }
         ensure!(!blocks.is_empty(), "no complete text changes");
+        ensure!(
+            blocks.iter().all(|block| patch_path(block).is_some()),
+            "Unsupported path"
+        );
         Ok(Self {
             source,
             target,
@@ -177,9 +235,7 @@ impl Transfer {
         &self.source.changes
     }
     pub fn paths(&self) -> impl Iterator<Item = &str> {
-        self.blocks
-            .iter()
-            .filter_map(|block| block.lines().nth(3)?.strip_prefix("+++ b/"))
+        self.blocks.iter().filter_map(|block| patch_path(block))
     }
     pub fn blocks(&self) -> &[String] {
         &self.blocks
@@ -195,7 +251,7 @@ impl Transfer {
         );
         let mut patch = String::new();
         let mut previous = None;
-        for position in selected {
+        for &position in &selected {
             let block = self.blocks.get(position).context("unknown hunk")?;
             let (header, body) = block.split_once("\n@@ ").context("incomplete patch")?;
             if previous != Some(header) {
@@ -213,6 +269,23 @@ impl Transfer {
                     && CopyState::read(&self.target.path, &self.base).await? == self.target,
                 "stale selection"
             );
+            ensure!(
+                git(
+                    &self.source.path,
+                    &["ls-files", "--others", "--exclude-standard"],
+                    None
+                )
+                .await?
+                .is_empty(),
+                "Incomplete source"
+            );
+            for &position in &selected {
+                exact_range(
+                    &self.target.path,
+                    self.blocks.get(position).context("Missing block")?,
+                )
+                .await?;
+            }
             Ok(())
         };
         verify().await?;
@@ -368,6 +441,103 @@ mod tests {
                     .await
                     .is_err()
             );
+            Ok(())
+        })
+    }
+    async fn make(root: &Path, file: &str, data: &str) -> Result<(PathBuf, PathBuf, String)> {
+        let target = root.join("магазин");
+        let source = target.join(".agent-hub-worktrees/2");
+        fs::create_dir(&target)?;
+        git(&target, &["init", "-b", "main"], None).await?;
+        fs::write(target.join(file), data)?;
+        git(&target, &["add", "."], None).await?;
+        git(
+            &target,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "base",
+            ],
+            None,
+        )
+        .await?;
+        let base = git(&target, &["rev-parse", "HEAD"], None)
+            .await?
+            .trim()
+            .to_owned();
+        git(
+            &target,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "review/task-2",
+                source.to_str().ok_or_else(|| anyhow::anyhow!("path"))?,
+            ],
+            None,
+        )
+        .await?;
+        Ok((source, target, base))
+    }
+    #[test]
+    fn same_context_in_another_section_is_not_the_selected_hunk() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let part = "pre1\npre2\npre3\nanswer = 0\npost1\npost2\npost3\n";
+            let original = format!("left:\n{part}right:\n{part}end\n");
+            let (source, target, base) = make(home.path(), "calc", &original).await?;
+            let local = original.replacen("answer = 0", "answer = 7", 1);
+            fs::write(target.join("calc"), &local)?;
+            fs::write(
+                source.join("calc"),
+                original.replacen("answer = 0", "answer = 42", 1),
+            )?;
+            let plan = Transfer::inspect(&source, &target, &base).await?;
+            let res = plan.apply(&[0], || true).await;
+            let actual = fs::read_to_string(target.join("calc"))?;
+            assert_eq!(actual, local, "preflight must leave other section intact");
+            assert!(res.is_err());
+            Ok(())
+        })
+    }
+    #[test]
+    fn spaced_path_is_identified_for_dirty_buffer_check() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let file = "value one.rs";
+            let (source, target, base) = make(home.path(), file, "41\n").await?;
+            fs::write(source.join(file), "42\n")?;
+            let plan = Transfer::inspect(&source, &target, &base).await?;
+            let path = target.join(file);
+            let res = plan
+                .apply(&[0], || {
+                    !plan
+                        .paths()
+                        .any(|file| path == target.join(file) || path == source.join(file))
+                })
+                .await;
+            assert_eq!(fs::read_to_string(&path)?, "41\n");
+            plan.apply(&[0], || true).await?;
+            assert_eq!(fs::read_to_string(path)?, "42\n");
+            assert!(res.is_err());
+            Ok(())
+        })
+    }
+    #[test]
+    fn new_untracked_while_open_requires_reinspection() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let (source, target, base) = make(home.path(), "calc", "41\n").await?;
+            fs::write(source.join("calc"), "42\n")?;
+            let plan = Transfer::inspect(&source, &target, &base).await?;
+            fs::write(source.join("added"), "from another edit\n")?;
+            let fresh = Transfer::inspect(&source, &target, &base).await;
+            let res = plan.apply(&[0], || true).await;
+            assert!(fresh.is_err() && res.is_err());
             Ok(())
         })
     }
