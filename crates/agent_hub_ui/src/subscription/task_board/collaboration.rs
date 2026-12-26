@@ -1,0 +1,754 @@
+use super::*;
+use agent_hub::client::{
+    acp::{Chat, OpenChat},
+    collaboration::{Feature, Selection, Session, TaskOptions, TemplatePlan, Version, wire as api},
+};
+use anyhow::{Context as _, Result, ensure};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ButtonAction {
+    Access(Feature),
+    Back,
+    Field(usize),
+    Agent(String),
+    Reviewer(String),
+    Mode(String),
+    Verification,
+    Run(u32),
+    Include,
+    Opinion(bool),
+    Edit(usize),
+    Preview,
+    Confirm,
+    Remove(usize),
+    Delete,
+    Refresh,
+    Recover,
+}
+use ButtonAction as Click;
+
+#[derive(Default)]
+struct Data {
+    agents: Vec<String>,
+    catalog: Vec<Version>,
+    runs: Vec<u32>,
+    actions: Vec<String>,
+    revision: u64,
+    rules: u64,
+}
+enum Output {
+    Loaded(Data),
+    Chat(Arc<Chat>, Option<String>),
+    Plan(api::Plan),
+    Template(TemplatePlan),
+    Saved(String),
+}
+enum Job {
+    Load,
+    Preview(Selection),
+    Template(api::Template, u64),
+    Confirm(String),
+    Save(TemplatePlan),
+    Delete(Version),
+    Recover,
+}
+impl Job {
+    fn execute(
+        self,
+        session: &mut Session,
+        feature: Feature,
+        id: &str,
+        resume: Option<String>,
+    ) -> Result<Output> {
+        Ok(match self {
+            Self::Load => {
+                if feature == Feature::Chat {
+                    return Ok(Output::Chat(session.chat(id, resume.is_some())?, resume));
+                }
+                let mut data = Data {
+                    agents: session
+                        .agents()?
+                        .into_iter()
+                        .map(|agent| agent.backend)
+                        .collect(),
+                    rules: session.rules()?.rules_revision.0,
+                    ..Default::default()
+                };
+                if feature == Feature::Templates {
+                    data.catalog = session.catalog()?;
+                } else {
+                    let detail = session.task(id)?;
+                    data.revision = detail.task.revision.0;
+                    data.actions = detail.task.allowed_actions;
+                    data.runs = detail
+                        .attempts
+                        .into_iter()
+                        .map(|attempt| attempt.run.get())
+                        .collect();
+                }
+                Output::Loaded(data)
+            }
+            Self::Preview(request) => Output::Plan(session.preview(request)?),
+            Self::Template(template, revision) => {
+                Output::Template(session.template(template, revision)?)
+            }
+            Self::Confirm(preview) => Output::Saved(session.confirm(&preview)?),
+            Self::Save(plan) => Output::Saved(session.save(plan)?.template_id),
+            Self::Delete(version) => Output::Saved(session.delete(&version)?.template_id),
+            Self::Recover if feature == Feature::Templates => {
+                Output::Saved(session.reconcile_template()?.template_id)
+            }
+            Self::Recover => Output::Saved(session.recover()?),
+        })
+    }
+}
+
+pub(super) struct FormState {
+    feature: Feature,
+    valid: Arc<AtomicBool>,
+    session: Option<Session>,
+    id: String,
+    data: Data,
+    fields: [Entity<Editor>; 4],
+    agent: String,
+    mode: String,
+    reviewer: String,
+    verify: bool,
+    opinion: bool,
+    runs: Vec<u32>,
+    fragment: Option<crate::context::Fragment>,
+    preview: Option<Output>,
+    values: [String; 4],
+    deleting: Option<Version>,
+    failed: bool,
+    revision: u64,
+    original: String,
+    options: TaskOptions,
+}
+impl FormState {
+    fn texts(&self, cx: &App) -> [String; 4] {
+        self.fields
+            .each_ref()
+            .map(|editor| editor.read(cx).text(cx))
+    }
+    fn invalidate(&mut self) {
+        self.preview = None;
+        self.deleting = None;
+        self.failed = false;
+    }
+}
+impl Drop for Board {
+    fn drop(&mut self) {
+        self.close_extensions()
+    }
+}
+impl Board {
+    pub(super) fn close_extensions(&mut self) {
+        if let Some(form) = self.collaboration.take() {
+            form.valid.store(false, Ordering::Release);
+        }
+        for (_, chat) in self.chats.drain() {
+            chat.revoke();
+        }
+    }
+    pub(in crate::subscription) fn show_chat_task(
+        &mut self,
+        chat: &Arc<Chat>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(snapshot) = self.snapshot(cx)
+            && self
+                .chats
+                .get(chat.task_id())
+                .is_some_and(|known| Arc::ptr_eq(known, chat))
+            && let Some(card) = snapshot
+                .view
+                .tasks
+                .iter()
+                .find(|row| row.task_id == chat.task_id())
+            && self.git.is_none()
+            && self.collaboration.is_none()
+            && !self.busy
+        {
+            self.overview = false;
+            self.open(Some(card), &snapshot, window, cx);
+            cx.notify();
+        }
+    }
+    pub(super) fn extension_buttons(
+        &self,
+        snapshot: &Snapshot,
+        route: &mut Route<Control>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+        let mut body = v_flex().gap_1();
+        for (feature, label) in [
+            (
+                Feature::Templates,
+                if russian {
+                    "Сценарии проекта"
+                } else {
+                    "Project templates"
+                },
+            ),
+            (Feature::Chat, if russian { "Чат ACP" } else { "ACP chat" }),
+            (
+                Feature::Handoff,
+                if russian {
+                    "Смена агента и второе мнение"
+                } else {
+                    "Switch agent or get a second opinion"
+                },
+            ),
+        ] {
+            if feature != Feature::Templates && (!self.editing || self.card(snapshot).is_none()) {
+                continue;
+            }
+            let rights = match feature {
+                Feature::Templates => "templates",
+                Feature::Handoff => "handoff",
+                Feature::Chat => "interactions + acp",
+            };
+            body = body.child(route.button(
+                Control::Collaborate(Click::Access(feature)),
+                Button::new(
+                    ("collaboration", route.stops.len()),
+                    format!("{label} · tasks.read + tasks.write + {rights}"),
+                ),
+                window,
+                cx,
+            ));
+        }
+        body
+    }
+    pub(super) fn collaborate(
+        &mut self,
+        action: Click,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.try_collaborate(action, snapshot, window, cx).is_err() {
+            if let Some(form) = &mut self.collaboration {
+                form.failed = true;
+                form.preview = None;
+            } else {
+                self.message = Some("Task action unavailable");
+            }
+        }
+        cx.notify()
+    }
+    fn try_collaborate(
+        &mut self,
+        action: Click,
+        snapshot: &Snapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let endpoint = self
+            .working_endpoint(cx)
+            .context("Working profile required")?;
+        let root = self
+            .source
+            .read(cx)
+            .working_selection(cx)
+            .context("No project")?
+            .canonical_root;
+        ensure!(
+            root == std::path::Path::new(&snapshot.project.canonical_root),
+            "Project changed"
+        );
+        if let Click::Access(feature) = action {
+            let id = if feature == Feature::Templates {
+                String::new()
+            } else {
+                self.card(snapshot).context("No task")?.task_id.clone()
+            };
+            self.collaboration = Some(FormState {
+                feature,
+                valid: Arc::new(AtomicBool::new(true)),
+                session: None,
+                id,
+                data: Data::default(),
+                fields: [
+                    field("ID", 1, window, cx),
+                    field("Title", 1, window, cx),
+                    field("Instructions", 5, window, cx),
+                    field("Model", 1, window, cx),
+                ],
+                agent: String::new(),
+                mode: "workspace".into(),
+                reviewer: String::new(),
+                verify: false,
+                opinion: false,
+                runs: Vec::new(),
+                fragment: None,
+                preview: None,
+                values: Default::default(),
+                deleting: None,
+                failed: false,
+                revision: 0,
+                original: String::new(),
+                options: TaskOptions {
+                    mode: None,
+                    model: None,
+                    effort: None,
+                },
+            });
+        }
+        if action == Click::Back {
+            if let Some(form) = self.collaboration.take() {
+                form.valid.store(false, Ordering::Release);
+            }
+            return Ok(());
+        }
+        let selection = if action == Click::Include {
+            self.selection_fragment(snapshot, cx).ok()
+        } else {
+            None
+        };
+        if matches!(action, Click::Preview | Click::Confirm)
+            && let Some(source) = self
+                .collaboration
+                .as_ref()
+                .and_then(|form| form.fragment.as_ref())
+        {
+            ensure!(self.source_current(snapshot, source, cx), "Source changed");
+        }
+        let form = self.collaboration.as_mut().context("No form")?;
+        let feature = form.feature;
+        let id = form.id.clone();
+        if !matches!(action, Click::Confirm | Click::Delete | Click::Field(_)) {
+            form.invalidate();
+        }
+        let job = match action {
+            Click::Access(_) | Click::Refresh => Job::Load,
+            Click::Agent(agent) => {
+                form.agent = agent;
+                return Ok(());
+            }
+            Click::Reviewer(agent) => {
+                form.reviewer = agent;
+                return Ok(());
+            }
+            Click::Mode(mode) => {
+                form.mode = mode;
+                return Ok(());
+            }
+            Click::Verification => {
+                form.verify = !form.verify;
+                return Ok(());
+            }
+            Click::Opinion(value) => {
+                form.opinion = value;
+                return Ok(());
+            }
+            Click::Run(run) => {
+                if form.runs.contains(&run) {
+                    form.runs.retain(|known| *known != run)
+                } else {
+                    form.runs.push(run)
+                }
+                return Ok(());
+            }
+            Click::Include => {
+                form.fragment = if form.fragment.is_some() {
+                    None
+                } else {
+                    Some(selection.context("No selection")?)
+                };
+                return Ok(());
+            }
+            Click::Edit(index) => {
+                let version = form.data.catalog.get(index).context("Missing version")?;
+                let template = version.template.as_ref().context("Missing template")?;
+                form.original = version.template_id.clone();
+                form.revision = version.revision.0;
+                form.options = template.options.clone();
+                form.agent = template.backend.clone();
+                form.reviewer = template.reviewer.clone().unwrap_or_default();
+                form.mode = template.git_mode.clone();
+                form.verify = template.verification;
+                for (editor, value) in form.fields.iter().zip([
+                    if version.builtin {
+                        format!("{}-copy", version.template_id)
+                    } else {
+                        version.template_id.clone()
+                    },
+                    template.title.clone(),
+                    template.instruction.clone(),
+                    template.options.model.clone().unwrap_or_default(),
+                ]) {
+                    editor.update(cx, |editor, cx| editor.set_text(value, window, cx));
+                }
+                return Ok(());
+            }
+            Click::Remove(index) => {
+                form.deleting = form.data.catalog.get(index).cloned();
+                return Ok(());
+            }
+            Click::Delete => Job::Delete(form.deleting.take().context("No deletion")?),
+            Click::Preview => {
+                form.values = form.texts(cx);
+                let [key, title, text, model] = form.values.clone();
+                let options = TaskOptions {
+                    model: (!model.is_empty()).then_some(model),
+                    ..form.options.clone()
+                };
+                if feature == Feature::Templates {
+                    let revision = if key == form.original {
+                        form.revision
+                    } else {
+                        0
+                    };
+                    Job::Template(
+                        api::Template {
+                            template_id: key,
+                            title,
+                            instruction: text,
+                            backend: form.agent.clone(),
+                            git_mode: form.mode.clone(),
+                            options,
+                            verification: form.verify,
+                            reviewer: (!form.reviewer.is_empty()).then(|| form.reviewer.clone()),
+                        },
+                        revision,
+                    )
+                } else {
+                    Job::Preview(Selection {
+                        task_id: id.clone(),
+                        revision: form.data.revision,
+                        rules_revision: form.data.rules,
+                        opinion: form.opinion,
+                        backend: form.agent.clone(),
+                        options,
+                        summary: text,
+                        runs: form.runs.clone(),
+                        sources: form
+                            .fragment
+                            .iter()
+                            .map(|source| source.source.clone())
+                            .collect(),
+                    })
+                }
+            }
+            Click::Confirm => {
+                ensure!(form.values == form.texts(cx), "Draft changed");
+                match form.preview.take() {
+                    Some(Output::Plan(plan)) => Job::Confirm(plan.preview_id),
+                    Some(Output::Template(plan)) => Job::Save(plan),
+                    _ => anyhow::bail!("No preview"),
+                }
+            }
+            Click::Recover => Job::Recover,
+            _ => return Ok(()),
+        };
+        let mut session = form.session.take();
+        let valid = form.valid.clone();
+        let resume = self
+            .chats
+            .get(&id)
+            .and_then(|chat| chat.current().ok().flatten().map(|(session, _)| session));
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let (session, result) = cx
+                .background_spawn(async move {
+                    let result = (|| {
+                        if session.is_none() {
+                            session = Some(Session::open(endpoint, &root, valid, feature)?);
+                        } else if matches!(job, Job::Recover) {
+                            session
+                                .as_mut()
+                                .context("Missing session")?
+                                .reconnect(valid)?;
+                        }
+                        job.execute(
+                            session.as_mut().context("Missing session")?,
+                            feature,
+                            &id,
+                            resume,
+                        )
+                    })();
+                    (session, result)
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if this.snapshot(cx).is_none() {
+                    this.close_extensions();
+                    return;
+                }
+                let Some(form) = &mut this.collaboration else {
+                    return;
+                };
+                form.session = session;
+                form.failed = result.is_err();
+                match result {
+                    Ok(Output::Chat(chat, resume)) => {
+                        if let Some(previous) =
+                            this.chats.insert(chat.task_id().into(), chat.clone())
+                        {
+                            previous.revoke();
+                        }
+                        this.collaboration = None;
+                        window.dispatch_action(Box::new(OpenChat { chat, resume }), cx);
+                    }
+                    Ok(Output::Loaded(data)) => form.data = data,
+                    Ok(output) => form.preview = Some(output),
+                    Err(error) => {
+                        if agent_hub::client::git_preview::needs_access(&error) {
+                            form.data = Data::default();
+                        }
+                        form.preview = None;
+                    }
+                }
+                cx.notify();
+            })
+            .log_err();
+        })
+        .detach();
+        Ok(())
+    }
+}
+impl Board {
+    pub(super) fn render_collaboration(
+        &self,
+        route: &mut Route<Control>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let mut body = v_flex().flex_none().gap_2();
+        let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
+        let tr = |en: &'static str, ru: &'static str| if russian { ru } else { en };
+        let Some(form) = &self.collaboration else {
+            return body;
+        };
+        macro_rules! button {
+            ($action:expr,$text:expr,$selected:expr) => {{
+                let id = ("hub-extension", route.stops.len());
+                body = body.child(route.button(
+                    Control::Collaborate($action),
+                    Button::new(id, $text).toggle_state($selected),
+                    window,
+                    cx,
+                ));
+            }};
+        }
+        if self.busy {
+            return body.child(Label::new(tr(
+                "Waiting for Hub · check Desktop",
+                "Ожидание Hub · проверьте Desktop",
+            )));
+        }
+        if form.failed {
+            body=body.child(Label::new(tr("Unavailable or changed. Check access, rules and revision. Draft retained.","Недоступно или изменилось. Проверьте доступ, правила и редакцию. Черновик сохранён.")).color(Color::Warning));
+        }
+        if let Some(operation) = form.session.as_ref().and_then(Session::unresolved) {
+            body = body.child(Label::new(operation.to_string()));
+            button!(
+                Click::Recover,
+                tr("Grant access and reconcile", "Разрешить доступ и сверить"),
+                false
+            );
+            return body;
+        }
+        button!(Click::Back, tr("Back to task", "Вернуться к задаче"), false);
+        if let Some(Output::Saved(id)) = &form.preview {
+            return body.child(Label::new(format!("✓ {id}")));
+        }
+        if form.session.is_none() || form.feature == Feature::Chat {
+            return body;
+        }
+        button!(
+            Click::Refresh,
+            tr(
+                "Refresh without replacing draft",
+                "Обновить без замены черновика"
+            ),
+            false
+        );
+        if let Some(version) = &form.deleting {
+            button!(
+                Click::Delete,
+                format!(
+                    "{} {} · {}",
+                    tr("Confirm deletion", "Подтвердить удаление"),
+                    version.template_id,
+                    version.revision.0
+                ),
+                false
+            );
+            return body;
+        }
+        let templates = form.feature == Feature::Templates;
+        if templates {
+            for (index, version) in form.data.catalog.iter().enumerate() {
+                if let Some(template) = &version.template {
+                    button!(
+                        Click::Edit(index),
+                        format!(
+                            "{} · {} · {}",
+                            template.title, template.template_id, version.revision.0
+                        ),
+                        form.original == template.template_id
+                    );
+                    if !version.builtin {
+                        button!(
+                            Click::Remove(index),
+                            format!("{} {}", tr("Delete", "Удалить"), version.template_id),
+                            false
+                        );
+                    }
+                }
+            }
+        } else {
+            body = body.child(Label::new(format!("#{} · {}", form.id, form.data.revision)));
+            for (opinion, action, title) in [
+                (false, "tasks.assign", tr("Switch agent", "Сменить агента")),
+                (
+                    true,
+                    "tasks.second_opinion",
+                    tr(
+                        "Second opinion · isolated folder, no project checks",
+                        "Второе мнение · отдельная папка без проверок проекта",
+                    ),
+                ),
+            ] {
+                if form.data.actions.iter().any(|name| name == action) {
+                    button!(Click::Opinion(opinion), title, form.opinion == opinion);
+                }
+            }
+            for run in &form.data.runs {
+                button!(
+                    Click::Run(*run),
+                    format!("{} {run}", tr("Attempt", "Попытка")),
+                    form.runs.contains(run)
+                );
+            }
+            button!(
+                Click::Include,
+                tr("Include editor selection", "Добавить выделение редактора"),
+                form.fragment.is_some()
+            );
+            if let Some(fragment) = &form.fragment {
+                body = body
+                    .child(Label::new(fragment.location()))
+                    .child(Label::new(fragment.source.text.clone()));
+            }
+        }
+        for (index, editor) in form.fields.iter().enumerate() {
+            if !templates && index < 2 {
+                continue;
+            }
+            body = body
+                .child(Label::new(match index {
+                    0 => "ID",
+                    1 => tr("Title", "Название"),
+                    2 => tr("Instructions / summary", "Поручение или сводка"),
+                    _ => tr(
+                        "Model · blank inherits",
+                        "Модель · пустое поле наследует настройку",
+                    ),
+                }))
+                .child(route.editor(
+                    Control::Collaborate(Click::Field(index)),
+                    editor,
+                    window,
+                    cx,
+                ));
+        }
+        for agent in &form.data.agents {
+            button!(
+                Click::Agent(agent.clone()),
+                agent.clone(),
+                form.agent == *agent
+            );
+        }
+        if templates {
+            for mode in ["workspace", "shared", "isolated"] {
+                button!(Click::Mode(mode.into()), mode, form.mode == mode);
+            }
+            button!(
+                Click::Verification,
+                tr("Use project check", "Проверка из правил проекта"),
+                form.verify
+            );
+            button!(
+                Click::Reviewer(String::new()),
+                tr("No reviewer", "Без рецензента"),
+                form.reviewer.is_empty()
+            );
+            for agent in &form.data.agents {
+                button!(
+                    Click::Reviewer(agent.clone()),
+                    format!("{} · {agent}", tr("Reviewer", "Рецензент")),
+                    form.reviewer == *agent
+                );
+            }
+        }
+        if form.data.agents.contains(&form.agent)
+            && (templates
+                || form.data.actions.iter().any(|name| {
+                    name == if form.opinion {
+                        "tasks.second_opinion"
+                    } else {
+                        "tasks.assign"
+                    }
+                }))
+        {
+            button!(
+                Click::Preview,
+                tr("Send for preview", "Передать для просмотра"),
+                false
+            );
+        }
+        if form.values == form.texts(cx) {
+            let result = match &form.preview {
+                Some(Output::Template(plan)) => Some((&plan.execution, &plan.prompt, true)),
+                Some(Output::Plan(plan)) => {
+                    for limit in &plan.limitations {
+                        body = body.child(Label::new(limit.clone()).color(Color::Warning));
+                    }
+                    Some((
+                        &plan.execution,
+                        &plan.prompt,
+                        !plan.allowed_actions.is_empty(),
+                    ))
+                }
+                _ => None,
+            };
+            if let Some((execution, prompt, enabled)) = result {
+                body = body
+                    .child(Label::new(format!(
+                        "{} · {} · {} · {} · approval={} · network={}\n{}",
+                        execution.agent,
+                        execution.cli,
+                        execution.model.as_deref().unwrap_or("?"),
+                        execution.policy,
+                        execution.approval,
+                        execution.network,
+                        execution.checks.join("\n")
+                    )))
+                    .child(Label::new(prompt.clone()));
+                if enabled {
+                    button!(
+                        Click::Confirm,
+                        if templates {
+                            tr("Save template", "Сохранить сценарий")
+                        } else if form.opinion {
+                            tr("Create linked task", "Создать связанную задачу")
+                        } else {
+                            tr("Confirm switch", "Подтвердить смену")
+                        },
+                        false
+                    );
+                }
+            }
+        }
+        body
+    }
+}

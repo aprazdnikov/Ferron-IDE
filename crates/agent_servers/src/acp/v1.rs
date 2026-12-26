@@ -75,6 +75,8 @@ async fn close_session_and_drain(
 }
 
 pub struct AcpConnection {
+    #[cfg(target_os = "linux")]
+    pub hub_session: Option<Arc<agent_hub::client::acp::Chat>>,
     hub_chat: bool,
     id: AgentId,
     telemetry_id: SharedString,
@@ -611,7 +613,7 @@ impl AcpConnection {
                 env: None,
             },
         );
-        Self::from_process(
+        let mut connection = Self::from_process(
             agent_id,
             command,
             store,
@@ -621,7 +623,9 @@ impl AcpConnection {
             true,
             cx,
         )
-        .await
+        .await?;
+        connection.hub_session = Some(chat);
+        Ok(connection)
     }
 
     async fn from_process(
@@ -817,6 +821,8 @@ impl AcpConnection {
             .is_some()
             .then_some(auth_status);
         let result = Self {
+            #[cfg(target_os = "linux")]
+            hub_session: None,
             hub_chat,
             id: agent_id,
             auth_methods,
@@ -868,6 +874,8 @@ impl AcpConnection {
         let settings_subscription = defaults.observe_settings(agent_id.clone(), cx);
 
         Self {
+            #[cfg(target_os = "linux")]
+            hub_session: None,
             hub_chat: false,
             id: agent_id,
             telemetry_id: "test".into(),
@@ -10587,30 +10595,30 @@ fn handle_request_permission(
     };
 
     let cancellation = responder.cancellation();
+    let options = match args
+        .options
+        .into_iter()
+        .map(permission_option_from_v1)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(options) => options,
+        Err(error) => return respond_err(responder, error),
+    };
+    let (request_id, task) = match thread
+        .update(cx, |thread, cx| {
+            thread.request_tool_call_authorization_with_id(
+                args.tool_call,
+                acp_thread::PermissionOptions::Flat(options),
+                acp_thread::AuthorizationKind::PermissionGrant,
+                cx,
+            )
+        })
+        .flatten_acp()
+    {
+        Ok(request) => request,
+        Err(error) => return respond_err(responder, error),
+    };
     cx.spawn(async move |cx| {
-        let options = match args
-            .options
-            .into_iter()
-            .map(permission_option_from_v1)
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(options) => options,
-            Err(error) => return respond_err(responder, error),
-        };
-        let (request_id, task) = match thread
-            .update(cx, |thread, cx| {
-                thread.request_tool_call_authorization_with_id(
-                    args.tool_call,
-                    acp_thread::PermissionOptions::Flat(options),
-                    acp_thread::AuthorizationKind::PermissionGrant,
-                    cx,
-                )
-            })
-            .flatten_acp()
-        {
-            Ok(request) => request,
-            Err(error) => return respond_err(responder, error),
-        };
         let result = cancellation
             .run_until_cancelled(async { Ok(task.await) })
             .await;

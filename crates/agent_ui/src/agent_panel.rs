@@ -471,6 +471,51 @@ struct SerializedActiveThread {
 pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
+            #[cfg(target_os = "linux")]
+            workspace.register_action(|workspace, action: &agent_servers::OpenChat, window, cx| {
+                if let Some(panel) = workspace.panel::<AgentPanel>(cx)
+                    && action.chat.check().is_ok()
+                {
+                    workspace.focus_panel::<AgentPanel>(window, cx);
+                    panel.update(cx, |panel, cx| {
+                        let id = AgentId::new(format!(
+                            "Agent Hub #{} · {}",
+                            action.chat.task_id(),
+                            uuid::Uuid::new_v4()
+                        ));
+                        let server = Rc::new(agent_servers::HubAgentServer {
+                            id: id.clone(),
+                            chat: action.chat.clone(),
+                        });
+                        let initial =
+                            action
+                                .resume
+                                .is_none()
+                                .then(|| AgentInitialContent::ContentBlock {
+                                    blocks: vec![acp_v2::ContentBlock::Text(
+                                        acp_v2::TextContent::new(
+                                            action.chat.instructions().to_owned(),
+                                        ),
+                                    )],
+                                    auto_submit: false,
+                                });
+                        let thread = panel.create_agent_thread_inner(
+                            Agent::Custom { id },
+                            Some(server),
+                            None,
+                            action.resume.clone().map(acp_v2::SessionId::new),
+                            Some(PathList::new(std::slice::from_ref(&action.chat.root))),
+                            Some(format!("Agent Hub #{}", action.chat.task_id()).into()),
+                            initial,
+                            None,
+                            AgentThreadSource::AgentPanel,
+                            window,
+                            cx,
+                        );
+                        panel.set_base_view(thread.into(), true, window, cx);
+                    });
+                }
+            });
             workspace
                 .register_action(|workspace, _: &NewThread, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
@@ -4733,7 +4778,18 @@ impl AgentPanel {
         let workspace = self.workspace.clone();
         let project = self.project.clone();
 
-        self.set_selected_agent_and_persist(agent.clone(), cx);
+        #[cfg(target_os = "linux")]
+        let temporary = server_override.as_ref().is_some_and(|server| {
+            server
+                .clone()
+                .downcast::<agent_servers::HubAgentServer>()
+                .is_some()
+        });
+        #[cfg(not(target_os = "linux"))]
+        let temporary = false;
+        if !temporary {
+            self.set_selected_agent_and_persist(agent.clone(), cx);
+        }
 
         let server = server_override
             .unwrap_or_else(|| agent.server(self.fs.clone(), self.thread_store.clone()));
@@ -6744,6 +6800,62 @@ impl Render for AgentPanel {
                 }
             }))
             .child(self.render_toolbar(window, cx))
+            .map(|parent| {
+                #[cfg(target_os = "linux")]
+                if let Some(thread) = self.active_agent_thread(cx)
+                    && let Some(connection) = thread
+                        .read(cx)
+                        .connection()
+                        .clone()
+                        .downcast::<agent_servers::AcpConnection>()
+                    && let Some(chat) = connection.hub_session.clone()
+                {
+                    let session = thread.read(cx).session_id().clone();
+                    let show = agent_servers::ShowTask(agent_servers::OpenChat {
+                        chat: chat.clone(),
+                        resume: None,
+                    });
+                    let russian = matches!(
+                        settings::UiLanguage::current(cx),
+                        settings::UiLanguage::Russian
+                    );
+                    return parent.child(
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                Button::new("hub-task", format!("Agent Hub #{}", chat.task_id()))
+                                    .on_click(move |_, window, cx| {
+                                        window.dispatch_action(Box::new(show.clone()), cx)
+                                    }),
+                            )
+                            .when(chat.can_cancel(), |row| {
+                                row.child(
+                                    Button::new(
+                                        "hub-stop",
+                                        if russian {
+                                            "Остановить попытку"
+                                        } else {
+                                            "Stop attempt"
+                                        },
+                                    )
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            if chat.can_cancel() {
+                                                thread
+                                                    .read(cx)
+                                                    .connection()
+                                                    .clone()
+                                                    .cancel(&session, cx)
+                                                    .log_err();
+                                            }
+                                        },
+                                    ),
+                                )
+                            }),
+                    );
+                }
+                parent
+            })
             .children(self.render_new_user_onboarding(window, cx))
             .map(|parent| match self.visible_surface() {
                 VisibleSurface::Uninitialized if !self.has_open_project(cx) => {

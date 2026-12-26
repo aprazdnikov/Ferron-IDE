@@ -156,7 +156,7 @@ impl Chat {
                     frame["params"] = json!({"sessionId":session,"prompt":[{"type":"text","text":text}],"_meta":{"hub":{"operation_id":operation}}});
                 } else {
                     ensure!(
-                        link.run_token.is_some() || (link.run.is_none() && state.prompt.is_some()),
+                        link.run_token.is_some() || state.prompt.is_some(),
                         "No linked run"
                     );
                     frame["params"] = json!({"sessionId":session});
@@ -168,7 +168,9 @@ impl Chat {
                 let Some((id, _)) = &state.permission else {
                     return Ok(String::new());
                 };
-                ensure!(Some(id) == frame.get("id"), "Wrong permission response");
+                if Some(id) != frame.get("id") {
+                    return Ok(String::new());
+                }
                 let outcome = &frame["result"]["outcome"];
                 ensure!(
                     outcome["outcome"] == "cancelled"
@@ -182,6 +184,52 @@ impl Chat {
                 state.permission = None;
             }
             _ => bail!("Unsupported Hub chat method"),
+        }
+        Ok(serde_json::to_string(&frame)?)
+    }
+
+    pub fn can_cancel(&self) -> bool {
+        self.valid.load(Ordering::Acquire)
+            && self.state().is_ok_and(|state| {
+                state.prompt.is_some()
+                    || state
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.run_token.is_some())
+            })
+    }
+
+    pub fn presented(&self, line: &str) -> Result<String> {
+        self.incoming(line)?;
+        let mut frame: Value = serde_json::from_str(line)?;
+        if frame["method"] == "session/request_permission"
+            && frame["params"]["_meta"]["hub"]["kind"] == "plan"
+        {
+            let metadata = &frame["params"]["_meta"]["hub"];
+            let execution: hub_protocol::review::Execution =
+                serde_json::from_value(metadata["execution"].clone())?;
+            ensure!(
+                execution.policy == "configured"
+                    && execution.approval == "provider"
+                    && execution.network
+                    && std::path::Path::new(&execution.cli).is_absolute(),
+                "Invalid execution"
+            );
+            let description = format!(
+                "{} · {} · {} · {} · approval={} · network={}\n{}\n{}",
+                execution.agent,
+                execution.cli,
+                execution.model.as_deref().unwrap_or("?"),
+                execution.policy,
+                execution.approval,
+                execution.network,
+                execution.checks.join("\n"),
+                metadata["prompt"].as_str().context("Missing prompt")?
+            );
+            let tool = &mut frame["params"]["toolCall"];
+            tool["content"] =
+                json!([{"type":"content","content":{"type":"text","text":description}}]);
+            tool["title"] = json!(description);
         }
         Ok(serde_json::to_string(&frame)?)
     }
@@ -419,6 +467,15 @@ mod tests {
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;
         assert!(chat.outgoing(&json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}).to_string())?.is_empty());
+        let next = permission.replace("9,", "10,");
+        chat.incoming(&next)?;
+        assert!(
+            chat.outgoing(
+                &json!({"id":9,"result":{"outcome":{"outcome":"cancelled"}}}).to_string()
+            )?
+            .is_empty()
+        );
+        assert!(!chat.outgoing(&json!({"id":10,"result":{"outcome":{"outcome":"selected","optionId":"reject_once"}}}).to_string())?.is_empty());
         let historic = completed.to_string().replace("\"one\"", "null");
         chat.incoming(&historic)?;
         assert!(
@@ -430,3 +487,30 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(feature = "ferron")]
+#[derive(Clone, gpui::Action)]
+#[action(namespace=agent_hub,no_json,no_register)]
+pub struct OpenChat {
+    pub chat: Arc<Chat>,
+    pub resume: Option<String>,
+}
+#[cfg(feature = "ferron")]
+impl PartialEq for OpenChat {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.chat, &other.chat) && self.resume == other.resume
+    }
+}
+impl Chat {
+    pub fn task_id(&self) -> &str {
+        &self.task
+    }
+    pub fn instructions(&self) -> &str {
+        &self.first_prompt
+    }
+}
+
+#[cfg(feature = "ferron")]
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace=agent_hub,no_json,no_register)]
+pub struct ShowTask(pub OpenChat);

@@ -496,3 +496,8 @@ impl AgentServer for HubAgentServer {
         })
     }
 }
+
+#[cfg(target_os = "linux")]
+pub use agent_hub::client::acp::OpenChat;
+#[cfg(target_os = "linux")]
+pub use agent_hub::client::acp::ShowTask;

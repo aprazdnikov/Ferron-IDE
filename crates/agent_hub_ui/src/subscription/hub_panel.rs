@@ -354,6 +354,20 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     workspace.register_action(|workspace, _: &editor::ReviewSelection, window, cx| {
         attach_selection(workspace, SelectionAction::Review, window, cx);
     });
+    workspace.register_action(
+        |workspace, action: &agent_hub::client::acp::ShowTask, window, cx| {
+            if let Some(panel) = workspace.panel::<HubPanel>(cx)
+                && action.0.chat.check().is_ok()
+            {
+                workspace.focus_panel::<HubPanel>(window, cx);
+                if let Some((_, board)) = &panel.read(cx).live.clone() {
+                    board.update(cx, |board, cx| {
+                        board.show_chat_task(&action.0.chat, window, cx)
+                    });
+                }
+            }
+        },
+    );
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);
     });

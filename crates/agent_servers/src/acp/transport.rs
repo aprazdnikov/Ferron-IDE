@@ -143,7 +143,7 @@ fn spawn_command(
                         debug_log.record_line(AcpDebugMessageDirection::Incoming, &line)
                     }
                     #[cfg(target_os = "linux")]
-                    Wire::Hub(chat) => chat.incoming(&line).map_err(io::Error::other)?,
+                    Wire::Hub(chat) => return chat.presented(&line).map_err(io::Error::other),
                 }
                 Ok(line)
             }

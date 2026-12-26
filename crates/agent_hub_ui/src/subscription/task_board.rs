@@ -1,3 +1,4 @@
+mod collaboration;
 mod context_preview;
 mod inbox;
 mod prepared;
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    Collaborate(collaboration::ButtonAction),
     Git(prepared::Action),
     Context(context_preview::ButtonAction),
     Decision(inbox::Action),
@@ -377,6 +379,8 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    collaboration: Option<collaboration::FormState>,
+    chats: HashMap<String, Arc<agent_hub::client::acp::Chat>>,
     git: Option<prepared::Flow>,
     pub(super) git_in_flight: bool,
     contexts: context_preview::Drafts,
@@ -428,6 +432,7 @@ impl Board {
             this.refresh_messages(cx);
             if this.snapshot(cx).is_none() {
                 this.copies.clear();
+                this.close_extensions();
             }
             if this.confirmation.as_ref().is_some_and(|plan| {
                 this.snapshot(cx)
@@ -520,6 +525,8 @@ impl Board {
             git_in_flight: false,
             contexts: Default::default(),
             inbox: None,
+            collaboration: None,
+            chats: HashMap::default(),
             queues: Default::default(),
             overview: false,
             source,
@@ -1695,6 +1702,7 @@ impl Form<Control> for Board {
             return;
         }
         match control {
+            Control::Collaborate(action) => self.collaborate(action, &snapshot, window, cx),
             Control::Context(action) => {
                 if let Err(message) = self.context_action(action, snapshot, window, cx) {
                     self.message = Some(message);
@@ -2070,6 +2078,12 @@ impl Render for Board {
         let Some(snapshot) = self.snapshot(cx) else {
             return body;
         };
+        if self.collaboration.is_some() {
+            body = body.child(self.render_collaboration(&mut route, window, cx));
+            route.previous.clear();
+            self.route = route;
+            return body;
+        }
         if !self.busy {
             self.recover_creation(&snapshot, cx);
             if !self.busy {
@@ -2224,6 +2238,14 @@ impl Render for Board {
         }
         if self.queues.stopping.is_some() {
             body = body.child(Label::new(label("Waiting for task to stop")).color(Color::Warning));
+        }
+        if snapshot.configured_context
+            && !self.contexts.open
+            && self.inbox.is_none()
+            && !self.queues.open
+            && self.source.read(cx).working_selection(cx).is_some()
+        {
+            body = body.child(self.extension_buttons(&snapshot, &mut route, window, cx));
         }
         if self.contexts.open {
             body = body.child(self.render_context(&snapshot, &mut route, window, cx));

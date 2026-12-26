@@ -45,7 +45,28 @@ impl Feature {
     }
 }
 
+#[derive(Clone)]
+pub struct Scoped<T> {
+    scope: Uuid,
+    value: T,
+}
+impl<T> std::ops::Deref for Scoped<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+impl<T> Scoped<T> {
+    fn check(&self, scope: Uuid) -> Result<()> {
+        ensure!(self.scope == scope, "Session changed");
+        Ok(())
+    }
+}
+pub type Version = Scoped<wire::Version>;
+pub type TemplatePlan = Scoped<wire::TemplatePlan>;
+
 pub struct Session {
+    scope: Uuid,
     endpoint: Endpoint,
     connection: Connection,
     project: Resolved,
@@ -86,6 +107,7 @@ impl Session {
             directory,
             valid,
             proposal: None,
+            scope: Uuid::new_v4(),
             pending: None,
         };
         session.refresh(feature)?;
@@ -156,7 +178,7 @@ impl Session {
                 && detail.git_mode.as_deref() == Some("workspace"),
             "Chat unavailable"
         );
-        let prompt = if resume {
+        let prompt = if resume && !detail.attempts.is_empty() {
             String::new()
         } else {
             detail
@@ -190,7 +212,13 @@ impl Session {
         ensure!(rules.project_id == self.project.project_id, "Wrong project");
         Ok(rules)
     }
-    fn verify(&mut self, execution: &Execution, revision: u64, verify: bool) -> Result<()> {
+    fn verify(
+        &mut self,
+        execution: &Execution,
+        options: &TaskOptions,
+        revision: u64,
+        verify: bool,
+    ) -> Result<()> {
         let rules = self.rules()?;
         ensure!(rules.rules_revision.0 == revision, "Rules changed");
         let command = rules
@@ -212,12 +240,14 @@ impl Session {
                     .agents()?
                     .iter()
                     .any(|item| item.backend == execution.agent
-                        && item.cli.as_ref() == Some(&execution.cli)),
+                        && item.cli.as_ref() == Some(&execution.cli)
+                        && options.model.as_ref().or(item.model.as_ref())
+                            == execution.model.as_ref()),
             "Executor changed"
         );
         Ok(())
     }
-    pub fn catalog(&mut self) -> Result<Vec<wire::Version>> {
+    pub fn catalog(&mut self) -> Result<Vec<Version>> {
         self.refresh(Feature::Templates)?;
         let catalog = self
             .connection
@@ -227,13 +257,16 @@ impl Session {
             })
             .map_err(failure)?;
         self.check(Feature::Templates)?;
-        Ok(catalog.items)
+        Ok(catalog
+            .items
+            .into_iter()
+            .map(|value| Scoped {
+                scope: self.scope,
+                value,
+            })
+            .collect())
     }
-    pub fn template(
-        &mut self,
-        template: wire::Template,
-        revision: u64,
-    ) -> Result<wire::TemplatePlan> {
+    pub fn template(&mut self, template: wire::Template, revision: u64) -> Result<TemplatePlan> {
         self.refresh(Feature::Templates)?;
         let rules_revision = self.rules()?.rules_revision;
         self.check(Feature::Templates)?;
@@ -249,16 +282,24 @@ impl Session {
             .map_err(failure)?;
         self.verify(
             &plan.execution,
+            &plan.template.options,
             plan.rules_revision.0,
             plan.template.verification,
         )?;
-        Ok(plan)
+        Ok(Scoped {
+            scope: self.scope,
+            value: plan,
+        })
     }
-    pub fn save(&mut self, plan: wire::TemplatePlan) -> Result<wire::Change> {
+    pub fn save(&mut self, plan: TemplatePlan) -> Result<wire::Change> {
+        plan.check(self.scope)?;
+        let plan = plan.value;
+        ensure!(plan.project_id == self.project.project_id, "Wrong project");
         self.check(Feature::Templates)?;
         ensure!(self.pending.is_none(), "Unresolved write");
         self.verify(
             &plan.execution,
+            &plan.template.options,
             plan.rules_revision.0,
             plan.template.verification,
         )?;
@@ -271,7 +312,8 @@ impl Session {
         }));
         self.reconcile_template()
     }
-    pub fn delete(&mut self, version: &wire::Version) -> Result<wire::Change> {
+    pub fn delete(&mut self, version: &Version) -> Result<wire::Change> {
+        version.check(self.scope)?;
         self.check(Feature::Templates)?;
         ensure!(
             self.pending.is_none() && !version.builtin && version.template.is_some(),
@@ -287,6 +329,9 @@ impl Session {
     }
     pub fn reconcile_template(&mut self) -> Result<wire::Change> {
         self.check(Feature::Templates)?;
+        if self.connection.client.view().is_none() {
+            self.refresh(Feature::Templates)?;
+        }
         let result = match &self.pending {
             Some(Write::Save(request)) => self.connection.client.call(request.clone()),
             Some(Write::Delete(request)) => self.connection.client.call(request.clone()),
@@ -369,7 +414,12 @@ impl Session {
             .client
             .call(request.clone())
             .map_err(failure)?;
-        self.verify(&plan.execution, plan.rules_revision.0, !selection.opinion)?;
+        self.verify(
+            &plan.execution,
+            &request.options,
+            plan.rules_revision.0,
+            !selection.opinion,
+        )?;
         self.proposal = Some((request, plan.clone()));
         Ok(plan)
     }
@@ -389,7 +439,12 @@ impl Session {
         );
         self.eligible(&request)?;
         let assign = request.action == "tasks.assign";
-        self.verify(&plan.execution, plan.rules_revision.0, assign)?;
+        self.verify(
+            &plan.execution,
+            &request.options,
+            plan.rules_revision.0,
+            assign,
+        )?;
         self.check(Feature::Handoff)?;
         let operation = OperationId(Uuid::new_v4());
         let result = if assign {
@@ -431,11 +486,13 @@ impl Session {
         self.verify_result(receipt)
     }
     pub fn reconnect(&mut self, valid: Arc<AtomicBool>) -> Result<()> {
+        self.proposal = None;
+        self.endpoint.validate()?;
         ensure!(self.directory.matches(&self.root), "Project changed");
         let mut fresh = Self::open(self.endpoint.clone(), &self.root, valid, self.feature)?;
         ensure!(
             self.directory.matches(&fresh.root)
-                && self.project.repository_id == fresh.project.repository_id,
+                && self.project.canonical_root == fresh.project.canonical_root,
             "Project changed"
         );
         let project = fresh.project.project_id.clone();
@@ -455,6 +512,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn template_material_cannot_cross_sessions() {
+        let origin = Uuid::new_v4();
+        let item = Scoped {
+            scope: origin,
+            value: "same title and revision",
+        };
+        assert!(item.check(origin).is_ok());
+        assert!(item.check(Uuid::new_v4()).is_err());
+    }
     #[test]
     fn permission_groups_are_independent() {
         assert_eq!(
