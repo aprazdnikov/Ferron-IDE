@@ -921,7 +921,12 @@ impl Board {
                                     if !this.target_current(&choice, &now, cx) {
                                         return this.notify_stale_choice(cx);
                                     }
-                                    this.attach_selection(choice.intent, window, cx);
+                                    if now.configured_context {
+                                        this.contexts.choice = Some(choice);
+                                        cx.notify();
+                                    } else {
+                                        this.attach_selection(choice.intent, window, cx);
+                                    }
                                     return;
                                 }
                                 if matches!(action, Action::Retry(_)) {
@@ -2605,6 +2610,36 @@ impl Render for Board {
                                 cx,
                             ),
                         );
+                    } else if snapshot.configured_context && self.action == Action::Start {
+                        if self.show_prompt(&snapshot)
+                            && self.git_home(cx).is_some()
+                            && (allowed(card, "tasks.preview") || allowed(card, "git.preview"))
+                        {
+                            body = body.child(route.button(
+                                Control::Git(prepared::Action::Access),
+                                Button::new(
+                                    "access-git",
+                                    "Git · tasks.read + tasks.write + git.prepare",
+                                ),
+                                window,
+                                cx,
+                            ));
+                            if snapshot.configured_context {
+                                body = body.child(route.button(
+                                    Control::Git(prepared::Action::WorkspaceAccess),
+                                    Button::new(
+                                        "workspace-access",
+                                        if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
+                                            "Без Git · tasks.read + tasks.write"
+                                        } else {
+                                            "Workspace · tasks.read + tasks.write"
+                                        },
+                                    ),
+                                    window,
+                                    cx,
+                                ));
+                            }
+                        }
                     } else if allowed(card, "tasks.preview") {
                         if self.context_available(&snapshot, card, cx)
                             || self.has_context(&snapshot, &card.task_id, cx)

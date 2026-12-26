@@ -64,7 +64,16 @@ pub(super) fn failure(error: Error) -> anyhow::Error {
     }
 }
 
+#[derive(Clone)]
+struct ExistingTask {
+    task_id: String,
+    agent: String,
+    options: hub_protocol::TaskOptions,
+    mode: Option<Mode>,
+}
+
 pub struct Stand {
+    existing: Option<ExistingTask>,
     agents: Vec<hub_protocol::AgentInfo>,
     selected: Option<hub_protocol::AgentInfo>,
     explicit_model: bool,
@@ -211,6 +220,7 @@ impl Stand {
             selected: None,
             explicit_model: false,
             git_access,
+            existing: None,
             creation: None,
             checkout: None,
             endpoint,
@@ -238,14 +248,15 @@ impl Stand {
     pub fn root(&self) -> &str {
         &self.project.actual_root
     }
-    pub fn repository(&self) -> &str {
-        &self.project.repository_id
-    }
+
     pub fn explicit_model(&self) -> bool {
         self.explicit_model
     }
     pub fn choose(&mut self, index: usize, explicit_model: bool) -> Result<()> {
-        ensure!(self.creation.is_none(), "Task already submitted");
+        ensure!(
+            self.creation.is_none() && self.existing.is_none(),
+            "Task already submitted"
+        );
         let selected = self.agents.get(index).context("Unknown agent")?.clone();
         if explicit_model {
             let mut options = default_options();
@@ -435,6 +446,7 @@ impl Stand {
         replacement.checkout = self.checkout.clone();
         replacement.explicit_model = self.explicit_model;
         replacement.selected = self.selected.clone();
+        replacement.existing = self.existing.clone();
         replacement.creation = self.creation.clone();
         if let Some(command) = &mut replacement.creation {
             command.project_id = replacement.project.project_id.clone();
@@ -764,9 +776,14 @@ impl Stand {
         ensure!(
             current.iter().any(|item| item.backend == selection.backend
                 && item.model == selection.model
-                && item.mode == selection.mode),
+                && item.mode == selection.mode
+                && item.cli == selection.cli),
             "Agent changed"
         );
+        if let Some(task) = &self.existing {
+            ensure!(task.agent == selection.backend, "Wrong agent");
+            return Ok((task.agent.clone(), task.options.clone()));
+        }
         let mut options = default_options();
         if self.explicit_model {
             options.model = selection.model.clone();
@@ -913,14 +930,124 @@ impl Stand {
         Ok(())
     }
 
-    pub fn check_ready(&mut self, git: Option<&(Plan, Outcome)>) -> Result<()> {
+    pub fn open_task(&mut self, card: &hub_protocol::Card, prompt: &str) -> Result<Option<Mode>> {
+        ensure!(
+            self.working() && self.creation.is_none() && self.existing.is_none(),
+            "Task already selected"
+        );
+        self.check()?;
+        let detail = self
+            .connection
+            .client
+            .call(GetTask {
+                project_id: self.project.project_id.clone(),
+                task_id: card.task_id.clone(),
+            })
+            .map_err(failure)?;
+        let mode = task_mode(&detail)?;
+        ensure!(
+            mode.is_some() == self.git_access
+                && detail.task.status == hub_protocol::TaskStatus::Planned
+                && !detail.task.archived
+                && detail.task.task_id == card.task_id
+                && detail.task.title == card.title
+                && detail.task.revision.0 == card.revision.0
+                && detail.prompt.as_deref() == Some(prompt)
+                && detail.attempts.is_empty(),
+            "Task changed"
+        );
+        let agent = detail.backend.context("Missing agent")?;
+        let options = detail.options.unwrap_or_else(default_options);
+        ensure!(
+            hub_protocol::context::configured(&agent, &options),
+            "Agent changed"
+        );
+        let selection = self
+            .agents
+            .iter()
+            .find(|item| item.backend == agent)
+            .context("Agent unavailable")?;
+        self.selected = Some(selection.clone());
+        self.existing = Some(ExistingTask {
+            task_id: card.task_id.clone(),
+            agent,
+            options,
+            mode,
+        });
+        Ok(mode)
+    }
+
+    fn task_owner(&self, id: &str) -> Result<(&str, &hub_protocol::TaskOptions, Option<Mode>)> {
+        if let Some(task) = &self.existing {
+            ensure!(task.task_id == id, "Task changed");
+            return Ok((&task.agent, &task.options, task.mode));
+        }
+        let command = self.creation.as_ref().context("Unknown task origin")?;
+        Ok((&command.agent, &command.options, command.git_mode))
+    }
+
+    fn check_card(&mut self, query: &ContextPreview, queue: bool) -> Result<()> {
+        let allowed = |actions: &[String]| {
+            actions.iter().any(|name| name == "tasks.preview")
+                && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
+        };
+        let current = |card: &hub_protocol::Card| {
+            card.task_id == query.task_id
+                && card.revision.0 == query.expected_revision.0
+                && !card.archived
+                && allowed(&card.allowed_actions)
+        };
+        ensure!(
+            self.connection
+                .client
+                .view()
+                .is_some_and(|view| view.tasks.iter().any(current)),
+            "Task preview unavailable"
+        );
+        let detail = self
+            .connection
+            .client
+            .call(GetTask {
+                project_id: query.project_id.clone(),
+                task_id: query.task_id.clone(),
+            })
+            .map_err(failure)?;
+        ensure!(current(&detail.task), "Task changed");
+        if self.working() {
+            let (agent, _, mode) = self.task_owner(&query.task_id)?;
+            ensure!(
+                detail.backend.as_deref() == Some(agent)
+                    && task_mode(&detail)? == mode
+                    && detail.task.status == hub_protocol::TaskStatus::Planned
+                    && detail.attempts.is_empty(),
+                "Wrong task origin"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn check_ready(
+        &mut self,
+        git: Option<&(Plan, Outcome)>,
+        query: &ContextPreview,
+        result: &ContextPlan,
+        queue: bool,
+    ) -> Result<()> {
         self.check()?;
         ensure!(
             git.is_some() == self.git_access && self.supports_prepared(),
             "Wrong execution mode"
         );
         if self.working() {
-            self.executor()?;
+            let (agent, options) = self.executor()?;
+            ensure!(
+                agent == query.agent
+                    && options.model == query.options.model
+                    && self.selected().and_then(|item| item.cli.as_deref())
+                        == result.context.access["cli"].as_str(),
+                "Agent changed"
+            );
+            self.check_card(query, queue)?;
             if let Some((plan, ready)) = git {
                 ensure!(self.checkout.is_some(), "Missing prepared checkout");
                 self.verify_target(plan, ready)?;
@@ -937,8 +1064,8 @@ impl Stand {
         sources: Vec<hub_protocol::context::Source>,
     ) -> Result<ContextPreview> {
         let (agent, options) = if self.working() {
-            let command = self.creation.as_ref().context("Unknown task origin")?;
-            (command.agent.clone(), command.options.clone())
+            let (agent, options, _) = self.task_owner(&task_id)?;
+            (agent.to_owned(), options.clone())
         } else {
             ensure!(!sources.is_empty(), "Missing context");
             (
@@ -997,10 +1124,11 @@ impl Stand {
         }
         ensure!(!queue || self.can_enqueue(), "Queue unavailable");
         if self.working() {
-            (query.agent, query.options) = self.executor()?;
-            let created = self.creation.as_ref().context("Unknown task origin")?;
+            let (agent, options) = self.executor()?;
             ensure!(
-                created.agent == query.agent && created.options.model == query.options.model,
+                query.agent == agent
+                    && query.options.model == options.model
+                    && self.task_owner(&query.task_id)?.2 == git.map(|(plan, _)| plan.mode),
                 "Agent changed"
             );
         }
@@ -1014,37 +1142,7 @@ impl Stand {
             }
             .into();
         }
-        let allowed = |actions: &[String]| {
-            actions.iter().any(|name| name == "tasks.preview")
-                && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
-        };
-        ensure!(
-            self.connection
-                .client
-                .view()
-                .is_some_and(
-                    |view| view.tasks.iter().any(|card| card.task_id == query.task_id
-                        && card.revision.0 == query.expected_revision.0
-                        && !card.archived
-                        && allowed(&card.allowed_actions))
-                ),
-            "Task preview unavailable"
-        );
-        let card = self
-            .connection
-            .client
-            .call(GetTask {
-                project_id: query.project_id.clone(),
-                task_id: query.task_id.clone(),
-            })
-            .map_err(failure)?
-            .task;
-        ensure!(
-            card.revision.0 == query.expected_revision.0
-                && !card.archived
-                && allowed(&card.allowed_actions),
-            "Task changed"
-        );
+        self.check_card(&query, queue)?;
         if self.working()
             && let Some((plan, ready)) = git
         {
@@ -1063,6 +1161,15 @@ impl Stand {
             })
         }
         .map_err(failure)?;
+        if self.working() {
+            ensure!(
+                self.selected().and_then(|item| item.cli.as_deref())
+                    == result.context.access["cli"].as_str()
+                    && serde_json::to_value(&rules)?
+                        == serde_json::to_value(&result.context.rules)?,
+                "Execution changed"
+            );
+        }
         let target = &result.context.target;
         ensure!(
             if let Some((plan, ready)) = git {
@@ -1276,7 +1383,11 @@ fn available_agents(
         .agents
         .into_iter()
         .filter(|agent| {
-            agent.state == "available"
+            agent
+                .cli
+                .as_deref()
+                .is_some_and(|cli| Path::new(cli).is_absolute() && !cli.contains(char::is_control))
+                && agent.state == "available"
                 && agent.authorization.as_deref() != Some("unauthorized")
                 && hub_protocol::context::configured(&agent.backend, &default_options())
         })
@@ -1362,4 +1473,13 @@ fn receipt_recovery_requires_same_physical_root() -> Result<()> {
     std::fs::create_dir(&first)?;
     assert!(!recovery_project(&directory, &resolved(&first)?));
     Ok(())
+}
+
+fn task_mode(detail: &hub_protocol::GetTaskReply) -> Result<Option<Mode>> {
+    match detail.git_mode.as_deref() {
+        Some("workspace") => Ok(None),
+        Some("isolated") => Ok(Some(Mode::Isolated)),
+        Some("shared") => Ok(Some(Mode::Shared)),
+        _ => bail!("Unknown task mode"),
+    }
 }

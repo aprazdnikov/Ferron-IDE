@@ -356,7 +356,7 @@ impl Flow {
                     anyhow::bail!("Source changed: {path}");
                 }
                 if let Err(error) = stand
-                    .check_ready(ready.git.as_ref())
+                    .check_ready(ready.git.as_ref(), query, plan, queue)
                     .and_then(|_| validate())
                 {
                     self.stage = Stage::Ready(ready.clone());
@@ -827,6 +827,23 @@ impl Board {
         } else {
             None
         };
+        let existing =
+            if self.git.is_none() && snapshot.configured_context && self.selected.is_some() {
+                let Some(card) = self.card(snapshot) else {
+                    return self.notify_stale_choice(cx);
+                };
+                if self.action != super::Action::Start
+                    || !self.show_prompt(snapshot)
+                    || self.unsaved_task(card, cx).is_some()
+                {
+                    self.message = Some("Context changed. Review again");
+                    cx.notify();
+                    return;
+                }
+                Some(card.clone())
+            } else {
+                None
+            };
         let state = self.git.take();
         self.git_in_flight = state.is_some();
         self.busy = true;
@@ -863,12 +880,38 @@ impl Board {
             );
             let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
+            let stage = if let Some(card) = existing {
+                let mode = stand.open_task(&card, &prompt)?;
+                let id = card.task_id;
+                if let Some(mode) = mode {
+                    let review = stand.preview(
+                        id.clone(),
+                        rules.rules_revision,
+                        format!("review/task-{id}"),
+                    )?;
+                    ensure!(
+                        review.plan().mode == mode
+                            && review.plan().expected_revision.0 == card.revision.0,
+                        "Task changed"
+                    );
+                    Stage::Review(review)
+                } else {
+                    ensure!(rules.git.is_none(), "Incompatible rules");
+                    Stage::Ready(Destination {
+                        task_id: id,
+                        revision: card.revision,
+                        git: None,
+                    })
+                }
+            } else {
+                Stage::Choose
+            };
             Ok::<_, anyhow::Error>(Flow {
                 stand: Some(stand),
                 rules,
                 title,
                 prompt,
-                stage: Stage::Choose,
+                stage,
                 error: None,
                 reconnect: false,
                 evicted: false,
