@@ -851,6 +851,47 @@ mod tests {
     }
 
     #[test]
+    fn contradictory_rereads_do_not_share_a_fingerprint() -> Result<()> {
+        let rows = include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/review.jsonl");
+        let answer = |id: &str| -> Result<serde_json::Value> {
+            for row in rows.lines() {
+                let frame: serde_json::Value = serde_json::from_str(row)?;
+                if frame.get("id").and_then(|value| value.as_str()) == Some(id)
+                    && let Some(result) = frame.get("result")
+                {
+                    return Ok(result.clone());
+                }
+            }
+            anyhow::bail!("Missing example")
+        };
+        let delta: wire::Patch = serde_json::from_value(answer("503")?)?;
+        let mut current = ResultView {
+            summary: serde_json::from_value(answer("501")?)?,
+            all: wire::Patch {
+                scope: Scope::AllChanges,
+                ..delta.clone()
+            },
+            delta,
+            report: serde_json::from_value(answer("505")?)?,
+        };
+        let original = current.fingerprint()?;
+        current.summary.revision.0 += 1;
+        current.summary.allowed_actions.clear();
+        current.summary.history.clear();
+        assert_eq!(current.fingerprint()?, original);
+        let mut other = current.clone();
+        other.delta.text.push_str("different");
+        assert_ne!(other.fingerprint()?, original);
+        current.report.checks.push(wire::Check {
+            command: None,
+            passed: false,
+            output: "different".into(),
+        });
+        assert_ne!(current.fingerprint()?, original);
+        Ok(())
+    }
+
+    #[test]
     fn rejects_old_rework_attempt() -> Result<()> {
         let operation = Uuid::new_v4();
         let pending = Pending {

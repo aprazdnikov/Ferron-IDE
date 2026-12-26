@@ -632,6 +632,22 @@ mod tests {
     }
 
     #[test]
+    fn preview_preserves_index_bytes_after_same_content_save() -> Result<()> {
+        smol::block_on(async {
+            let home = tempfile::tempdir()?;
+            let (source, target, base) = make(home.path(), "calc", "41\n").await?;
+            fs::write(source.join("calc"), "47\n")?;
+            let index = target.join(".git/index");
+            let before = fs::read(&index)?;
+            fs::write(target.join("replacement"), "41\n")?;
+            fs::rename(target.join("replacement"), target.join("calc"))?;
+            Transfer::inspect(&source, &target, &base).await?;
+            assert_eq!(before, fs::read(index)?);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn same_branch_clone_cannot_replace_the_registered_checkout() -> Result<()> {
         smol::block_on(async {
             let home = tempfile::tempdir()?;
