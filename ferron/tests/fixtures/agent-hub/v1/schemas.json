@@ -11967,6 +11967,46 @@
               "pattern": "^[0-9]+$",
               "type": "string"
             },
+            "Execution": {
+              "properties": {
+                "agent": {
+                  "type": "string"
+                },
+                "approval": {
+                  "type": "string"
+                },
+                "checks": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "cli": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "network": {
+                  "type": "boolean"
+                },
+                "policy": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "agent",
+                "cli",
+                "policy",
+                "approval",
+                "network",
+                "checks"
+              ],
+              "type": "object"
+            },
             "Plan": {
               "properties": {
                 "allowed_actions": {
@@ -11980,6 +12020,16 @@
                     "$ref": "#/$defs/Comment"
                   },
                   "type": "array"
+                },
+                "execution": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Execution"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "expected_revision": {
                   "$ref": "#/$defs/Counter"

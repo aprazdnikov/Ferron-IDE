@@ -878,6 +878,32 @@ impl Render for Live {
                         }
                     }
                     if let Some((plan, _)) = &self.plan {
+                        if let Some(execution) = plan.execution() {
+                            let ru = matches!(language, UiLanguage::Russian);
+                            let model = execution.model.as_deref().unwrap_or(if ru {
+                                "Модель неизвестна"
+                            } else {
+                                "Unknown model"
+                            });
+                            let network = match (ru, execution.network) {
+                                (true, true) => "Возможен доступ к сети",
+                                (true, false) => "Без сети",
+                                (false, true) => "Network access possible",
+                                (false, false) => "Offline",
+                            };
+                            let approval = if ru {
+                                "Подтверждения"
+                            } else {
+                                "Approvals"
+                            };
+                            let checks = if ru { "Проверки" } else { "Checks" };
+                            let unknown = if ru {
+                                "Провайдер неизвестен"
+                            } else {
+                                "Unknown provider"
+                            };
+                            view=view.child(div().text_sm().child(format!("{} · {} · {model} · {}\n{unknown} · {network} · {approval} · {}\n{checks} · {}",execution.agent,execution.cli,execution.policy,execution.approval,execution.checks.join("\n"))));
+                        }
                         view = view
                             .children(
                                 plan.prompt()
@@ -1166,7 +1192,9 @@ impl Live {
                                 .map_or_else(|| "—".into(), |status| status.to_string()),
                             crate::context::checked_output(&report)
                         ),
-                        _ => UiLanguage::current(cx).translate("Review changed. Preview again.").to_string(),
+                        _ => UiLanguage::current(cx)
+                            .translate("Review changed. Preview again.")
+                            .to_string(),
                     };
                 }
                 cx.notify()

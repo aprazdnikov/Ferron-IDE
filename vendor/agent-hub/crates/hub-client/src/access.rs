@@ -78,6 +78,9 @@ impl Session {
 }
 
 pub trait Call: Method {
+    fn validate_selection(_response: &Self::Output) -> bool {
+        true
+    }
     fn selected(&self) -> bool {
         Self::CAPABILITY == "agents.select"
     }
@@ -392,7 +395,18 @@ impl Call for hub_protocol::review::Get {}
 impl Call for hub_protocol::review::Diff {}
 impl Call for hub_protocol::review::Checks {}
 impl Call for hub_protocol::review::File {}
-impl Call for hub_protocol::review::Preview {}
+impl Call for hub_protocol::review::Preview {
+    fn validate_selection(response: &Self::Output) -> bool {
+        response.execution.as_ref().is_some_and(|e| {
+            e.policy == "configured"
+                && e.approval == "provider"
+                && e.network
+                && !e.cli.trim().is_empty()
+                && !e.agent.trim().is_empty()
+                && e.checks.iter().all(|c| !c.trim().is_empty())
+        })
+    }
+}
 impl Call for hub_protocol::review::Rework {}
 impl Call for hub_protocol::review::Accept {}
 

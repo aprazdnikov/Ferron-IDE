@@ -275,6 +275,14 @@ impl<R: BufRead, W: Write> Client<R, W> {
             self.disconnect_project();
         }
         let result = self.exchange(&params).and_then(|mut reply| {
+            if self
+                .welcome
+                .as_ref()
+                .is_some_and(|h| h.capabilities.iter().any(|c| c == "agents.select"))
+                && !M::validate_selection(&reply)
+            {
+                return Err(Kind::StaleResult.into());
+            }
             if let Err(kind) = params.accept(&mut reply, &mut self.access, (self.clock)()) {
                 self.disconnect_project();
                 return Err(kind.into());

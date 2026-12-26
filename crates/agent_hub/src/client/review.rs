@@ -171,6 +171,9 @@ pub struct Confirmation {
     issued: Instant,
 }
 impl Confirmation {
+    pub fn execution(&self) -> Option<&wire::Execution> {
+        self.plan.execution.as_ref()
+    }
     pub fn prompt(&self) -> &str {
         &self.plan.prompt
     }

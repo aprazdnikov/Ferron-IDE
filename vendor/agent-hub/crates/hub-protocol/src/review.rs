@@ -59,7 +59,8 @@ scoped!(Report {checks:Vec<Check>,review:String});
 scoped!(File { artifact_id: String, offset: u32, limit: NonZeroU32 });
 scoped!(Chunk { artifact_id: String, offset: u32, total: u32, hex: String });
 scoped!(Preview {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>});
-scoped!(Plan {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,prompt:String,allowed_actions:Vec<String>});
+record!(Execution {agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>});
+scoped!(Plan {execution:Option<Execution>,expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,prompt:String,allowed_actions:Vec<String>});
 scoped!(Rework {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,operation_id:OperationId});
 scoped!(Accept { expected_revision: Counter, rules_revision: Counter, operation_id: OperationId });
 impl Response for Summary {}

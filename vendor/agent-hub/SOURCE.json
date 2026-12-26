@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/aprazdnikov/agent-hub-rs",
-  "commit": "675d1b4504fe8419875bd3a98e46ca73e08b0d98",
+  "commit": "a7c8097e28ae7d941063291be5432140c8bd8991",
   "ipc": "1.0",
   "license": "MIT",
   "changes": "Only library sources, manifests and LICENSE. Minimal workspace manifest. Omitted hub-core dev-dependency.",
-  "manifest_sha256": "b9007c8aefbb21e3e1b4d24978eb998fb0f29ec65e98d2df191a208294bbc087"
+  "manifest_sha256": "f9a31563d6f45c8901d857e03f2eebc7ecc9cfd56a2205c5fff5d43dc47b4972"
 }

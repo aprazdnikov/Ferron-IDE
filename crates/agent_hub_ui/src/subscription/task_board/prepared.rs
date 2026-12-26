@@ -1414,11 +1414,37 @@ impl Board {
                 body = body.child(div().text_sm().child(format!(
                     "{operation} · {} B UTF-8\n{details}\n{} · {} · #{}\n{}",
                     plan.context.prompt_bytes,
-                    plan.plan.model.as_deref().unwrap_or_default(),
+                    plan.plan.model.as_deref().unwrap_or(if ru {
+                        "Модель неизвестна"
+                    } else {
+                        "Unknown model"
+                    }),
                     plan.context.access,
                     plan.context.rules.rules_revision.0,
                     plan.context.rules.text
                 )));
+                if flow.stand.as_ref().is_some_and(Stand::working) {
+                    let checks = if ru { "Проверки" } else { "Checks" };
+                    let commands = plan
+                        .context
+                        .verification
+                        .get("checks")
+                        .and_then(|items| items.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|item| item.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    body = body.child(div().text_sm().child(format!(
+                        "{} · {checks} · {}",
+                        plan.plan.agent,
+                        if commands.is_empty() {
+                            "—"
+                        } else {
+                            &commands
+                        }
+                    )));
+                }
                 for (source, info) in query.sources.iter().zip(&plan.context.sources) {
                     let fragment = crate::context::Fragment {
                         local: None,

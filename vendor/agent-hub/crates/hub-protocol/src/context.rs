@@ -223,6 +223,7 @@ pub struct ContextPlan {
 }
 impl Response for ContextPlan {}
 
+#[must_use]
 pub fn configured(agent: &str, options: &super::TaskOptions) -> bool {
     matches!(agent, "codex" | "claude" | "qwen" | "opencode" | "hermes" | "pi")
         && options.mode.is_none()
@@ -306,7 +307,8 @@ impl ContextPreview {
         } else {
             configured(&self.agent, &self.options)
                 && p.policy == "configured"
-                && p.model == self.options.model
+                && (self.options.model.is_none() || p.model == self.options.model)
+                && configured(&self.agent, &c.options)
                 && c.options.mode.is_none()
         };
         selection
@@ -387,7 +389,7 @@ impl ContextPreview {
             self.rules_revision,
             self.action,
             self.agent,
-            self.options.model,
+            if self.fixture_options() { &self.options.model } else { &r.plan.model },
             self.options.mode,
             self.options.effort,
             self.target.repository_id,
@@ -651,13 +653,13 @@ impl ContextPlan {
             && actions == &[method.name()]
             && self.plan.preview_id.strip_prefix("context:confirm:").is_some_and(|s| !s.is_empty())
             && self.context.confirmation.as_ref().is_some_and(|c| c.ttl_ms == 300_000)
-            && !rules.enabled
             && !rules.isolate_new_tasks
-            && rules.workflow.is_none()
+            && (self.plan.policy == "configured" || (!rules.enabled && rules.workflow.is_none()))
             && if self.context.target.target.base == "prepared" {
                 rules.git.is_some() && rules.rules_revision.0 > 0
             } else {
-                rules.git.is_none() && rules.rules_revision.0 == 0
+                rules.git.is_none()
+                    && (self.plan.policy == "configured" || rules.rules_revision.0 == 0)
             }
     }
 }
