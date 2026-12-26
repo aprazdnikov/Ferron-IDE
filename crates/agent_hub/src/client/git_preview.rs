@@ -1619,3 +1619,33 @@ fn task_mode(detail: &hub_protocol::GetTaskReply) -> Result<Option<Mode>> {
         _ => bail!("Unknown task mode"),
     }
 }
+
+#[test]
+fn existing_checkout_requires_fresh_matching_evidence() -> Result<()> {
+    let saved = serde_json::json!({
+        "task_id":"8","revision":"4","rules_revision":"2","repository_id":"repo",
+        "actual_root":"/tmp/A","mode":"isolated","branch":"topic","sha":"b".repeat(40)
+    });
+    let target: PreparedCheckout = serde_json::from_value(saved.clone())?;
+    let matches = |current: Option<&PreparedCheckout>| {
+        matches_prepared(Some(&target), current, hub_protocol::Counter(2))
+    };
+    assert!(matches(Some(&target)));
+    assert!(!matches(None));
+    for field in [
+        "task_id",
+        "revision",
+        "rules_revision",
+        "repository_id",
+        "actual_root",
+        "mode",
+        "branch",
+        "sha",
+    ] {
+        let mut changed = saved.clone();
+        changed[field] = "9".into();
+        let other: PreparedCheckout = serde_json::from_value(changed)?;
+        assert!(!matches(Some(&other)), "{field}");
+    }
+    Ok(())
+}
