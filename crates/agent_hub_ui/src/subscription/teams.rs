@@ -1,6 +1,6 @@
 use super::Subscription;
 use crate::memory::field;
-use agent_hub::client::teams::{Decision, Pending, Response};
+use agent_hub::client::teams::{Decision, Pending, Receipts, Response};
 use agent_hub::client::{
     repositories::Repository,
     teams::{Draft, Scope, Session, State, allows, wire::*},
@@ -100,6 +100,8 @@ pub(super) struct Tab {
     pub(super) session_id: uuid::Uuid,
     source: Entity<Subscription>,
     valid: Arc<AtomicBool>,
+    receipts: Receipts,
+    recovery: Option<uuid::Uuid>,
     session: Option<Session>,
     state: Option<State>,
     task: Option<String>,
@@ -144,6 +146,7 @@ impl Tab {
     pub(super) fn new(
         source: Entity<Subscription>,
         session_id: uuid::Uuid,
+        receipts: Receipts,
         cx: &mut Context<Self>,
     ) -> Self {
         let owner = source.read(cx).owner.entity_id();
@@ -202,6 +205,8 @@ impl Tab {
             source,
             session_id,
             valid: Arc::new(AtomicBool::new(true)),
+            receipts,
+            recovery: None,
             session: None,
             state: None,
             task: None,
@@ -319,6 +324,10 @@ impl Tab {
         let valid = self.valid.clone();
         self.error = None;
         let endpoint = source.endpoint(&selection, cx);
+        let receipts = self.receipts.clone();
+        let recovery = self
+            .recovery
+            .or_else(|| self.session.as_ref().and_then(Session::pending));
         if matches!(
             action,
             Action::Access(_) | Action::Select(_) | Action::Discover
@@ -339,7 +348,13 @@ impl Tab {
             self.state = None;
             cx.spawn(async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { Scope::discover(&endpoint?) })
+                    .background_spawn(async move {
+                        let endpoint = endpoint?;
+                        anyhow::Ok((
+                            Scope::discover(&endpoint)?,
+                            receipts.operation(&endpoint, &root)?,
+                        ))
+                    })
                     .await;
                 this.update(cx, |this, cx| {
                     this.busy = false;
@@ -347,7 +362,10 @@ impl Tab {
                         return;
                     }
                     match result {
-                        Ok(scopes) => this.scopes = scopes,
+                        Ok((scopes, pending)) => {
+                            this.scopes = scopes;
+                            this.recovery = pending;
+                        }
                         Err(_) => {
                             this.error = Some(
                                 "Could not refresh data. Check access, project and Hub version.",
@@ -440,9 +458,18 @@ impl Tab {
             let result = cx
                 .background_spawn(async move {
                     let mut session = match action {
-                        Action::Access(scope) => Session::open(endpoint?, &root, valid, scope)?,
+                        Action::Access(scope) => {
+                            Session::open(endpoint?, &root, valid, scope, receipts)?
+                        }
+                        Action::Recover => receipts.restore(
+                            endpoint?,
+                            &root,
+                            valid,
+                            recovery.ok_or_else(|| anyhow::anyhow!("No operation"))?,
+                        )?,
                         _ => prior.ok_or_else(|| anyhow::anyhow!("No session"))?,
                     };
+                    let confirming = matches!(action, Action::Confirm(_) | Action::Preview(_));
                     let work = (|| -> anyhow::Result<_> {
                         let preview = match action {
                             Action::Office => {
@@ -473,10 +500,14 @@ impl Tab {
                         anyhow::ensure!(preview.is_none() || proposal.is_some(), "Preview expired");
                         Ok((state, proposal))
                     })();
-                    let (state, preview) = match work {
-                        Ok(tuple) => tuple,
+                    let (state, preview, failure) = match work {
+                        Ok((state, preview)) => (state, preview, None),
                         Err(error) if session.pending().is_some() => {
                             return anyhow::Ok((session, None, None, Vec::new(), Some(error)));
+                        }
+                        Err(error) if confirming => {
+                            session.discard_preview();
+                            (session.read(task.as_deref())?, None, Some(error))
                         }
                         Err(error) => return Err(error),
                     };
@@ -500,7 +531,7 @@ impl Tab {
                             copies.push((id.clone(), binding));
                         }
                     }
-                    anyhow::Ok((session, Some(state), preview, copies, None))
+                    anyhow::Ok((session, Some(state), preview, copies, failure))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -543,6 +574,7 @@ impl Tab {
                                 Some("Action unavailable. Refresh the plan and check permissions.");
                         }
 
+                        this.recovery = session.pending();
                         this.session = Some(session);
                         this.state = state;
                         this.copies = copies;
@@ -618,7 +650,10 @@ impl Render for Tab {
         if let Some(error) = self.error {
             body = body.child(Label::new(tr(error)).color(Color::Warning));
         }
-        if let Some(operation) = self.session.as_ref().and_then(Session::pending) {
+        if let Some(operation) = self
+            .recovery
+            .or_else(|| self.session.as_ref().and_then(Session::pending))
+        {
             return body.child(Label::new(operation.to_string())).child(button(
                 tr("Check receipt with renewed access").into(),
                 Action::Recover,

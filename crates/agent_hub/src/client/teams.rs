@@ -56,7 +56,57 @@ impl Scope {
                 .all(|action| welcome.capabilities.contains(action))
     }
 }
+#[derive(Clone, Default)]
+pub struct Receipts(Arc<std::sync::Mutex<Vec<Outstanding>>>);
+#[derive(Clone)]
+struct Outstanding {
+    endpoint: Endpoint,
+    directory: Directory,
+    scope: Scope,
+    command: Command,
+}
+impl Receipts {
+    fn find(&self, endpoint: &Endpoint, root: &Path) -> Result<Option<Outstanding>> {
+        let entries = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt store unavailable"))?;
+        Ok(entries
+            .iter()
+            .find(|entry| entry.endpoint.same_profile(endpoint) && entry.directory.matches(root))
+            .cloned())
+    }
+    pub fn operation(&self, endpoint: &Endpoint, root: &Path) -> Result<Option<Uuid>> {
+        Ok(self
+            .find(endpoint, root)?
+            .map(|entry| entry.command.operation().0))
+    }
+    pub fn restore(
+        &self,
+        endpoint: Endpoint,
+        root: &Path,
+        valid: Arc<AtomicBool>,
+        operation: Uuid,
+    ) -> Result<Session> {
+        let entry = self
+            .find(&endpoint, root)?
+            .context("No matching operation")?;
+        ensure!(
+            operation == entry.command.operation().0,
+            "Operation changed"
+        );
+        entry.endpoint.validate()?;
+        let mut session = Session::open(endpoint, root, valid, entry.scope, self.clone())?;
+        ensure!(
+            session.directory.same_directory(&entry.directory) && entry.directory.matches(root),
+            "Project changed"
+        );
+        session.pending = Some(entry.command);
+        Ok(session)
+    }
+}
 pub struct Session {
+    receipts: Receipts,
     proposal: Option<(Draft, Preview)>,
     pending: Option<Command>,
     endpoint: Endpoint,
@@ -86,6 +136,7 @@ impl Session {
         root: &Path,
         valid: Arc<AtomicBool>,
         scope: Scope,
+        receipts: Receipts,
     ) -> Result<Self> {
         let directory = Directory::capture(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
@@ -93,6 +144,7 @@ impl Session {
         let (project, _binding) =
             grant(&mut connection, root, &directory, &valid, scope.actions())?;
         let mut session = Self {
+            receipts,
             proposal: None,
             pending: None,
             endpoint,
@@ -604,6 +656,26 @@ impl Session {
     fn send(&mut self, command: Command) -> Result<()> {
         self.check()?;
         ensure!(self.pending.is_none(), "Receipt pending");
+        {
+            let mut entries = self
+                .receipts
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Receipt store unavailable"))?;
+            ensure!(
+                !entries
+                    .iter()
+                    .any(|entry| entry.endpoint.same_profile(&self.endpoint)
+                        && entry.directory.same_directory(&self.directory)),
+                "Receipt pending"
+            );
+            entries.push(Outstanding {
+                endpoint: self.endpoint.clone(),
+                directory: self.directory.clone(),
+                scope: self.scope,
+                command: command.clone(),
+            });
+        }
         self.pending = Some(command.clone());
         let client = &mut self.connection.client;
         let result = match command.clone() {
@@ -618,34 +690,31 @@ impl Session {
         match result {
             Ok(receipt) => {
                 command.check(&self.project_id, &receipt)?;
-                self.pending = None;
+                self.finish_receipt()?;
                 Ok(())
             }
             Err(error) => {
                 if matches!(&error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,Kind::Unknown|Kind::OutcomeUnknown))
                 {
-                    self.pending = None;
+                    self.finish_receipt()?;
                 }
                 Err(failure(error))
             }
         }
     }
+    fn finish_receipt(&mut self) -> Result<()> {
+        let operation = self.pending().context("Missing operation")?;
+        self.receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt store unavailable"))?
+            .retain(|entry| entry.command.operation().0 != operation);
+        self.pending = None;
+        Ok(())
+    }
     pub fn recover(&mut self) -> Result<()> {
         self.check()?;
         let command = self.pending.clone().context("No pending command")?;
-        let fresh = Self::open(
-            self.endpoint.clone(),
-            &self.root,
-            self.valid.clone(),
-            self.scope,
-        )?;
-        self.check()?;
-        ensure!(
-            self.directory.same_directory(&fresh.directory),
-            "Different project"
-        );
-        self.connection = fresh.connection;
-        self.project_id = fresh.project_id;
         let receipt = self
             .connection
             .client
@@ -655,7 +724,7 @@ impl Session {
             })
             .map_err(failure)?;
         command.check(&self.project_id, &receipt)?;
-        self.pending = None;
+        self.finish_receipt()?;
         Ok(())
     }
 }

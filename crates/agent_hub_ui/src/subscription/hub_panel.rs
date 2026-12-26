@@ -300,6 +300,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             focus,
             filter: Filter::Running,
             teams: None,
+            receipts: Default::default(),
         }
     });
     let panel_id = hub.entity_id();
@@ -424,6 +425,7 @@ struct HubPanel {
     focus: FocusHandle,
     filter: Filter,
     teams: Option<Entity<super::teams::Tab>>,
+    receipts: agent_hub::client::teams::Receipts,
 }
 
 impl HubPanel {
@@ -802,8 +804,9 @@ impl Render for HubPanel {
                 .is_none_or(|tab| tab.read(cx).session_id != snapshot.session_id)
             {
                 let source = self.source.clone();
-                self.teams =
-                    Some(cx.new(|cx| super::teams::Tab::new(source, snapshot.session_id, cx)));
+                self.teams = Some(cx.new(|cx| {
+                    super::teams::Tab::new(source, snapshot.session_id, self.receipts.clone(), cx)
+                }));
             }
             list = list.children(self.teams.clone());
         } else if rows.is_empty() {

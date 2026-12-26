@@ -394,6 +394,9 @@ impl Endpoint {
         Ok(endpoint)
     }
 
+    pub(super) fn same_profile(&self, other: &Self) -> bool {
+        self.profile == other.profile && self.directory.same_directory(&other.directory)
+    }
     pub(super) fn validate(&self) -> Result<()> {
         let metadata = fs::symlink_metadata(&self.home)?;
         ensure!(
