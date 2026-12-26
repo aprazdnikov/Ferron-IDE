@@ -36,3 +36,19 @@ repository_id, worktree and relative path. source git means observed Git
 changes, not proof of authorship. observed_at is Unix milliseconds as a
 decimal string. Clear after 15 seconds, disconnect, revoke or project change.
 Empty changes are conclusive only with complete=true.
+
+Read Catalog.rules_revision and Catalog.revision (present with task_id)
+for repositories.preview independently of teams. Card offers teams.plan
+and repositories.list by grant, tasks.stop while live. Use Office for
+desktop.open, Plan for teams.start, teams.resume, teams.handoff and
+tasks.stop, Catalog for tasks.set_repositories. A confirmation additionally
+requires the corresponding action in Preview.
+
+For planner-generated starts send steps=[] and expect an empty plan.
+For explicit starts verify the exact ordered steps. For resume and
+handoff send steps=[] and display the stored steps from the response.
+Team previews list the chosen group first, then the other two floors.
+Show roles including cli, backend, model, mode, effort and availability,
+limitations, checks and repository root/base_sha before consent. Null
+values are unknown. Handoff receipts have active=null even during work.
+They record only a scheduling change. Refresh Plan for the live token.

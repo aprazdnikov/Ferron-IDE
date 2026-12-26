@@ -9,7 +9,7 @@ macro_rules! record {
  };
 }
 record!(Teams { project_id: ProjectId });
-record!(Role {role:String,backend:String,model:Option<String>,available:bool});
+record!(Role {role:String,backend:String,model:Option<String>,cli:Option<String>,mode:Option<String>,effort:Option<String>,available:bool});
 record!(Team {group:String,name:String,specialty:String,available:bool,reason:Option<String>,roles:Vec<Role>});
 record!(Office {project_id:ProjectId,enabled:bool,teams:Vec<Team>,allowed_actions:Vec<String>});
 record!(PlanQuery { project_id: ProjectId, task_id: String });
@@ -36,10 +36,10 @@ record!(Change {
 });
 record!(Check { command: String, passed: bool });
 record!(Repository {repository_id:String,root:String,worktree:Option<String>,branch:Option<String>,base_sha:Option<String>,read_only:bool,complete:bool,checks:Vec<Check>,changes:Vec<Change>});
-record!(Catalog {project_id:ProjectId,task_id:Option<String>,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
+record!(Catalog {project_id:ProjectId,task_id:Option<String>,revision:Option<Counter>,rules_revision:Counter,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
 record!(Item { repository_id: String, read_only: bool });
 record!(RepositoryPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,mode:String,items:Vec<Item>});
-record!(Preview {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,preview_id:String,action:String,prompt:String,teams:Vec<Team>,steps:Vec<Step>,repositories:Vec<Repository>,checks:Vec<String>,allowed_actions:Vec<String>});
+record!(Preview {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,preview_id:String,action:String,prompt:String,teams:Vec<Team>,steps:Vec<Step>,repositories:Vec<Repository>,checks:Vec<String>,limitations:Vec<String>,allowed_actions:Vec<String>});
 record!(Open { project_id: ProjectId, target: String });
 record!(Opened { project_id: ProjectId, target: String, opened: bool });
 impl Response for Opened {}
@@ -89,14 +89,61 @@ confirm!(SetRepositories, RepositoryPreview);
 fn valid(plan: &Preview, task: &str, action: &str, revision: Counter, rules: Counter) -> bool {
     plan.task_id == task
         && plan.action == action
-        && plan.allowed_actions.contains(&plan.action)
+        && plan.allowed_actions == [action]
+        && unique_repos(&plan.repositories)
         && !plan.preview_id.is_empty()
         && plan.revision.0 == revision.0
         && plan.rules_revision.0 == rules.0
 }
+fn unique_repos(repos: &[Repository]) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    repos.iter().all(|v| !v.repository_id.is_empty() && ids.insert(&v.repository_id))
+}
+fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
+    let mut groups = std::collections::BTreeSet::new();
+    let mut routed = std::collections::BTreeSet::new();
+    let mut floors = std::collections::BTreeSet::new();
+    r.teams.len() == 3
+        && r.teams.iter().all(|t| {
+            matches!(t.group.as_str(), "north" | "south" | "lobby") && groups.insert(&t.group)
+        })
+        && r.teams[0].group == q.group
+        && r.teams[0].available
+        && match q.action.as_str() {
+            "teams.start" => {
+                serde_json::to_value(&q.steps).ok() == serde_json::to_value(&r.steps).ok()
+                    && (q.steps.is_empty()
+                        || (q.dispatch == "parallel"
+                            && q.steps.len() == 2
+                            && q.steps.iter().all(|s| {
+                                s.depends_on.is_empty()
+                                    && floors.insert(&s.group)
+                                    && s.repository_id.as_ref().is_some_and(|id| routed.insert(id))
+                            })))
+            }
+            "teams.resume" => q.steps.is_empty() && q.step.is_some_and(|i| i < r.steps.len()),
+            "teams.handoff" => {
+                q.steps.is_empty()
+                    && q.run_token.is_some()
+                    && q.transfer.as_ref().is_none_or(|t| {
+                        r.teams.iter().any(|g| g.available && g.group == t.target)
+                            && t.steps.as_ref().is_none_or(|v| v.iter().all(|i| *i < r.steps.len()))
+                    })
+            }
+            _ => false,
+        }
+        && r.steps.iter().enumerate().all(|(i, s)| {
+            s.depends_on.iter().all(|d| *d < i)
+                && r.teams.iter().any(|t| t.group == s.group && t.available)
+                && s.repository_id.as_ref().is_none_or(|id| {
+                    r.repositories.iter().any(|v| v.repository_id == *id && !v.read_only)
+                })
+        })
+}
 fn catalog(q: &Repositories, r: &Catalog) -> bool {
     let mut ids = std::collections::BTreeSet::new();
     q.task_id == r.task_id
+        && q.task_id.is_some() == r.revision.is_some()
         && r.repositories.iter().all(|repo| {
             !repo.repository_id.is_empty()
                 && ids.insert(&repo.repository_id)
@@ -129,7 +176,7 @@ macro_rules! methods {
 methods! {
  Teams=>Office,"teams.list","teams",|q,r|q.project_id,r.teams.iter().all(|t|!t.group.is_empty());
  PlanQuery=>Plan,"teams.plan","teams",|q,r|q.project_id,q.task_id==r.task_id && r.steps.iter().enumerate().all(|(i,s)|s.index==i && s.step.depends_on.iter().all(|d|*d<i));
- TeamPreview=>Preview,"teams.preview","teams",|q,r|q.project_id,valid(r,&q.task_id,&q.action,q.expected_revision,q.rules_revision);
+ TeamPreview=>Preview,"teams.preview","teams",|q,r|q.project_id,valid(r,&q.task_id,&q.action,q.expected_revision,q.rules_revision) && team_plan(q,r);
  Repositories=>Catalog,"repositories.list","repositories",|q,r|q.project_id,catalog(q,r);
  RepositoryPreview=>Preview,"repositories.preview","repositories",|q,r|q.project_id,valid(r,&q.task_id,"tasks.set_repositories",q.expected_revision,q.rules_revision) && r.repositories.len()==q.items.len() && q.items.iter().zip(&r.repositories).all(|(i,v)|i.repository_id==v.repository_id && i.read_only==v.read_only);
  Open=>Opened,"desktop.open","teams",|q,r|q.project_id,q.target=="office" && r.target==q.target && r.opened;

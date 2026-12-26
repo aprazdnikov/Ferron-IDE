@@ -185,6 +185,19 @@
                 },
                 "type": "array"
               },
+              "revision": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Counter"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rules_revision": {
+                "$ref": "#/$defs/Counter"
+              },
               "task_id": {
                 "type": [
                   "string",
@@ -194,6 +207,7 @@
             },
             "required": [
               "project_id",
+              "rules_revision",
               "repositories",
               "allowed_actions"
             ],
@@ -490,6 +504,12 @@
                 },
                 "type": "array"
               },
+              "limitations": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "preview_id": {
                 "type": "string"
               },
@@ -539,6 +559,7 @@
               "steps",
               "repositories",
               "checks",
+              "limitations",
               "allowed_actions"
             ],
             "type": "object"
@@ -608,6 +629,24 @@
               },
               "backend": {
                 "type": "string"
+              },
+              "cli": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "model": {
                 "type": [
@@ -1415,6 +1454,24 @@
               "backend": {
                 "type": "string"
               },
+              "cli": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "model": {
                 "type": [
                   "string",
@@ -2008,6 +2065,12 @@
                 },
                 "type": "array"
               },
+              "limitations": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "preview_id": {
                 "type": "string"
               },
@@ -2057,6 +2120,7 @@
               "steps",
               "repositories",
               "checks",
+              "limitations",
               "allowed_actions"
             ],
             "type": "object"
@@ -2126,6 +2190,24 @@
               },
               "backend": {
                 "type": "string"
+              },
+              "cli": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "model": {
                 "type": [
