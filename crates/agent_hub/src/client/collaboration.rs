@@ -312,7 +312,7 @@ impl Session {
                 rules_revision,
                 template,
             })
-            .map_err(failure)?;
+            .map_err(template_error)?;
         self.verify(
             &plan.execution,
             &plan.template.options,
@@ -373,7 +373,7 @@ impl Session {
         if result.is_ok() || result.as_ref().is_err_and(rejected) {
             self.pending = None;
         }
-        result.map_err(failure)
+        result.map_err(template_error)
     }
 }
 
@@ -418,6 +418,24 @@ fn validate_checks(rules: &Rules, checks: &[String], policy: Checks) -> Result<(
 fn same_model(explicit: Option<&str>, inherited: Option<&str>, shown: Option<&str>) -> bool {
     explicit.or(inherited) == shown
 }
+#[derive(Debug)]
+pub struct TemplateChanged;
+impl std::fmt::Display for TemplateChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Template changed")
+    }
+}
+impl std::error::Error for TemplateChanged {}
+
+fn template_error(error: hub_client::Error) -> anyhow::Error {
+    if matches!(&error, hub_client::Error::Remote(remote) if remote.data.kind == hub_protocol::Kind::StaleRevision)
+    {
+        anyhow::anyhow!(TemplateChanged)
+    } else {
+        failure(error)
+    }
+}
+
 fn rejected(error: &hub_client::Error) -> bool {
     matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,hub_protocol::Kind::OutcomeUnknown|hub_protocol::Kind::Unknown))
 }

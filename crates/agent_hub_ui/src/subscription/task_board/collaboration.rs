@@ -24,6 +24,7 @@ pub(super) enum ButtonAction {
     Remove(usize),
     Delete,
     Refresh,
+    Adopt(usize),
     Recover,
 }
 use ButtonAction as Click;
@@ -125,6 +126,7 @@ pub(super) struct FormState {
     values: [String; 4],
     deleting: Option<Version>,
     failed: bool,
+    conflict: bool,
     revision: u64,
     original: String,
     options: TaskOptions,
@@ -272,6 +274,7 @@ impl Board {
             "Project changed"
         );
         if let Click::Access(feature) = action {
+            let russian = matches!(UiLanguage::current(cx), UiLanguage::Russian);
             let id = if feature == Feature::Templates {
                 String::new()
             } else {
@@ -285,9 +288,18 @@ impl Board {
                 data: Data::default(),
                 fields: [
                     field("ID", 1, window, cx),
-                    field("Title", 1, window, cx),
-                    field("Instructions", 5, window, cx),
-                    field("Model", 1, window, cx),
+                    field(if russian { "Название" } else { "Title" }, 1, window, cx),
+                    field(
+                        if russian {
+                            "Поручение"
+                        } else {
+                            "Instructions"
+                        },
+                        5,
+                        window,
+                        cx,
+                    ),
+                    field(if russian { "Модель" } else { "Model" }, 1, window, cx),
                 ],
                 agent: String::new(),
                 mode: "workspace".into(),
@@ -300,6 +312,7 @@ impl Board {
                 values: Default::default(),
                 deleting: None,
                 failed: false,
+                conflict: false,
                 revision: 0,
                 original: String::new(),
                 options: TaskOptions {
@@ -372,7 +385,20 @@ impl Board {
                 };
                 return Ok(());
             }
+            Click::Adopt(index) => {
+                let key = form.fields[0].read(cx).text(cx);
+                let version = form.data.catalog.get(index).context("Missing version")?;
+                ensure!(
+                    version.template_id == key && !version.builtin,
+                    "Template changed"
+                );
+                form.original = key;
+                form.revision = version.revision.0;
+                form.conflict = false;
+                return Ok(());
+            }
             Click::Edit(index) => {
+                form.conflict = false;
                 let version = form.data.catalog.get(index).context("Missing version")?;
                 let template = version.template.as_ref().context("Missing template")?;
                 form.original = version.template_id.clone();
@@ -510,6 +536,8 @@ impl Board {
                     Ok(Output::Loaded(data)) => form.data = data,
                     Ok(output) => form.preview = Some(output),
                     Err(error) => {
+                        form.conflict =
+                            error.is::<agent_hub::client::collaboration::TemplateChanged>();
                         if agent_hub::client::git_preview::needs_access(&error) {
                             form.data = Data::default();
                         }
@@ -562,6 +590,14 @@ impl Board {
                 ))
                 .color(Color::Warning),
             );
+        } else if form.conflict {
+            body = body.child(
+                Label::new(tr(
+                    "Template changed. Refresh and compare with your draft.",
+                    "Сценарий изменился. Обновите список и сравните с черновиком.",
+                ))
+                .color(Color::Warning),
+            );
         } else if form.failed {
             body=body.child(Label::new(tr("Unavailable or changed. Check access, rules and revision. Draft retained.","Недоступно или изменилось. Проверьте доступ, правила и редакцию. Черновик сохранён.")).color(Color::Warning));
         }
@@ -604,13 +640,66 @@ impl Board {
         }
         let templates = form.feature == Feature::Templates;
         if templates {
+            let key = form.fields[0].read(cx).text(cx);
             for (index, version) in form.data.catalog.iter().enumerate() {
+                if !version.builtin
+                    && version.template_id == key
+                    && version.revision.0
+                        != if key == form.original {
+                            form.revision
+                        } else {
+                            0
+                        }
+                {
+                    body = body.child(Label::new(format!(
+                        "{} · {}",
+                        tr("Saved revision", "Сохранённая редакция"),
+                        version.revision.0
+                    )));
+                    if let Some(saved) = &version.template {
+                        body = body.child(Label::new(format!(
+                            "{} · {} · {} · {:?} · {} · {}\n{}",
+                            saved.title,
+                            saved.backend,
+                            saved.git_mode,
+                            saved.options,
+                            saved.verification,
+                            saved.reviewer.as_deref().unwrap_or("—"),
+                            saved.instruction
+                        )));
+                    } else {
+                        body = body.child(Label::new(tr("Deleted", "Удалён")));
+                    }
+                    button!(
+                        Click::Adopt(index),
+                        tr(
+                            "Keep draft on this revision",
+                            "Оставить черновик на этой редакции"
+                        ),
+                        false
+                    );
+                }
                 if let Some(template) = &version.template {
                     button!(
                         Click::Edit(index),
                         format!(
                             "{} · {} · {}",
-                            template.title, template.template_id, version.revision.0
+                            if version.builtin && russian {
+                                match template.template_id.as_str() {
+                                    "tests" => "Тесты",
+                                    "review" => "Ревью",
+                                    "architecture" => "Архитектура",
+                                    "dependencies" => "Зависимости",
+                                    "performance" => "Производительность",
+                                    "documentation" => "Документация",
+                                    "ci" => "Непрерывная интеграция",
+                                    _ => &template.title,
+                                }
+                            } else {
+                                &template.title
+                            },
+                            template.template_id,
+                            version.revision.0
                         ),
                         form.original == template.template_id
                     );
