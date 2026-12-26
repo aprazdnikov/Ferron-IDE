@@ -42,10 +42,11 @@ def trace():
         owner.connect(str(home / sub))
         ids = {}
         files = {}
+        previews = 0
         chunks = 0
 
         def copy(src, dst, req):
-            nonlocal dropped, unknown, chunks
+            nonlocal dropped, unknown, chunks, previews
             try:
                 for line in src.makefile("rb"):
                     obj = json.loads(line)
@@ -69,6 +70,23 @@ def trace():
                             },
                         }
                         line = (json.dumps(obj) + "\n").encode()
+                    if (
+                        case == "bounds"
+                        and method == "review.preview"
+                        and "result" in obj
+                    ):
+                        previews += 1
+                        if previews == 2:
+                            obj = {
+                                "id": obj["id"],
+                                "jsonrpc": "2.0",
+                                "error": {
+                                    "code": -32000,
+                                    "message": "Request rejected",
+                                    "data": {"kind": "limit_exceeded"},
+                                },
+                            }
+                            line = (json.dumps(obj) + "\n").encode()
                     if case == "limits":
                         if method == "results.get" and "result" in obj:
                             item = next(
@@ -346,6 +364,82 @@ def main():
     click(116, 817)
     cap("inputs")
     click(155, 883)
+    if case == "bounds":
+
+        def frames():
+            return [
+                json.loads(line)
+                for line in (out / "trace.jsonl").read_text().splitlines()
+            ]
+
+        def fill(text):
+            sp.run(
+                ["xclip", "-selection", "clipboard"], input=text.encode(), check=True
+            )
+            click(155, 883)
+            x("key", "ctrl+a")
+            x("key", "ctrl+v")
+            time.sleep(0.6)
+            click(111, 998)
+
+        exact = "Я" * 8154
+
+        def size(text):
+            comments = [
+                {
+                    "path": "label.txt",
+                    "side": "old",
+                    "line": 1,
+                    "fragment": "subtotal",
+                    "text": text,
+                }
+            ]
+            return len(
+                json.dumps(comments, ensure_ascii=False, separators=(",", ":")).encode()
+            )
+
+        assert (size(exact), size(exact + "x")) == (16384, 16385)
+        fill(exact + "x")
+        cap("local-limit")
+        assert not any(row.get("method") == "review.preview" for row in frames())
+        fill(exact)
+        cap("exact")
+        click(111, 998)
+        cap("remote-limit")
+        fill("Corrected")
+        cap("corrected")
+        close()
+        stop()
+        records = frames()
+        # Request IDs restart when the IDE reconnects after the first run.
+        records = records[
+            next(
+                index
+                for index, row in enumerate(records)
+                if row.get("method") == "review.preview"
+            ) :
+        ]
+        previews = [row for row in records if row.get("method") == "review.preview"]
+        assert [row["params"]["comments"][0]["text"] for row in previews] == [
+            exact,
+            exact,
+            "Corrected",
+        ]
+        for row in previews:
+            comments = row["params"]["comments"]
+            assert len(
+                json.dumps(comments, ensure_ascii=False, separators=(",", ":")).encode()
+            ) == size(comments[0]["text"])
+        assert [
+            row.get("error", {}).get("data", {}).get("kind", "ok")
+            for row in records
+            if "method" not in row
+            and row.get("id") in {request["id"] for request in previews}
+        ] == ["ok", "limit_exceeded", "ok"]
+        assert sum(row.get("method") == "access.request" for row in records) == 2
+        assert not any(row.get("method") == "tasks.rework" for row in records)
+        print("PASS 16385 local rejection, 16384 accepted, remote limit and correction")
+        return
     if case == "limits":
         sp.run(
             ["xclip", "-selection", "clipboard"],
