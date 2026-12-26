@@ -37,11 +37,43 @@ pub struct ResultView {
     pub report: wire::Report,
 }
 impl ResultView {
+    pub fn key(&self) -> (String, u32, String) {
+        (
+            self.summary.task_id.clone(),
+            self.summary.run.get(),
+            self.summary.snapshot_id.clone(),
+        )
+    }
+    pub fn fingerprint(&self) -> Result<[u8; 32]> {
+        let summary = &self.summary;
+        Ok(Sha256::digest(serde_json::to_vec(&(
+            &summary.snapshot_id,
+            &summary.summary,
+            &summary.files,
+            &summary.attachments,
+            &summary.sha,
+            &summary.base,
+            &summary.branch,
+            &summary.mode,
+            &self.delta.text,
+            &self.delta.files,
+            self.delta.state,
+            &self.all.text,
+            &self.all.files,
+            self.all.state,
+            &self.report.checks,
+            &self.report.review,
+        ))?)
+        .into())
+    }
+
     pub fn allows(&self, method: &str) -> bool {
-        self.summary
-            .allowed_actions
-            .iter()
-            .any(|name| name == method)
+        self.summary.attempt.state != hub_protocol::RunState::Unknown
+            && self
+                .summary
+                .allowed_actions
+                .iter()
+                .any(|name| name == method)
     }
 }
 macro_rules! address{
@@ -54,6 +86,7 @@ pub struct Pending {
     pub operation: Uuid,
     task: String,
     revision: u64,
+    run: u32,
     rework: bool,
 }
 impl Pending {
@@ -62,18 +95,19 @@ impl Pending {
             operation: Uuid::new_v4(),
             task: summary.task_id.clone(),
             revision: summary.revision.0,
+            run: summary.run.get(),
             rework,
         }
     }
     fn matches(&self, receipt: &Receipt) -> bool {
         receipt.operation_id.0 == self.operation
             && receipt.task.task_id == self.task
-            && receipt.task.revision.0 > self.revision
+            && Some(receipt.task.revision.0) == self.revision.checked_add(1)
             && if self.rework {
-                receipt
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.task_id == self.task)
+                receipt.active.as_ref().is_some_and(|active| {
+                    active.task_id == self.task
+                        && active.run.is_some_and(|run| run.get() > self.run)
+                })
             } else {
                 receipt.active.is_none() && receipt.task.status == TaskStatus::Accepted
             }
@@ -98,13 +132,30 @@ impl Session {
             "Wrong fixture"
         );
         let directory = Directory::capture(root)?;
-        let endpoint = Endpoint::isolated("review", home)?;
+        let trace = home.join("trace");
+        let endpoint = Endpoint::isolated(
+            "review",
+            if std::env::var_os("FERRON_TEST_REVIEW_TRACE").is_some()
+                && home.join("review-stand").is_file()
+            {
+                &trace
+            } else {
+                home
+            },
+        )?;
         let mut connection = endpoint.connect_review_test()?;
         let client = &mut connection.client;
         let path = root.to_str().context("Invalid root")?.to_owned();
-        let actions = ["tasks.read", "tasks.write", "git.prepare", "review"]
-            .map(String::from)
-            .to_vec();
+        let actions = [
+            "tasks.read",
+            "tasks.write",
+            "messages",
+            "interactions",
+            "git.prepare",
+            "review",
+        ]
+        .map(String::from)
+        .to_vec();
         ensure!(
             valid.load(Ordering::Acquire) && directory.matches(root),
             "Access revoked"
@@ -341,10 +392,7 @@ impl Session {
             self.connection.client.call(address!(Accept,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,operation_id:operation))
         };
         if let Err(hub_client::Error::Remote(error)) = &response
-            && !matches!(
-                error.data.kind,
-                hub_protocol::Kind::OutcomeUnknown | hub_protocol::Kind::OperationConflict
-            )
+            && !matches!(error.data.kind, hub_protocol::Kind::OutcomeUnknown)
         {
             *pending = None;
         }
@@ -467,4 +515,23 @@ mod tests {
         assert!(validate_comments(patch, &comments).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn rejects_old_rework_attempt() -> Result<()> {
+    let operation = Uuid::new_v4();
+    let pending = Pending {
+        operation,
+        task: "3".into(),
+        run: 1,
+        revision: 7,
+        rework: true,
+    };
+    let mut receipt: Receipt = serde_json::from_value(
+        serde_json::json!({"project_id":"p1","task":{"task_id":"3","status":"needs_review","revision":"8","title":"Fix","archived":false,"allowed_actions":[]},"active":{"task_id":"3","run":2,"role":"agent","run_token":"new"},"operation_id":operation}),
+    )?;
+    assert!(pending.matches(&receipt));
+    receipt.active.as_mut().context("missing active")?.run = NonZeroU32::new(1);
+    assert!(!pending.matches(&receipt));
+    Ok(())
 }

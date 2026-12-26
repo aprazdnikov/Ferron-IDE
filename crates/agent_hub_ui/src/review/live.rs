@@ -44,7 +44,7 @@ pub(super) fn init(cx: &mut App) {
                     cx.subscribe(&trust, move |this: &mut Live, _, event, cx| {
                         if matches!(event, TrustedWorktreesEvent::Restricted(target, _) if target == &store) {
                             this.valid.store(false, Ordering::Release);
-                            this.session = None;
+                            this.clear_projection();
                             this.plan = None;
                             this.transfer = None;
                             cx.notify();
@@ -70,7 +70,7 @@ pub(super) fn init(cx: &mut App) {
                     all: false,
                     busy: false,
                     message: "",
-                    drafts: BTreeMap::new(),
+                    fingerprints:BTreeMap::new(),sent_key:None,drafts: BTreeMap::new(),
                     plan: None,
                     pending: None,
                     sent: Vec::new(),
@@ -120,7 +120,9 @@ struct Live {
     all: bool,
     busy: bool,
     message: &'static str,
-    drafts: BTreeMap<String, Vec<(wire::Comment, Entity<Editor>)>>,
+    fingerprints: BTreeMap<Run, [u8; 32]>,
+    sent_key: Option<(String, u32, String)>,
+    drafts: BTreeMap<(String, u32, String), Vec<(wire::Comment, Entity<Editor>)>>,
     plan: Option<(Confirmation, Vec<wire::Comment>)>,
     pending: Option<Pending>,
     sent: Vec<wire::Comment>,
@@ -166,12 +168,25 @@ enum Response {
     Confirmed,
 }
 impl Live {
+    fn clear_projection(&mut self) {
+        self.session = None;
+        self.selected = None;
+        self.saved.clear();
+        self.runs.clear();
+        self.compare = None;
+        self.copy = None;
+        self.artifact = None;
+        self.mismatch = None;
+        self.plan = None;
+        self.transfer = None;
+        self.selected_blocks.clear();
+    }
     fn current(&self) -> Option<&Arc<ResultView>> {
         self.saved.get(self.selected.as_ref()?)
     }
     fn comments(&self, cx: &App) -> Vec<wire::Comment> {
         self.current()
-            .and_then(|view| self.drafts.get(&view.summary.snapshot_id))
+            .and_then(|view| self.drafts.get(&view.key()))
             .into_iter()
             .flatten()
             .filter_map(|(note, editor)| {
@@ -190,7 +205,9 @@ impl Live {
         {
             return;
         }
-        if self.pending.is_some() && !matches!(action, Action::Lookup | Action::Grant) {
+        if self.pending.is_some()
+            && !matches!(action, Action::Lookup | Action::Grant | Action::Load(_))
+        {
             return;
         }
         self.transfer = None;
@@ -212,6 +229,7 @@ impl Live {
                 return;
             }
             confirmation = Some(accepted);
+            self.sent_key = self.current().map(|view| view.key());
             self.sent = comments.clone();
         }
         if matches!(action, Action::Accept) {
@@ -226,6 +244,7 @@ impl Live {
         let home = self.home.clone();
         let root = self.root.clone();
         if matches!(action, Action::Grant) {
+            self.clear_projection();
             self.valid = Arc::new(AtomicBool::new(true));
         }
         let valid = self.valid.clone();
@@ -258,6 +277,7 @@ impl Live {
                     Action::Preview => Ok(Response::Plan(client.preview(&current, comments)?)),
                     Action::Accept | Action::Rework => {
                         client.write(&current, confirmation, &mut pending)?;
+                        client.refresh().log_err();
                         Ok(Response::Confirmed)
                     }
                     _ => anyhow::bail!("Unknown review action"),
@@ -290,11 +310,9 @@ impl Live {
                     }
                     Ok(Response::Loaded(view)) => {
                         let key = (view.summary.task_id.clone(), view.summary.run.get());
-                        if this
-                            .saved
-                            .get(&key)
-                            .is_some_and(|old| old.summary.snapshot_id != view.summary.snapshot_id)
-                        {
+                        if view.fingerprint().ok().is_none_or(|digest| {
+                            *this.fingerprints.entry(key.clone()).or_insert(digest) != digest
+                        }) {
                             this.message = "Review changed. Preview again.";
                         } else {
                             this.copy = view
@@ -323,8 +341,8 @@ impl Live {
                         this.plan = Some((plan, this.sent.clone()));
                     }
                     Ok(Response::Confirmed) => {
-                        if let Some(view) = this.current().cloned() {
-                            if let Some(inputs) = this.drafts.get_mut(&view.summary.snapshot_id) {
+                        if let Some(key) = this.sent_key.take() {
+                            if let Some(inputs) = this.drafts.get_mut(&key) {
                                 inputs.retain(|(note, editor)| {
                                     let text = editor.read(cx).text(cx);
                                     !this.sent.iter().any(|sent| {
@@ -337,11 +355,20 @@ impl Live {
                             }
                         }
                         this.sent.clear();
+                        this.selected = None;
+                        this.saved.clear();
+                        this.artifact = None;
+                        this.compare = None;
+                        this.runs = this
+                            .session
+                            .as_ref()
+                            .and_then(|client| client.runs().ok())
+                            .unwrap_or_default();
                         this.message = "Receipt confirmed";
                     }
                     Err(error) => {
                         log::warn!("Review: {error}");
-                        this.session = None;
+                        this.clear_projection();
                         this.message = if this.pending.is_some() {
                             "Check receipt"
                         } else {
@@ -382,7 +409,19 @@ impl Render for Live {
                 .child(Label::new(label(self.message))),
         );
         if self.pending.is_some() {
-            return view.child(self.button("Check receipt", Action::Lookup, cx));
+            view = view
+                .child(self.button("Check receipt", Action::Lookup, cx))
+                .child(
+                    Button::new("finish-review", label("Finish manual review"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pending = None;
+                            this.sent_key = None;
+                            this.sent.clear();
+                            this.message = "";
+                            cx.notify();
+                        })),
+                );
         }
         for (index, run) in self.runs.iter().enumerate() {
             let run = run.clone();
@@ -406,6 +445,18 @@ impl Render for Live {
             return view;
         };
         let summary = &current.summary;
+        if self.pending.is_some() {
+            return view.child(Label::new(summary.summary.clone())).children(
+                summary.history.iter().map(|attempt| {
+                    Label::new(format!(
+                        "#{} · {} {}",
+                        attempt.task_id,
+                        label("Attempt"),
+                        attempt.run
+                    ))
+                }),
+            );
+        }
         view = view
             .child(Label::new(format!(
                 "{} · {} · {} · {}",
@@ -526,7 +577,7 @@ impl Render for Live {
                             note.line,
                             note.fragment
                         );
-                        let snapshot = summary.snapshot_id.clone();
+                        let snapshot = current.key();
                         view = view.child(Button::new(("line", index), title).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 let entries = this.drafts.entry(snapshot.clone()).or_default();
@@ -551,8 +602,9 @@ impl Render for Live {
                             }),
                         ));
                     }
-                    if let Some(inputs) = self.drafts.get(&summary.snapshot_id) {
-                        for (note, editor) in inputs {
+                    if let Some(inputs) = self.drafts.get(&current.key()) {
+                        for (index, (note, editor)) in inputs.iter().enumerate() {
+                            let key = current.key();
                             view = view
                                 .child(Label::new(format!(
                                     "{}:{} · {}",
@@ -562,7 +614,19 @@ impl Render for Live {
                                     h_flex()
                                         .h(px(36.))
                                         .flex_shrink_0()
-                                        .child(crate::memory::input(editor, cx)),
+                                        .child(crate::memory::input(editor, cx))
+                                        .child(
+                                            Button::new(("remove-note", index), label("Remove"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(inputs) = this.drafts.get_mut(&key)
+                                                        && index < inputs.len()
+                                                    {
+                                                        inputs.remove(index);
+                                                        this.plan = None;
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        ),
                                 );
                         }
                         view = view.child(self.button("Review comments", Action::Preview, cx));
