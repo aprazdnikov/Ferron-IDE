@@ -1,5 +1,5 @@
 use super::*;
-use agent_hub::client::review::Stage;
+use agent_hub::client::review::{ReviewIssue, RunState, Stage, readable};
 use agent_hub::review::transfer::{RegisteredCopy, Transfer};
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
@@ -125,7 +125,7 @@ struct Live {
     stage: Option<Stage>,
     detail: String,
     sample: String,
-    fingerprints: BTreeMap<Run, [u8; 32]>,
+    fingerprints: BTreeMap<(String, u32, String), [u8; 32]>,
     sent_key: Option<(String, u32, String)>,
     drafts: BTreeMap<(String, u32, String), Vec<(wire::Comment, Entity<Editor>)>>,
     plan: Option<(Confirmation, Vec<wire::Comment>)>,
@@ -224,6 +224,9 @@ impl Live {
         {
             return;
         }
+        if matches!(action, Action::File(_)) {
+            self.artifact = None;
+        }
         self.transfer = None;
         self.selected_blocks.clear();
         let mut sample = String::new();
@@ -286,7 +289,7 @@ impl Live {
         }
         self.plan = None;
         let mut session = self.session.take();
-        let mut pending = self.pending.take();
+        let mut pending = self.pending.clone();
         let home = self.home.clone();
         let root = self.root.clone();
         if matches!(action, Action::Revoke) {
@@ -329,8 +332,9 @@ impl Live {
                 match action {
                     Action::File(index) => {
                         let bytes = client.artifact(&current, index)?;
-                        let text = String::from_utf8(bytes)?;
-                        ensure!(!text.contains('\0'), "Binary file");
+                        let text =
+                            String::from_utf8(bytes).map_err(|_| ReviewIssue::FileUnavailable)?;
+                        ensure!(!text.contains('\0'), ReviewIssue::FileUnavailable);
                         Ok(Response::File(text))
                     }
                     Action::Preview => Ok(Response::Plan(client.preview(&current, comments)?)),
@@ -383,7 +387,7 @@ impl Live {
                         this.stage = None;
                         let key = (view.summary.task_id.clone(), view.summary.run.get());
                         if view.fingerprint().ok().is_none_or(|digest| {
-                            *this.fingerprints.entry(key.clone()).or_insert(digest) != digest
+                            *this.fingerprints.entry(view.key()).or_insert(digest) != digest
                         }) {
                             this.clear_projection();
                             this.message = "Review changed. Preview again.";
@@ -439,6 +443,31 @@ impl Live {
                             .unwrap_or_default();
                         this.message = "Receipt confirmed";
                     }
+                    Err(error) if error.is::<ReviewIssue>() => {
+                        this.message = match error.downcast_ref::<ReviewIssue>() {
+                            Some(ReviewIssue::FileUnavailable) => {
+                                this.artifact = None;
+                                "File unavailable"
+                            }
+                            Some(ReviewIssue::ReadAgain) => {
+                                this.saved.clear();
+                                this.artifact = None;
+                                this.copy = None;
+                                this.compare = None;
+                                this.selected = None;
+                                this.plan = None;
+                                this.mismatch = None;
+                                "Snapshot changed. Select the attempt again."
+                            }
+                            Some(ReviewIssue::UnknownOutcome) => {
+                                "Outcome unknown. Check the receipt again or inspect the history."
+                            }
+                            Some(ReviewIssue::CommentLimit) => {
+                                "Shorten comments to 16,384 UTF-8 bytes in total."
+                            }
+                            _ => "Check the selected lines and enter up to 32 comments.",
+                        };
+                    }
                     Err(error) => {
                         log::warn!("Review: {error}");
                         this.clear_projection();
@@ -484,7 +513,7 @@ impl Render for Live {
                     row.child(self.button("Revoke access", Action::Revoke, cx))
                 }),
         );
-        if self.pending.is_some() {
+        if let Some(pending) = &self.pending {
             view = view
                 .child(self.button("Check receipt", Action::Lookup, cx))
                 .child(
@@ -498,6 +527,19 @@ impl Render for Live {
                             cx.notify();
                         })),
                 );
+            let (task, run) = pending.origin();
+            view = view
+                .child(Label::new(format!(
+                    "{} · #{} · {} {} · {}",
+                    self.root.display(),
+                    task,
+                    label("Attempt"),
+                    run,
+                    pending.operation
+                )))
+                .child(Label::new(label(
+                    "Closing this tab discards comments and receipt tracking.",
+                )));
         }
         if let Some(stage) = self.stage {
             let title = match stage {
@@ -535,17 +577,39 @@ impl Render for Live {
             return view;
         };
         let summary = &current.summary;
+        let history = |attempt: &agent_hub::client::review::Attempt| {
+            let state = match attempt.state {
+                RunState::Running => "Running",
+                RunState::Completed => "Completed",
+                RunState::Failed => "Failed",
+                RunState::Interrupted => "Interrupted",
+                RunState::Unknown => "Unknown",
+            };
+            let origin = attempt
+                .rework_of
+                .map(|source| format!(" · {} {}", label("Rework of attempt"), source))
+                .unwrap_or_default();
+            let operation = attempt
+                .operation_id
+                .as_ref()
+                .map(|id| format!(" · {}", id.0))
+                .unwrap_or_default();
+            Label::new(format!(
+                "#{} · {} {} · {} {} · {}{}{}",
+                attempt.task_id,
+                label("Step"),
+                attempt.step,
+                label("Attempt"),
+                attempt.run,
+                label(state),
+                origin,
+                operation
+            ))
+        };
         if self.pending.is_some() {
-            return view.child(Label::new(summary.summary.clone())).children(
-                summary.history.iter().map(|attempt| {
-                    Label::new(format!(
-                        "#{} · {} {}",
-                        attempt.task_id,
-                        label("Attempt"),
-                        attempt.run
-                    ))
-                }),
-            );
+            return view
+                .child(Label::new(summary.summary.clone()))
+                .children(summary.history.iter().map(history));
         }
         view = view
             .child(Label::new(format!(
@@ -826,6 +890,15 @@ impl Render for Live {
                     view = view.child(Label::new(format!("{} · {}", file.path, file.status)))
                 }
                 for (index, item) in summary.attachments.iter().enumerate() {
+                    if !readable(item) {
+                        view = view.child(Label::new(format!(
+                            "{} · {} B · {}",
+                            item.path,
+                            item.size,
+                            label("No verified content available")
+                        )));
+                        continue;
+                    }
                     view =
                         view.child(
                             Button::new(
@@ -843,15 +916,7 @@ impl Render for Live {
                 }
             }
             _ => {
-                for attempt in &summary.history {
-                    view = view.child(Label::new(format!(
-                        "{} {} · {} {}",
-                        label("Step"),
-                        attempt.step,
-                        label("Attempt"),
-                        attempt.run
-                    )))
-                }
+                view = view.children(summary.history.iter().map(history));
             }
         }
         if self.page == 1 && self.session.is_some() && self.copy.is_some() && self.compare.is_none()

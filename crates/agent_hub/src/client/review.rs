@@ -9,6 +9,7 @@ use hub_protocol::{
     AccessRequest, AccessState, AccessStatus, OperationGet, OperationId, ProjectId, Receipt,
     Resolve, TaskStatus,
 };
+pub use hub_protocol::{Attempt, RunState};
 use sha2::{Digest, Sha256};
 use std::{
     num::NonZeroU32,
@@ -21,6 +22,36 @@ use std::{
 };
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewIssue {
+    FileUnavailable,
+    ReadAgain,
+    UnknownOutcome,
+    CommentLimit,
+    InvalidComment,
+}
+impl std::fmt::Display for ReviewIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+impl std::error::Error for ReviewIssue {}
+fn review_error(error: hub_client::Error) -> anyhow::Error {
+    match &error {
+        hub_client::Error::Remote(remote)
+            if remote.data.kind == hub_protocol::Kind::StaleResult =>
+        {
+            ReviewIssue::ReadAgain.into()
+        }
+        _ => failure(error),
+    }
+}
+pub fn readable(item: &wire::Artifact) -> bool {
+    item.kind != "output_unavailable"
+        && item.sha256.len() == 64
+        && item.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && item.size <= 8 * 1024 * 1024
+}
 pub struct Session {
     binding: String,
     repository: String,
@@ -104,6 +135,10 @@ pub struct Pending {
     rework: bool,
 }
 impl Pending {
+    pub fn origin(&self) -> (&str, u32) {
+        (&self.task, self.run)
+    }
+
     pub fn new(summary: &wire::Summary, rework: bool) -> Self {
         Self {
             operation: Uuid::new_v4(),
@@ -286,19 +321,19 @@ impl Session {
                 task_id: task.into(),
                 run: NonZeroU32::new(run).context("Missing run")?,
             })
-            .map_err(failure)?;
+            .map_err(review_error)?;
         self.check()?;
         let delta = self
             .connection
             .client
             .call(address!(Diff,summary,scope:Scope::RunDelta))
-            .map_err(failure)?;
+            .map_err(review_error)?;
         self.check()?;
         let all = self
             .connection
             .client
             .call(address!(Diff,summary,scope:Scope::AllChanges))
-            .map_err(failure)?;
+            .map_err(review_error)?;
         ensure!(
             delta.state == summary.run_delta && all.state == summary.all_changes,
             "Changed snapshot"
@@ -308,7 +343,7 @@ impl Session {
             .connection
             .client
             .call(address!(Checks, summary))
-            .map_err(failure)?;
+            .map_err(review_error)?;
         self.check()?;
         Ok(ResultView {
             summary,
@@ -320,24 +355,35 @@ impl Session {
     pub fn artifact(&mut self, result: &ResultView, index: usize) -> Result<Vec<u8>> {
         let summary = &result.summary;
         let item = summary.attachments.get(index).context("Unknown artifact")?;
-        ensure!(
-            item.size <= 8 * 1024 * 1024 && summary.project_id == self.project,
-            "Unavailable artifact"
-        );
+        ensure!(summary.project_id == self.project, "Wrong project");
+        ensure!(readable(item), ReviewIssue::FileUnavailable);
         let mut data = Vec::new();
         while data.len() < item.size as usize {
             self.check()?;
-            let chunk=self.connection.client.call(address!(File,summary,artifact_id:item.id.clone(),offset:u32::try_from(data.len())?,limit:NonZeroU32::new(65536).context("chunk size")?)).map_err(failure)?;
+            let offset = u32::try_from(data.len())?;
+            let limit = NonZeroU32::new(65536).context("chunk size")?;
+            let chunk = self
+                .connection
+                .client
+                .call(address!(File,summary,artifact_id:item.id.clone(),offset:offset,limit:limit))
+                .map_err(|error| match &error {
+                    hub_client::Error::Remote(remote)
+                        if remote.data.kind == hub_protocol::Kind::Unavailable =>
+                    {
+                        anyhow::Error::from(ReviewIssue::FileUnavailable)
+                    }
+                    _ => review_error(error),
+                })?;
             ensure!(
                 chunk.total == item.size && !chunk.hex.is_empty(),
-                "Incomplete artifact"
+                ReviewIssue::FileUnavailable
             );
             data.extend(hex::decode(chunk.hex)?);
         }
         self.check()?;
         ensure!(
             data.len() == item.size as usize && hex::encode(Sha256::digest(&data)) == item.sha256,
-            "Invalid artifact"
+            ReviewIssue::FileUnavailable
         );
         Ok(data)
     }
@@ -356,7 +402,7 @@ impl Session {
                 task_id: summary.task_id.clone(),
                 run: summary.run,
             })
-            .map_err(failure)?;
+            .map_err(review_error)?;
         ensure!(
             current.attempt.state != hub_protocol::RunState::Unknown
                 && current.revision.0 == summary.revision.0
@@ -380,7 +426,7 @@ impl Session {
         self.current(result, "review.preview")?;
         let summary = &result.summary;
         let issued = Instant::now();
-        let plan=self.connection.client.call(address!(Preview,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,comments:comments)).map_err(failure)?;
+        let plan=self.connection.client.call(address!(Preview,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,comments:comments)).map_err(review_error)?;
         self.check()?;
         Ok(Confirmation { plan, issued })
     }
@@ -432,7 +478,7 @@ impl Session {
         {
             *pending = None;
         }
-        let receipt = response.map_err(failure)?;
+        let receipt = response.map_err(review_error)?;
         ensure!(
             pending
                 .as_ref()
@@ -454,7 +500,14 @@ impl Session {
                 operation_id: OperationId(pending.operation),
             })
         }
-        .map_err(failure)?;
+        .map_err(|error| match &error {
+            hub_client::Error::Remote(remote)
+                if remote.data.kind == hub_protocol::Kind::OutcomeUnknown =>
+            {
+                anyhow::Error::from(ReviewIssue::UnknownOutcome)
+            }
+            _ => review_error(error),
+        })?;
         ensure!(pending.matches(&receipt), "Mismatched receipt");
         self.check()
     }
@@ -521,18 +574,21 @@ pub fn changed_lines(patch: &str) -> Vec<wire::Comment> {
 }
 
 fn validate_comments(delta: &str, comments: &[wire::Comment]) -> Result<()> {
+    ensure!(
+        comments.iter().map(|note| note.text.len()).sum::<usize>() <= 16384,
+        ReviewIssue::CommentLimit
+    );
     let lines = changed_lines(delta);
     ensure!(
         !lines.is_empty()
             && !comments.is_empty()
             && comments.len() <= 32
-            && comments.iter().map(|note| note.text.len()).sum::<usize>() <= 16384
             && comments.iter().all(|note| !note.text.trim().is_empty()
                 && lines.iter().any(|line| line.path == note.path
                     && line.side == note.side
                     && line.line == note.line
                     && line.fragment == note.fragment)),
-        "Invalid run delta"
+        ReviewIssue::InvalidComment
     );
     Ok(())
 }
@@ -860,6 +916,44 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn comment_limit_is_shared_and_counts_utf8_bytes() -> Result<()> {
+        let patch = "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-b\n+c\n";
+        let mut comments = changed_lines(patch);
+        let [first, second] = comments.as_mut_slice() else {
+            anyhow::bail!("two lines expected")
+        };
+        first.text = "я".repeat(8191);
+        second.text = "42".into();
+        validate_comments(patch, &comments)?;
+        comments
+            .last_mut()
+            .context("missing comment")?
+            .text
+            .push('x');
+        assert_eq!(
+            validate_comments(patch, &comments)
+                .err()
+                .and_then(|error| error.downcast::<ReviewIssue>().ok()),
+            Some(ReviewIssue::CommentLimit)
+        );
+        Ok(())
+    }
+    #[test]
+    fn unverified_output_has_no_download() {
+        let mut item = wire::Artifact {
+            id: "test".into(),
+            kind: "output_unavailable".into(),
+            path: "check.txt".into(),
+            size: 9,
+            sha256: String::new(),
+        };
+        assert!(!readable(&item));
+        item.kind = "output".into();
+        assert!(!readable(&item));
+        item.sha256 = "a".repeat(64);
+        assert!(readable(&item));
+    }
     #[test]
     fn contradictory_rereads_do_not_share_a_fingerprint() -> Result<()> {
         let rows = include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/review.jsonl");
