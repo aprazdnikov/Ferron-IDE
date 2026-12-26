@@ -39,6 +39,24 @@ pub struct ResultView {
     pub all: wire::Patch,
     pub report: wire::Report,
 }
+fn saved_summary(summary: &wire::Summary) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(serde_json::to_vec(&(
+        &summary.snapshot_id,
+        &summary.attempt,
+        &summary.actual_root,
+        &summary.started_at,
+        &summary.finished_at,
+        &summary.summary,
+        &summary.files,
+        &summary.attachments,
+        &summary.sha,
+        &summary.base,
+        &summary.branch,
+        summary.run_delta,
+        summary.all_changes,
+    ))?)
+    .into())
+}
 impl ResultView {
     pub fn key(&self) -> (String, u32, String) {
         (
@@ -48,16 +66,8 @@ impl ResultView {
         )
     }
     pub fn fingerprint(&self) -> Result<[u8; 32]> {
-        let summary = &self.summary;
         Ok(Sha256::digest(serde_json::to_vec(&(
-            &summary.snapshot_id,
-            &summary.summary,
-            &summary.files,
-            &summary.attachments,
-            &summary.sha,
-            &summary.base,
-            &summary.branch,
-            &summary.mode,
+            saved_summary(&self.summary)?,
             &self.delta.text,
             &self.delta.files,
             self.delta.state,
@@ -351,7 +361,7 @@ impl Session {
             current.attempt.state != hub_protocol::RunState::Unknown
                 && current.revision.0 == summary.revision.0
                 && current.rules_revision.0 == summary.rules_revision.0
-                && current.snapshot_id == summary.snapshot_id
+                && saved_summary(&current)? == saved_summary(summary)?
                 && current.allowed_actions.iter().any(|name| name == action),
             "Review changed"
         );
@@ -875,6 +885,20 @@ mod tests {
             report: serde_json::from_value(answer("505")?)?,
         };
         let original = current.fingerprint()?;
+        for change in 0..5 {
+            let mut other = current.clone();
+            match change {
+                0 => other.summary.actual_root = Some("/other/repo".into()),
+                1 => other.summary.started_at = None,
+                2 => other.summary.finished_at = None,
+                3 => other.summary.attempt.state = hub_protocol::RunState::Failed,
+                _ => other.summary.summary.push_str("different"),
+            }
+            assert_ne!(other.fingerprint()?, original, "change {change}");
+        }
+        current.summary.project_id = serde_json::from_str(r#""other""#)?;
+        current.summary.repository_id = Some("rebound".into());
+        current.summary.rules_revision.0 += 1;
         current.summary.revision.0 += 1;
         current.summary.allowed_actions.clear();
         current.summary.history.clear();
