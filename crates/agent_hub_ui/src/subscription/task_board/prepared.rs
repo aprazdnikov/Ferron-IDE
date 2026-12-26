@@ -71,7 +71,23 @@ enum Stage {
     Done(Receipt, bool),
 }
 
+fn reconnect_message(pending: bool, ru: bool) -> &'static str {
+    match (pending, ru) {
+        (true, true) => "Связь потеряна. Для сверки нужен новый доступ.",
+        (true, false) => "Connection lost. Grant access again to check the receipt.",
+        (false, true) => "Просмотр не подтверждён. Запросите доступ и повторите просмотр.",
+        (false, false) => "Preview not verified. Request access and preview again.",
+    }
+}
+
 impl Flow {
+    fn pending_write(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Created(_) | Stage::Submitted(..) | Stage::Preparing(..)
+        )
+    }
+
     pub(super) fn import_target(&self, snapshot: &Snapshot) -> Option<String> {
         let (Stage::Ready(_, ready) | Stage::Preview(_, _, _, _, ready)) = &self.stage else {
             return None;
@@ -949,11 +965,7 @@ impl Board {
                     "Fetch failed. Check repository access."
                 }
             } else if flow.reconnect {
-                if ru {
-                    "Связь потеряна. Для сверки нужен новый доступ."
-                } else {
-                    "Connection lost. Grant access again to check the receipt."
-                }
+                reconnect_message(flow.pending_write(), ru)
             } else if matches!(flow.stage, Stage::Ready(..) | Stage::Refresh(_)) {
                 if ru {
                     "Данные изменились. Обновите просмотр задачи."
@@ -980,12 +992,7 @@ impl Board {
                 cx,
             ));
         }
-        if flow.reconnect
-            && !matches!(
-                flow.stage,
-                Stage::Created(_) | Stage::Submitted(..) | Stage::Preparing(..)
-            )
-        {
+        if flow.reconnect && !flow.pending_write() {
             let name = if ru {
                 "Запросить доступ Git заново"
             } else {
@@ -1517,5 +1524,14 @@ impl Board {
                 body.child(route.button(Control::Git(action), Button::new(name, name), window, cx));
         }
         body
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn preview_failure_does_not_suggest_receipt_lookup() {
+    for (russian, receipt) in [(true, "сверки"), (false, "receipt")] {
+        assert!(!reconnect_message(false, russian).contains(receipt));
+        assert!(reconnect_message(true, russian).contains(receipt));
     }
 }
