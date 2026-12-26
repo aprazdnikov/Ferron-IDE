@@ -68,6 +68,7 @@ pub struct Stand {
     agents: Vec<hub_protocol::AgentInfo>,
     selected: Option<hub_protocol::AgentInfo>,
     creation: Option<git::SelectedCreate>,
+    checkout: Option<crate::review::transfer::RegisteredCopy>,
     endpoint: Endpoint,
     directory: Directory,
     profile: Directory,
@@ -201,6 +202,7 @@ impl Stand {
             agents,
             selected: None,
             creation: None,
+            checkout: None,
             endpoint,
             profile,
             directory,
@@ -393,6 +395,7 @@ impl Stand {
             access,
             pending,
         )?;
+        replacement.checkout = self.checkout.clone();
         replacement.selected = self.selected.clone();
         replacement.creation = self.creation.clone();
         if let Some(command) = &mut replacement.creation {
@@ -700,6 +703,7 @@ impl Stand {
                     Kind::OutcomeUnknown | Kind::OperationConflict | Kind::Unknown
                 ) =>
             {
+                self.creation = None;
                 failure(Error::Remote(remote)).context(RefreshRequired)
             }
             other => failure(other),
@@ -825,6 +829,59 @@ impl Stand {
         )
     }
 
+    pub fn bind_ready(&mut self, plan: &mut Plan, ready: &Outcome) -> Result<()> {
+        if !self.working() {
+            return Ok(());
+        }
+        ensure!(
+            ready.project_id == self.project.project_id
+                && ready.task_id == plan.task_id
+                && ready.state == State::Ready
+                && plan.actual_root == self.project.actual_root,
+            "Wrong prepared task"
+        );
+        let root = Path::new(&self.project.actual_root);
+        let copy = Path::new(&plan.execution_dir);
+        let pin = crate::review::transfer::RegisteredCopy::capture(root, copy)?;
+        self.verify_target(plan, ready)?;
+        ensure!(pin.matches(root, copy), "Changed checkout");
+        plan.project_id = self.project.project_id.clone();
+        plan.repository_id = self.project.repository_id.clone();
+        self.checkout = Some(pin);
+        Ok(())
+    }
+
+    fn verify_target(&self, plan: &Plan, ready: &Outcome) -> Result<()> {
+        self.check()?;
+        let root = Path::new(&self.project.actual_root);
+        let copy = Path::new(&plan.execution_dir);
+        smol::block_on(crate::review::transfer::verify_checkout(
+            root,
+            copy,
+            &plan.branch,
+            ready.prepared_sha.as_deref().context("Missing SHA")?,
+        ))?;
+        ensure!(
+            self.checkout
+                .as_ref()
+                .is_none_or(|pin| pin.matches(root, copy)),
+            "Changed checkout"
+        );
+        Ok(())
+    }
+
+    pub fn check_ready(&mut self, plan: &Plan, ready: &Outcome) -> Result<()> {
+        if self.working() {
+            ensure!(
+                self.checkout.is_some() && self.supports_prepared(),
+                "Missing prepared checkout"
+            );
+            self.executor()?;
+            self.verify_target(plan, ready)?;
+        }
+        Ok(())
+    }
+
     pub fn prepared_preview(
         &mut self,
         plan: &Plan,
@@ -888,6 +945,10 @@ impl Stand {
             card.revision.0 == ready.revision.0 && !card.archived && allowed(&card.allowed_actions),
             "Task changed"
         );
+        if self.working() {
+            ensure!(self.checkout.is_some(), "Missing prepared checkout");
+            self.verify_target(plan, ready)?;
+        }
         validate_sources()?;
         let result = if queue {
             self.connection
@@ -976,6 +1037,7 @@ impl Stand {
                     Kind::Unknown | Kind::OutcomeUnknown | Kind::OperationConflict
                 ) =>
             {
+                self.creation = None;
                 failure(Error::Remote(remote)).context(RefreshRequired)
             }
             other => failure(other),

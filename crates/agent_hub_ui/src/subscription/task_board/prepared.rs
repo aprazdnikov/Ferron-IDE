@@ -250,7 +250,9 @@ impl Flow {
                         ready.reason.as_deref().unwrap_or_default()
                     )
                 }
-                self.stage = Stage::Ready(plan.clone(), ready);
+                let mut plan = plan.clone();
+                stand.bind_ready(&mut plan, &ready)?;
+                self.stage = Stage::Ready(plan, ready);
             }
             (Stage::Ready(plan, ready), Action::Preview(queue)) => {
                 let current = stand.rules()?;
@@ -323,7 +325,7 @@ impl Flow {
                     self.stage = Stage::Ready(git_plan.clone(), ready.clone());
                     anyhow::bail!("Source changed: {path}");
                 }
-                if let Err(error) = validate() {
+                if let Err(error) = stand.check_ready(git_plan, ready).and_then(|_| validate()) {
                     self.stage = Stage::Ready(git_plan.clone(), ready.clone());
                     return Err(error);
                 }

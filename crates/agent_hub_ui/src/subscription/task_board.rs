@@ -1007,7 +1007,7 @@ impl Board {
                     }),
                 })
             }
-            Control::Create if self.selected.is_none() => {
+            Control::Create if self.selected.is_none() && !snapshot.configured_git => {
                 if title.trim().is_empty() || title.len() > 256 {
                     return Err("Enter a title (up to 256 bytes)");
                 }
@@ -2446,12 +2446,14 @@ impl Render for Board {
                         window,
                         cx,
                     )))
-                    .child(route.button(
-                        Control::Create,
-                        Button::new("create", label("Create task")).style(ButtonStyle::Filled),
-                        window,
-                        cx,
-                    ));
+                    .when(!snapshot.configured_git, |body| {
+                        body.child(route.button(
+                            Control::Create,
+                            Button::new("create", label("Create task")).style(ButtonStyle::Filled),
+                            window,
+                            cx,
+                        ))
+                    });
                 if self.contexts.choice.is_some()
                     && self.git_home(cx).is_some()
                     && (snapshot.configured_git || cfg!(feature = "git-context-test"))
