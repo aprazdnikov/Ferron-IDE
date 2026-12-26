@@ -1,0 +1,8 @@
+[
+  {"index":2,"field":"scope","value":"current"},
+  {"index":6,"field":"limit","value":0},
+  {"index":8,"field":"comments.0.line","value":0},
+  {"index":8,"field":"comments.0.side","value":"worktree"},
+  {"index":10,"field":"operation_id","value":"invalid"},
+  {"index":12,"field":"run","value":0}
+]

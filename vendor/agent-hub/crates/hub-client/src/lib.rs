@@ -67,6 +67,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    pub fn hello_review(&mut self) -> Result<Welcome> {
+        self.negotiate("1.6")
+    }
     pub fn hello_git_context(&mut self) -> Result<Welcome> {
         self.negotiate("1.5")
     }
@@ -96,6 +99,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     | ("1.3", "1.2")
                     | ("1.4", "1.1" | "1.2" | "1.3")
                     | ("1.5", "1.1" | "1.2" | "1.3" | "1.4")
+                    | ("1.6", "1.1" | "1.2" | "1.3" | "1.4" | "1.5")
             )
         {
             return Err(Kind::IncompatibleVersion.into());
@@ -155,15 +159,18 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::CAPABILITY == "review" && (M::REVIEW_V1_6 != (hello.version == "1.6")) {
+            return Err(Kind::Unsupported.into());
+        }
         if (M::CAPABILITY == "git.prepare"
-            && (!matches!(hello.version.as_str(), "1.4" | "1.5")
+            && (!matches!(hello.version.as_str(), "1.4" | "1.5" | "1.6")
                 || !["tasks.read", "tasks.write", "git.prepare"]
                     .iter()
                     .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
             || (M::CAPABILITY == "context"
-                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4" | "1.5"))
+                && !matches!(hello.version.as_str(), "1.2" | "1.3" | "1.4" | "1.5" | "1.6"))
             || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
-                && (!matches!(hello.version.as_str(), "1.3" | "1.4" | "1.5")
+                && (!matches!(hello.version.as_str(), "1.3" | "1.4" | "1.5" | "1.6")
                     || !["context", "context.snapshot", "context.confirm"]
                         .iter()
                         .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
@@ -185,7 +192,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
         self.supports::<M>()?;
         if params.prepared() {
             let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-            if hello.version != "1.5"
+            if !matches!(hello.version.as_str(), "1.5" | "1.6")
                 || ![
                     "tasks.read",
                     "tasks.write",

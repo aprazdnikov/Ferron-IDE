@@ -658,3 +658,42 @@ operations.get в новой привязке. Отсутствие связи �
 и 32 цифрами UUID в шестнадцатеричной записи, вне пространства внешних UUID.
 Книга остаётся версии 1. Старые владельцы сохраняют запись, но не создают
 связь для новых попыток. Связь живёт дольше окна хранения квитанций.
+
+## 1.6 · review
+
+Отдельная тестовая сборка Linux. Client::hello_review(), version == "1.6",
+capability review. Ранее выданные права не расширяются. Порядок access.request
+для стенда ["tasks.read","tasks.write","messages","interactions","git.prepare","review"].
+messages, interactions и git.prepare можно опустить, для Git-подготовки
+и доработки подготовленной копии требуется git.prepare. После выдачи прав
+обязательна events.subscribe, в том числе после access.bind и stale_result.
+Схемы методов находятся в schemas.json → review.methods. В tasks.jsonl
+остались исторические эскизы results.get и tasks.rework, они не используются
+клиентом 1.6. Типы находятся в hub_protocol::review. См. review.jsonl.
+Используйте актуальный project_id после переподключения.
+
+Get → Summary по task_id и run. revision, rules_revision, history и allowed_actions
+актуальны на момент чтения. snapshot_id относится к неизменяемым материалам
+попытки. base=attempt_start означает сравнение с файлами перед работой,
+all_changes показывает разницу с HEAD на момент старта. Для legacy отсутствующие
+метаданные остаются null. Diff → Patch, scope=run_delta или all_changes.
+Состояния complete, empty, unavailable, truncated, legacy. Для переноса требуется
+complete, текстовый файл, проверенные живая копия и база на стороне IDE.
+Checks → Report. File → Chunk по artifact_id из attachments, offset от нуля,
+limit 1..65536 байт, hex декодируется попарно, total и sha256 сверяются с описанием.
+kind old/new обозначает сохранённые стороны изменения.
+
+Для актуальной завершённой попытки действия review.preview и tasks.accept
+берутся из Summary. Preview → Plan для одного пакета из 1..32 comments.
+path относительно корня, side old/new, line от 1, fragment равен всей
+изменённой строке без LF, text непустой. Общий предел инструкций 16384 байт.
+Показать prompt. Только при явном согласии и tasks.rework в действиях плана
+отправить Rework с теми же полями, preview_id и новым UUID на том же соединении.
+Подтверждение одноразовое, срок 5 минут. Accept меняет статус последней
+завершённой попытки задачи без переноса изменений. Отдельное согласие и UUID.
+Обе команды возвращают Receipt. После обрыва выполнить operations.get,
+при outcome_unknown не повторять автоматически. Для сохранённого UUID
+изменение тела даёт operation_conflict. Отказы JSON-RPC -32000, error.data.kind
+wrong_project, access_denied, unavailable, stale_revision, stale_rules,
+stale_result, busy, limit_exceeded, unsupported. При изменении копии или снимка
+нужен новый просмотр. Чтение снимка не обращается к текущим файлам за содержимым.

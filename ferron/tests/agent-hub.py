@@ -55,7 +55,8 @@ def verify_package(package):
             if method == "events.changed":
                 schema = schemas[method]
             elif method:
-                definition = schemas["methods"][method]
+                catalog = schemas["review"] if path.name == "review.jsonl" else schemas
+                definition = catalog["methods"][method]
                 params = message["params"]
                 if ((method == "tasks.preview" and params.get("confirm_method") == "queue.enqueue")
                         or (method == "queue.enqueue" and "prompt_sha256" in params)):

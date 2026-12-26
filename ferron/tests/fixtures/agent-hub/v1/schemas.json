@@ -10950,5 +10950,1624 @@
     "approvals.respond",
     "questions.respond"
   ],
+  "review": {
+    "grants": [
+      "tasks.read",
+      "tasks.write",
+      "review"
+    ],
+    "methods": {
+      "results.checks": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Checks": {
+              "properties": {
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "results.checks"
+            },
+            "params": {
+              "$ref": "#/$defs/Checks"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Check": {
+              "properties": {
+                "command": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "output": {
+                  "type": "string"
+                },
+                "passed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "passed",
+                "output"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Report": {
+              "properties": {
+                "checks": {
+                  "items": {
+                    "$ref": "#/$defs/Check"
+                  },
+                  "type": "array"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "review": {
+                  "type": "string"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "checks",
+                "review"
+              ],
+              "type": "object"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Report"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "results.diff": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Diff": {
+              "properties": {
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "scope": {
+                  "$ref": "#/$defs/Scope"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "scope"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "Scope": {
+              "enum": [
+                "run_delta",
+                "all_changes"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "results.diff"
+            },
+            "params": {
+              "$ref": "#/$defs/Diff"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Change": {
+              "properties": {
+                "binary": {
+                  "type": "boolean"
+                },
+                "old_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "binary",
+                "status"
+              ],
+              "type": "object"
+            },
+            "Patch": {
+              "properties": {
+                "files": {
+                  "items": {
+                    "$ref": "#/$defs/Change"
+                  },
+                  "type": "array"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "scope": {
+                  "$ref": "#/$defs/Scope"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "state": {
+                  "$ref": "#/$defs/State"
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "scope",
+                "state",
+                "text",
+                "files"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "Scope": {
+              "enum": [
+                "run_delta",
+                "all_changes"
+              ],
+              "type": "string"
+            },
+            "State": {
+              "enum": [
+                "complete",
+                "empty",
+                "unavailable",
+                "truncated",
+                "legacy"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Patch"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "results.file": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "File": {
+              "properties": {
+                "artifact_id": {
+                  "type": "string"
+                },
+                "limit": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "offset": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "artifact_id",
+                "offset",
+                "limit"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "results.file"
+            },
+            "params": {
+              "$ref": "#/$defs/File"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Chunk": {
+              "properties": {
+                "artifact_id": {
+                  "type": "string"
+                },
+                "hex": {
+                  "type": "string"
+                },
+                "offset": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "total": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "artifact_id",
+                "offset",
+                "total",
+                "hex"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Chunk"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "results.get": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Get": {
+              "properties": {
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "results.get"
+            },
+            "params": {
+              "$ref": "#/$defs/Get"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Artifact": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "sha256": {
+                  "type": "string"
+                },
+                "size": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "path",
+                "size",
+                "sha256",
+                "kind"
+              ],
+              "type": "object"
+            },
+            "Attempt": {
+              "properties": {
+                "operation_id": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/OperationId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Original confirmed context operation. Never inferred for legacy runs."
+                },
+                "retry_of": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "rework_of": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "state": {
+                  "$ref": "#/$defs/RunState"
+                },
+                "step": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "run",
+                "step",
+                "state"
+              ],
+              "type": "object"
+            },
+            "Change": {
+              "properties": {
+                "binary": {
+                  "type": "boolean"
+                },
+                "old_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "binary",
+                "status"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "OperationId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "RunState": {
+              "enum": [
+                "running",
+                "completed",
+                "failed",
+                "interrupted",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "State": {
+              "enum": [
+                "complete",
+                "empty",
+                "unavailable",
+                "truncated",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            "Summary": {
+              "properties": {
+                "actual_root": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "all_changes": {
+                  "$ref": "#/$defs/State"
+                },
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "attachments": {
+                  "items": {
+                    "$ref": "#/$defs/Artifact"
+                  },
+                  "type": "array"
+                },
+                "attempt": {
+                  "$ref": "#/$defs/Attempt"
+                },
+                "base": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "files": {
+                  "items": {
+                    "$ref": "#/$defs/Change"
+                  },
+                  "type": "array"
+                },
+                "finished_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "history": {
+                  "items": {
+                    "$ref": "#/$defs/Attempt"
+                  },
+                  "type": "array"
+                },
+                "mode": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "repository_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "rules_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "run_delta": {
+                  "$ref": "#/$defs/State"
+                },
+                "sha": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "started_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "attempt",
+                "history",
+                "summary",
+                "revision",
+                "rules_revision",
+                "base",
+                "mode",
+                "run_delta",
+                "all_changes",
+                "files",
+                "attachments",
+                "allowed_actions"
+              ],
+              "type": "object"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Summary"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "review.preview": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Comment": {
+              "additionalProperties": false,
+              "properties": {
+                "fragment": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "side": {
+                  "$ref": "#/$defs/Side"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "side",
+                "line",
+                "fragment",
+                "text"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "Preview": {
+              "properties": {
+                "comments": {
+                  "items": {
+                    "$ref": "#/$defs/Comment"
+                  },
+                  "type": "array"
+                },
+                "expected_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rules_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "expected_revision",
+                "rules_revision",
+                "comments"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "Side": {
+              "enum": [
+                "old",
+                "new"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "review.preview"
+            },
+            "params": {
+              "$ref": "#/$defs/Preview"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Comment": {
+              "additionalProperties": false,
+              "properties": {
+                "fragment": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "side": {
+                  "$ref": "#/$defs/Side"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "side",
+                "line",
+                "fragment",
+                "text"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "Plan": {
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "comments": {
+                  "items": {
+                    "$ref": "#/$defs/Comment"
+                  },
+                  "type": "array"
+                },
+                "expected_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "preview_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "rules_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "expected_revision",
+                "rules_revision",
+                "comments",
+                "preview_id",
+                "prompt",
+                "allowed_actions"
+              ],
+              "type": "object"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "Side": {
+              "enum": [
+                "old",
+                "new"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Plan"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "tasks.accept": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Accept": {
+              "properties": {
+                "expected_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "operation_id": {
+                  "$ref": "#/$defs/OperationId"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rules_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "expected_revision",
+                "rules_revision",
+                "operation_id"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "OperationId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "tasks.accept"
+            },
+            "params": {
+              "$ref": "#/$defs/Accept"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Active": {
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "run_token": {
+                  "$ref": "#/$defs/RunToken"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "run_token",
+                "role"
+              ],
+              "type": "object"
+            },
+            "Card": {
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "status": {
+                  "$ref": "#/$defs/TaskStatus"
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "title",
+                "status",
+                "revision",
+                "archived",
+                "allowed_actions"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "OperationId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Receipt": {
+              "properties": {
+                "active": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Active"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "operation_id": {
+                  "$ref": "#/$defs/OperationId"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "task": {
+                  "$ref": "#/$defs/Card"
+                }
+              },
+              "required": [
+                "project_id",
+                "operation_id",
+                "task"
+              ],
+              "type": "object"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "RunToken": {
+              "type": "string"
+            },
+            "TaskStatus": {
+              "enum": [
+                "planned",
+                "needs_review",
+                "accepted",
+                "deferred",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Receipt"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      },
+      "tasks.rework": {
+        "capability": "review",
+        "request": {
+          "$defs": {
+            "Comment": {
+              "additionalProperties": false,
+              "properties": {
+                "fragment": {
+                  "type": "string"
+                },
+                "line": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "side": {
+                  "$ref": "#/$defs/Side"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "side",
+                "line",
+                "fragment",
+                "text"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "OperationId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Rework": {
+              "properties": {
+                "comments": {
+                  "items": {
+                    "$ref": "#/$defs/Comment"
+                  },
+                  "type": "array"
+                },
+                "expected_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "operation_id": {
+                  "$ref": "#/$defs/OperationId"
+                },
+                "preview_id": {
+                  "type": "string"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "rules_revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "snapshot_id": {
+                  "type": "string"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project_id",
+                "task_id",
+                "run",
+                "snapshot_id",
+                "expected_revision",
+                "rules_revision",
+                "comments",
+                "preview_id",
+                "operation_id"
+              ],
+              "type": "object"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "Side": {
+              "enum": [
+                "old",
+                "new"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "method": {
+              "const": "tasks.rework"
+            },
+            "params": {
+              "$ref": "#/$defs/Rework"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Request",
+          "type": "object"
+        },
+        "response": {
+          "$defs": {
+            "Active": {
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "run": {
+                  "format": "uint32",
+                  "minimum": 1,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "run_token": {
+                  "$ref": "#/$defs/RunToken"
+                },
+                "task_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "run_token",
+                "role"
+              ],
+              "type": "object"
+            },
+            "Card": {
+              "properties": {
+                "allowed_actions": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "revision": {
+                  "$ref": "#/$defs/Counter"
+                },
+                "status": {
+                  "$ref": "#/$defs/TaskStatus"
+                },
+                "task_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task_id",
+                "title",
+                "status",
+                "revision",
+                "archived",
+                "allowed_actions"
+              ],
+              "type": "object"
+            },
+            "Counter": {
+              "description": "Decimal u64",
+              "pattern": "^[0-9]+$",
+              "type": "string"
+            },
+            "OperationId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ProjectId": {
+              "type": "string"
+            },
+            "Receipt": {
+              "properties": {
+                "active": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Active"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "operation_id": {
+                  "$ref": "#/$defs/OperationId"
+                },
+                "project_id": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "task": {
+                  "$ref": "#/$defs/Card"
+                }
+              },
+              "required": [
+                "project_id",
+                "operation_id",
+                "task"
+              ],
+              "type": "object"
+            },
+            "Rpc": {
+              "enum": [
+                "2.0"
+              ],
+              "type": "string"
+            },
+            "RunToken": {
+              "type": "string"
+            },
+            "TaskStatus": {
+              "enum": [
+                "planned",
+                "needs_review",
+                "accepted",
+                "deferred",
+                "unknown"
+              ],
+              "type": "string"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "jsonrpc": {
+              "$ref": "#/$defs/Rpc"
+            },
+            "result": {
+              "$ref": "#/$defs/Receipt"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ],
+          "title": "Reply",
+          "type": "object"
+        }
+      }
+    },
+    "version": "1.6"
+  },
   "version": "1.0"
 }

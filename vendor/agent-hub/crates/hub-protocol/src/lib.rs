@@ -1,6 +1,7 @@
 //! Ferron IPC v1. Only public projections belong here.
 pub mod context;
 pub mod git;
+pub mod review;
 use context::{Rules, RulesQuery};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -652,6 +653,7 @@ fn correlate(matches: bool, kind: Kind) -> Result<(), Kind> {
 
 /// The same registry drives typed calls and the published schema index.
 pub trait Method: Serialize + DeserializeOwned + JsonSchema {
+    const REVIEW_V1_6: bool = false;
     type Output: Response + DeserializeOwned + Serialize + JsonSchema;
     const NAME: &'static str;
     const CAPABILITY: &'static str;
@@ -770,12 +772,14 @@ macro_rules! methods {
 
         #[must_use]
         pub fn schemas() -> serde_json::Value {
-            serde_json::json!({
+            let mut index=serde_json::json!({
                 "version": "1.0", "ready": ["projects.rules","system.hello", "access.request", "access.status", "access.bind", "access.revoke", "projects.resolve", "events.subscribe", "events.changed", "system.health", "projects.list", "agents.list", "tasks.list", "tasks.get", "queue.list", "worktrees.list", "tasks.create", "tasks.edit", "tasks.preview", "tasks.start", "tasks.retry", "tasks.resume", "operations.get", "queue.enqueue", "queue.dequeue", "queue.resume", "messages.list", "messages.enqueue", "messages.edit", "messages.move", "messages.remove", "messages.resume","tasks.stop","tasks.archive","approvals.list","approvals.respond","questions.respond"],
                 "methods": { $($name: schema::<$ty>()),* },
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
-            })
+            });
+            index["review"]=review::schemas();
+            index
         }
     };
     (@check $s:ident, $r:ident, Access, $field:ident) => {
