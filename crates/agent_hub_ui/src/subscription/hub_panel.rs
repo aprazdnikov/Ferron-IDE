@@ -262,7 +262,6 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             decision_grant: cx.focus_handle(),
             _keys: cx.intercept_keystrokes(keys),
             live: None,
-            #[cfg(feature = "git-context-test")]
             suspended: None,
             overview: false,
             #[cfg(feature = "test-client")]
@@ -373,7 +372,6 @@ struct HubPanel {
     decision_grant: FocusHandle,
     _keys: gpui::Subscription,
     overview: bool,
-    #[cfg(feature = "git-context-test")]
     suspended: Option<Entity<super::task_board::Board>>,
     live: Option<(uuid::Uuid, Entity<super::task_board::Board>)>,
     #[cfg(feature = "test-client")]
@@ -567,7 +565,6 @@ impl Render for HubPanel {
             Ok(snapshot) => snapshot,
             Err(reason) => {
                 let state = source.session.as_ref().map(|session| session.state());
-                #[cfg(feature = "git-context-test")]
                 // Owner replacement also reports Revoked. Keep the opaque operation until
                 // both access grants are renewed against the original physical checkout.
                 if !enabled(cx)
@@ -658,12 +655,10 @@ impl Render for HubPanel {
                 .as_ref()
                 .is_none_or(|(id, _)| *id != snapshot.session_id)
             {
-                #[cfg(feature = "git-context-test")]
                 let prior = self
                     .suspended
                     .take()
                     .or_else(|| self.live.take().map(|(_, board)| board));
-                #[cfg(feature = "git-context-test")]
                 if let Some(board) = prior.as_ref().filter(|board| board.read(cx).git_in_flight) {
                     cx.observe(board, |_, _, cx| cx.notify()).detach();
                     self.suspended = prior;
@@ -678,7 +673,6 @@ impl Render for HubPanel {
                         cx,
                     )
                 });
-                #[cfg(feature = "git-context-test")]
                 if let Some(prior) = prior {
                     board.update(cx, |board, cx| board.restore_git(&prior, &snapshot, cx));
                 }
@@ -690,7 +684,6 @@ impl Render for HubPanel {
                 return body.child(board.clone());
             }
         } else {
-            #[cfg(feature = "git-context-test")]
             if self
                 .live
                 .as_ref()

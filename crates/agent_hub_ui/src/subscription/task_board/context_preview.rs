@@ -41,11 +41,8 @@ pub(super) struct TargetChoice {
 pub(super) struct Drafts {
     pub choice: Option<TargetChoice>,
     pub(super) stale_file: Option<String>,
-    #[cfg(feature = "git-context-test")]
     pub(super) primary: Option<FieldsPair>,
-    #[cfg(feature = "git-context-test")]
     pub(super) omit_primary: bool,
-    #[cfg(feature = "git-context-test")]
     pub(super) edit_git: bool,
     targets: Vec<(TargetChoice, Arc<Draft>)>,
     pub(super) followup: Vec<Followup>,
@@ -397,7 +394,7 @@ impl Board {
         snapshot: &Snapshot,
         cx: &App,
     ) -> bool {
-        snapshot.context
+        (snapshot.context || snapshot.configured_git)
             && choice.scope == key(snapshot, "")
             && choice
                 .fragment
@@ -1754,7 +1751,6 @@ mod tests {
 }
 
 impl Board {
-    #[cfg(feature = "git-context-test")]
     pub(super) fn exclude_git_source(&mut self, id: &str, index: usize) {
         if let Some(entries) = self.contexts.entries.get_mut(id)
             && index < entries.len()
@@ -1814,7 +1810,6 @@ impl Board {
         self.message = self.try_attach_sources(sources, window, cx).err();
     }
     fn import_target(&self, snapshot: &Snapshot, cx: &App) -> Option<String> {
-        #[cfg(feature = "git-context-test")]
         if let Some(flow) = &self.git {
             return flow.import_target(snapshot);
         }
@@ -2107,7 +2102,6 @@ impl Board {
                 source,
             });
         }
-        #[cfg(feature = "git-context-test")]
         if self.git.is_some() {
             let entries = self.contexts.entries.entry(id).or_default();
             entries.extend(
@@ -2148,12 +2142,9 @@ impl Board {
 }
 
 pub(super) struct Followup {
-    #[cfg(feature = "git-context-test")]
     pub(super) origin: Option<agent_hub::client::git_preview::Stand>,
     pub(super) proved_run: Option<u32>,
-    #[cfg(feature = "git-context-test")]
     pub(super) retry: bool,
-    #[cfg(feature = "git-context-test")]
     pub(super) manual: bool,
     pub(super) project: agent_hub::memory::Directory,
     run: Option<u32>,
@@ -2227,12 +2218,9 @@ impl Board {
         }
         if !problems.is_empty() || !tests.is_empty() {
             self.contexts.followup.push(Followup {
-                #[cfg(feature = "git-context-test")]
                 origin: None,
                 proved_run: None,
-                #[cfg(feature = "git-context-test")]
                 retry: false,
-                #[cfg(feature = "git-context-test")]
                 manual: false,
                 project,
                 run: None,
@@ -2274,8 +2262,19 @@ impl Board {
             return vec![];
         }
         let comparison_owner = subscription.owner.clone();
-        #[cfg(feature = "git-context-test")]
         let home = self.git_home(cx);
+        let working = if snapshot.configured_git
+            && self
+                .contexts
+                .followup
+                .iter()
+                .any(|scope| scope.manual && scope.origin.is_none())
+        {
+            self.working_endpoint(cx)
+        } else {
+            None
+        };
+        let root_path = std::path::PathBuf::from(&snapshot.project.canonical_root);
         self.contexts.followup.retain(|scope| {
             if !scope.accepted {
                 return true;
@@ -2340,12 +2339,13 @@ impl Board {
             {
                 continue;
             }
-            #[cfg(feature = "git-context-test")]
             if !scope.retry
                 && (scope.manual || scope.origin.is_some())
                 && let Some(home) = home.clone()
             {
                 scope.manual = false;
+                let root_path = root_path.clone();
+                let working = working.clone();
                 let queued_at = scope.queue_revision;
                 let origin = scope.origin.take();
                 let task = scope.task.clone();
@@ -2361,17 +2361,12 @@ impl Board {
                                 let mut origin = origin;
                                 let check = (|| -> anyhow::Result<Option<u32>> {
                                     anyhow::ensure!(
-                                        project.matches(&home.join("repo"))
-                                            && directory.matches(&checkout),
+                                        project.matches(&root_path) && directory.matches(&checkout),
                                         "Project changed"
                                     );
                                     if origin.is_none() {
                                         let mut stand =
-                                            agent_hub::client::git_preview::Stand::request(
-                                                &home,
-                                                OperationId(Uuid::new_v4()),
-                                                || {},
-                                            )?;
+                                            prepared::request(working, &home, &root_path)?;
                                         stand.verify_completed_receipt(&task, &operation)?;
                                         origin = Some(stand);
                                     }
@@ -2381,8 +2376,7 @@ impl Board {
                                     let found =
                                         stand.attempt_run(&task, &operation, run, queued_at)?;
                                     anyhow::ensure!(
-                                        project.matches(&home.join("repo"))
-                                            && directory.matches(&checkout),
+                                        project.matches(&root_path) && directory.matches(&checkout),
                                         "Checkout changed"
                                     );
                                     Ok(found)

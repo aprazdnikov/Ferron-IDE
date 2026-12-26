@@ -47,6 +47,7 @@ pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
     pub context: bool,
+    pub configured_git: bool,
     pub confirm_context: bool,
     pub enqueue_context: bool,
     pub messages: bool,
@@ -739,8 +740,13 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
+            configured_git: self.endpoint.is_working()
+                && shared.tasks.write
+                && project.confirmed
+                && connection.configured_git(),
             context: shared.tasks.write
                 && project.confirmed
+                && !self.endpoint.is_working()
                 && matches!(connection.welcome().version.as_str(), "1.2" | "1.3" | "1.4")
                 && connection
                     .welcome()

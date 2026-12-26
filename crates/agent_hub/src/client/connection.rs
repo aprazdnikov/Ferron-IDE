@@ -67,6 +67,7 @@ pub struct Connection {
 
 #[derive(Clone, Copy)]
 enum Negotiation {
+    Current(bool),
     Read,
     Write,
     Git,
@@ -92,6 +93,22 @@ impl Connection {
 
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
+    }
+
+    pub fn configured_git(&self) -> bool {
+        self.welcome.version == "1.6"
+            && [
+                "tasks.read",
+                "tasks.write",
+                "agents.select",
+                "git.prepare",
+                "git.context",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+            ]
+            .iter()
+            .all(|cap| self.welcome.capabilities.iter().any(|name| name == cap))
     }
 
     pub fn supports(&self, method: &str) -> bool {
@@ -128,7 +145,7 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let write = !matches!(mode, Negotiation::Read);
+        let write = !matches!(mode, Negotiation::Read | Negotiation::Current(false));
         let confirm = matches!(mode, Negotiation::Write)
             && cfg!(feature = "context-confirm-test")
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
@@ -138,7 +155,7 @@ impl Connection {
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
             Negotiation::Git => client.hello_git_context(),
-            Negotiation::Review => client.hello_review(),
+            Negotiation::Current(_) | Negotiation::Review => client.hello_review(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -162,6 +179,7 @@ impl Connection {
             "Invalid Hub limits"
         );
         let compatible = match mode {
+            Negotiation::Current(_) => welcome.version != "1.0",
             Negotiation::Read => true,
             Negotiation::Write => {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
@@ -553,6 +571,16 @@ impl Endpoint {
         Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Review)
     }
 
+    pub(super) fn connect_configured(&self) -> Result<Connection> {
+        ensure!(self.is_working(), "Working profile required");
+        let deadline = Instant::now() + TIMEOUT;
+        let stream = self.attach()?.context("Hub unavailable")?;
+        let connection =
+            Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Current(true))?;
+        ensure!(connection.configured_git(), Incompatible);
+        Ok(connection)
+    }
+
     pub(super) fn connect_git_test(&self) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         ensure!(
@@ -573,7 +601,9 @@ impl Endpoint {
     ) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         self.check_access(access, selection)?;
-        let mode = if write {
+        let mode = if self.is_working() {
+            Negotiation::Current(write)
+        } else if write {
             Negotiation::Write
         } else {
             Negotiation::Read

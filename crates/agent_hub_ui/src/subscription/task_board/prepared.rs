@@ -1,12 +1,26 @@
 use super::*;
 use crate::context::{ContextDraft, safe_text};
+use agent_hub::client::connection::Endpoint;
 use agent_hub::client::git_preview::{Review, Stand};
 use anyhow::{Result, ensure};
+
+pub(super) fn request(endpoint: Option<Endpoint>, home: &Path, root: &Path) -> Result<Stand> {
+    let id = OperationId(Uuid::new_v4());
+    if let Some(endpoint) = endpoint {
+        return Stand::request_working(endpoint, home, root, id);
+    }
+    #[cfg(feature = "git-context-test")]
+    if root == home.join("repo") && home.join("git-stand").is_file() {
+        return Stand::request(home, id, || {});
+    }
+    anyhow::bail!("Working profile required")
+}
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Access,
+    Agent(usize),
     VerifyOrigin(usize),
     ForgetOrigin(usize),
     Shared,
@@ -392,7 +406,13 @@ impl Board {
         let Some(home) = self.git_home(cx) else {
             return;
         };
-        if Path::new(&snapshot.project.actual_root) != home.join("repo")
+        if self
+            .source
+            .read(cx)
+            .permission(cx)
+            .is_none_or(|(selection, _)| {
+                selection.canonical_root != Path::new(&snapshot.project.actual_root)
+            })
             || !snapshot.project.confirmed
         {
             return;
@@ -430,11 +450,21 @@ impl Board {
         });
     }
 
+    pub(super) fn working_endpoint(&self, cx: &App) -> Option<Endpoint> {
+        let source = self.source.read(cx);
+        let selection = source.working_selection(cx)?;
+        source.endpoint(&selection, cx).log_err()
+    }
     pub(super) fn git_home(&self, cx: &App) -> Option<PathBuf> {
         let (selection, _) = self.source.read(cx).permission(cx)?;
         let home = Path::new(&selection.profile);
-        (selection.canonical_root == home.join("repo") && home.join("git-stand").is_file())
-            .then(|| home.to_owned())
+        if self.source.read(cx).working_selection(cx).is_some() {
+            return Some(home.to_owned());
+        }
+        (cfg!(feature = "git-context-test")
+            && selection.canonical_root == home.join("repo")
+            && home.join("git-stand").is_file())
+        .then(|| home.to_owned())
     }
     pub(super) fn git_action(
         &mut self,
@@ -466,6 +496,16 @@ impl Board {
             {
                 scope.retry = false;
                 scope.manual = true;
+                cx.notify();
+            }
+            return;
+        }
+        if let Action::Agent(index) = action {
+            if let Some(flow) = &mut self.git
+                && matches!(flow.stage, Stage::Choose)
+                && let Some(stand) = &mut flow.stand
+            {
+                flow.error = stand.choose(index).err().map(|error| error.to_string());
                 cx.notify();
             }
             return;
@@ -687,7 +727,7 @@ impl Board {
                             return false;
                         };
                         if !snapshot.project.confirmed
-                            || !snapshot.context
+                            || !(snapshot.context || snapshot.configured_git)
                             || board.source.read(cx).permission(cx).is_none()
                             || choice.scope != scope
                             || scope != crate::context::DraftKey::new(&snapshot.project, "")
@@ -728,6 +768,12 @@ impl Board {
             })
             .detach();
         }
+        let root = PathBuf::from(&snapshot.project.canonical_root);
+        let working = if action == Action::Access && snapshot.configured_git {
+            self.working_endpoint(cx)
+        } else {
+            None
+        };
         let state = self.git.take();
         self.git_in_flight = state.is_some();
         self.busy = true;
@@ -759,7 +805,7 @@ impl Board {
                 return Ok(flow);
             }
             ensure!(action == Action::Access, "Access required");
-            let mut stand = Stand::request(&home, OperationId(Uuid::new_v4()), || {})?;
+            let mut stand = request(working, &home, &root)?;
             let rules = stand.rules()?;
             Ok::<_, anyhow::Error>(Flow {
                 stand: Some(stand),
@@ -819,6 +865,20 @@ impl Board {
             body = body
                 .child(Label::new(flow.title.clone()))
                 .child(Label::new(flow.prompt.clone()));
+        }
+        if let Some(stand) = &flow.stand
+            && stand.working()
+        {
+            if let Some(agent) = stand.selected() {
+                let model = agent.model.as_deref().unwrap_or(if ru {
+                    "из настроек CLI"
+                } else {
+                    "CLI default"
+                });
+                let mode = agent.mode.as_deref().unwrap_or("configured");
+                body=body.child(Label::new(format!("{} · {model} · {mode}",agent.backend)))
+                    .child(Label::new(if ru{"Провайдер неизвестен. Возможна работа с сетью. Подтверждения определяет провайдер."}else{"Unknown provider. Network access is possible. The provider controls approvals."}).color(Color::Warning));
+            }
         }
         if let Some(error) = &flow.error {
             if let Some(path) = error.strip_prefix("Source changed: ") {
@@ -956,22 +1016,57 @@ impl Board {
                     "{} · {}",
                     flow.rules.rules_revision.0, flow.rules.text
                 )));
-                actions.push((
-                    Action::Isolated,
-                    if ru {
-                        "Создать · отдельная копия"
+                if let Some(stand) = &flow.stand
+                    && stand.working()
+                {
+                    body = body.child(Label::new(if stand.agents().is_empty() {
+                        if ru {
+                            "Нет доступных исполнителей"
+                        } else {
+                            "No available agents"
+                        }
+                    } else if ru {
+                        "Выберите исполнителя"
                     } else {
-                        "Create · isolated copy"
-                    },
-                ));
-                actions.push((
-                    Action::Shared,
-                    if ru {
-                        "Создать · общая копия"
-                    } else {
-                        "Create · shared copy"
-                    },
-                ));
+                        "Choose an agent"
+                    }));
+                    for (index, agent) in stand.agents().iter().enumerate() {
+                        body =
+                            body.child(
+                                route.button(
+                                    Control::Git(Action::Agent(index)),
+                                    Button::new(("git-agent", index), agent.backend.clone())
+                                        .toggle_state(stand.selected().is_some_and(|selected| {
+                                            selected.backend == agent.backend
+                                        })),
+                                    window,
+                                    cx,
+                                ),
+                            );
+                    }
+                }
+                if flow
+                    .stand
+                    .as_ref()
+                    .is_some_and(|stand| !stand.working() || stand.selected().is_some())
+                {
+                    actions.push((
+                        Action::Isolated,
+                        if ru {
+                            "Создать · отдельная копия"
+                        } else {
+                            "Create · isolated copy"
+                        },
+                    ));
+                    actions.push((
+                        Action::Shared,
+                        if ru {
+                            "Создать · общая копия"
+                        } else {
+                            "Create · shared copy"
+                        },
+                    ));
+                }
             }
             Stage::Accepted(receipt) => {
                 body = body.child(Label::new(format!(
@@ -1128,7 +1223,13 @@ impl Board {
                 } else {
                     format!("Sources {size} · total {total}/16384 B")
                 };
-                let details = if ru {
+                let details = if flow.stand.as_ref().is_some_and(Stand::working) {
+                    if ru {
+                        "Права · tasks.read, tasks.write, git.prepare · правила"
+                    } else {
+                        "Access · tasks.read, tasks.write, git.prepare · rules"
+                    }
+                } else if ru {
                     "Модель · scripted · права · tasks.read, tasks.write, git.prepare · правила"
                 } else {
                     "Model · scripted · access · tasks.read, tasks.write, git.prepare · rules"
@@ -1252,14 +1353,16 @@ impl Board {
                         "Send for launch preview"
                     },
                 ));
-                actions.push((
-                    Action::Preview(true),
-                    if ru {
-                        "Передать для просмотра очереди"
-                    } else {
-                        "Send for queue preview"
-                    },
-                ));
+                if flow.stand.as_ref().is_some_and(Stand::can_enqueue) {
+                    actions.push((
+                        Action::Preview(true),
+                        if ru {
+                            "Передать для просмотра очереди"
+                        } else {
+                            "Send for queue preview"
+                        },
+                    ));
+                }
             }
             Stage::Preview(query, plan, queue, ..) => {
                 let target = &plan.context.target;

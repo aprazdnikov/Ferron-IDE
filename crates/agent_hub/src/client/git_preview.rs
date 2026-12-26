@@ -65,6 +65,9 @@ pub(super) fn failure(error: Error) -> anyhow::Error {
 }
 
 pub struct Stand {
+    agents: Vec<hub_protocol::AgentInfo>,
+    selected: Option<hub_protocol::AgentInfo>,
+    creation: Option<git::SelectedCreate>,
     endpoint: Endpoint,
     directory: Directory,
     profile: Directory,
@@ -112,9 +115,40 @@ impl Stand {
         };
         let endpoint = Endpoint::isolated("git-stand", fixture)?;
         let root = home.join("repo");
-        let directory = Directory::capture(&root)?;
+        Self::authorize(endpoint, profile, &root, operation_id, pending)
+    }
+    pub fn request_working(
+        endpoint: Endpoint,
+        home: &Path,
+        root: &Path,
+        operation_id: OperationId,
+    ) -> Result<Self> {
+        ensure!(
+            endpoint.is_working() && Endpoint::working_profile().as_deref() == Some(home),
+            "Wrong profile"
+        );
+        Self::authorize(
+            endpoint,
+            Directory::capture(home)?,
+            root,
+            operation_id,
+            || {},
+        )
+    }
+    fn authorize(
+        endpoint: Endpoint,
+        profile: Directory,
+        root: &Path,
+        operation_id: OperationId,
+        pending: impl FnOnce(),
+    ) -> Result<Self> {
+        let directory = Directory::capture(root)?;
         let root = root.to_str().context("Non-UTF8 fixture")?.to_owned();
-        let mut connection = endpoint.connect_git_test()?;
+        let mut connection = if endpoint.is_working() {
+            endpoint.connect_configured()?
+        } else {
+            endpoint.connect_git_test()?
+        };
         let client = &mut connection.client;
         let actions = vec![
             "tasks.read".into(),
@@ -158,7 +192,15 @@ impl Stand {
         client
             .subscribe(project.project_id.clone())
             .map_err(failure)?;
+        let agents = if endpoint.is_working() {
+            available_agents(&mut connection, &project)?
+        } else {
+            Vec::new()
+        };
         Ok(Self {
+            agents,
+            selected: None,
+            creation: None,
             endpoint,
             profile,
             directory,
@@ -169,8 +211,29 @@ impl Stand {
         })
     }
 
+    pub fn agents(&self) -> &[hub_protocol::AgentInfo] {
+        &self.agents
+    }
+    pub fn working(&self) -> bool {
+        self.endpoint.is_working()
+    }
+    pub fn selected(&self) -> Option<&hub_protocol::AgentInfo> {
+        self.selected.as_ref()
+    }
+    pub fn choose(&mut self, index: usize) -> Result<()> {
+        ensure!(self.creation.is_none(), "Task already submitted");
+        self.selected = Some(self.agents.get(index).context("Unknown agent")?.clone());
+        Ok(())
+    }
+    pub fn can_enqueue(&self) -> bool {
+        self.connection
+            .welcome()
+            .capabilities
+            .iter()
+            .any(|c| c == "context.enqueue")
+    }
     pub fn matches_checkout(&self, home: &Path) -> bool {
-        self.profile.matches(home) && self.directory.matches(&home.join("repo"))
+        self.profile.matches(home) && self.directory.matches(Path::new(&self.project.actual_root))
     }
 
     fn check(&self) -> Result<()> {
@@ -249,6 +312,7 @@ impl Stand {
             .map_err(Error::Protocol)
             .map_err(failure)?;
         // Keep the original UUID and body even if the owner disconnects after accepting the write.
+        #[cfg(feature = "git-ipc-test")]
         eprintln!("{}", serde_json::to_string(&request)?);
         match self.connection.client.call(request.clone()) {
             Ok(_) | Err(Error::Protocol(_)) => (),
@@ -304,10 +368,7 @@ impl Stand {
         access: OperationId,
         pending: impl FnOnce(),
     ) -> Result<Prepare> {
-        ensure!(
-            self.profile.matches(home) && self.directory.matches(&home.join("repo")),
-            "Profile or root replaced"
-        );
+        ensure!(self.matches_checkout(home), "Profile or root replaced");
         ensure!(
             request.project_id == self.project.project_id && access != request.operation_id,
             "Wrong recovery scope"
@@ -324,11 +385,19 @@ impl Stand {
         access: OperationId,
         pending: impl FnOnce(),
     ) -> Result<()> {
-        ensure!(
-            self.profile.matches(home) && self.directory.matches(&home.join("repo")),
-            "Profile or root replaced"
-        );
-        let replacement = Self::request(home, access, pending)?;
+        ensure!(self.matches_checkout(home), "Profile or root replaced");
+        let mut replacement = Self::authorize(
+            self.endpoint.clone(),
+            self.profile.clone(),
+            Path::new(&self.project.actual_root),
+            access,
+            pending,
+        )?;
+        replacement.selected = self.selected.clone();
+        replacement.creation = self.creation.clone();
+        if let Some(command) = &mut replacement.creation {
+            command.project_id = replacement.project.project_id.clone();
+        }
         ensure!(
             self.profile.matches(home)
                 && self
@@ -368,6 +437,7 @@ impl Stand {
             accepted.task.task_id == request.task_id && accepted.task.revision.0 == revision,
             "Wrong historical receipt"
         );
+        #[cfg(feature = "git-ipc-test")]
         eprintln!("{}", serde_json::to_string(&accepted)?);
         for _ in 0..100 {
             self.check()?;
@@ -558,16 +628,17 @@ use hub_protocol::{
 impl Stand {
     pub fn supports_prepared(&self) -> bool {
         let hello = self.connection.welcome();
-        hello.version == "1.5"
-            && [
-                "git.context",
-                "context",
-                "context.confirm",
-                "context.snapshot",
-                "context.enqueue",
-            ]
-            .iter()
-            .all(|cap| hello.capabilities.iter().any(|name| name == cap))
+        self.connection.configured_git()
+            || hello.version == "1.5"
+                && [
+                    "git.context",
+                    "context",
+                    "context.confirm",
+                    "context.snapshot",
+                    "context.enqueue",
+                ]
+                .iter()
+                .all(|cap| hello.capabilities.iter().any(|name| name == cap))
     }
 
     pub fn rules(&mut self) -> Result<Rules> {
@@ -600,21 +671,42 @@ impl Stand {
             rules_revision: rules.rules_revision,
             operation_id: operation_id.clone(),
         };
-        let response = self
-            .connection
-            .client
-            .call(command)
-            .map_err(|error| match error {
-                Error::Remote(remote)
-                    if !matches!(
-                        remote.data.kind,
-                        Kind::OutcomeUnknown | Kind::OperationConflict | Kind::Unknown
-                    ) =>
-                {
-                    failure(Error::Remote(remote)).context(RefreshRequired)
-                }
-                other => failure(other),
-            })?;
+        let result = if self.working() {
+            let (agent, options) = self.executor().context(RefreshRequired)?;
+            let create = git::SelectedCreate {
+                agent,
+                options,
+                project_id: command.project_id,
+                operation_id: command.operation_id,
+                title: command.title,
+                prompt: command.prompt,
+                git_mode: Some(command.git_mode),
+                rules_revision: command.rules_revision,
+            };
+            create
+                .validate()
+                .map_err(Error::Protocol)
+                .map_err(failure)
+                .context(RefreshRequired)?;
+            self.creation = Some(create.clone());
+            self.connection.client.call(create)
+        } else {
+            self.connection.client.call(command)
+        };
+        let response = result.map_err(|error| match error {
+            Error::Remote(remote)
+                if !matches!(
+                    remote.data.kind,
+                    Kind::OutcomeUnknown | Kind::OperationConflict | Kind::Unknown
+                ) =>
+            {
+                failure(Error::Remote(remote)).context(RefreshRequired)
+            }
+            other => failure(other),
+        })?;
+        if let Some(create) = &self.creation {
+            verify_creation(create, &response)?;
+        }
         let receipt = self.lookup(operation_id)?;
         ensure!(
             receipt.task.task_id == response.task.task_id
@@ -625,6 +717,18 @@ impl Stand {
         Ok(receipt)
     }
 
+    fn executor(&mut self) -> Result<(String, hub_protocol::TaskOptions)> {
+        ensure!(self.connection.configured_git(), "Missing agents.select");
+        let selection = self.selected.as_ref().context("Select an agent")?;
+        let current = available_agents(&mut self.connection, &self.project)?;
+        ensure!(
+            current.iter().any(|item| item.backend == selection.backend
+                && item.model == selection.model
+                && item.mode == selection.mode),
+            "Agent changed"
+        );
+        Ok((selection.backend.clone(), default_options()))
+    }
     pub fn lookup(&mut self, operation_id: OperationId) -> Result<Receipt> {
         self.check()?;
         let project_id = self.project.project_id.clone();
@@ -632,12 +736,20 @@ impl Stand {
         if client.view().is_none() {
             client.subscribe(project_id.clone()).map_err(failure)?;
         }
-        client
+        let receipt = client
             .call(OperationGet {
                 project_id,
-                operation_id,
+                operation_id: operation_id.clone(),
             })
-            .map_err(failure)
+            .map_err(failure)?;
+        if let Some(create) = self
+            .creation
+            .as_ref()
+            .filter(|cmd| cmd.operation_id == operation_id)
+        {
+            verify_creation(create, &receipt)?;
+        }
+        Ok(receipt)
     }
 
     pub fn verify_completed_receipt(&mut self, task: &str, operation: &OperationId) -> Result<()> {
@@ -730,6 +842,15 @@ impl Stand {
                 && query.expected_revision.0 == ready.revision.0,
             "Review Git again"
         );
+        ensure!(!queue || self.can_enqueue(), "Queue unavailable");
+        if self.working() {
+            (query.agent, query.options) = self.executor()?;
+            let created = self.creation.as_ref().context("Unknown task origin")?;
+            ensure!(
+                created.agent == query.agent && created.options.model == query.options.model,
+                "Agent changed"
+            );
+        }
         query.project_id = self.project.project_id.clone();
         query.target.repository_id = self.project.repository_id.clone();
         query.target.base = "prepared".into();
@@ -934,4 +1055,91 @@ fn unique_attempt<'a>(
         "Ambiguous attempt"
     );
     Ok(Some(entry))
+}
+
+fn default_options() -> hub_protocol::TaskOptions {
+    hub_protocol::TaskOptions {
+        mode: None,
+        model: None,
+        effort: None,
+    }
+}
+fn available_agents(
+    connection: &mut Connection,
+    project: &Resolved,
+) -> Result<Vec<hub_protocol::AgentInfo>> {
+    ensure!(
+        connection.configured_git() && connection.client.view().is_some(),
+        "Subscription required"
+    );
+    let reply = connection
+        .client
+        .call(hub_protocol::Agents {
+            project_id: project.project_id.clone(),
+        })
+        .map_err(failure)?;
+    ensure!(reply.project_id == project.project_id, "Wrong project");
+    Ok(reply
+        .agents
+        .into_iter()
+        .filter(|agent| {
+            agent.state == "available"
+                && agent.authorization.as_deref() != Some("unauthorized")
+                && hub_protocol::context::configured(&agent.backend, &default_options())
+        })
+        .collect())
+}
+fn verify_creation(command: &git::SelectedCreate, receipt: &Receipt) -> Result<()> {
+    let revision = 1
+        + u64::from(command.git_mode == Some(Mode::Isolated))
+        + u64::from(command.options.model.is_some());
+    ensure!(
+        receipt.project_id == command.project_id
+            && receipt.operation_id == command.operation_id
+            && receipt.task.status == hub_protocol::TaskStatus::Planned
+            && receipt.task.title == command.title
+            && receipt.task.revision.0 == revision
+            && !receipt.task.archived
+            && receipt.active.is_none()
+            && !receipt.task.task_id.is_empty(),
+        "Wrong creation"
+    );
+    Ok(())
+}
+
+#[test]
+fn configured_creation_binds_exact_revision_and_title() -> Result<()> {
+    for mode in [None, Some(Mode::Shared), Some(Mode::Isolated)] {
+        for model in [None, Some("local-model".to_string())] {
+            let operation = OperationId(uuid::Uuid::new_v4());
+            let command = git::SelectedCreate {
+                project_id: serde_json::from_str("\"p1\"")?,
+                operation_id: operation.clone(),
+                title: "Test".into(),
+                prompt: "Verify".into(),
+                agent: "codex".into(),
+                options: hub_protocol::TaskOptions {
+                    model: model.clone(),
+                    ..default_options()
+                },
+                git_mode: mode,
+                rules_revision: hub_protocol::Counter(1),
+            };
+            let expected = match (mode, model.is_some()) {
+                (Some(Mode::Isolated), true) => 3,
+                (Some(Mode::Isolated), false) | (_, true) => 2,
+                _ => 1,
+            };
+            let mut receipt: Receipt = serde_json::from_value(
+                serde_json::json!({"project_id":"p1","operation_id":operation,"task":{"task_id":"7","title":"Test","status":"planned","revision":expected.to_string(),"archived":false,"allowed_actions":[]}}),
+            )?;
+            verify_creation(&command, &receipt)?;
+            receipt.task.revision.0 += 1;
+            assert!(verify_creation(&command, &receipt).is_err());
+            receipt.task.revision.0 -= 1;
+            receipt.task.title.push('!');
+            assert!(verify_creation(&command, &receipt).is_err());
+        }
+    }
+    Ok(())
 }

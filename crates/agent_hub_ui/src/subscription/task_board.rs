@@ -1,6 +1,5 @@
 mod context_preview;
 mod inbox;
-#[cfg(feature = "git-context-test")]
 mod prepared;
 mod queues;
 use super::Subscription;
@@ -23,7 +22,6 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
-    #[cfg(feature = "git-context-test")]
     Git(prepared::Action),
     Context(context_preview::ButtonAction),
     Decision(inbox::Action),
@@ -362,9 +360,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
-    #[cfg(feature = "git-context-test")]
     git: Option<prepared::Flow>,
-    #[cfg(feature = "git-context-test")]
     pub(super) git_in_flight: bool,
     contexts: context_preview::Drafts,
     inbox: Option<inbox::FormState>,
@@ -503,9 +499,7 @@ impl Board {
         })
         .detach();
         Self {
-            #[cfg(feature = "git-context-test")]
             git: None,
-            #[cfg(feature = "git-context-test")]
             git_in_flight: false,
             contexts: Default::default(),
             inbox: None,
@@ -1615,8 +1609,8 @@ impl Board {
             && !self.queues.open
             && self.recovery.is_none()
             && self.manual_start.is_none()
-            && snapshot.context
-            && intent != SelectionAction::Add
+            && (snapshot.context || snapshot.configured_git)
+            && (intent != SelectionAction::Add || snapshot.configured_git)
         {
             self.message = self.choose_target(&snapshot, intent, cx).err();
             self.root.focus(window, cx);
@@ -1671,12 +1665,10 @@ impl Form<Control> for Board {
             return;
         }
         self.message = None;
-        #[cfg(feature = "git-context-test")]
         if let Control::Git(action) = control {
             self.git_action(action, &snapshot, window, cx);
             return;
         }
-        #[cfg(feature = "git-context-test")]
         if self.git.is_some() {
             return;
         }
@@ -2082,7 +2074,6 @@ impl Render for Board {
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
         }
-        #[cfg(feature = "git-context-test")]
         for (index, scope) in self
             .contexts
             .followup
@@ -2184,10 +2175,8 @@ impl Render for Board {
                     cx,
                 ));
         }
-        #[cfg(feature = "git-context-test")]
         let local_hint = self.git.is_none();
-        #[cfg(not(feature = "git-context-test"))]
-        let local_hint = true;
+
         if local_hint && let Some(choice) = &self.contexts.choice {
             body = body
                 .child(Label::new(label(if self.editing {
@@ -2205,7 +2194,6 @@ impl Render for Board {
                 ));
             }
         }
-        #[cfg(feature = "git-context-test")]
         if self.git.is_some() {
             body = body.child(self.git_form(&mut route, window, cx));
             route.previous.clear();
@@ -2464,8 +2452,10 @@ impl Render for Board {
                         window,
                         cx,
                     ));
-                #[cfg(feature = "git-context-test")]
-                if self.contexts.choice.is_some() && self.git_home(cx).is_some() {
+                if self.contexts.choice.is_some()
+                    && self.git_home(cx).is_some()
+                    && (snapshot.configured_git || cfg!(feature = "git-context-test"))
+                {
                     body = body.child(route.button(
                         Control::Git(prepared::Action::Access),
                         Button::new("access-git", "Git · tasks.read + tasks.write + git.prepare"),
@@ -2846,6 +2836,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
+                configured_git: false,
                 context: false,
                 confirm_context: false,
                 enqueue_context: false,

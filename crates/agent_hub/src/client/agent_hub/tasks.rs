@@ -871,6 +871,7 @@ mod tests {
     #[test]
     fn context_needs_a_confirmed_writable_unstarted_draft() -> anyhow::Result<()> {
         let mut snapshot = Snapshot {
+            configured_git: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: true,
@@ -928,6 +929,7 @@ mod tests {
     fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {
         let project_id = ProjectId("A".into());
         let mut snapshot = Snapshot {
+            configured_git: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: false,
