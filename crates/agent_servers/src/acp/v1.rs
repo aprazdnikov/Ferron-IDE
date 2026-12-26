@@ -9306,6 +9306,77 @@ exit 7
     }
 
     #[gpui::test]
+    async fn test_hub_permission_and_immediate_panel_completion(cx: &mut gpui::TestAppContext) {
+        let (agent_sender, agent_receiver) = futures::channel::oneshot::channel();
+        let (connection, project, _, _, _, _, _keep_agent_alive) =
+            connect_fake_agent_with_handle(None, Some(agent_sender), cx).await;
+        let agent = agent_receiver.await.expect("fake agent handle");
+        let session_id = acp_v2::SessionId::new("permission-session");
+        let thread = cx
+            .update(|cx| {
+                connection.clone().load_session(
+                    session_id.clone(),
+                    project,
+                    PathList::new(&[std::path::Path::new("/a")]),
+                    None,
+                    cx,
+                )
+            })
+            .await
+            .expect("load permission session");
+        cx.background_executor.allow_parking();
+
+        let timeout = cx
+            .background_executor
+            .timer(std::time::Duration::from_secs(5));
+        let exchange = async {
+            let tool_id = acp_v2::ToolCallId::new("reused-tool");
+            let permission = |option_id: &str| {
+                acp::RequestPermissionRequest::new(
+                    acp::SessionId::new(session_id.0.clone()),
+                    acp::ToolCallUpdate::new(
+                        acp::ToolCallId::new(tool_id.0.clone()),
+                        acp::ToolCallUpdateFields::default()
+                            .title("Run a command")
+                            .status(acp::ToolCallStatus::Pending),
+                    ),
+                    vec![acp::PermissionOption::new(
+                        option_id.to_owned(),
+                        "Allow once",
+                        acp::PermissionOptionKind::AllowOnce,
+                    )],
+                )
+            };
+            let mut first = permission("allow_once");
+            first.meta = Some(
+                serde_json::from_value(serde_json::json!({"hub":{"kind":"tool"}}))
+                    .expect("metadata"),
+            );
+            let pending = agent.send_request(first);
+            agent
+                .send_notification(acp::SessionNotification::new(
+                    acp::SessionId::new(session_id.0.clone()),
+                    acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(
+                        acp::ToolCallId::new(tool_id.0.clone()),
+                        acp::ToolCallUpdateFields::default().status(acp::ToolCallStatus::Completed),
+                    )),
+                ))
+                .expect("panel resolution");
+            pending.block_task().await.expect("permission retired");
+            thread.read_with(cx, |thread, _| {
+                assert_eq!(thread.pending_permission_requests().count(), 0)
+            });
+        }
+        .fuse();
+        let timeout = timeout.fuse();
+        futures::pin_mut!(exchange, timeout);
+        futures::select! {
+            _=exchange=>{},
+            _=timeout=>panic!("pending permission survived panel decision"),
+        }
+    }
+
+    #[gpui::test]
     async fn test_permission_rpc_cancellation_does_not_cancel_successor(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -10594,56 +10665,68 @@ fn handle_request_permission(
         Err(e) => return respond_err(responder, e),
     };
 
-    let cancellation = responder.cancellation();
-    let options = match args
-        .options
-        .into_iter()
-        .map(permission_option_from_v1)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(options) => options,
-        Err(error) => return respond_err(responder, error),
-    };
-    let (request_id, task) = match thread
-        .update(cx, |thread, cx| {
-            thread.request_tool_call_authorization_with_id(
-                args.tool_call,
-                acp_thread::PermissionOptions::Flat(options),
-                acp_thread::AuthorizationKind::PermissionGrant,
-                cx,
-            )
-        })
-        .flatten_acp()
-    {
-        Ok(request) => request,
-        Err(error) => return respond_err(responder, error),
-    };
-    cx.spawn(async move |cx| {
-        let result = cancellation
-            .run_until_cancelled(async { Ok(task.await) })
-            .await;
+    // A Hub completion from the task panel can follow the request in the same dispatch batch.
+    let immediate = args
+        .meta
+        .as_ref()
+        .is_some_and(|meta| meta.contains_key("hub"));
+    let setup = move |cx: &mut AsyncApp| {
+        let cancellation = responder.cancellation();
+        let options = match args
+            .options
+            .into_iter()
+            .map(permission_option_from_v1)
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(options) => options,
+            Err(error) => return respond_err(responder, error),
+        };
+        let (request_id, task) = match thread
+            .update(cx, |thread, cx| {
+                thread.request_tool_call_authorization_with_id(
+                    args.tool_call,
+                    acp_thread::PermissionOptions::Flat(options),
+                    acp_thread::AuthorizationKind::PermissionGrant,
+                    cx,
+                )
+            })
+            .flatten_acp()
+        {
+            Ok(request) => request,
+            Err(error) => return respond_err(responder, error),
+        };
+        cx.spawn(async move |cx| {
+            let result = cancellation
+                .run_until_cancelled(async { Ok(task.await) })
+                .await;
 
-        match result {
-            Ok(outcome) => {
-                responder
-                    .respond(acp::RequestPermissionResponse::new(
-                        permission_outcome_to_v1(outcome),
-                    ))
-                    .log_err();
-            }
-            Err(e) => {
-                if e.code == ErrorCode::RequestCancelled {
-                    thread
-                        .update(cx, |thread, cx| {
-                            thread.cancel_permission_request(request_id, cx)
-                        })
+            match result {
+                Ok(outcome) => {
+                    responder
+                        .respond(acp::RequestPermissionResponse::new(
+                            permission_outcome_to_v1(outcome),
+                        ))
                         .log_err();
                 }
-                respond_err(responder, e)
+                Err(e) => {
+                    if e.code == ErrorCode::RequestCancelled {
+                        thread
+                            .update(cx, |thread, cx| {
+                                thread.cancel_permission_request(request_id, cx)
+                            })
+                            .log_err();
+                    }
+                    respond_err(responder, e)
+                }
             }
-        }
-    })
-    .detach();
+        })
+        .detach();
+    };
+    if immediate {
+        setup(cx)
+    } else {
+        cx.spawn(async move |cx| setup(cx)).detach();
+    }
 }
 
 fn handle_create_elicitation(

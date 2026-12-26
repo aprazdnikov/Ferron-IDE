@@ -317,7 +317,7 @@ impl Session {
         self.pending = Some(Write::Delete(wire::Delete {
             project_id: self.project.project_id.clone(),
             operation_id: OperationId(Uuid::new_v4()),
-            expected_revision: version.revision.clone(),
+            expected_revision: version.revision,
             template_id: version.template_id.clone(),
         }));
         self.reconcile_template()
