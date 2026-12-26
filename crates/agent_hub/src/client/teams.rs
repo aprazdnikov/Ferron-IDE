@@ -5,7 +5,7 @@ use super::{
 };
 use crate::memory::Directory;
 use anyhow::{Context, Result, ensure};
-pub use hub_protocol::{Card, g07 as wire};
+pub use hub_protocol::{Card, Decision, Pending, g07 as wire};
 use hub_protocol::{GetTask, ProjectId, Welcome};
 use std::{
     path::{Path, PathBuf},
@@ -70,6 +70,7 @@ pub struct Session {
 #[derive(Clone)]
 pub struct State {
     pub cards: Vec<Card>,
+    pub requests: Vec<Pending>,
     pub office: Option<Office>,
     pub plan: Option<Plan>,
     pub catalog: Option<Catalog>,
@@ -125,6 +126,7 @@ impl Session {
         let client = &mut self.connection.client;
         let mut state = State {
             cards: Vec::new(),
+            requests: Vec::new(),
             office: None,
             plan: None,
             catalog: None,
@@ -204,6 +206,18 @@ impl Session {
                         .any(|run| run.task_id == task_id && run.run_token == *token),
                     "Run changed"
                 );
+                state.requests = view
+                    .pending
+                    .iter()
+                    .filter(|item| {
+                        item.task_id == task_id
+                            && item.run_token == *token
+                            && item.revision.is_some()
+                            && item.details_error.is_none()
+                            && super::agent_hub::tasks::unexpired(item)
+                    })
+                    .cloned()
+                    .collect();
             }
         }
         state.cards = client
@@ -250,6 +264,8 @@ enum Command {
     Handoff(Handoff),
     Selection(SetRepositories),
     Stop(Stop),
+    Approve(hub_protocol::Approve),
+    Answer(hub_protocol::Answer),
 }
 impl Command {
     fn operation(&self) -> OperationId {
@@ -259,6 +275,8 @@ impl Command {
             Self::Handoff(command) => command.operation_id.clone(),
             Self::Selection(command) => command.operation_id.clone(),
             Self::Stop(command) => command.operation_id.clone(),
+            Self::Approve(command) => command.operation_id.clone(),
+            Self::Answer(command) => command.operation_id.clone(),
         }
     }
     fn check(&self, project: &ProjectId, receipt: &Receipt) -> Result<()> {
@@ -291,6 +309,14 @@ impl Command {
             }
             Self::Selection(mut command) => {
                 command.preview.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Approve(mut command) => {
+                command.project_id = project.clone();
+                verify(command, receipt, project)
+            }
+            Self::Answer(mut command) => {
+                command.project_id = project.clone();
                 verify(command, receipt, project)
             }
             Self::Stop(mut command) => {
@@ -371,7 +397,10 @@ impl Draft {
                         .iter()
                         .any(|team| team.available && team.group == group)
                 };
-                ensure!(available(&query.group), "Unavailable group");
+                ensure!(
+                    query.action == "teams.handoff" || available(&query.group),
+                    "Unavailable group"
+                );
                 match query.action.as_str() {
                     "teams.start" => {
                         ensure!(
@@ -563,6 +592,8 @@ impl Session {
             Command::Resume(body) => client.call(body),
             Command::Handoff(body) => client.call(body),
             Command::Stop(body) => client.call(body),
+            Command::Approve(body) => client.call(body),
+            Command::Answer(body) => client.call(body),
         };
         match result {
             Ok(receipt) => {
@@ -771,5 +802,84 @@ mod tests {
             .is_ok()
         );
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub enum Response {
+    Approve(bool),
+    Answers(Vec<String>),
+}
+impl Session {
+    pub fn respond(&mut self, shown: Pending, reply: Response) -> Result<()> {
+        self.proposal = None;
+        let state = self.read(Some(&shown.task_id))?;
+        let item = state
+            .requests
+            .iter()
+            .find(|item| item.request_id == shown.request_id)
+            .context("Expired request")?;
+        ensure!(
+            same(item, &shown)? && super::agent_hub::tasks::unexpired(item),
+            "Request changed"
+        );
+        let project_id = self.project_id.clone();
+        let expected_revision = item.revision.context("No revision")?;
+        let operation_id = OperationId(Uuid::new_v4());
+        let Pending {
+            request_id,
+            task_id,
+            run_token,
+            ..
+        } = shown;
+        let command = match reply {
+            Response::Approve(allow) => {
+                ensure!(
+                    item.kind == Decision::Approval
+                        && (!allow
+                            || [&item.command, &item.cwd, &item.initiator]
+                                .iter()
+                                .all(|field| field
+                                    .as_ref()
+                                    .is_some_and(|text| !text.trim().is_empty()))),
+                    "Incomplete approval"
+                );
+                Command::Approve(hub_protocol::Approve {
+                    project_id,
+                    task_id,
+                    run_token,
+                    operation_id,
+                    request_id,
+                    expected_revision,
+                    allow,
+                })
+            }
+            Response::Answers(mut answers) => {
+                ensure!(
+                    item.kind == Decision::Question
+                        && answers.len() == item.questions.len()
+                        && (1..=8).contains(&answers.len())
+                        && answers
+                            .iter()
+                            .all(|value| !value.trim().is_empty() && value.len() <= 16384),
+                    "Missing answer"
+                );
+                let answer = if answers.len() == 1 {
+                    hub_protocol::QuestionReply::Single(answers.remove(0))
+                } else {
+                    hub_protocol::QuestionReply::Group(answers)
+                };
+                Command::Answer(hub_protocol::Answer {
+                    project_id,
+                    task_id,
+                    run_token,
+                    operation_id,
+                    request_id,
+                    expected_revision,
+                    answer,
+                })
+            }
+        };
+        self.send(command)
     }
 }

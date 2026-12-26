@@ -1,5 +1,6 @@
 use super::Subscription;
 use crate::memory::field;
+use agent_hub::client::teams::{Decision, Pending, Response};
 use agent_hub::client::{
     repositories::Repository,
     teams::{Draft, Scope, Session, State, allows, wire::*},
@@ -21,6 +22,8 @@ struct Form {
     pair: bool,
     routes: [(String, String); 2],
     stop: Option<Box<Plan>>,
+    answers: Vec<(BTreeSet<usize>, Option<Entity<Editor>>)>,
+    request: Option<serde_json::Value>,
 }
 #[derive(Clone)]
 enum Edit {
@@ -35,10 +38,21 @@ enum Edit {
     Stop(Option<Box<Plan>>),
     Back,
     Indicators,
+    Choose(usize, usize, bool),
 }
 impl Form {
     fn edit(&mut self, edit: Edit) {
         match edit {
+            Edit::Choose(index, option, multiple) => {
+                if let Some((selected, _)) = self.answers.get_mut(index) {
+                    if !selected.remove(&option) {
+                        if !multiple {
+                            selected.clear();
+                        }
+                        selected.insert(option);
+                    }
+                }
+            }
             Edit::Mode(agent) => self.agent = agent,
             Edit::Item(id, read_only) => {
                 if let Some(value) = read_only {
@@ -117,6 +131,7 @@ enum Action {
     Preview(Box<Draft>),
     Confirm(String),
     Recover,
+    Respond(Box<Pending>, Response),
     Stop(Box<Plan>),
     Poll,
     Select(String),
@@ -404,6 +419,10 @@ impl Tab {
                                 session.stop(&plan)?;
                                 None
                             }
+                            Action::Respond(request, response) => {
+                                session.respond(*request, response)?;
+                                None
+                            }
                             Action::Recover => {
                                 session.recover()?;
                                 None
@@ -533,10 +552,28 @@ impl Render for Tab {
                 ]
             }));
         }
+        let request = self.state.as_ref().and_then(|state| state.requests.first());
+        let identity = request.and_then(|item| serde_json::to_value(item).log_err());
+        if identity != self.form.request {
+            self.form.request = identity;
+            self.form.answers = request
+                .into_iter()
+                .flat_map(|item| &item.questions)
+                .map(|question| {
+                    (
+                        BTreeSet::new(),
+                        question
+                            .free_input
+                            .then(|| field("Type an answer", 2, _window, cx)),
+                    )
+                })
+                .collect();
+        }
         let mut index = 0usize;
         let mut button = |title: String, action: Action| {
             index += 1;
             Button::new(("teams", index), title)
+                .tab_index(index as isize)
                 .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), cx)))
         };
         if let Some(error) = self.error {
@@ -603,6 +640,77 @@ impl Render for Tab {
                     Action::Confirm(preview.preview_id.clone()),
                 ))
                 .child(button(tr("Back to plan").into(), Action::Edit(Edit::Back)));
+        }
+        if let Some(item) = request {
+            body = body.child(Label::new(format!("#{} · {}", item.task_id, item.text)));
+            for (name, value) in [
+                ("Initiated by", item.initiator.as_deref()),
+                ("Working directory", item.cwd.as_deref()),
+                ("Requested tool", item.tool.as_deref()),
+                ("Requested action", item.command.as_deref()),
+                ("Respond by", Some(item.deadline.as_str())),
+            ] {
+                if let Some(value) = value {
+                    body = body.child(Label::new(format!("{} · {value}", tr(name))));
+                }
+            }
+            if item.kind == Decision::Approval {
+                for (allow, title) in [(false, "Deny"), (true, "Allow this request once")] {
+                    if allow
+                        && [&item.command, &item.cwd, &item.initiator]
+                            .iter()
+                            .any(|field| field.as_ref().is_none_or(|value| value.trim().is_empty()))
+                    {
+                        continue;
+                    }
+                    body = body.child(button(
+                        tr(title).into(),
+                        Action::Respond(Box::new(item.clone()), Response::Approve(allow)),
+                    ));
+                }
+            } else if item.kind == Decision::Question {
+                let mut answers = Vec::new();
+                for (index, (question, (selected, input))) in
+                    item.questions.iter().zip(&self.form.answers).enumerate()
+                {
+                    body = body.child(Label::new(format!(
+                        "{} · {}",
+                        question.header, question.text
+                    )));
+                    for (position, option) in question.options.iter().enumerate() {
+                        body = body
+                            .child(
+                                button(
+                                    option.label.clone(),
+                                    Action::Edit(Edit::Choose(index, position, question.multiple)),
+                                )
+                                .toggle_state(selected.contains(&position)),
+                            )
+                            .child(Label::new(option.description.clone()));
+                    }
+                    if let Some(input) = input {
+                        body = body.child(input.clone());
+                    }
+                    let typed = input
+                        .as_ref()
+                        .map(|editor| editor.read(cx).text(cx))
+                        .unwrap_or_default();
+                    answers.push(if typed.trim().is_empty() {
+                        selected
+                            .iter()
+                            .filter_map(|index| question.options.get(*index))
+                            .map(|choice| choice.label.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    } else {
+                        typed
+                    });
+                }
+                body = body.child(button(
+                    tr("Submit team answers").into(),
+                    Action::Respond(Box::new(item.clone()), Response::Answers(answers)),
+                ));
+            }
         }
         if self.task.is_some() {
             body = body.child(
