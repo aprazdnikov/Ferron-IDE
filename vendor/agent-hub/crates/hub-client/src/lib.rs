@@ -126,6 +126,32 @@ impl<R: BufRead, W: Write> Client<R, W> {
         self.view = Some(view);
         Ok(())
     }
+    pub fn recover_second_opinion(
+        &mut self,
+        command: &hub_protocol::g06::SecondOpinion,
+    ) -> Result<hub_protocol::Receipt> {
+        self.supports::<hub_protocol::g06::SecondOpinion>()?;
+        command.authorize(self.access.as_ref())?;
+        let receipt = self.call(hub_protocol::OperationGet {
+            project_id: command.preview.project_id.clone(),
+            operation_id: command.operation_id.clone(),
+        })?;
+        command.check(&receipt)?;
+        Ok(receipt)
+    }
+    pub fn recover_assign(
+        &mut self,
+        command: &hub_protocol::g06::Assign,
+    ) -> Result<hub_protocol::Receipt> {
+        self.supports::<hub_protocol::g06::Assign>()?;
+        command.authorize(self.access.as_ref())?;
+        let receipt = self.call(hub_protocol::OperationGet {
+            project_id: command.preview.project_id.clone(),
+            operation_id: command.operation_id.clone(),
+        })?;
+        command.check(&receipt)?;
+        Ok(receipt)
+    }
     /// Recover only by UUID. Use the current project binding for the same physical project.
     pub fn recover_rework(
         &mut self,

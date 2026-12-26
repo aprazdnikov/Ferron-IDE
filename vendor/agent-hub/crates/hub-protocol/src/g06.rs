@@ -114,12 +114,16 @@ fn execution(agent: &str, options: &TaskOptions, e: &Execution) -> bool {
         && !e.cli.trim().is_empty()
         && options.model.as_ref().is_none_or(|m| Some(m) == e.model.as_ref())
 }
+fn unique(items: &[Version]) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    items.iter().all(|v| ids.insert(&v.template_id))
+}
 methods! {
- List=>Catalog,"templates.list","templates",|q,r|q.project_id,r.items.iter().all(|v|!v.template_id.is_empty() && v.template.as_ref().is_none_or(|t|t.template_id==v.template_id));
+ List=>Catalog,"templates.list","templates",|q,r|q.project_id,unique(&r.items) && r.items.iter().all(|v|!v.template_id.is_empty() && v.template.as_ref().is_none_or(|t|t.template_id==v.template_id));
  Save=>Change,"templates.save","templates",|q,r|q.project_id,q.operation_id==r.operation_id && !r.deleted && q.template.template_id==r.template_id && q.expected_revision.0.checked_add(1)==Some(r.revision.0);
  Delete=>Change,"templates.delete","templates",|q,r|q.project_id,q.operation_id==r.operation_id && r.deleted && q.template_id==r.template_id && q.expected_revision.0.checked_add(1)==Some(r.revision.0);
  TemplatePreview=>TemplatePlan,"templates.preview","templates",|q,r|q.project_id,same(&q.template,&r.template) && r.revision.0==q.expected_revision.0 && r.rules_revision.0==q.rules_revision.0 && execution(&q.template.backend,&q.template.options,&r.execution) && !r.prompt.is_empty();
  Preview=>Plan,"handoff.preview","handoff",|q,r|q.project_id,q.task_id==r.task_id && q.expected_revision.0==r.revision.0 && q.rules_revision.0==r.rules_revision.0 && execution(&q.backend,&q.options,&r.execution) && !r.prompt.is_empty() && r.allowed_actions.iter().all(|a|*a==q.action);
- Assign=>Receipt,"tasks.assign","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && r.task.task_id==q.preview.task_id && r.task.revision.0>q.preview.expected_revision.0 && r.active.is_none();
- SecondOpinion=>Receipt,"tasks.second_opinion","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && !r.task.task_id.is_empty() && r.task.task_id!=q.preview.task_id;
+ Assign=>Receipt,"tasks.assign","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && r.task.task_id==q.preview.task_id && q.preview.expected_revision.0.checked_add(1)==Some(r.task.revision.0) && !r.task.archived && r.active.is_none();
+ SecondOpinion=>Receipt,"tasks.second_opinion","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && !r.task.task_id.is_empty() && r.task.task_id!=q.preview.task_id && r.task.opinion_of.as_ref()==Some(&q.preview.task_id) && !r.task.archived && matches!(r.task.status,crate::TaskStatus::Planned) && r.task.revision.0==1 && r.active.is_none();
 }

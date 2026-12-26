@@ -845,6 +845,13 @@
               "archived": {
                 "type": "boolean"
               },
+              "opinion_of": {
+                "description": "Original task for a linked second opinion (IPC 1.7).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "revision": {
                 "$ref": "#/$defs/Counter"
               },
@@ -1334,6 +1341,13 @@
               },
               "archived": {
                 "type": "boolean"
+              },
+              "opinion_of": {
+                "description": "Original task for a linked second opinion (IPC 1.7).",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "revision": {
                 "$ref": "#/$defs/Counter"

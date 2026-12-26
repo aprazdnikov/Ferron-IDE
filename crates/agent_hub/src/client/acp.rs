@@ -259,7 +259,9 @@ impl Chat {
                 Some("tool") => ensure!(
                     link.run_token.is_some()
                         && metadata["request_id"] == tool
-                        && metadata["deadline"].as_u64().is_some(),
+                        && metadata["deadline"]
+                            .as_str()
+                            .is_some_and(|deadline| !deadline.is_empty()),
                     "Wrong tool request"
                 ),
                 Some("plan") => ensure!(
@@ -407,7 +409,7 @@ mod tests {
     fn panel_completion_retires_permission_and_history_cannot_cancel() -> Result<()> {
         let (_directory, chat) = chat()?;
         open(&chat, "session/load")?;
-        let meta = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":"one","kind":"tool","request_id":"r","deadline":1234567890}});
+        let meta = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":"one","kind":"tool","request_id":"r","deadline":"2026-12-26T10:00:00.123456Z"}});
         chat.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":meta}}).to_string())?;
         let permission=json!({"id":9,"method":"session/request_permission","params":{"sessionId":"s","_meta":meta,"toolCall":{"toolCallId":"r"},"options":[{"optionId":"allow_once","kind":"allow_once"},{"optionId":"reject_once","kind":"reject_once"}]}}).to_string();
         for (from, to) in [("one", "two"), ("p1", "p2"), ("7", "8")] {

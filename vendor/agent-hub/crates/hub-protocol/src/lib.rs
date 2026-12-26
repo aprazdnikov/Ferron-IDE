@@ -293,6 +293,9 @@ states!(QueueState { Waiting, Paused });
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Card {
+    /// Original task for a linked second opinion (IPC 1.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opinion_of: Option<String>,
     pub task_id: String,
     pub title: String,
     pub status: TaskStatus,
