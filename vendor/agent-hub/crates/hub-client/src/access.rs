@@ -377,3 +377,15 @@ impl Call for hub_protocol::review::File {}
 impl Call for hub_protocol::review::Preview {}
 impl Call for hub_protocol::review::Rework {}
 impl Call for hub_protocol::review::Accept {}
+
+impl Call for hub_protocol::git::SelectedCreate {
+    fn prepared(&self) -> bool {
+        self.git_mode.is_some()
+    }
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        self.validate()?;
+        let grant = session.ok_or(Kind::AccessDenied)?;
+        grant.require(&self.project_id, "tasks.read")?;
+        grant.require(&self.project_id, "tasks.write")
+    }
+}

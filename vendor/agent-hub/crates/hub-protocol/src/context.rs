@@ -223,14 +223,28 @@ pub struct ContextPlan {
 }
 impl Response for ContextPlan {}
 
+pub fn configured(agent: &str, options: &super::TaskOptions) -> bool {
+    matches!(agent, "codex" | "claude" | "qwen" | "opencode" | "hermes" | "pi")
+        && options.mode.is_none()
+        && options.effort.is_none()
+        && options.model.as_ref().is_none_or(|m| {
+            !m.is_empty()
+                && m.len() <= 128
+                && !m.starts_with('-')
+                && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"./_:-".contains(&b))
+        })
+}
+
 impl Context {
-    fn matches_fixture_policy(&self) -> bool {
+    fn matches_policy(&self, offline: bool) -> bool {
         use serde_json::Value;
         let access = &self.access;
         let verification = &self.verification;
-        if access.get("profile").and_then(Value::as_str) != Some("offline")
-            || access.get("network").and_then(Value::as_bool) != Some(false)
-            || access.get("approval").and_then(Value::as_str) != Some("ask")
+        if access.get("profile").and_then(Value::as_str)
+            != Some(if offline { "offline" } else { "configured" })
+            || access.get("network").and_then(Value::as_bool) != Some(!offline)
+            || access.get("approval").and_then(Value::as_str)
+                != Some(if offline { "ask" } else { "provider" })
             || verification.get("reviewer") != Some(&Value::Null)
         {
             return false;
@@ -284,7 +298,18 @@ impl ContextPreview {
         let p = &r.plan;
         let c = &r.context;
         let t = &c.target;
-        self.fixture_options()
+        let offline = self.fixture_options();
+        let selection = if offline {
+            p.model.as_deref() == Some("scripted")
+                && p.policy == "offline"
+                && c.options.mode.as_deref() == Some("offline")
+        } else {
+            configured(&self.agent, &self.options)
+                && p.policy == "configured"
+                && p.model == self.options.model
+                && c.options.mode.is_none()
+        };
+        selection
             && self.action == "start"
             && match self.target.base.as_str() {
                 "workspace" => {
@@ -299,7 +324,16 @@ impl ContextPreview {
                         && t.sha.as_deref().is_some_and(super::git::sha)
                         && t.dirty == Some(false)
                         && p.preview_id.starts_with("context:confirm:git:")
-                        && c.rules.git == Some(serde_json::json!({"remote":"origin","base":"main"}))
+                        && if offline {
+                            c.rules.git
+                                == Some(serde_json::json!({"remote":"origin","base":"main"}))
+                        } else {
+                            c.rules.git.as_ref().is_some_and(|g| {
+                                ["remote", "base"]
+                                    .iter()
+                                    .all(|k| g[*k].as_str().is_some_and(|v| !v.is_empty()))
+                            })
+                        }
                         && c.warnings.iter().any(|w| w == "unsaved_context")
                             == self.sources.iter().any(|s| s.unsaved)
                 }
@@ -310,13 +344,10 @@ impl ContextPreview {
             && p.preview_id
                 .strip_prefix("context:")
                 .is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace))
-            && p.model.as_deref() == Some("scripted")
             && p.provider.is_none()
-            && p.policy == "offline"
             && c.options.model == p.model
-            && c.options.mode.as_deref() == Some(&p.policy)
             && c.options.effort.is_none()
-            && c.matches_fixture_policy()
+            && c.matches_policy(offline)
             && !t.actual_root.is_empty()
             && t.includes.is_none()
             && t.excludes == ["unsaved_buffers"]

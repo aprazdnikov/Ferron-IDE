@@ -173,6 +173,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::CAPABILITY == "agents.select" && hello.version != "1.6" {
+            return Err(Kind::Unsupported.into());
+        }
         if M::CAPABILITY == "review" && (M::REVIEW_V1_6 != (hello.version == "1.6")) {
             return Err(Kind::Unsupported.into());
         }

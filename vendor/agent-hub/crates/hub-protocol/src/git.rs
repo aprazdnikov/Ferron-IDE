@@ -189,3 +189,47 @@ impl Method for Create {
         Ok(())
     }
 }
+
+/// Explicit backend selection for a negotiated working-profile owner.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedCreate {
+    pub project_id: ProjectId,
+    pub operation_id: OperationId,
+    pub title: String,
+    pub prompt: String,
+    pub agent: String,
+    pub options: super::TaskOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_mode: Option<Mode>,
+    pub rules_revision: Counter,
+}
+impl SelectedCreate {
+    pub fn validate(&self) -> Result<(), Kind> {
+        if self.project_id.0.is_empty() || !super::context::configured(&self.agent, &self.options) {
+            return Err(Kind::Unsupported);
+        }
+        Ok(())
+    }
+}
+impl Method for SelectedCreate {
+    type Output = super::Receipt;
+    const NAME: &'static str = "tasks.create";
+    const CAPABILITY: &'static str = "agents.select";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &Self::Output) -> Result<(), Kind> {
+        self.validate()?;
+        self.project_id.check(&r.project_id)?;
+        r.verify(&self.operation_id, None, None)?;
+        if r.active.is_some()
+            || r.task.archived
+            || r.task.task_id.is_empty()
+            || r.task.revision.0 == 0
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
