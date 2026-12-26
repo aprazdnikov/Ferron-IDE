@@ -266,7 +266,11 @@ impl Stand {
             .iter()
             .any(|c| c == "context.enqueue")
     }
-    pub fn matches_checkout(&self, home: &Path) -> bool {
+    pub fn matches_project(&self, home: &Path, project: &Resolved) -> bool {
+        self.matches_checkout(home) && recovery_project(&self.directory, project)
+    }
+
+    fn matches_checkout(&self, home: &Path) -> bool {
         self.profile.matches(home) && self.directory.matches(Path::new(&self.project.actual_root))
     }
 
@@ -1292,5 +1296,32 @@ fn configured_creation_binds_exact_revision_and_title() -> Result<()> {
             assert!(verify_creation(&command, &receipt).is_err());
         }
     }
+    Ok(())
+}
+
+fn recovery_project(directory: &Directory, project: &Resolved) -> bool {
+    project.confirmed
+        && project.canonical_root == project.actual_root
+        && directory.matches(Path::new(&project.canonical_root))
+}
+
+#[test]
+fn receipt_recovery_requires_same_physical_root() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = home.path().join("A/магазин");
+    let other = home.path().join("B/магазин");
+    std::fs::create_dir_all(&first)?;
+    std::fs::create_dir_all(&other)?;
+    let directory = Directory::capture(&first)?;
+    let resolved = |root: &Path| {
+        serde_json::from_value::<Resolved>(
+            serde_json::json!({"project_id":"renewed","repository_id":"new","canonical_root":root,"actual_root":root,"confirmed":true}),
+        )
+    };
+    assert!(recovery_project(&directory, &resolved(&first)?));
+    assert!(!recovery_project(&directory, &resolved(&other)?));
+    std::fs::rename(&first, home.path().join("old"))?;
+    std::fs::create_dir(&first)?;
+    assert!(!recovery_project(&directory, &resolved(&first)?));
     Ok(())
 }

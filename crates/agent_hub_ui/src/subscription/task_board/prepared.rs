@@ -479,19 +479,21 @@ impl Board {
                     self.contexts.followup.push(scope);
                 }
             }
-            if let Some(mut flow) = old.git.take()
-                && flow
-                    .stand
+            if old.git.as_ref().is_some_and(|flow| {
+                flow.stand
                     .as_ref()
-                    .is_some_and(|stand| stand.matches_checkout(&home))
-                && let Some(mut choice) = old.contexts.choice.take()
+                    .is_some_and(|stand| stand.matches_project(&home, &snapshot.project))
+            }) && let Some(mut flow) = old.git.take()
             {
-                choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
+                let mut choice = old.contexts.choice.take();
+                if let Some(choice) = &mut choice {
+                    choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
+                }
                 flow.reconnect = true;
                 flow.error = None;
 
                 self.git = Some(flow);
-                self.contexts.choice = Some(choice);
+                self.contexts.choice = choice;
                 self.editing = true;
             }
         });
