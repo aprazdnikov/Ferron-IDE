@@ -342,6 +342,23 @@ fn attempt_count(snapshot: &Snapshot, card: &Card) -> usize {
         .filter(|attempt| attempt.task_id == card.task_id)
         .count()
 }
+fn can_request_git(snapshot: &Snapshot, card: &Card) -> bool {
+    snapshot.configured_git
+        && !card.archived
+        && card.status == TaskStatus::Planned
+        && attempt_count(snapshot, card) == 0
+        && !snapshot
+            .view
+            .active
+            .iter()
+            .any(|entry| entry.task_id == card.task_id)
+        && !snapshot
+            .view
+            .queue
+            .iter()
+            .any(|entry| entry.task_id == card.task_id)
+}
+
 fn actionable(card: &Card) -> bool {
     allowed(card, "tasks.preview") || allowed(card, "tasks.edit")
 }
@@ -1753,7 +1770,7 @@ impl Form<Control> for Board {
             }
             Control::Search | Control::ProjectQuery | Control::Open(_) | Control::Step(_, _) => {
                 if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
-                    actionable(card)
+                    (actionable(card) || can_request_git(&snapshot, card))
                         && match &control {
                             Control::Open(id) | Control::Step(id, _) => card.task_id == *id,
                             _ => true,
@@ -1772,8 +1789,8 @@ impl Form<Control> for Board {
                         }
                     }
                     if self.contexts.choice.is_some()
-                        && (!allowed(card, "tasks.edit")
-                            || !allowed(card, "tasks.preview")
+                        && ((!can_request_git(&snapshot, card)
+                            && (!allowed(card, "tasks.edit") || !allowed(card, "tasks.preview")))
                             || attempt_count(&snapshot, card) != 0
                             || self.drafts.contains_key(&Some(card.task_id.clone()))
                             || card.archived)
@@ -2417,7 +2434,7 @@ impl Render for Board {
                         .size(LabelSize::Small),
                     );
                 }
-                if actionable(card) {
+                if actionable(card) || can_request_git(&snapshot, card) {
                     row = row.child(route.button(
                         Control::Open(id.clone()),
                         Button::new(
@@ -2463,12 +2480,17 @@ impl Render for Board {
                     && self.git_home(cx).is_some()
                     && (snapshot.configured_context || cfg!(feature = "git-context-test"))
                 {
-                    body = body.child(route.button(
-                        Control::Git(prepared::Action::Access),
-                        Button::new("access-git", "Git · tasks.read + tasks.write + git.prepare"),
-                        window,
-                        cx,
-                    ));
+                    if !snapshot.configured_context || snapshot.configured_git {
+                        body = body.child(route.button(
+                            Control::Git(prepared::Action::Access),
+                            Button::new(
+                                "access-git",
+                                "Git · tasks.read + tasks.write + git.prepare",
+                            ),
+                            window,
+                            cx,
+                        ));
+                    }
                     if snapshot.configured_context {
                         body = body.child(route.button(
                             Control::Git(prepared::Action::WorkspaceAccess),
@@ -2611,20 +2633,19 @@ impl Render for Board {
                             ),
                         );
                     } else if snapshot.configured_context && self.action == Action::Start {
-                        if self.show_prompt(&snapshot)
-                            && self.git_home(cx).is_some()
-                            && (allowed(card, "tasks.preview") || allowed(card, "git.preview"))
-                        {
-                            body = body.child(route.button(
-                                Control::Git(prepared::Action::Access),
-                                Button::new(
-                                    "access-git",
-                                    "Git · tasks.read + tasks.write + git.prepare",
-                                ),
-                                window,
-                                cx,
-                            ));
-                            if snapshot.configured_context {
+                        if self.git_home(cx).is_some() {
+                            if can_request_git(&snapshot, card) {
+                                body = body.child(route.button(
+                                    Control::Git(prepared::Action::Access),
+                                    Button::new(
+                                        "access-git",
+                                        "Git · tasks.read + tasks.write + git.prepare",
+                                    ),
+                                    window,
+                                    cx,
+                                ));
+                            }
+                            if self.show_prompt(&snapshot) && allowed(card, "tasks.preview") {
                                 body = body.child(route.button(
                                     Control::Git(prepared::Action::WorkspaceAccess),
                                     Button::new(
@@ -2888,6 +2909,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
+                configured_git: false,
                 configured_context: false,
                 context: false,
                 confirm_context: false,

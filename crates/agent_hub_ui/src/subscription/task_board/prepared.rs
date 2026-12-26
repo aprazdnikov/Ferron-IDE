@@ -62,7 +62,7 @@ pub(super) struct Flow {
 struct Destination {
     task_id: String,
     revision: Counter,
-    git: Option<(git::Plan, git::Outcome)>,
+    git: Option<PreparedCheckout>,
 }
 
 enum Stage {
@@ -276,12 +276,11 @@ impl Flow {
                         ready.reason.as_deref().unwrap_or_default()
                     )
                 }
-                let mut plan = plan.clone();
-                stand.bind_ready(&mut plan, &ready)?;
+                let target = stand.bind_ready(plan, &ready)?;
                 self.stage = Stage::Ready(Destination {
                     task_id: ready.task_id.clone(),
                     revision: ready.revision,
-                    git: Some((plan, ready)),
+                    git: Some(target),
                 });
             }
             (Stage::Ready(ready), Action::Preview(queue)) => {
@@ -704,13 +703,18 @@ impl Board {
             }
             draft.fragments.extend(extras.fragments);
         }
-        let (title, prompt) = match &self.git {
+        let read_original = self.git.is_none()
+            && action == Action::Access
+            && self.card(snapshot).is_some_and(|card| {
+                can_request_git(snapshot, card) && !allowed(card, "tasks.edit")
+            });
+        let (title, mut prompt) = match &self.git {
             Some(flow) => (flow.title.clone(), flow.prompt.clone()),
             None => (self.title.read(cx).text(cx), self.prompt.read(cx).text(cx)),
         };
         if !checking
             && (!safe_text(&title)
-                || !safe_text(&prompt)
+                || (!read_original && !safe_text(&prompt))
                 || draft.execution_lines(snapshot.configured_context).is_err()
                 || title.len() > 256
                 || prompt.len() > 16384)
@@ -832,7 +836,7 @@ impl Board {
                     return self.notify_stale_choice(cx);
                 };
                 if self.action != super::Action::Start
-                    || !self.show_prompt(snapshot)
+                    || (!read_original && !self.show_prompt(snapshot))
                     || self.unsaved_task(card, cx).is_some()
                 {
                     self.message = Some("Context changed. Review again");
@@ -880,9 +884,25 @@ impl Board {
             let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
             let stage = if let Some(card) = existing {
-                let mode = stand.open_task(&card, &prompt)?;
+                let (mode, original, prepared) = stand.open_task(
+                    &card,
+                    (!read_original).then_some(prompt.as_str()),
+                    rules.rules_revision,
+                )?;
+                ensure!(
+                    safe_text(&original) && original.len() <= 16384,
+                    "Task instructions unavailable"
+                );
+                prompt = original;
                 let id = card.task_id;
-                if let Some(mode) = mode {
+                if let Some(target) = prepared {
+                    ensure!(rules.git.is_some(), "Incompatible rules");
+                    Stage::Ready(Destination {
+                        task_id: id,
+                        revision: card.revision,
+                        git: Some(target),
+                    })
+                } else if let Some(mode) = mode {
                     let review = stand.preview(
                         id.clone(),
                         rules.rules_revision,
@@ -1313,12 +1333,10 @@ impl Board {
                 }
             }
             Stage::Ready(ready) => {
-                if let Some((plan, outcome)) = &ready.git {
+                if let Some(target) = &ready.git {
                     body = body.child(Label::new(format!(
                         "Ready · {}\n{}\n{}",
-                        plan.execution_dir,
-                        plan.branch,
-                        outcome.prepared_sha.as_deref().unwrap_or_default()
+                        target.actual_root, target.branch, target.sha
                     )));
                 } else if let Some(stand) = &flow.stand {
                     body = body.child(Label::new(format!(

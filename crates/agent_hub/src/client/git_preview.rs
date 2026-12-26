@@ -3,7 +3,8 @@ use crate::memory::Directory;
 use anyhow::{Context, Result, bail, ensure};
 use hub_client::Error;
 use hub_protocol::{
-    AccessRequest, AccessState, AccessStatus, Kind, OperationId, Resolve, Resolved,
+    AccessRequest, AccessState, AccessStatus, Kind, OperationId, PreparedCheckout, Resolve,
+    Resolved,
     git::{Lookup, Mode, Outcome, Plan, Prepare, Preview, State, Status},
 };
 use std::{
@@ -889,37 +890,57 @@ impl Stand {
         )
     }
 
-    pub fn bind_ready(&mut self, plan: &mut Plan, ready: &Outcome) -> Result<()> {
-        if !self.working() {
-            return Ok(());
-        }
+    pub fn bind_ready(&mut self, plan: &Plan, ready: &Outcome) -> Result<PreparedCheckout> {
         ensure!(
-            ready.project_id == self.project.project_id
-                && ready.task_id == plan.task_id
-                && ready.state == State::Ready
-                && plan.actual_root == self.project.actual_root,
+            ready.task_id == plan.task_id && ready.state == State::Ready,
             "Wrong prepared task"
         );
+        let target = PreparedCheckout {
+            task_id: plan.task_id.clone(),
+            revision: ready.revision,
+            rules_revision: plan.rules_revision,
+            repository_id: self.project.repository_id.clone(),
+            actual_root: plan.execution_dir.clone(),
+            mode: mode_name(plan.mode).to_owned(),
+            branch: plan.branch.clone(),
+            sha: ready.prepared_sha.clone().context("Missing SHA")?,
+        };
+        if self.working() {
+            ensure!(
+                ready.project_id == self.project.project_id
+                    && plan.actual_root == self.project.actual_root,
+                "Wrong prepared task"
+            );
+            self.pin_target(&target)?;
+        }
+        Ok(target)
+    }
+
+    fn pin_target(&mut self, target: &PreparedCheckout) -> Result<()> {
         let root = Path::new(&self.project.actual_root);
-        let copy = Path::new(&plan.execution_dir);
+        let copy = Path::new(&target.actual_root);
+        ensure!(
+            target.repository_id == self.project.repository_id
+                && ((target.mode == "shared" && root == copy)
+                    || (target.mode == "isolated" && root != copy)),
+            "Wrong prepared root"
+        );
         let pin = crate::review::transfer::RegisteredCopy::capture(root, copy)?;
-        self.verify_target(plan, ready)?;
+        self.verify_target(target)?;
         ensure!(pin.matches(root, copy), "Changed checkout");
-        plan.project_id = self.project.project_id.clone();
-        plan.repository_id = self.project.repository_id.clone();
         self.checkout = Some(pin);
         Ok(())
     }
 
-    fn verify_target(&self, plan: &Plan, ready: &Outcome) -> Result<()> {
+    fn verify_target(&self, target: &PreparedCheckout) -> Result<()> {
         self.check()?;
         let root = Path::new(&self.project.actual_root);
-        let copy = Path::new(&plan.execution_dir);
+        let copy = Path::new(&target.actual_root);
         smol::block_on(crate::review::transfer::verify_checkout(
             root,
             copy,
-            &plan.branch,
-            ready.prepared_sha.as_deref().context("Missing SHA")?,
+            &target.branch,
+            &target.sha,
         ))?;
         ensure!(
             self.checkout
@@ -930,7 +951,12 @@ impl Stand {
         Ok(())
     }
 
-    pub fn open_task(&mut self, card: &hub_protocol::Card, prompt: &str) -> Result<Option<Mode>> {
+    pub fn open_task(
+        &mut self,
+        card: &hub_protocol::Card,
+        prompt: Option<&str>,
+        rules_revision: hub_protocol::Counter,
+    ) -> Result<(Option<Mode>, String, Option<PreparedCheckout>)> {
         ensure!(
             self.working() && self.creation.is_none() && self.existing.is_none(),
             "Task already selected"
@@ -946,16 +972,52 @@ impl Stand {
             .map_err(failure)?;
         let mode = task_mode(&detail)?;
         ensure!(
+            detail.project_id == self.project.project_id,
+            "Wrong project"
+        );
+        let action = if mode.is_some() && detail.prepared.is_none() {
+            "git.preview"
+        } else {
+            "tasks.preview"
+        };
+        ensure!(
+            detail
+                .task
+                .allowed_actions
+                .iter()
+                .any(|name| name == action)
+                && self
+                    .connection
+                    .client
+                    .view()
+                    .is_some_and(|view| view.project_id == self.project.project_id
+                        && view.tasks.iter().any(|row| row.task_id == card.task_id
+                            && row.revision.0 == card.revision.0
+                            && !row.archived
+                            && row.allowed_actions.iter().any(|name| name == action))),
+            "Task unavailable"
+        );
+        ensure!(
             mode.is_some() == self.git_access
                 && detail.task.status == hub_protocol::TaskStatus::Planned
                 && !detail.task.archived
                 && detail.task.task_id == card.task_id
                 && detail.task.title == card.title
                 && detail.task.revision.0 == card.revision.0
-                && detail.prompt.as_deref() == Some(prompt)
+                && prompt.is_none_or(|value| detail.prompt.as_deref() == Some(value))
                 && detail.attempts.is_empty(),
             "Task changed"
         );
+        if let Some(target) = &detail.prepared {
+            ensure!(
+                target.task_id == card.task_id
+                    && target.revision.0 == card.revision.0
+                    && target.rules_revision.0 == rules_revision.0
+                    && Some(target.mode.as_str()) == mode.map(mode_name),
+                "Task changed"
+            );
+            self.pin_target(target)?;
+        }
         let agent = detail.backend.context("Missing agent")?;
         let options = selected_options(detail.options.context("Task options unavailable")?);
         ensure!(
@@ -974,7 +1036,11 @@ impl Stand {
             options,
             mode,
         });
-        Ok(mode)
+        Ok((
+            mode,
+            detail.prompt.context("Missing instructions")?,
+            detail.prepared,
+        ))
     }
 
     fn task_owner(&self, id: &str) -> Result<(&str, &hub_protocol::TaskOptions, Option<Mode>)> {
@@ -986,7 +1052,12 @@ impl Stand {
         Ok((&command.agent, &command.options, command.git_mode))
     }
 
-    fn check_card(&mut self, query: &ContextPreview, queue: bool) -> Result<()> {
+    fn check_card(
+        &mut self,
+        query: &ContextPreview,
+        queue: bool,
+        git: Option<&PreparedCheckout>,
+    ) -> Result<()> {
         let allowed = |actions: &[String]| {
             actions.iter().any(|name| name == "tasks.preview")
                 && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
@@ -1015,6 +1086,11 @@ impl Stand {
         ensure!(current(&detail.task), "Task changed");
         if self.working() {
             let (agent, options, mode) = self.task_owner(&query.task_id)?;
+            ensure!(
+                detail.project_id == self.project.project_id
+                    && matches_prepared(git, detail.prepared.as_ref(), query.rules_revision),
+                "Prepared checkout changed"
+            );
             if let Some(values) = detail.options.clone() {
                 let actual = selected_options(values);
                 ensure!(
@@ -1037,7 +1113,7 @@ impl Stand {
 
     pub fn check_ready(
         &mut self,
-        git: Option<&(Plan, Outcome)>,
+        git: Option<&PreparedCheckout>,
         query: &ContextPreview,
         result: &ContextPlan,
         queue: bool,
@@ -1056,10 +1132,10 @@ impl Stand {
                         == result.context.access["cli"].as_str(),
                 "Agent changed"
             );
-            self.check_card(query, queue)?;
-            if let Some((plan, ready)) = git {
+            self.check_card(query, queue, git)?;
+            if let Some(prepared) = git {
                 ensure!(self.checkout.is_some(), "Missing prepared checkout");
-                self.verify_target(plan, ready)?;
+                self.verify_target(prepared)?;
             }
         }
         Ok(())
@@ -1105,7 +1181,7 @@ impl Stand {
 
     pub fn prepared_preview(
         &mut self,
-        git: Option<&(Plan, Outcome)>,
+        git: Option<&PreparedCheckout>,
         mut query: ContextPreview,
         queue: bool,
         validate_sources: impl FnOnce() -> Result<()>,
@@ -1117,12 +1193,10 @@ impl Stand {
                 && rules.rules_revision.0 == query.rules_revision.0,
             "Review rules again"
         );
-        if let Some((plan, ready)) = git {
+        if let Some(prepared) = git {
             ensure!(
-                ready.state == State::Ready
-                    && ready.task_id == plan.task_id
-                    && query.task_id == plan.task_id
-                    && query.expected_revision.0 == ready.revision.0,
+                query.task_id == prepared.task_id
+                    && query.expected_revision.0 == prepared.revision.0,
                 "Review Git again"
             );
         } else {
@@ -1137,26 +1211,23 @@ impl Stand {
             ensure!(
                 query.agent == agent
                     && query.options.model == options.model
-                    && self.task_owner(&query.task_id)?.2 == git.map(|(plan, _)| plan.mode),
+                    && self.task_owner(&query.task_id)?.2.map(mode_name)
+                        == git.map(|target| target.mode.as_str()),
                 "Agent changed"
             );
         }
         query.project_id = self.project.project_id.clone();
         query.target.repository_id = self.project.repository_id.clone();
-        if let Some((plan, _)) = git {
+        if let Some(prepared) = git {
             query.target.base = "prepared".into();
-            query.target.mode = match plan.mode {
-                Mode::Isolated => "isolated",
-                Mode::Shared => "shared",
-            }
-            .into();
+            query.target.mode = prepared.mode.clone();
         }
-        self.check_card(&query, queue)?;
+        self.check_card(&query, queue, git)?;
         if self.working()
-            && let Some((plan, ready)) = git
+            && let Some(prepared) = git
         {
             ensure!(self.checkout.is_some(), "Missing prepared checkout");
-            self.verify_target(plan, ready)?;
+            self.verify_target(prepared)?;
         }
         validate_sources()?;
         let result = if queue {
@@ -1181,10 +1252,13 @@ impl Stand {
         }
         let target = &result.context.target;
         ensure!(
-            if let Some((plan, ready)) = git {
-                target.actual_root == plan.execution_dir
-                    && target.branch.as_ref() == Some(&plan.branch)
-                    && target.sha == ready.prepared_sha
+            if let Some(prepared) = git {
+                target.actual_root == prepared.actual_root
+                    && target.branch.as_ref() == Some(&prepared.branch)
+                    && target.sha.as_ref() == Some(&prepared.sha)
+                    && target.target.mode == prepared.mode
+                    && target.target.repository_id == self.project.repository_id
+                    && target.target.base == "prepared"
             } else {
                 target.actual_root == self.project.actual_root
                     && target.branch.is_none()
@@ -1508,6 +1582,33 @@ fn receipt_recovery_requires_same_physical_root() -> Result<()> {
     std::fs::create_dir(&first)?;
     assert!(!recovery_project(&directory, &resolved(&first)?));
     Ok(())
+}
+
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Isolated => "isolated",
+        Mode::Shared => "shared",
+    }
+}
+fn matches_prepared(
+    expected: Option<&PreparedCheckout>,
+    current: Option<&PreparedCheckout>,
+    rules: hub_protocol::Counter,
+) -> bool {
+    match (expected, current) {
+        (None, None) => true,
+        (Some(expected), Some(current)) => {
+            expected.task_id == current.task_id
+                && expected.revision.0 == current.revision.0
+                && current.rules_revision.0 == rules.0
+                && expected.repository_id == current.repository_id
+                && expected.mode == current.mode
+                && expected.actual_root == current.actual_root
+                && expected.branch == current.branch
+                && expected.sha == current.sha
+        }
+        _ => false,
+    }
 }
 
 fn task_mode(detail: &hub_protocol::GetTaskReply) -> Result<Option<Mode>> {
