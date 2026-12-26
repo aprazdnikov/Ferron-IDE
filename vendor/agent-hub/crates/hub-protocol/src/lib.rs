@@ -778,7 +778,7 @@ macro_rules! methods {
                 "error": schemars::schema_for!(Failure),
                 "events.changed": schemars::schema_for!(Event)
             });
-            index["review"]=review::schemas();
+            if let Some(fields)=index.as_object_mut(){fields.insert("review".into(),review::schemas());}
             index
         }
     };

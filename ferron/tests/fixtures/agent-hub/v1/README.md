@@ -697,3 +697,9 @@ path относительно корня, side old/new, line от 1, fragment р
 wrong_project, access_denied, unavailable, stale_revision, stale_rules,
 stale_result, busy, limit_exceeded, unsupported. При изменении копии или снимка
 нужен новый просмотр. Чтение снимка не обращается к текущим файлам за содержимым.
+
+В 1.6 review.preview и tasks.rework принимают адреса только из run_delta
+указанного снимка попытки. all_changes служит для сравнения. Если в HEAD
+было a, перед запуском b, после запуска c, допустимы old:1 с b и new:1 с c.
+При переименовании old использует old_path, new использует path. Любое
+несовпадение строки отклоняет весь пакет до записи шага.
