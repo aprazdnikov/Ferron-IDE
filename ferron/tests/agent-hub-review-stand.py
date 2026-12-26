@@ -1,0 +1,479 @@
+"""Offline Linux review acceptance. Run only inside f5-desktop.sh."""
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess as sp
+import threading
+import time
+from pathlib import Path
+
+from f5_desktop import run_desktop, wait_for, xdo
+
+out = Path("/screens")
+home = Path("/tmp/hub")
+root = home / "A/магазин"
+work = root / ".agent-hub-worktrees/2"
+scripts = Path("/opt/review/scripts")
+book = home / "data/agent-hub/topics.tasks.json"
+
+
+def thread(fn, *args):
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+
+def trace():
+    sub = "data/agent-hub/run/ferron.sock"
+    proxy = home / "trace" / sub
+    proxy.parent.mkdir(mode=0o700, parents=True)
+    (home / "trace").chmod(0o700)
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(proxy))
+    proxy.chmod(0o600)
+    server.listen()
+    dropped = False
+
+    def handle(client):
+        owner = socket.socket(socket.AF_UNIX)
+        owner.connect(str(home / sub))
+        ids = {}
+
+        def copy(src, dst, req):
+            nonlocal dropped
+            try:
+                for line in src.makefile("rb"):
+                    obj = json.loads(line)
+                    if req:
+                        ids[obj["id"]] = obj["method"]
+                    method = ids.get(obj.get("id"))
+                    for key in ["params", "result"]:
+                        data = obj.get(key)
+                        if isinstance(data, dict):
+                            data.pop("binding_id", None)
+                    with (out / "trace.jsonl").open("a") as f:
+                        print(json.dumps(obj, ensure_ascii=False), file=f)
+                    if req and method != "access.status":
+                        print(method)
+                    if "error" in obj:
+                        print(obj["error"])
+                    if (
+                        method == "tasks.rework"
+                        and not req
+                        and "result" in obj
+                        and not dropped
+                    ):
+                        dropped = True
+                        print("DROPPED", obj["result"]["operation_id"])
+                        break
+                    dst.sendall(line)
+            except ConnectionResetError:
+                pass
+            finally:
+                for stream in (src, dst):
+                    try:
+                        stream.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+        thread(copy, owner, client, False)
+        copy(client, owner, True)
+
+    while True:
+        thread(handle, server.accept()[0])
+
+
+def x(*args):
+    return xdo(*map(str, args))
+
+
+def focus(w):
+    x("windowraise", w, "windowfocus", w)
+    time.sleep(0.35)
+
+
+def cap(name):
+    time.sleep(0.45)
+    shutil.copyfile("/tmp/Xvfb_screen0", out / (name + ".xwd"))
+
+
+def click(a, b):
+    x("mousemove", a, b, "click", 1)
+    time.sleep(0.35)
+
+
+def approve():
+    focus(desktop)
+    x("mousemove", 10, 10)
+    time.sleep(0.9)
+    pixels = Path("/tmp/Xvfb_screen0").read_bytes()[-1200 * 1400 * 4 :]
+    edges = set()
+    for y in range(200, 1370):
+        row = pixels[y * 4800 : (y + 1) * 4800]
+        if row[480:1080] == row[600:604] * 150 and row[:4] != row[600:604]:
+            edges.add(y)
+    tops = sorted(y for y in edges if y + 31 in edges)
+    assert tops and tops[-1] - tops[0] < 16, tops
+    click(180, (tops[0] + tops[-1]) // 2 + 16)
+    time.sleep(0.65)
+    if proc.poll() == None:
+        focus(win)
+
+
+def owner(*args):
+    return [scripts / "ferron-review.sh", home, *args]
+
+
+def start():
+    global desktop, gui
+    pid = int(sp.check_output(owner("start"), timeout=10))
+    gui = sp.Popen(owner("desktop"))
+    desktop = (
+        wait_for(
+            lambda: xdo(
+                "search", "--onlyvisible", "--name", f"isolated {pid}$", check=False
+            ),
+            "desktop",
+        )
+        .splitlines()[0]
+        .decode()
+    )
+    x("windowsize", desktop, 1100, 1320, "windowmove", desktop, 0, 0)
+
+
+def stop():
+    gui.terminate()
+    gui.wait(5)
+    sp.run(owner("stop"), timeout=10, check=True)
+    time.sleep(0.8)
+
+
+def ide():
+    global win, proc
+    proc = sp.Popen(["target/debug/ferron", root, root / "sample.txt"])
+    win = (
+        wait_for(
+            lambda: xdo("search", "--onlyvisible", "--name", "sample.txt", check=False),
+            "sample",
+            timeout=40,
+        )
+        .splitlines()[0]
+        .decode()
+    )
+    x("windowsize", win, 1200, 1400, "windowmove", win, 0, 0)
+    focus(win)
+    time.sleep(1.4)
+
+
+def allow(n):
+    other = sp.Popen(owner("allow", str(n)), stdout=sp.PIPE, text=True)
+    print(other.stdout.readline())
+    approve()
+    print(other.communicate(timeout=14))
+    assert other.returncode == 0
+    time.sleep(1)
+
+
+def remove_copy():
+    assert (
+        home == Path("/tmp/hub")
+        and work.resolve() == work
+        and (home / "review-stand").exists()
+    )
+    shutil.rmtree(work)
+
+
+def close():
+    proc.terminate()
+    proc.wait(8)
+
+
+def state(name):
+    results = {}
+    for folder in (root, work):
+        if not folder.exists():
+            continue
+
+        def git(*args, folder=folder):
+            return sp.check_output(
+                ["git", "--no-optional-locks", *args], cwd=folder
+            ).decode()
+
+        results[str(folder)] = {
+            "head": git("rev-parse", "HEAD"),
+            "status": git("status", "--porcelain"),
+            "index": git("ls-files", "--stage"),
+            "files": {
+                f.name: hashlib.sha256(f.read_bytes()).hexdigest()
+                for f in folder.glob("*.txt")
+            },
+            "test": sp.run(
+                ["python3", "-I", "-B", "test.py"],
+                cwd=folder,
+                capture_output=True,
+                check=False,
+            ).returncode,
+        }
+    results["marker"] = (home / "B/магазин/marker").read_text()
+    results["runs"] = [
+        (run["state"], run.get("rework_of"))
+        for run in json.loads(book.read_bytes())["tasks"][1].get("runs", [])
+    ]
+    print(name, results["runs"])
+    (out / (name + ".json")).write_text(json.dumps(results, indent=2))
+
+
+def main():
+    config = Path("/tmp/.config/ferron")
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "settings.json").write_text(
+        json.dumps(
+            {
+                "ui_language": os.environ["LANGUAGE_CASE"],
+                "auto_update": False,
+                "disable_ai": False,
+                "enable_language_server": False,
+                "theme": "Ferron Studio Dark",
+                "session": {"trust_all_worktrees": True},
+            }
+        )
+    )
+    (config / "keymap.json").write_text(
+        json.dumps([{"bindings": {"ctrl-alt-j": "agent_hub::OpenReview"}}])
+    )
+    sp.run([scripts / "ferron-review-stand.sh", home], check=True)
+    start()
+    thread(trace)
+    ide()
+    state("before")
+    x("key", "ctrl+end")
+    x("type", "unsaved")
+    cap("sample")
+    x("key", "ctrl+alt+j")
+    cap("access")
+    click(120, 111)
+    approve()
+    cap("granted")
+    for name in ["plan", "readygit", "failure", "preview", "launched"]:
+        click(120, 140)
+        if name == "readygit":
+            time.sleep(1)
+        cap(name)
+    state("started")
+    close()
+    allow(1)
+    state("one")
+    restart()
+    click(100, 141)
+    cap("oneview")
+    click(325, 233)
+    cap("checks")
+    click(124, 265)
+    cap("repeat")
+    click(219, 264)
+    cap("delta")
+    click(155, 294)
+    cap("all")
+    click(75, 294)
+    click(143, 727)
+    click(116, 817)
+    cap("inputs")
+    click(155, 883)
+    x("type", "Capitalize")
+    click(155, 959)
+    x("type", "Pad price")
+    click(111, 998)
+    cap("review")
+    bottom()
+    cap("consent")
+    click(112, 1309)
+    time.sleep(1)
+    cap("dropped")
+    state("afterdrop")
+    click(120, 111)
+    approve()
+    cap("regrant")
+    click(88, 140)
+    cap("receipt")
+    allow(2)
+    state("two")
+    click(110, 140)
+    cap("firstagain")
+    click(107, 171)
+    cap("second")
+    click(214, 264)
+    cap("changes")
+    click(126, 323)
+    cap("compare")
+    click(112, 264)
+    state("preaccept")
+    click(110, 354)
+    cap("accept")
+    state("postaccept")
+    click(104, 171)
+    click(211, 264)
+    cap("last")
+    note = work / "note.txt"
+    original = note.read_bytes()
+    note.write_text("external edit\n")
+    click(126, 726)
+    cap("changed")
+    note.write_bytes(original)
+    click(126, 726)
+    bottom()
+    cap("blocks")
+    click(70, 1091)
+    cap("selected")
+    click(120, 1340)
+    time.sleep(1)
+    cap("applied")
+    state("after")
+    click(404, 265)
+    cap("files")
+    click(151, 569)
+    cap("attachment")
+    click(255 if os.environ["LANGUAGE_CASE"] == "en-US" else 303, 112)
+    cap("revoked")
+    close()
+    remove_copy()
+    restart()
+    click(110, 171)
+    click(404, 265)
+    cap("gone")
+    click(150, 506)
+    cap("recovered")
+    close()
+    stop()
+    verify()
+
+
+def restart():
+    stop()
+    start()
+    ide()
+    x("key", "ctrl+alt+j")
+    cap("reopened")
+    click(120, 111)
+    approve()
+    cap("history")
+
+
+def bottom():
+    x("mousemove", 410, 690, "click", "--repeat", 24, 5)
+
+
+def verify():
+    frames = [
+        json.loads(line) for line in (out / "trace.jsonl").read_text().splitlines()
+    ]
+
+    def requests(method):
+        return [row["params"] for row in frames if row.get("method") == method]
+
+    def only(method):
+        rows = requests(method)
+        assert len(rows) == 1, (method, len(rows))
+        return rows[0]
+
+    for grant in requests("access.request"):
+        assert grant["actions"] == [
+            "tasks.read",
+            "tasks.write",
+            "messages",
+            "interactions",
+            "git.prepare",
+            "review",
+        ]
+    preview = only("tasks.preview")
+    sample, failed = preview["sources"]
+    assert (
+        sample["unsaved"]
+        and "unsaved" in sample["text"]
+        and "expected 42, got 41" in failed["text"]
+    )
+    assert hashlib.sha256(sample["text"].encode()).hexdigest() == sample["sha256"]
+    assert preview["task_id"] == "2" and preview["target"]["mode"] == "isolated"
+    rework = only("tasks.rework")
+    assert only("review.preview")["comments"] == rework["comments"]
+    assert [
+        (item["path"], item["side"], item["fragment"], item["text"])
+        for item in rework["comments"]
+    ] == [
+        ("label.txt", "old", "subtotal", "Capitalize"),
+        ("price.txt", "new", "42", "Pad price"),
+    ]
+    assert only("operations.get")["operation_id"] == rework["operation_id"]
+    assert (
+        len(
+            {
+                only(method)["operation_id"]
+                for method in (
+                    "tasks.start",
+                    "git.prepare",
+                    "tasks.rework",
+                    "tasks.accept",
+                )
+            }
+        )
+        == 4
+    )
+    only("access.revoke")
+    replies = [row["result"] for row in frames if "result" in row]
+    snapshots = [row for row in replies if "attachments" in row and row["run"] == 2]
+    assert len({row["snapshot_id"] for row in snapshots}) == 1
+    assert all(row["attempt"]["rework_of"] == 1 for row in snapshots)
+    output = next(
+        item for item in snapshots[0]["attachments"] if item["kind"] == "output"
+    )
+    assert (
+        output["size"] == 9
+        and output["sha256"] == hashlib.sha256(b"price OK\n").hexdigest()
+    )
+    assert len(requests("results.file")) == 2 and all(
+        r["artifact_id"] == output["id"] for r in requests("results.file")
+    )
+    assert [bytes.fromhex(r["hex"]) for r in replies if "hex" in r] == [
+        b"price OK\n"
+    ] * 2
+    delta, all_changes = [
+        next(r for r in replies if r.get("scope") == scope and r["run"] == 1)["text"]
+        for scope in ["run_delta", "all_changes"]
+    ]
+    assert (
+        "-subtotal" in delta
+        and "-sum\n" in all_changes
+        and "note.txt" not in delta
+        and "note.txt" in all_changes
+    )
+
+    def status(name):
+        return json.loads((out / (name + ".json")).read_text())
+
+    assert status("preaccept") == status("postaccept")
+    assert (
+        status("one")[str(work)]["test"] == 0 and status("one")[str(root)]["test"] == 1
+    )
+    assert status("after")["runs"] == [["completed", None], ["completed", 1]]
+    before = status("before")[str(root)]
+    after = status("after")[str(root)]
+    assert (
+        before["test"] == 1
+        and after["test"] == 0
+        and before["head"] == after["head"]
+        and before["index"] == after["index"]
+    )
+    assert [
+        name for name, value in before["files"].items() if value != after["files"][name]
+    ] == ["price.txt"]
+    assert status("after")["marker"] == status("before")["marker"]
+    print(
+        "PASS",
+        os.environ["LANGUAGE_CASE"],
+        len(frames),
+        "frames",
+        rework["operation_id"],
+    )
+
+
+run_desktop(main)
