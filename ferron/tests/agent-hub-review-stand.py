@@ -412,14 +412,16 @@ def main():
         stop()
         records = frames()
         # Request IDs restart when the IDE reconnects after the first run.
-        records = records[
+        review_records = records[
             next(
                 index
                 for index, row in enumerate(records)
                 if row.get("method") == "review.preview"
             ) :
         ]
-        previews = [row for row in records if row.get("method") == "review.preview"]
+        previews = [
+            row for row in review_records if row.get("method") == "review.preview"
+        ]
         assert [row["params"]["comments"][0]["text"] for row in previews] == [
             exact,
             exact,
@@ -432,7 +434,7 @@ def main():
             ) == size(comments[0]["text"])
         assert [
             row.get("error", {}).get("data", {}).get("kind", "ok")
-            for row in records
+            for row in review_records
             if "method" not in row
             and row.get("id") in {request["id"] for request in previews}
         ] == ["ok", "limit_exceeded", "ok"]
