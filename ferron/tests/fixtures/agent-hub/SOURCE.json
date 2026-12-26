@@ -5,7 +5,7 @@
   "source": "protocol/ferron/v1",
   "version": "1.0",
   "git_manifest_sha256": "6052376a7ff08da3a2d7a3b3fe8541bc3ea6492fc08f6f49e96a4682b3804733",
-  "prepared_manifest_sha256": "5623327489413deff32fcdf53ccc7f3d2afc77fba6ad4089eec9029ccfdb999a",
+  "prepared_manifest_sha256": "950c50c2ee5875bab5a4c342368eaa531d6d1a41519ccac964ec576464c56337",
   "manifest_sha256": "0443cf77cfb27384ca462cc280e55d78fd9a1fee8198daa87df0ae92657f8c52",
   "executor": "crates/hub-app/tests/fixtures/ferron.py",
   "executor_sha256": "a8d81c658b2bc84024513eef11b287a33a0e5bd839e7d3b3ce562e72a6736456"

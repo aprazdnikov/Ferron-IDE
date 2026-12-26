@@ -20,6 +20,9 @@ def generate():
     for key in ["confirm", "enqueue"]:
         pair = methods["tasks.preview"][key]
         pairs["tasks.preview." + key] = pair
+        preview = pair["request"]["$defs"]["ConfirmPreview" if key == "confirm" else "EnqueuePreview"]
+        preview.pop("anyOf", None)
+        preview["properties"]["sources"]["minItems"] = 1
         target = pair["request"]["$defs"]["Target"]
         target["properties"]["repository_id"]["minLength"] = 1
         target["properties"].update(mode=mode, base={"const": "prepared"})
