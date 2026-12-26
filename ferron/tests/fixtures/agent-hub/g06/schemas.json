@@ -357,6 +357,18 @@
               "cli": {
                 "type": "string"
               },
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "model": {
                 "type": [
                   "string",
@@ -1952,6 +1964,18 @@
               },
               "cli": {
                 "type": "string"
+              },
+              "effort": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "model": {
                 "type": [

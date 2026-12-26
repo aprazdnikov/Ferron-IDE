@@ -282,10 +282,12 @@ impl Chat {
                 "Invalid execution"
             );
             let description = format!(
-                "{} · {} · {} · {} · approval={} · network={} · {} · source_writable={}\n{}\n{}",
+                "{} · {} · {} · mode={} · effort={} · {} · approval={} · network={} · {} · source_writable={}\n{}\n{}",
                 execution.agent,
                 execution.cli,
                 execution.model.as_deref().unwrap_or("?"),
+                execution.mode.as_deref().unwrap_or("—"),
+                execution.effort.as_deref().unwrap_or("—"),
                 execution.policy,
                 execution.approval,
                 execution.network,
@@ -558,6 +560,10 @@ mod tests {
         for (old, new) in [("p1", "p2"), ("one", "two"), ("7", "8")] {
             assert!(chat.incoming(&update.replace(old, new)).is_err());
         }
+        assert!(chat.can_cancel());
+        let terminal = json!({"method":"session/update","params":{"sessionId":"s","_meta":{"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":null}},"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"end_turn"}}}});
+        chat.incoming(&terminal.to_string())?;
+        assert!(!chat.can_cancel());
         chat.revoke();
         assert!(chat.outgoing(&cancel.to_string()).is_err());
         Ok(())
@@ -592,7 +598,15 @@ mod tests {
         for (from, to) in [("one", "two"), ("p1", "p2"), ("7", "8")] {
             assert!(chat.incoming(&permission.replace(from, to)).is_err());
         }
-        chat.incoming(&permission)?;
+        let mut request: Value = serde_json::from_str(&permission)?;
+        let command = format!("echo {}\nend", "текст ".repeat(600));
+        request["params"]["_meta"]["hub"]["command"] = json!(command);
+        request["params"]["_meta"]["hub"]["cwd"] = json!("/tmp/корень проекта");
+        let shown: Value = serde_json::from_str(&chat.presented(&request.to_string())?)?;
+        assert_eq!(
+            shown["params"]["toolCall"]["content"][0]["content"]["text"],
+            format!("cwd · /tmp/корень проекта\n{command}")
+        );
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;
         assert!(chat.outgoing(&json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}).to_string())?.is_empty());

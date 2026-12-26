@@ -31,3 +31,19 @@ For assignment, load the same session and submit a new text instruction with a n
 A template's verification flag requires an approved check when true. A false value never disables the project's command. Show execution.checks as the effective list. The template's reviewer is a requested choice for a later explicit review. No automatic review. A policy unsupported by SelectedCreate, including isolate_new_tasks, blocks preview and save. Store per physical project under the owner's data directory (templates-v1). No import of the experimental shared HOME directory.
 
 Before testing on disposable data take a copy of the stopped profile. New handoffs add a transfer object on the affected task only. The strict 1.6 book reader rejects those records. Restore the pre-test profile with the old binary for rollback and keep the new profile separately. Do not remove transfer from an opinion or reuse the resulting task in the original directory.
+
+For a live ACP turn both card projections advertise `acp.resume` instead of
+`acp`. Use session/load with the saved sessionId and current binding.
+Optional _meta.hub.run_token, operation_id and run must match the live attempt.
+session/new cannot take over an active turn. After load, a terminal session/update
+(agent_thought_chunk with end_turn or cancelled) carries the same run and
+run_token=null even without new answer text. Clear stop controls on this frame.
+
+Execution.mode and execution.effort are nullable effective wire strings. Show them
+with model, CLI and checks before consent. A transfer keeps the selected input
+and the subsequent turns up to the next assignment. The new boundary prior_runs
+is stored with the transfer. Legacy transfers without that boundary only supply
+the selected input. At 32 attempts, acp and tasks.assign are unavailable
+(limit_exceeded). A supported second opinion has its own attempt budget.
+Back up profile data while stopped. Restore the separate pre-G06 copy for a
+downgrade, keeping the newer book and template data separately.

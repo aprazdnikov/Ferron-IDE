@@ -14,7 +14,7 @@ macro_rules! record {
  pub struct $name {$(pub $field:$ty),*}
  };
 }
-record!(Execution {agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>,workspace:String,source_writable:bool});
+record!(Execution {mode:Option<String>,effort:Option<String>,agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>,workspace:String,source_writable:bool});
 record!(Template {template_id:String,title:String,backend:String,options:TaskOptions,instruction:String,git_mode:String,verification:bool,reviewer:Option<String>});
 record!(Version {template_id:String,revision:Counter,template:Option<Template>,builtin:bool});
 record!(List { project_id: ProjectId });
