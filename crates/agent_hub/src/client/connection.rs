@@ -70,6 +70,8 @@ enum Negotiation {
     Write,
     #[cfg(feature = "git-ipc-test")]
     Git,
+    #[cfg(feature = "git-ipc-test")]
+    Review,
 }
 
 impl Connection {
@@ -138,6 +140,8 @@ impl Connection {
             Negotiation::Write => client.hello_context(),
             #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => client.hello_git_context(),
+            #[cfg(feature = "git-ipc-test")]
+            Negotiation::Review => client.hello_review(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -165,6 +169,15 @@ impl Connection {
             Negotiation::Write => {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
                     || confirm && welcome.version == "1.3"
+            }
+            #[cfg(feature = "git-ipc-test")]
+            Negotiation::Review => {
+                welcome.version == "1.6"
+                    && ["review", "tasks.read", "git.prepare"]
+                        .iter()
+                        .all(|capability| {
+                            welcome.capabilities.iter().any(|name| name == capability)
+                        })
             }
             #[cfg(feature = "git-ipc-test")]
             Negotiation::Git => {
@@ -465,6 +478,13 @@ impl Endpoint {
         cancelled: Arc<AtomicBool>,
     ) -> Result<Connection> {
         self.connect_mode(access, selection, launch, cancelled, false)
+    }
+
+    #[cfg(feature = "git-ipc-test")]
+    pub(super) fn connect_review_test(&self) -> Result<Connection> {
+        let deadline = Instant::now() + TIMEOUT;
+        let stream = self.attach()?.context("Review owner unavailable")?;
+        Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Review)
     }
 
     #[cfg(feature = "git-ipc-test")]

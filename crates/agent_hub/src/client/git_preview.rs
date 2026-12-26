@@ -32,7 +32,7 @@ pub fn needs_access(error: &anyhow::Error) -> bool {
     error.is::<AccessReset>() || error.is::<std::io::Error>()
 }
 
-fn failure(error: Error) -> anyhow::Error {
+pub(super) fn failure(error: Error) -> anyhow::Error {
     let reset = match &error {
         Error::Remote(remote) => matches!(
             remote.data.kind,
