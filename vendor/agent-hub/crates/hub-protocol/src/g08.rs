@@ -207,6 +207,9 @@ impl Method for Page {
         Some(&self.project_id)
     }
     fn check(&self, r: &PageReply) -> Result<(), Kind> {
+        if serde_json::to_vec(r).map_err(|_| Kind::StaleResult)?.len() > PAGE_BYTES {
+            return Err(Kind::LimitExceeded);
+        }
         self.project_id.check(&r.project_id)?;
         let mut ids = BTreeSet::new();
         let count = u32::try_from(r.jobs.len()).map_err(|_| Kind::LimitExceeded)?;
@@ -266,4 +269,20 @@ pub fn schemas() -> serde_json::Value {
     serde_json::json!({"version":"1.9","subscription":true,"optional":{"automation.page":"automation.pages"},"grants":{"automation.page":["tasks.read","automation.read"],"automation.list":["tasks.read","automation.read"],"automation.get":["tasks.read","automation.read"],"automation.stop":["tasks.read","automation.read","tasks.write"],"automation.create_task":["tasks.read","automation.read","tasks.write"],"automation.publish":["tasks.read","automation.read","automation.publish"]},"finding_states":["available","pending","published","uncertain","failed"],"job_states":["pending","queued","running","review","publishing","done","skipped","cancelled","stale","failed"],"methods":{
     Page::NAME:schema::<Page>(),List::NAME:schema::<List>(),Get::NAME:schema::<Get>(),Stop::NAME:schema::<Stop>(),Publish::NAME:schema::<Publish>(),CreateTask::NAME:schema::<CreateTask>()
     }})
+}
+
+#[must_use]
+pub fn extension_schemas() -> serde_json::Value {
+    use super::{SessionRequest, g06::TemplateReceipt};
+    serde_json::json!({
+        "version":"1.9",
+        "subscription":{"access.session":false,"templates.receipt":true},
+        "optional":{"access.session":"access.session","templates.receipt":"templates.receipt"},
+        "grants":{"access.session":[],"templates.receipt":["tasks.read","tasks.write","templates"]},
+        "failure":schemars::schema_for!(super::Failure),
+        "methods":{
+            SessionRequest::NAME:schema::<SessionRequest>(),
+            TemplateReceipt::NAME:schema::<TemplateReceipt>()
+        }
+    })
 }

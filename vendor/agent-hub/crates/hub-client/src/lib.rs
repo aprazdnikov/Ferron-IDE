@@ -531,9 +531,6 @@ impl<R: BufRead, W: Write> Client<R, W> {
         for _ in 0..256 {
             let page = self.call(request.clone())?;
             let size = serde_json::to_vec(&page).map_err(|_| Kind::StaleResult)?.len();
-            if size > hub_protocol::g08::PAGE_BYTES {
-                return Err(Kind::LimitExceeded.into());
-            }
             remaining = remaining.checked_sub(size).ok_or(Kind::LimitExceeded)?;
             for job in page.jobs {
                 if !ids.insert(job.job_id.clone()) {

@@ -142,11 +142,8 @@ impl Method for TemplateReceipt {
     }
     fn check(&self, r: &Change) -> Result<(), Kind> {
         self.project_id.check(&r.project_id)?;
-        if self.operation_id.0.is_nil()
-            || self.operation_id != r.operation_id
-            || r.template_id.is_empty()
-            || r.revision.0 == 0
-        {
+        // Save and Delete accept every UUID, including nil in existing books.
+        if self.operation_id != r.operation_id || r.template_id.is_empty() || r.revision.0 == 0 {
             return Err(Kind::StaleResult);
         }
         Ok(())

@@ -1,0 +1,8 @@
+{"jsonrpc": "2.0", "id": "8", "method": "access.session", "params": {"root": "/a/demo", "operation_id": "00000000-0000-4000-8000-000000000008", "actions": ["tasks.read", "tasks.write", "templates"]}}
+{"jsonrpc": "2.0", "id": "8", "result": {"request_id": "granted", "state": "pending", "deadline": "2026-12-18T12:00:00Z", "actions": []}}
+{"jsonrpc": "2.0", "id": "9", "method": "templates.receipt", "params": {"project_id": "p1", "operation_id": "3dd760f6-e535-48c5-bd5c-4895ae03e1bd"}}
+{"jsonrpc": "2.0", "id": "9", "result": {"project_id": "p1", "template_id": "local-review", "operation_id": "3dd760f6-e535-48c5-bd5c-4895ae03e1bd", "revision": "1", "deleted": false}}
+{"jsonrpc": "2.0", "id": "10", "method": "templates.receipt", "params": {"project_id": "p1", "operation_id": "00000000-0000-4000-8000-000000000010"}}
+{"jsonrpc": "2.0", "id": "10", "error": {"code": -32000, "message": "Request rejected", "data": {"kind": "outcome_unknown"}}}
+{"jsonrpc": "2.0", "id": "11", "method": "access.session", "params": {"root": "/a/demo", "operation_id": "00000000-0000-4000-8000-000000000008", "actions": ["tasks.read", "tasks.write", "templates"]}}
+{"jsonrpc": "2.0", "id": "11", "error": {"code": -32000, "message": "Request rejected", "data": {"kind": "unsupported"}}}

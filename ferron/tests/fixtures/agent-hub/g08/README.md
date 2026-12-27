@@ -18,3 +18,8 @@ with limit_exceeded if the complete response cannot fit. Pages contain at most
 Client::automation_catalog(&List) falls back to automation.list only when the
 capability is absent. It accepts at most 256 pages and 16 MiB of serialized
 responses in aggregate and rejects inconsistent snapshots and repeated job IDs.
+
+Independent IPC 1.9 extensions are in extensions.json and extensions.jsonl.
+Generate the schema with cargo run --locked -p hub-protocol --example extensions.
+Validate the request, reply and failure pairs with cargo test -p hub-protocol --test g08.
+A session grant expires on disconnect. Template lookup never replays a mutation.

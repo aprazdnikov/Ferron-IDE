@@ -1,0 +1,378 @@
+{
+  "failure": {
+    "$defs": {
+      "ErrorData": {
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/Kind"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Kind": {
+        "enum": [
+          "incompatible_version",
+          "unsupported",
+          "access_denied",
+          "wrong_project",
+          "stale_revision",
+          "stale_rules",
+          "stale_run",
+          "already_resolved",
+          "expired",
+          "operation_conflict",
+          "outcome_unknown",
+          "limit_exceeded",
+          "busy",
+          "unavailable",
+          "stale_result",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "Rpc": {
+        "enum": [
+          "2.0"
+        ],
+        "type": "string"
+      },
+      "RpcError": {
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "data": {
+            "$ref": "#/$defs/ErrorData"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "data"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "error": {
+        "$ref": "#/$defs/RpcError"
+      },
+      "id": {
+        "type": "string"
+      },
+      "jsonrpc": {
+        "$ref": "#/$defs/Rpc"
+      }
+    },
+    "required": [
+      "jsonrpc",
+      "id",
+      "error"
+    ],
+    "title": "Failure",
+    "type": "object"
+  },
+  "grants": {
+    "access.session": [],
+    "templates.receipt": [
+      "tasks.read",
+      "tasks.write",
+      "templates"
+    ]
+  },
+  "methods": {
+    "access.session": {
+      "capability": "access.session",
+      "request": {
+        "$defs": {
+          "AccessRequest": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "operation_id": {
+                "$ref": "#/$defs/OperationId"
+              },
+              "root": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "root",
+              "operation_id",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "access.session"
+          },
+          "params": {
+            "$ref": "#/$defs/AccessRequest"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "Access": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "binding_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deadline": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProjectId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request_id": {
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/AccessState"
+              }
+            },
+            "required": [
+              "request_id",
+              "state",
+              "actions"
+            ],
+            "type": "object"
+          },
+          "AccessState": {
+            "enum": [
+              "pending",
+              "granted",
+              "denied",
+              "expired",
+              "revoked",
+              "desktop_required",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/Access"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
+    "templates.receipt": {
+      "capability": "templates",
+      "request": {
+        "$defs": {
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          },
+          "TemplateReceipt": {
+            "properties": {
+              "operation_id": {
+                "$ref": "#/$defs/OperationId"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id",
+              "operation_id"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "templates.receipt"
+          },
+          "params": {
+            "$ref": "#/$defs/TemplateReceipt"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "Change": {
+            "properties": {
+              "deleted": {
+                "type": "boolean"
+              },
+              "operation_id": {
+                "$ref": "#/$defs/OperationId"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "template_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "operation_id",
+              "template_id",
+              "revision",
+              "deleted"
+            ],
+            "type": "object"
+          },
+          "Counter": {
+            "description": "Decimal u64",
+            "pattern": "^[0-9]+$",
+            "type": "string"
+          },
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    }
+  },
+  "optional": {
+    "access.session": "access.session",
+    "templates.receipt": "templates.receipt"
+  },
+  "subscription": {
+    "access.session": false,
+    "templates.receipt": true
+  },
+  "version": "1.9"
+}
