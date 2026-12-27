@@ -1,4 +1,5 @@
 pub mod acp;
+pub mod automation;
 pub mod agent_hub;
 pub mod collaboration;
 pub mod connection;

@@ -74,6 +74,7 @@ enum Negotiation {
     Review(bool),
     Extension(&'static str),
     Office(Option<super::teams::Scope>),
+    Automation,
 }
 
 impl Connection {
@@ -154,13 +155,17 @@ impl Connection {
         check(&cancelled, deadline)?;
         let write = !matches!(
             mode,
-            Negotiation::Read | Negotiation::Current(false) | Negotiation::Office(None)
+            Negotiation::Read
+                | Negotiation::Current(false)
+                | Negotiation::Office(None)
+                | Negotiation::Automation
         );
         let confirm = matches!(mode, Negotiation::Write)
             && cfg!(feature = "context-confirm-test")
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
+            Negotiation::Automation => client.hello_g08(),
             Negotiation::Office(_) => client.hello_g07(),
             Negotiation::Extension(_) => client.hello_g06(),
             Negotiation::Read => client.hello(),
@@ -212,7 +217,7 @@ impl Connection {
                     && ["tasks.read", "tasks.write", feature].into_iter().all(has)
                     && (feature != "acp" || has("interactions"))
             }
-            Negotiation::Read => true,
+            Negotiation::Read | Negotiation::Automation => true,
             Negotiation::Write => {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
                     || confirm && welcome.version == "1.3"
@@ -606,6 +611,16 @@ impl Endpoint {
         self.connect_mode(access, selection, launch, cancelled, false)
     }
 
+    pub(super) fn automation(&self) -> Result<Connection> {
+        ensure!(self.is_working(), "Working profile required");
+        let deadline = Instant::now() + TIMEOUT;
+        Connection::negotiate(
+            self.attach()?.context("Hub unavailable")?,
+            Arc::default(),
+            deadline,
+            Negotiation::Automation,
+        )
+    }
     pub(super) fn office(&self, scope: Option<super::teams::Scope>) -> Result<Connection> {
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
