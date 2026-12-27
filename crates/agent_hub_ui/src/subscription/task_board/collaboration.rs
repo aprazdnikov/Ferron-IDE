@@ -209,6 +209,10 @@ impl Board {
             (Feature::Chat, tr("ACP chat")),
             (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
+            if self.source.read(cx).project.read(cx).is_remote() {
+                let required=match feature{Feature::Chat=>continue,Feature::Handoff=>"handoff",Feature::Templates=>"templates"};
+                if !self.source.read(cx).session.as_ref().and_then(|session|session.state().welcome).is_some_and(|welcome|welcome.capabilities.iter().any(|name|name==required)){continue;}
+            }
             if feature != Feature::Templates && (!self.editing || self.card(snapshot).is_none()) {
                 continue;
             }

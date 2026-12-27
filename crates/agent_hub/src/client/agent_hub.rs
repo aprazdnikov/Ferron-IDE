@@ -63,6 +63,7 @@ pub struct State {
     pub phase: Phase,
     pub request: Option<String>,
     pub requested_actions: Vec<String>,
+    pub requests: std::collections::BTreeMap<String,Vec<String>>,
     pub welcome: Option<Arc<Welcome>>,
     pub agents: Option<Arc<[AgentInfo]>>,
     pub snapshot: Option<Arc<Snapshot>>,
@@ -74,6 +75,7 @@ impl State {
             phase,
             request: None,
             requested_actions: Vec::new(),
+            requests:Default::default(),
             welcome: None,
             agents: None,
             snapshot: None,
@@ -265,6 +267,30 @@ impl Session {
         let Transport::Ssh { command,.. }=&mut self.endpoint else {anyhow::bail!("Not an SSH session")};
         *command=Arc::new(move||ssh.bridge());
         Ok(())
+    }
+
+    pub fn remote_access(&self)->Option<(String, Vec<String>)>{
+        let Transport::Ssh{profile,..}=&self.endpoint else{return None};
+        let shared=self.shared.lock().ok()?;
+        shared.binding.as_ref()?;
+        Some((profile.get()?.clone(), shared.tasks.actions()))
+    }
+
+    pub fn remote_endpoint(&self)->Option<Endpoint>{
+        let Transport::Ssh{command,profile,..}=&self.endpoint else{return None};
+        let state=self.state();
+        if state.phase!=Phase::Ready || !self.has_binding(){return None;}
+        let weak=Arc::downgrade(&self.shared);
+        let changes=self.changes.clone();
+        let cancelled=self.cancelled.clone();
+        let notify=Arc::new(move|id:&str, actions:&[String]|{
+            if cancelled.load(Ordering::Acquire){return;}
+            if let Some(shared)=weak.upgrade() && let Ok(mut shared)=shared.lock() && shared.state.phase==Phase::Ready{
+                if actions.is_empty(){shared.state.requests.remove(id);}else{shared.state.requests.insert(id.into(),actions.to_vec());}
+                if let Err(async_channel::TrySendError::Closed(()))=changes.try_send(()){return;}
+            }
+        });
+        Some(Endpoint::remote(super::ssh::Link{selection:self.selection.clone(),profile:profile.get()?.clone(),command:command.clone(),cancelled:self.cancelled.clone(),notify}))
     }
 
     pub fn can_reconnect(&self, selection: &Selection) -> bool {
@@ -502,6 +528,15 @@ fn phase(state: AccessState) -> Phase {
 
 type Step<T> = std::result::Result<T, Phase>;
 
+impl tasks::Queue {
+    fn actions(&self)->Vec<String>{
+        let mut rights=vec!["tasks.read".to_string()];
+        if self.write{rights.push("tasks.write".into());}
+        if self.messages{rights.push("messages".into());}
+        if self.interactions{rights.push("interactions".into());}
+        rights
+    }
+}
 impl Worker {
     fn notify(&self) {
         // A pending wakeup already covers the latest snapshot. Never queue project data.
@@ -711,20 +746,7 @@ impl Worker {
             .ok_or(Phase::Denied)?
             .to_owned();
         let previous = self.current()?.binding.clone();
-        let actions: Vec<String> = if interactions {
-                    vec![
-                        "tasks.read".into(),
-                        "tasks.write".into(),
-                        "messages".into(),
-                        "interactions".into(),
-                    ]
-                } else if messages {
-                    vec!["tasks.read".into(), "tasks.write".into(), "messages".into()]
-                } else if write {
-                    vec!["tasks.read".into(), "tasks.write".into()]
-                } else {
-                    vec!["tasks.read".into()]
-                };
+        let actions=self.current()?.tasks.actions();
         let mut grant = if let Some((binding_id, _)) = &previous {
             connection.client.call(Bind {
                 root: root.clone(),
@@ -743,7 +765,7 @@ impl Worker {
             {
                 let mut shared = self.current()?;
                 shared.state.phase = Phase::Pending;
-                if grant.request_id.is_empty() || grant.request_id.len()>128 || !grant.request_id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')) {return Err(Phase::Denied);}
+                if matches!(self.endpoint,Transport::Ssh{..}) && !super::ssh::valid_request(&grant.request_id) {return Err(Phase::Denied);}
                 shared.state.requested_actions=actions.clone();
                 shared.state.request = Some(grant.request_id.clone());
             }
@@ -762,7 +784,8 @@ impl Worker {
         self.check()?;
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
-        if previous.is_some_and(|(_, old)| old != project_id)
+        if (matches!(self.endpoint,Transport::Ssh{..}) && (grant.actions!=actions || previous.as_ref().is_some_and(|(id,_)| id!=&binding_id)))
+            || previous.is_some_and(|(_, old)| old != project_id)
             || (interactions && !grant.actions.iter().any(|action| action == "interactions"))
             || (messages && !grant.actions.iter().any(|action| action == "messages"))
             || (write && !grant.actions.iter().any(|action| action == "tasks.write"))
@@ -871,11 +894,11 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
-            configured_git: self.endpoint.is_working()
+            configured_git: (self.endpoint.is_working() || matches!(self.endpoint,Transport::Ssh{..}))
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_git(),
-            configured_context: self.endpoint.is_working()
+            configured_context: (self.endpoint.is_working() || matches!(self.endpoint,Transport::Ssh{..}))
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_context(),

@@ -3,7 +3,7 @@ use super::{
     git_preview::failure,
     review::grant,
 };
-use crate::memory::Directory;
+use super::ssh::Location as Directory;
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol::{Card, Decision, Pending, g07 as wire};
 use hub_protocol::{GetTask, ProjectId, Welcome};
@@ -49,7 +49,7 @@ impl Scope {
         actions.into_iter().map(String::from).collect()
     }
     pub(super) fn supported(self, welcome: &Welcome) -> bool {
-        welcome.version == "1.8"
+        (welcome.version == "1.8" || welcome.version=="1.9" && welcome.capabilities.iter().any(|name|name=="remote"))
             && self
                 .actions()
                 .iter()
@@ -171,7 +171,7 @@ impl Session {
         scope: Scope,
         receipts: Receipts,
     ) -> Result<Self> {
-        let directory = Directory::capture(root)?;
+        let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.office(Some(scope))?;
         let (project, _binding) =

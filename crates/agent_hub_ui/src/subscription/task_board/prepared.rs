@@ -568,6 +568,7 @@ impl Board {
     }
     pub(super) fn git_home(&self, cx: &App) -> Option<PathBuf> {
         let (selection, _) = self.source.read(cx).permission(cx)?;
+        if selection.machine!="local"{return self.working_endpoint(cx).map(|endpoint|endpoint.profile_path().to_path_buf());}
         let home = Path::new(&selection.profile);
         if self.source.read(cx).working_selection(cx).is_some() {
             return Some(home.to_owned());
@@ -809,6 +810,7 @@ impl Board {
                 return;
             };
             if let Action::Confirm(_) = action
+                && self.source.read(cx).project.read(cx).is_local()
                 && let Some(Flow {
                     stage: Stage::Preview(query, plan, ..),
                     ..

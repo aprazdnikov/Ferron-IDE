@@ -277,12 +277,20 @@ impl Subscription {
 
     pub(super) fn working_selection(&self, cx: &App) -> Option<Selection> {
         let (selection, _) = self.permission(cx)?;
+        if selection.machine!="local"{
+            let session=self.session.as_ref()?;
+            return (session.selection()==&selection && session.remote_endpoint().is_some()).then_some(selection);
+        }
         (selection.machine == "local"
             && Path::new(&selection.profile) == Endpoint::working_profile()?)
         .then_some(selection)
     }
 
     pub(super) fn endpoint(&self, selection: &Selection, cx: &App) -> anyhow::Result<Endpoint> {
+        if selection.machine!="local" {
+            anyhow::ensure!(self.working_selection(cx).as_ref()==Some(selection),"SSH project changed");
+            return self.session.as_ref().and_then(Session::remote_endpoint).ok_or_else(||anyhow::anyhow!("SSH unavailable"));
+        }
         anyhow::ensure!(
             selection.machine == "local" && self.project.read(cx).is_local(),
             "SSH requires a remote bridge"
@@ -685,10 +693,14 @@ impl Render for Subscription {
             ));
         } else if remote {
             if allowed && phase != Phase::Forgetting {
+                let prior=self.session.as_ref().and_then(Session::remote_access);
+                if let Some((profile,rights))=&prior {
+                    body=body.child(Label::new(profile.clone())).child(Label::new(rights.join(", ")));
+                }
                 actions = actions.child(
                     Button::new(
                         "ssh-hub",
-                        label("Trust this SSH host and request read access"),
+                        label(if prior.is_some() {"Restore previously approved SSH permissions"} else {"Trust this SSH host and request read access"}),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.failed = this.connect(false, AccessScope::Read, cx).is_err();

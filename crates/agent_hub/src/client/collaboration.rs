@@ -4,7 +4,7 @@ use super::{
     git_preview::{agent_list, available_agents, failure, selectable},
     review::grant,
 };
-use crate::memory::Directory;
+use super::ssh::Location as Directory;
 use anyhow::{Context, Result, bail, ensure};
 pub use hub_protocol::{AgentInfo, Counter, TaskOptions, context::Source, g06 as wire};
 use hub_protocol::{
@@ -92,7 +92,7 @@ impl Session {
         valid: Arc<AtomicBool>,
         feature: Feature,
     ) -> Result<Self> {
-        let directory = Directory::capture(root)?;
+        let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.extension(feature.name())?;
         let (project, binding) =
@@ -222,7 +222,7 @@ impl Session {
             prompt,
             self.valid.clone(),
         )?;
-        chat.profile = Some(Directory::capture(
+        chat.profile = Some(crate::memory::Directory::capture(
             &Endpoint::working_profile().context("Profile unavailable")?,
         )?);
         chat.resume = resume;

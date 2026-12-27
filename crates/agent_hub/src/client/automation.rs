@@ -3,7 +3,7 @@ use super::{
     git_preview::failure,
     review::grant,
 };
-use crate::memory::Directory;
+use super::ssh::Location as Directory;
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol::g08::*;
 use hub_protocol::{Kind, OperationId, ProjectId, Welcome};
@@ -331,7 +331,7 @@ impl Session {
         valid: Arc<AtomicBool>,
         receipts: Receipts,
     ) -> Result<Self> {
-        let directory = Directory::capture(&root)?;
+        let directory = endpoint.guard(&root)?;
         let mut connection = endpoint.automation()?;
         ensure!(scope.supported(connection.welcome()), "Unsupported");
         let (resolved, _) = grant(&mut connection, &root, &directory, &valid, scope.actions())?;

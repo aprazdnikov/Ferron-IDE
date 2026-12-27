@@ -629,7 +629,7 @@ impl Render for HubPanel {
                     .child(Label::new("Agent Hub").weight(gpui::FontWeight::SEMIBOLD))
                     .child(div().flex_1())
                     .when(
-                        enabled(cx) && source.working_selection(cx).is_some(),
+                        enabled(cx) && source.project.read(cx).is_local() && source.working_selection(cx).is_some(),
                         |header| {
                             header.child(Button::new("review-hub", label("Saved result")).on_click(
                                 |_, window, cx| {
@@ -653,6 +653,24 @@ impl Render for HubPanel {
             && enabled(cx)
         {
             return body.child(board.clone());
+        }
+        if let Some((selection,_))=source.permission(cx)
+            && selection.machine!="local"
+            && let Some(session)=&source.session
+            && session.selection()==&selection {
+            let state=session.state();
+            if state.phase==Phase::Ready || state.phase==Phase::Pending {
+                body=body.child(Label::new(selection.machine.clone())).child(Label::new(selection.canonical_root.display().to_string()));
+                if let Some(profile)=state.welcome.as_ref().and_then(|w|w.capabilities.iter().find(|c|c.starts_with("remote.profile."))){
+                    body=body.child(Label::new(profile.clone()));
+                }
+                for (id,rights) in state.requests {
+                    body=body.child(Label::new(label("Waiting for approval in the trusted SSH terminal…")))
+                    .child(Label::new(rights.join(", ")))
+                    .child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
+                    .child(Label::new(format!("agent-hub --remote-access approve {id}")));
+                }
+            }
         }
         let snapshot = match source.current(cx) {
             Ok(snapshot) => snapshot,

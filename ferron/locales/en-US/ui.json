@@ -518,6 +518,7 @@
   "ui-hub-ipc-picker-error": "Could not select the Hub profile. The previous selection is unchanged.",
   "ui-hub-ipc-connect": "Agent Hub: Connect Project",
   "ui-hub-ssh-pending": "Waiting for approval in the trusted SSH terminal…",
+  "ui-hub-ssh-restore": "Restore previously approved SSH permissions",
   "ui-hub-ssh-host": "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host.",
   "ui-hub-ssh-off": "ACP, MCP and Desktop are unavailable over SSH. There is no local fallback.",
   "ui-hub-ssh-approve": "In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.",
