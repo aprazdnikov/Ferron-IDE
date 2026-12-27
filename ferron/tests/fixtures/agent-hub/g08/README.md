@@ -1,0 +1,9 @@
+# GitLab automation · IPC 1.9
+
+Use hello_g08(), explicit consent, resolve and subscribe, then client.call(hub_protocol::g08::List { project_id }). All calls require tasks.read and automation.read. Stop and CreateTask also require tasks.write. Publish requires automation.publish. Request only supported capabilities. A 1.0–1.8 response disables this extension.
+
+List is local. Get checks the remote version. Show unverified or stale jobs separately. Match canonical root, host including port, repository, event_id and version. MR version is base_sha:start_sha:head_sha. Pipeline version is sha:updated_at. Only offer allowed_actions. Job statuses are pending, queued, running, review, publishing, done, skipped, cancelled, stale and failed. Policy local forbids publication. Author is the decimal GitLab /user ID for the configured connection. Show it before explicit confirmation.
+
+Publish a nonempty selection by zero-based index with the exact position and edited body. Lines start at one, old_line refers to old_path, new_line to new_path. No position means a general comment. The receipt confirms admission only. Poll Get. Show published links independently of failed items. An uncertain item permits reconciliation only. Retry the original request with the original operation_id after reconnecting and subscribing, updating only project_id. The immutable receipt does not imply a second POST. A definite failure permits a new UUID only with a fresh verified Get and explicit consent for unsent items. Never retry unknown outcomes with a new UUID. Handle access_denied, wrong_project, stale_revision, stale_result, unsupported, operation_conflict, outcome_unknown, busy, limit_exceeded and unavailable.
+
+CreateTask returns an editable local draft from allowlisted failed pipeline metadata. Discarding it has no task effect. Explicit save uses tasks.create separately. Neither draft nor stop authorizes a launch.

@@ -2,6 +2,7 @@
 pub mod context;
 pub mod g06;
 pub mod g07;
+pub mod g08;
 pub mod git;
 pub mod review;
 use context::{Rules, RulesQuery};

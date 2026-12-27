@@ -90,6 +90,13 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
+        if Self::NAME.starts_with("automation.") {
+            grant.require(id, "tasks.read")?;
+            grant.require(id, "automation.read")?;
+            if matches!(Self::NAME, "automation.create_task" | "automation.stop") {
+                grant.require(id, "tasks.write")?;
+            }
+        }
         if matches!(Self::CAPABILITY, "teams" | "repositories") {
             grant.require(id, "tasks.read")?;
             if !matches!(Self::NAME, "teams.list" | "teams.plan" | "repositories.list") {
@@ -449,3 +456,8 @@ impl Call for hub_protocol::g07::Start {}
 impl Call for hub_protocol::g07::Resume {}
 impl Call for hub_protocol::g07::Handoff {}
 impl Call for hub_protocol::g07::SetRepositories {}
+impl Call for hub_protocol::g08::List {}
+impl Call for hub_protocol::g08::Get {}
+impl Call for hub_protocol::g08::Publish {}
+impl Call for hub_protocol::g08::Stop {}
+impl Call for hub_protocol::g08::CreateTask {}
