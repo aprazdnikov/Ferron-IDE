@@ -54,6 +54,61 @@ macro_rules! mutation{
 mutation!(Stop, "automation.stop", "automation.read", "stopped",);
 mutation!(CreateTask, "automation.create_task", "automation.read", "draft",);
 mutation!(Publish,"automation.publish","automation.publish","accepted",author:String,findings:Vec<Edit>);
+record!(ReceiptQuery {
+    project_id: ProjectId,
+    job_id: String,
+    operation_id: OperationId,
+    action: String
+});
+impl Method for ReceiptQuery {
+    type Output = Receipt;
+    const NAME: &'static str = "automation.receipt";
+    const CAPABILITY: &'static str = "automation.read";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &Receipt) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        let valid = match (self.action.as_str(), r.status.as_str(), &r.draft) {
+            (Stop::NAME, "stopped", None) | (Publish::NAME, "accepted", None) => true,
+            (CreateTask::NAME, "draft", Some(d)) => {
+                !d.prompt.trim().is_empty()
+                    && pipeline_url(&d.source)
+                    && sha(&d.sha)
+                    && r.version.split(':').next() == Some(&d.sha)
+            }
+            _ => false,
+        };
+        if !valid
+            || self.operation_id.0.is_nil()
+            || self.operation_id != r.operation_id
+            || self.job_id.is_empty()
+            || self.job_id != r.job_id
+            || self.action != r.action
+            || r.version.is_empty()
+            || r.revision.0 == 0
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
+/// Compare the complete opaque identifier before restoring a local binding.
+#[must_use]
+pub fn local_profile(w: &super::Welcome) -> Option<&str> {
+    if w.version != "1.9"
+        || w.capabilities.iter().any(|c| c == "remote" || c.starts_with("remote.profile."))
+    {
+        return None;
+    }
+    let mut ids = w.capabilities.iter().filter(|c| c.starts_with("local.profile."));
+    let id = ids.next()?;
+    let hash = id.strip_prefix("local.profile.")?;
+    (ids.next().is_none()
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+    .then_some(id.as_str())
+}
 impl Response for Job {}
 impl Response for Receipt {}
 impl Response for Catalog {}
@@ -276,11 +331,14 @@ pub fn extension_schemas() -> serde_json::Value {
     use super::{SessionRequest, g06::TemplateReceipt};
     serde_json::json!({
         "version":"1.9",
-        "subscription":{"access.session":false,"templates.receipt":true},
-        "optional":{"access.session":"access.session","templates.receipt":"templates.receipt"},
-        "grants":{"access.session":[],"templates.receipt":["tasks.read","tasks.write","templates"]},
+        "local_profile":"^local[.]profile[.][0-9a-f]{64}$",
+        "subscription":{"automation.receipt":true,"access.session":false,"templates.receipt":true},
+        "optional":{"automation.receipt":"automation.receipt","access.session":"access.session","templates.receipt":"templates.receipt"},
+        "action_grants":{"automation.stop":"tasks.write","automation.create_task":"tasks.write","automation.publish":"automation.publish"},
+        "grants":{"automation.receipt":["tasks.read","automation.read"],"access.session":[],"templates.receipt":["tasks.read","tasks.write","templates"]},
         "failure":schemars::schema_for!(super::Failure),
         "methods":{
+            ReceiptQuery::NAME:schema::<ReceiptQuery>(),
             SessionRequest::NAME:schema::<SessionRequest>(),
             TemplateReceipt::NAME:schema::<TemplateReceipt>()
         }

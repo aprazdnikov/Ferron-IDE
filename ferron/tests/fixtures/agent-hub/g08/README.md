@@ -23,3 +23,16 @@ Independent IPC 1.9 extensions are in extensions.json and extensions.jsonl.
 Generate the schema with cargo run --locked -p hub-protocol --example extensions.
 Validate the request, reply and failure pairs with cargo test -p hub-protocol --test g08.
 A session grant expires on disconnect. Template lookup never replays a mutation.
+
+For local IPC 1.9 compare the complete g08::local_profile(&welcome) before
+restoring any binding. A missing, ambiguous or different value requires new
+consent. This is an opaque profile identifier, not authentication. SSH keeps
+remote.profile and host verification. Persist neither credentials nor drafts.
+
+With automation.receipt and automation.read, subscribe and use Client::call
+with g08::ReceiptQuery { project_id, job_id, operation_id, action }. Require
+tasks.read and the original action grant in extensions.json. Match version
+against the original event. A missing or foreign receipt is outcome_unknown.
+The query reads only the local book. It never schedules a retry or calls GitLab.
+An accepted publish is not delivery. Read automation.get and check version,
+selected indices and links. Uncertain delivery requires manual reconciliation.

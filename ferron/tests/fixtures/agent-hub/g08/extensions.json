@@ -1,4 +1,9 @@
 {
+  "action_grants": {
+    "automation.create_task": "tasks.write",
+    "automation.publish": "automation.publish",
+    "automation.stop": "tasks.write"
+  },
   "failure": {
     "$defs": {
       "ErrorData": {
@@ -82,12 +87,17 @@
   },
   "grants": {
     "access.session": [],
+    "automation.receipt": [
+      "tasks.read",
+      "automation.read"
+    ],
     "templates.receipt": [
       "tasks.read",
       "tasks.write",
       "templates"
     ]
   },
+  "local_profile": "^local[.]profile[.][0-9a-f]{64}$",
   "methods": {
     "access.session": {
       "capability": "access.session",
@@ -239,6 +249,177 @@
         "type": "object"
       }
     },
+    "automation.receipt": {
+      "capability": "automation.read",
+      "request": {
+        "$defs": {
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "ReceiptQuery": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "$ref": "#/$defs/OperationId"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              }
+            },
+            "required": [
+              "project_id",
+              "job_id",
+              "operation_id",
+              "action"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "method": {
+            "const": "automation.receipt"
+          },
+          "params": {
+            "$ref": "#/$defs/ReceiptQuery"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "method",
+          "params"
+        ],
+        "title": "Request",
+        "type": "object"
+      },
+      "response": {
+        "$defs": {
+          "Counter": {
+            "description": "Decimal u64",
+            "pattern": "^[0-9]+$",
+            "type": "string"
+          },
+          "Draft": {
+            "properties": {
+              "prompt": {
+                "type": "string"
+              },
+              "sha": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "prompt",
+              "source",
+              "sha"
+            ],
+            "type": "object"
+          },
+          "OperationId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "ProjectId": {
+            "type": "string"
+          },
+          "Receipt": {
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "draft": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Draft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "operation_id": {
+                "$ref": "#/$defs/OperationId"
+              },
+              "project_id": {
+                "$ref": "#/$defs/ProjectId"
+              },
+              "revision": {
+                "$ref": "#/$defs/Counter"
+              },
+              "status": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project_id",
+              "job_id",
+              "operation_id",
+              "action",
+              "version",
+              "revision",
+              "status"
+            ],
+            "type": "object"
+          },
+          "Rpc": {
+            "enum": [
+              "2.0"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "jsonrpc": {
+            "$ref": "#/$defs/Rpc"
+          },
+          "result": {
+            "$ref": "#/$defs/Receipt"
+          }
+        },
+        "required": [
+          "jsonrpc",
+          "id",
+          "result"
+        ],
+        "title": "Reply",
+        "type": "object"
+      }
+    },
     "templates.receipt": {
       "capability": "templates",
       "request": {
@@ -368,10 +549,12 @@
   },
   "optional": {
     "access.session": "access.session",
+    "automation.receipt": "automation.receipt",
     "templates.receipt": "templates.receipt"
   },
   "subscription": {
     "access.session": false,
+    "automation.receipt": true,
     "templates.receipt": true
   },
   "version": "1.9"

@@ -477,3 +477,18 @@ impl Call for hub_protocol::g08::Stop {}
 impl Call for hub_protocol::g08::CreateTask {}
 
 impl Call for hub_protocol::g08::Page {}
+impl Call for hub_protocol::g08::ReceiptQuery {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        let grant = session.ok_or(Kind::AccessDenied)?;
+        grant.require(&self.project_id, "tasks.read")?;
+        grant.require(&self.project_id, "automation.read")?;
+        grant.require(
+            &self.project_id,
+            match self.action.as_str() {
+                "automation.stop" | "automation.create_task" => "tasks.write",
+                "automation.publish" => "automation.publish",
+                _ => return Err(Kind::Unsupported),
+            },
+        )
+    }
+}
