@@ -255,25 +255,41 @@ pub(super) fn grant(
     valid: &AtomicBool,
     actions: Vec<String>,
 ) -> Result<(hub_protocol::Resolved, String)> {
-    let client = &mut connection.client;
     let path = root.to_str().context("Invalid root")?.to_owned();
     ensure!(
         valid.load(Ordering::Acquire) && directory.matches(root),
         "Access revoked"
     );
-    let request = client
-        .call(AccessRequest {
-            root: path.clone(),
-            operation_id: OperationId(Uuid::new_v4()),
-            actions: actions.clone(),
-        })
-        .map_err(failure)?;
+    // ACP reuses the binding on a second channel.
+    let ephemeral = connection
+        .welcome()
+        .capabilities
+        .iter()
+        .any(|name| name == "access.session")
+        && !actions.iter().any(|name| name == "acp");
+    let query = AccessRequest {
+        root: path.clone(),
+        operation_id: OperationId(Uuid::new_v4()),
+        actions: actions.clone(),
+    };
+    let request = if ephemeral {
+        connection.client.request_session(query)
+    } else {
+        connection.client.call(query)
+    }
+    .map_err(failure)?;
     let _pending = connection.pending(&request.request_id, &actions)?;
     let client = &mut connection.client;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = request
+        .deadline
+        .as_deref()
+        .map(chrono::DateTime::parse_from_rfc3339)
+        .transpose()?;
     let grant = loop {
         ensure!(
-            valid.load(Ordering::Acquire) && directory.matches(root) && Instant::now() < deadline,
+            valid.load(Ordering::Acquire)
+                && directory.matches(root)
+                && deadline.is_none_or(|end| chrono::Utc::now() < end),
             "Access expired"
         );
         let status = client
