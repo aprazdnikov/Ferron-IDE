@@ -2969,7 +2969,7 @@
   "ui-hub-settings-name": "Agent Hub",
   "ui-hub-settings-description": "Configure the local Agent Hub program and project memory.",
   "ui-hub-settings-disabled": "AI is disabled. Set disable_ai to false in user settings to allow AI features.",
-  "ui-hub-settings-local": "Agent Hub requires a local project.",
+  "ui-hub-settings-local": "For SSH, open the Agent Hub panel and select the gear to connect. Local diagnostics, MCP and ACP are unavailable over SSH.",
   "ui-hub-settings-restricted": "Agent Hub cannot access untrusted project folders.",
   "ui-hub-settings-blocked": "Project settings block Agent Hub in folders where AI is disabled.",
   "ui-hub-settings-enable": "Enable Agent Hub",

@@ -86,7 +86,7 @@ pub(super) fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<
     let project = settings_window.active_project(cx)?;
     let project = project.read(cx);
     if !project.is_local() {
-        return Some("Agent Hub requires a local project.");
+        return Some("For SSH, open the Agent Hub panel and select the gear to connect. Local diagnostics, MCP and ACP are unavailable over SSH.");
     }
     if TrustedWorktrees::has_restricted_worktrees(&project.worktree_store(), cx) {
         return Some("Agent Hub cannot access untrusted project folders.");

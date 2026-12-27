@@ -2969,7 +2969,7 @@
   "ui-hub-settings-name": "Agent Hub",
   "ui-hub-settings-description": "Настройте локальную программу Agent Hub и память проекта.",
   "ui-hub-settings-disabled": "ИИ отключён. Чтобы разрешить функции ИИ, задайте disable_ai значение false в пользовательских настройках.",
-  "ui-hub-settings-local": "Для Agent Hub нужен локальный проект.",
+  "ui-hub-settings-local": "Для подключения по SSH откройте панель Agent Hub и нажмите шестерёнку. Локальная диагностика, MCP и ACP через SSH недоступны.",
   "ui-hub-settings-restricted": "Agent Hub не может обращаться к недоверенным папкам проекта.",
   "ui-hub-settings-blocked": "Настройки проекта запрещают Agent Hub в папках, где отключён ИИ.",
   "ui-hub-settings-enable": "Включить Agent Hub",
