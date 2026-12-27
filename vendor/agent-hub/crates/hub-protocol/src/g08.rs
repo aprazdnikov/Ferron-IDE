@@ -123,9 +123,30 @@ fn path(s: &str) -> bool {
         && !s.chars().any(char::is_control)
         && s.split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
-fn host(s: &str) -> bool {
+#[must_use]
+pub fn ci_status(status: &str) -> bool {
+    matches!(
+        status,
+        "pending"
+            | "queued"
+            | "running"
+            | "review"
+            | "publishing"
+            | "done"
+            | "skipped"
+            | "cancelled"
+            | "failed"
+    )
+}
+
+/// Canonical GitLab instance, optionally mounted below the origin.
+#[must_use]
+pub fn gitlab_host(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|u| {
-        u.username().is_empty()
+        u.host().is_some()
+            && !s.contains(['@', '%', '\\'])
+            && (u.path() == "/" || u.path().strip_prefix('/').is_some_and(path))
+            && u.username().is_empty()
             && u.password().is_none()
             && u.query().is_none()
             && u.fragment().is_none()
@@ -137,7 +158,7 @@ fn host(s: &str) -> bool {
 }
 fn pipeline_url(s: &str) -> bool {
     s.rsplit_once("/-/pipelines/").is_some_and(|(base, id)| {
-        number(id) && host(base) && url::Url::parse(base).is_ok_and(|u| u.path().len() > 1)
+        number(id) && gitlab_host(base) && url::Url::parse(base).is_ok_and(|u| u.path().len() > 1)
     })
 }
 fn body(s: &str) -> bool {
@@ -187,11 +208,12 @@ impl Job {
         let kind = if mr { "merge_requests" } else { "pipelines" };
         let expected = format!("{}/{}/-/{kind}/{}", self.host, self.repository, self.event_id);
         !self.job_id.trim().is_empty()
+            && (ci_status(&self.status) || self.status == "stale")
             && number(&self.event_id)
             && path(&self.repository)
             && !self.repository.contains(['?', '#', '%'])
             && self.root.strip_prefix('/').is_some_and(path)
-            && host(&self.host)
+            && gitlab_host(&self.host)
             && self.url == expected
             && sha(&self.head_sha)
             && self.author.as_deref().is_none_or(number)
@@ -243,7 +265,7 @@ impl Job {
                             .iter()
                             .any(|f| matches!(f.state.as_str(), "uncertain" | "pending"))
                 }
-                "automation.create_task" => self.verified && !mr,
+                "automation.create_task" => self.verified && !mr && ci_status(&self.status),
                 _ => false,
             })
     }

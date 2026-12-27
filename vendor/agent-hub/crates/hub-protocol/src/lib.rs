@@ -843,6 +843,15 @@ pub struct AgentInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<AgentLimits>,
 }
+impl AgentInfo {
+    /// Check the current configured offer. The owner revalidates it before saving.
+    #[must_use]
+    pub fn supports_options(&self, options: &TaskOptions) -> bool {
+        self.state == "available"
+            && self.cli.as_deref().is_some_and(|p| !p.trim().is_empty())
+            && context::supports_options(&self.backend, self.model.as_deref(), options)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Health {}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

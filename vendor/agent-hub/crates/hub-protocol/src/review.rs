@@ -52,7 +52,43 @@ pub struct Comment {
 }
 record!(Check {command:Option<String>,passed:bool,output:String});
 record!(RootIdentity { device: Counter, inode: Counter, birth_ns: Counter });
-scoped!(Summary {root_identity:Option<RootIdentity>,attempt:Attempt,history:Vec<Attempt>,summary:String,revision:Counter,rules_revision:Counter,base:String,mode:String,repository_id:Option<String>,actual_root:Option<String>,branch:Option<String>,sha:Option<String>,started_at:Option<String>,finished_at:Option<String>,run_delta:State,all_changes:State,files:Vec<Change>,attachments:Vec<Artifact>,allowed_actions:Vec<String>});
+record!(Checkout {
+    project_root: String,
+    worktree: String,
+    branch: String,
+    base_sha: String,
+    head_sha: String
+});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Summary {
+    pub project_id: ProjectId,
+    pub task_id: String,
+    pub run: NonZeroU32,
+    pub snapshot_id: String,
+    // Optional IPC 1.9 extension outside the frozen v1 schema.
+    #[schemars(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+    pub root_identity: Option<RootIdentity>,
+    pub attempt: Attempt,
+    pub history: Vec<Attempt>,
+    pub summary: String,
+    pub revision: Counter,
+    pub rules_revision: Counter,
+    pub base: String,
+    pub mode: String,
+    pub repository_id: Option<String>,
+    pub actual_root: Option<String>,
+    pub branch: Option<String>,
+    pub sha: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub run_delta: State,
+    pub all_changes: State,
+    pub files: Vec<Change>,
+    pub attachments: Vec<Artifact>,
+    pub allowed_actions: Vec<String>,
+}
 scoped!(Diff { scope: Scope });
 scoped!(Patch {scope:Scope,state:State,text:String,files:Vec<Change>});
 scoped!(Checks {});
@@ -121,11 +157,30 @@ impl Rework {
     }
 }
 calls! {
- Get=>Summary,"results.get",|q,r| q.task_id==r.task_id && q.run==r.run && snapshot(&r.snapshot_id) && r.attempt.run==q.run && r.attempt.task_id==q.task_id && r.history.iter().all(|a| a.task_id==q.task_id);
+ Get=>Summary,"results.get",|q,r| q.task_id==r.task_id && q.run==r.run && snapshot(&r.snapshot_id) && r.attempt.run==q.run && r.attempt.task_id==q.task_id && r.history.iter().all(|a| a.task_id==q.task_id) && r.checkout.as_ref().is_none_or(|c| c.matches(r));
  Diff=>Patch,"results.diff",|q,r|same!(q,r) && q.scope==r.scope;
  Checks=>Report,"results.checks",|q,r|same!(q,r);
  File=>Chunk,"results.file",|q,r|same!(q,r) && chunks(q,r);
  Preview=>Plan,"review.preview",|q,r|same!(q,r) && q.expected_revision.0==r.expected_revision.0 && q.rules_revision.0==r.rules_revision.0 && q.comments==r.comments && !r.prompt.is_empty() && !r.preview_id.is_empty();
  Rework=>Receipt,"tasks.rework",|q,r|q.verify_receipt(r).is_ok();
  Accept=>Receipt,"tasks.accept",|q,r|r.verify(&q.operation_id,Some(&q.task_id),None).is_ok() && r.active.is_none() && r.task.status==super::TaskStatus::Accepted;
+}
+
+impl Checkout {
+    fn matches(&self, summary: &Summary) -> bool {
+        summary.root_identity.is_some()
+            && summary.repository_id.as_ref().is_some_and(|id| !id.is_empty())
+            && [&self.project_root, &self.worktree].iter().all(|p| {
+                p.starts_with('/')
+                    && !p.contains("//")
+                    && !p.split('/').any(|v| matches!(v, "." | ".."))
+            })
+            && !self.branch.trim().is_empty()
+            && summary.actual_root.as_ref() == Some(&self.worktree)
+            && summary.branch.as_ref() == Some(&self.branch)
+            && summary.sha.as_ref() == Some(&self.head_sha)
+            && self.base_sha == self.head_sha
+            && matches!(self.base_sha.len(), 40 | 64)
+            && self.base_sha.bytes().all(|b| b.is_ascii_hexdigit())
+    }
 }

@@ -236,6 +236,16 @@ pub fn configured(agent: &str, options: &super::TaskOptions) -> bool {
         })
 }
 
+#[must_use]
+pub fn supports_options(agent: &str, model: Option<&str>, options: &super::TaskOptions) -> bool {
+    configured(agent, options)
+        && options.model.as_deref().is_none_or(|m| Some(m) == model)
+        && configured(
+            agent,
+            &super::TaskOptions { model: model.map(str::to_owned), mode: None, effort: None },
+        )
+}
+
 impl Context {
     fn matches_policy(&self, offline: bool) -> bool {
         use serde_json::Value;
