@@ -241,6 +241,20 @@ pub struct AccessRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SessionRequest(pub AccessRequest);
+impl Method for SessionRequest {
+    type Output = Access;
+    const NAME: &'static str = "access.session";
+    const CAPABILITY: &'static str = "access.session";
+    fn project(&self) -> Option<&ProjectId> {
+        None
+    }
+    fn check(&self, r: &Access) -> Result<(), Kind> {
+        self.0.check(r)
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AccessStatus {
     pub request_id: String,
 }

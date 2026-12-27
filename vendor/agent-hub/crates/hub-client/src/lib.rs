@@ -238,8 +238,19 @@ impl<R: BufRead, W: Write> Client<R, W> {
         view.restrict_actions();
         self.view = Some(view);
     }
+    pub fn request_session(
+        &mut self,
+        request: hub_protocol::AccessRequest,
+    ) -> Result<hub_protocol::Access> {
+        self.call(hub_protocol::SessionRequest(request))
+    }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if matches!(M::NAME, "access.session" | "templates.receipt")
+            && (hello.version != "1.9" || !hello.capabilities.iter().any(|c| c == M::NAME))
+        {
+            return Err(Kind::Unsupported.into());
+        }
         if M::NAME == "automation.page"
             && !hello.capabilities.iter().any(|c| c == "automation.pages")
         {
@@ -371,7 +382,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             return Err(Kind::Unavailable.into());
         }
         // A revoke can race a final event. Keep the current cursor until its reply.
-        if matches!(M::NAME, "access.request" | "access.bind") {
+        if matches!(M::NAME, "access.request" | "access.session" | "access.bind") {
             self.disconnect_project();
         }
         let result = self.exchange(&params).and_then(|mut reply| {

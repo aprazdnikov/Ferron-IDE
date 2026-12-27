@@ -177,6 +177,20 @@ impl Call for Answer {}
 impl Call for GetResult {}
 impl Call for Rework {}
 
+impl Call for hub_protocol::g06::TemplateReceipt {}
+impl Call for hub_protocol::SessionRequest {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        self.0.authorize(session)
+    }
+    fn accept(
+        self,
+        reply: &mut Access,
+        session: &mut Option<Session>,
+        now: Timestamp,
+    ) -> Result<(), Kind> {
+        self.0.accept(reply, session, now)
+    }
+}
 impl Call for AccessRequest {
     fn authorize(&self, _session: Option<&Session>) -> Result<(), Kind> {
         if self.root.trim().is_empty() {

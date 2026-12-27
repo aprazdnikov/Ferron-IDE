@@ -32,6 +32,7 @@ record!(Delete {
     expected_revision: Counter,
     template_id: String
 });
+record!(TemplateReceipt { project_id: ProjectId, operation_id: OperationId });
 record!(Change {
     project_id: ProjectId,
     operation_id: OperationId,
@@ -130,4 +131,24 @@ methods! {
  Preview=>Plan,"handoff.preview","handoff",|q,r|q.project_id,q.task_id==r.task_id && q.expected_revision.0==r.revision.0 && q.rules_revision.0==r.rules_revision.0 && execution(&q.backend,&q.options,&r.execution) && match q.action.as_str(){"tasks.assign"=>r.execution.workspace=="workspace" && r.execution.source_writable,"tasks.second_opinion"=>r.execution.workspace=="temporary" && !r.execution.source_writable && r.execution.checks.is_empty(),_=>false} && !r.prompt.is_empty() && r.allowed_actions.iter().all(|a|*a==q.action);
  Assign=>Receipt,"tasks.assign","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && r.task.task_id==q.preview.task_id && q.preview.expected_revision.0.checked_add(1)==Some(r.task.revision.0) && !r.task.archived && r.active.is_none();
  SecondOpinion=>Receipt,"tasks.second_opinion","handoff",|q,r|q.preview.project_id,q.preview.action==Self::NAME && q.operation_id==r.operation_id && !r.task.task_id.is_empty() && r.task.task_id!=q.preview.task_id && r.task.opinion_of.as_ref()==Some(&q.preview.task_id) && !r.task.archived && matches!(r.task.status,crate::TaskStatus::Planned) && r.task.revision.0==1 && r.active.is_none();
+}
+
+impl Method for TemplateReceipt {
+    type Output = Change;
+    const NAME: &'static str = "templates.receipt";
+    const CAPABILITY: &'static str = "templates";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &Change) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        if self.operation_id.0.is_nil()
+            || self.operation_id != r.operation_id
+            || r.template_id.is_empty()
+            || r.revision.0 == 0
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
 }
