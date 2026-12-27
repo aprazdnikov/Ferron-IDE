@@ -381,7 +381,9 @@ impl Subscription {
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<Task<anyhow::Result<()>>> {
+        let live = source.clone();
         let source = source.read(cx);
+        let expected = source.current(cx).map_err(anyhow::Error::msg)?.session_id;
         let selection = source
             .working_selection(cx)
             .ok_or_else(|| anyhow::anyhow!("SSH unavailable"))?;
@@ -422,6 +424,13 @@ impl Subscription {
                 app,
                 owner,
                 move |session, cx| {
+                    anyhow::ensure!(
+                        live.read(cx)
+                            .current(cx)
+                            .is_ok_and(|snapshot| snapshot.session_id == expected)
+                            && live.read(cx).working_selection(cx).as_ref() == Some(&selection),
+                        "SSH access changed"
+                    );
                     for client in [project.read(cx).remote_client(), Some(session.clone())] {
                         let ssh = client
                             .and_then(|client| client.read(cx).remote_connection()?.hub_ssh())

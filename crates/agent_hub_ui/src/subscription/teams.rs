@@ -1719,9 +1719,6 @@ async fn indicator_cleared_on_disconnect(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|cx| {
-        let source = self.source.read(cx);
-        let remote = source.project.read(cx).is_remote();
-        let selection = source.working_selection(cx);
         let mut paths = HubPaths::default();
         paths.changes.insert(
             "/project/src/main.rs".into(),

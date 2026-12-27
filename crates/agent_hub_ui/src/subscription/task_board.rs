@@ -1739,6 +1739,46 @@ impl Board {
     }
 }
 
+fn confirmed_remote_copy(project: &Resolved, reply: &WorktreesReply, path: &str) -> bool {
+    let mut matching = reply
+        .worktrees
+        .iter()
+        .filter(|copy| copy.actual_root == path);
+    project.confirmed
+        && reply.project_id == project.project_id
+        && matching.next().is_some_and(|copy| {
+            copy.confirmed
+                && copy.project_id == project.project_id
+                && copy.repository_id == project.repository_id
+                && copy.canonical_root == project.canonical_root
+        })
+        && matching.next().is_none()
+}
+
+#[test]
+fn remote_copy_must_still_be_registered_on_click() {
+    let project = Resolved {
+        project_id: ProjectId("p".into()),
+        repository_id: "a".into(),
+        canonical_root: "/work/project".into(),
+        actual_root: "/work/project".into(),
+        confirmed: true,
+    };
+    let path = "/work/isolated";
+    let mut copy = project.clone();
+    copy.actual_root = path.into();
+    let mut reply = WorktreesReply {
+        project_id: project.project_id.clone(),
+        worktrees: vec![copy.clone()],
+    };
+    assert!(confirmed_remote_copy(&project, &reply, path));
+    reply.worktrees.clear();
+    assert!(!confirmed_remote_copy(&project, &reply, path));
+    copy.repository_id = "other".into();
+    reply.worktrees.push(copy);
+    assert!(!confirmed_remote_copy(&project, &reply, path));
+}
+
 impl Form<Control> for Board {
     fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
@@ -1919,24 +1959,63 @@ impl Form<Control> for Board {
             }
             Control::Visit(path) => {
                 if !self.source.read(cx).project.read(cx).is_local() {
-                    self.message = Some("Could not open working copy");
+                    const UNAVAILABLE: &str = "The remote working copy is no longer confirmed. Check SSH access and refresh Working copies.";
+                    self.message = Some(UNAVAILABLE);
                     #[cfg(target_arch = "x86_64")]
                     if self
                         .copies
                         .iter()
                         .any(|(candidate, pin)| candidate == &path && pin.is_none())
-                        && let Ok(opening) =
-                            Subscription::visit_remote(&self.source, vec![path.into()], window, cx)
+                        && let Some(session) = &self.source.read(cx).session
                     {
+                        let check = session.submit(
+                            snapshot.clone(),
+                            Command::Copies(Worktrees {
+                                project_id: snapshot.project.project_id.clone(),
+                            }),
+                        );
+                        self.busy = true;
                         self.message = None;
-                        cx.spawn(async move |this, cx| {
-                            if opening.await.is_err() {
-                                this.update(cx, |this, cx| {
-                                    this.message = Some("Could not open working copy");
-                                    cx.notify();
-                                })
-                                .log_err();
+                        cx.spawn_in(window, async move |this, cx| {
+                            let reply = check.await;
+                            let result = async {
+                                let opening = this.update_in(cx, |this, window, cx| {
+                                    let Some(current) = this.snapshot(cx) else {
+                                        anyhow::bail!("Disconnected")
+                                    };
+                                    let Ok(Response::Copies(reply)) = reply else {
+                                        anyhow::bail!("Cannot verify worktrees")
+                                    };
+                                    anyhow::ensure!(
+                                        current.session_id == snapshot.session_id
+                                            && current.project.project_id
+                                                == snapshot.project.project_id
+                                            && confirmed_remote_copy(
+                                                &current.project,
+                                                &reply,
+                                                &path
+                                            ),
+                                        "Unregistered worktree"
+                                    );
+                                    Subscription::visit_remote(
+                                        &this.source,
+                                        vec![path.into()],
+                                        window,
+                                        cx,
+                                    )
+                                })??;
+                                opening.await
                             }
+                            .await;
+                            this.update(cx, |this, cx| {
+                                this.busy = false;
+                                if result.is_err() {
+                                    this.copies.clear();
+                                    this.message = Some(UNAVAILABLE);
+                                }
+                                cx.notify();
+                            })
+                            .log_err();
                         })
                         .detach();
                     }
