@@ -3239,3 +3239,26 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+fn decision_snapshot() -> anyhow::Result<Snapshot> {
+    use serde_json::json;
+    Ok(Snapshot {
+        configured_git: false,
+        configured_context: false,
+        context: false,
+        confirm_context: false,
+        enqueue_context: false,
+        session_id: Uuid::new_v4(),
+        generation: 1,
+        writable: true,
+        messages: false,
+        interactions: true,
+        project: serde_json::from_value(
+            json!({"project_id":"p","actual_root":"/a","canonical_root":"/a","repository_id":"repo","confirmed":true}),
+        )?,
+        view: serde_json::from_value(
+            json!({"project_id":"p","cursor":{"epoch":"one","seq":"2"},"tasks":[{"task_id":"1","title":"Demo","revision":"4","archived":false,"status":"planned","allowed_actions":["tasks.edit","tasks.preview"]}],"active":[{"task_id":"1","run_token":"old","run":1,"role":"worker"}],"pending":[{"task_id":"1","run_token":"old","request_id":"r","kind":"question","revision":"4","text":"Proceed?","deadline":"2099-01-01T00:00:00Z"}],"queue":[],"results":[{"task_id":"1","run":2,"step":1,"retry_of":1,"state":"completed"}]}),
+        )?,
+    })
+}

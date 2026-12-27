@@ -378,3 +378,20 @@ fn configured_task_without_editor_sources_has_no_context_header() {
     );
     assert!(draft.execution_prompt("Проверить", false).is_err());
 }
+
+#[test]
+fn failed_test_context_redacted() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("check.py");
+    std::fs::write(&path, "raise AssertionError()")?;
+    let mut result = agent_hub::review::transfer::PythonResult {
+        script: agent_hub::memory::ImportedFile::read(&path, 1024)?,
+        status: Some(1),
+        output: "AssertionError".into(),
+        truncated: false,
+    };
+    assert!(checked_output(&result).contains("AssertionError"));
+    result.output = "password=synthetic-value".into();
+    assert!(!checked_output(&result).contains("synthetic-value"));
+    Ok(())
+}

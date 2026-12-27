@@ -597,7 +597,7 @@ impl Board {
             return git.allowed(self.source.read(cx).project.read(cx), cx);
         }
         if let Some(stamp) = fragment.selection.as_ref() {
-            return self.selection_stamp(snapshot, cx).as_ref() == Some(stamp);
+            return selection_current(stamp, self.selection_stamp(snapshot, cx).as_ref());
         }
         if !fragment.path().is_empty() {
             let Some(source) = self.source.read(cx).path.as_ref() else {
@@ -2064,12 +2064,7 @@ impl Board {
                     .ok_or(CHANGED)?
                     .worktree_id;
                 for item in rows {
-                    if item
-                        .row
-                        .target
-                        .as_ref()
-                        .is_none_or(|(path, ..)| path.worktree_id != tree)
-                    {
+                    if !diagnostic_in_root(&item.row, tree) {
                         continue;
                     }
                     let problem = item.row.clone();
@@ -2666,4 +2661,65 @@ impl Board {
         .detach_and_log_err(cx);
         cx.notify();
     }
+}
+
+fn diagnostic_in_root(row: &workspace::ferron::Problem, root: settings::WorktreeId) -> bool {
+    row.target
+        .as_ref()
+        .is_some_and(|(path, ..)| path.worktree_id == root)
+}
+
+fn selection_current(
+    preview: &crate::context::SelectionStamp,
+    current: Option<&crate::context::SelectionStamp>,
+) -> bool {
+    current == Some(preview)
+}
+
+#[test]
+fn diagnostics_filtered_by_root() -> anyhow::Result<()> {
+    let root = settings::WorktreeId::from_usize(1);
+    let path = project::ProjectPath {
+        worktree_id: root,
+        path: util::rel_path::RelPath::from_unix_str("src/main.rs")?.into_arc(),
+    };
+    let mut row = workspace::ferron::Problem {
+        build: None,
+        diagnostic: None,
+        source: "test",
+        message: "error".into(),
+        warning: false,
+        target: Some((path, 1, 1)),
+    };
+    assert!(diagnostic_in_root(&row, root));
+    assert!(!diagnostic_in_root(
+        &row,
+        settings::WorktreeId::from_usize(2)
+    ));
+    row.target = None;
+    assert!(!diagnostic_in_root(&row, root));
+    Ok(())
+}
+
+#[cfg(all(test, feature = "ferron-tests"))]
+#[gpui::test]
+async fn changed_buffer_needs_preview(cx: &mut gpui::TestAppContext) {
+    let editor = cx.new(|_| ());
+    let buffer = cx.new(|_| ());
+    let stamp = crate::context::SelectionStamp {
+        editor: editor.entity_id(),
+        buffer: buffer.entity_id(),
+        version: clock::Global::new(),
+        range: 0..3,
+        path: "src/main.rs".into(),
+        unsaved: true,
+    };
+    let mut current = stamp.clone();
+    assert!(selection_current(&stamp, Some(&current)));
+    current
+        .version
+        .observe(clock::Lamport::new(clock::ReplicaId::new(1)).tick());
+    assert!(!selection_current(&stamp, Some(&current)));
+    assert!(selection_current(&current, Some(&current)));
+    assert!(!selection_current(&stamp, None));
 }

@@ -320,3 +320,19 @@ fn incomplete_request_cannot_reuse_a_draft_even_with_revision() -> anyhow::Resul
     assert!(key(request)?.is_none());
     Ok(())
 }
+
+#[test]
+fn telegram_answer_closes_prompt() -> anyhow::Result<()> {
+    let mut snapshot = decision_snapshot()?;
+    let key = snapshot
+        .view
+        .pending
+        .first()
+        .and_then(Key::from_pending)
+        .ok_or_else(|| anyhow::anyhow!("missing request"))?;
+    assert!(key.pending(&snapshot).is_some());
+    snapshot.view.pending.clear();
+    assert!(!snapshot.view.active.is_empty());
+    assert!(key.pending(&snapshot).is_none());
+    Ok(())
+}

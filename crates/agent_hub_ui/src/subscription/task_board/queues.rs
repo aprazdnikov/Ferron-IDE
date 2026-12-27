@@ -1099,3 +1099,19 @@ fn message_access_follows_actions_at_the_same_revision() -> anyhow::Result<()> {
     assert!(write != MessageAccess::from(&card));
     Ok(())
 }
+
+#[test]
+fn stop_targets_old_token() -> anyhow::Result<()> {
+    let mut snapshot = decision_snapshot()?;
+    assert!(stop_present(&snapshot, "1", "old"));
+    let active = snapshot
+        .view
+        .active
+        .first_mut()
+        .ok_or_else(|| anyhow::anyhow!("missing attempt"))?;
+    active.run_token.0 = "new".into();
+    assert!(!stop_present(&snapshot, "1", "old"));
+    assert!(stop_present(&snapshot, "1", "new"));
+    assert!(!stop_present(&snapshot, "2", "new"));
+    Ok(())
+}
