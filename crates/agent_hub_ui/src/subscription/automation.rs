@@ -33,7 +33,7 @@ pub(super) struct Tab {
     message: Option<&'static str>,
     scopes: Vec<Scope>,
     saved: Vec<uuid::Uuid>,
-    checked: Option<uuid::Uuid>,
+    checked: Option<(uuid::Uuid, bool)>,
     parent: gpui::WeakEntity<super::hub_panel::HubPanel>,
 }
 #[derive(Clone, Copy)]
@@ -251,7 +251,7 @@ impl Tab {
                             use agent_hub::client::journal::Outcome;
                             let result = client.check_publication(id, finish);
                             if !finish {
-                                checked = Some((id, match result {
+                                checked = Some((id, matches!(&result, Ok(Some(_))), match result {
                                     Ok(Some(Outcome::Confirmed)) => "Original receipt verified. No action was repeated.",
                                     Ok(Some(Outcome::PublicationFailed)) => "At least one selected comment failed. Check published links before selecting unsent comments.",
                                     Ok(Some(Outcome::Accepted)) => "Publication accepted. Delivery is uncertain. Check GitLab manually.",
@@ -292,8 +292,8 @@ impl Tab {
                             this.session = session;
                             this.jobs = jobs;
                             this.saved = saved;
-                            if let Some((id, message)) = checked {
-                                this.checked = Some(id);
+                            if let Some((id, verified, message)) = checked.filter(|(id,_,_)|this.saved.contains(id)) {
+                                this.checked = Some((id,verified));
                                 this.message = Some(message);
                             }
                             let refused = matches!(action, Action::Confirm) && receipt.is_none();
@@ -468,14 +468,18 @@ impl Render for Tab {
             ));
             for &id in &self.saved {
                 body = body
-                    .child(tr("Unfinished operation. It may not have been sent."))
+                    .child(tr(if self.checked == Some((id, true)) {
+                        "Receipt checked. Finish this record after manual review."
+                    } else {
+                        "Unfinished operation. It may not have been sent."
+                    }))
                     .child(id.to_string())
                     .child(button(
                         format!("check-{id}"),
                         "Check receipt",
                         Action::Publication(id, false),
                     ));
-                if self.checked == Some(id) {
+                if self.checked.is_some_and(|(selected, _)| selected == id) {
                     body = body.child(button(
                         format!("finish-{id}"),
                         "Finish manual review",

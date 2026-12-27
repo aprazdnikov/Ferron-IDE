@@ -402,7 +402,7 @@ pub(super) struct Board {
     endpoint_at_open: Option<agent_hub::client::connection::Endpoint>,
     receipt_store: Option<journal::Store>,
     saved_operations: Vec<journal::Record>,
-    journal_result: Option<(Uuid, &'static str)>,
+    journal_result: Option<(Uuid, bool, &'static str)>,
     journal_valid: Arc<std::sync::atomic::AtomicBool>,
     collaboration: Option<collaboration::FormState>,
     bookmarks: super::Bookmarks,
@@ -1913,6 +1913,7 @@ impl Board {
                 {
                     return;
                 }
+                let verified=matches!(&outcome,Ok(Some(_)));
                 let message = match outcome {
                     Ok(None) => {
                         this.saved_operations.retain(|entry| entry.id != id);
@@ -1937,7 +1938,7 @@ impl Board {
                         "Receipt not verified. Check access and the original result manually. Do not retry the action."
                     }
                 };
-                this.journal_result = Some((id, message));
+                this.journal_result = Some((id, verified, message));
                 cx.notify();
             })
             .log_err();
@@ -2478,8 +2479,17 @@ impl Render for Board {
                 let id = entry.id;
                 body = body
                     .child(
-                        Label::new(label("Unfinished operation. It may not have been sent."))
-                            .color(Color::Warning),
+                        Label::new(label(
+                            if self
+                                .journal_result
+                                .is_some_and(|(selected, verified, _)| selected == id && verified)
+                            {
+                                "Receipt checked. Finish this record after manual review."
+                            } else {
+                                "Unfinished operation. It may not have been sent."
+                            },
+                        ))
+                        .color(Color::Warning),
                     )
                     .child(Label::new(entry.action.method()))
                     .child(Label::new(id.to_string()).size(LabelSize::Small))
@@ -2492,7 +2502,7 @@ impl Render for Board {
                         window,
                         cx,
                     ));
-                if let Some((selected, message)) = self.journal_result
+                if let Some((selected, _, message)) = self.journal_result
                     && selected == id
                 {
                     body = body.child(Label::new(label(message))).child(route.button(
