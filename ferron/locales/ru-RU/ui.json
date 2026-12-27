@@ -1,4 +1,6 @@
 {
+  "ui-hub-gitlab-changed": "Результат изменился. Скопируйте правки перед новой проверкой. Ничего не отправлено.",
+  "ui-hub-gitlab-previous": "Локальная правка прежней версии",
   "ui-hub-gitlab-publishing": "Идёт публикация",
   "ui-hub-gitlab-done": "Завершено",
   "ui-hub-gitlab-stale": "Устарело",

@@ -103,6 +103,12 @@ fn same_job(a: &Job, b: &Job) -> bool {
         && a.source_branch == b.source_branch
         && a.target_branch == b.target_branch
 }
+pub fn unchanged(previous: &Job, current: &Job) -> bool {
+    current.verified
+        && !current.stale
+        && serde_json::to_value(previous)
+            .is_ok_and(|value| serde_json::to_value(current).is_ok_and(|other| value == other))
+}
 pub fn permitted(scope: Scope, job: &Job, method: &str) -> bool {
     if !job.verified
         || job.stale
@@ -202,22 +208,7 @@ impl Proposal {
         &self.choice
     }
     fn check(&self, current: &Job) -> Result<()> {
-        ensure!(
-            self.job.project_id == current.project_id
-                && current.verified
-                && !current.stale
-                && self.job.reason == current.reason
-                && same_job(&self.job, current)
-                && self.job.revision.0 == current.revision.0
-                && self.job.author == current.author
-                && self.job.policy == current.policy
-                && self.job.status == current.status
-                && self.job.summary == current.summary
-                && self.job.allowed_actions == current.allowed_actions
-                && serde_json::to_value(&self.job.findings)?
-                    == serde_json::to_value(&current.findings)?,
-            "Changed review"
-        );
+        ensure!(unchanged(&self.job, current), "Changed review");
         Ok(())
     }
     fn resolved(&self, job: &Job) -> bool {
@@ -422,10 +413,12 @@ impl Session {
             .pending(job)?
             .map(|(scope, proposal)| (scope, proposal.operation.0)))
     }
-    pub fn confirm(&mut self, proposal: Proposal) -> Result<Receipt> {
+    pub fn confirm(&mut self, proposal: Proposal) -> Result<Option<Receipt>> {
         ensure!(proposal.job.project_id == self.project, "Project changed");
         let current = self.get(&proposal.job)?;
-        proposal.check(&current)?;
+        if proposal.check(&current).is_err() {
+            return Ok(None);
+        }
         ensure!(
             permitted(self.scope, &current, proposal.choice.method()),
             "Action unavailable"
@@ -450,7 +443,7 @@ impl Session {
                 scope: self.scope,
             });
         }
-        self.submit(proposal)
+        self.submit(proposal).map(Some)
     }
     pub fn recover(&mut self, job: &Job) -> Result<Receipt> {
         let (scope, proposal) = self.pending(job)?.context("No receipt")?;
@@ -529,6 +522,11 @@ mod tests {
         let original = example("2")?;
         let proposal = Proposal::new(Scope::Publish, &original, edits(&original))?;
         proposal.check(&original)?;
+        let mut stale = original.clone();
+        stale.stale = true;
+        stale.verified = false;
+        assert!(!unchanged(&original, &stale));
+        assert!(proposal.check(&stale).is_err());
         for field in [
             "head_sha",
             "version",

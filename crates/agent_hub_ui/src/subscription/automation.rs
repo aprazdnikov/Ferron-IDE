@@ -13,6 +13,8 @@ use std::{
 };
 use ui::prelude::*;
 use util::ResultExt;
+const CHANGED: &str =
+    "The review changed. Copy local edits before checking again. Nothing was sent.";
 
 pub(super) struct Tab {
     pub session_id: uuid::Uuid,
@@ -30,7 +32,7 @@ pub(super) struct Tab {
     scopes: Vec<Scope>,
     parent: gpui::WeakEntity<super::hub_panel::HubPanel>,
 }
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Action {
     Discover,
     Grant(Scope),
@@ -183,6 +185,9 @@ impl Tab {
             Action::Refresh | Action::Recover | Action::Confirm => self.detail.clone(),
             _ => None,
         };
+        let previous = self.detail.take();
+        let editors = std::mem::take(&mut self.editors);
+        let refreshing = matches!(action, Action::Refresh | Action::View(_));
         self.clear();
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -201,7 +206,7 @@ impl Tab {
                     if let Some(client) = session.as_mut() {
                         receipt = match action {
                             Action::Confirm => {
-                                Some(client.confirm(proposal.context("Missing approval")?)?)
+                                client.confirm(proposal.context("Missing approval")?)?
                             }
                             Action::Recover => {
                                 Some(client.recover(selected.as_ref().context("Missing job")?)?)
@@ -209,7 +214,9 @@ impl Tab {
                             _ => None,
                         };
                         jobs = client.list()?;
-                        if let Some(id) = receipt
+                        if matches!(action, Action::Confirm) && receipt.is_none() {
+                            detail = selected;
+                        } else if let Some(id) = receipt
                             .as_ref()
                             .map(|r| &r.job_id)
                             .or_else(|| selected.as_ref().map(|j| &j.job_id))
@@ -235,7 +242,32 @@ impl Tab {
                         Ok((session, scopes, jobs, detail, receipt)) => {
                             this.session = session;
                             this.jobs = jobs;
-                            this.detail = detail;
+                            let refused = matches!(action, Action::Confirm) && receipt.is_none();
+                            if let Some(mut old) = previous
+                                && let Some(new) = &detail
+                                && old.job_id == new.job_id
+                                && (refreshing || refused)
+                            {
+                                if !refused && unchanged(&old, new) {
+                                    this.editors = editors;
+                                } else if refused || !editors.is_empty() && !old.stale {
+                                    old.stale = true;
+                                    old.verified = false;
+                                    old.allowed_actions.clear();
+                                    for editor in editors.values() {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.set_read_only(true);
+                                            cx.notify()
+                                        });
+                                    }
+                                    this.editors = editors;
+                                    this.message = Some(CHANGED);
+                                    this.detail = Some(old);
+                                }
+                            }
+                            if this.detail.is_none() {
+                                this.detail = detail;
+                            }
                             if let Some(scopes) = scopes {
                                 this.scopes = scopes;
                                 if this.scopes.is_empty() {
@@ -298,9 +330,7 @@ impl Render for Tab {
         let button = |id: String, title: &'static str, action: Action| {
             Button::new(SharedString::from(id), tr(title))
                 .tab_index(0isize)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.act(action.clone(), window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| this.act(action, window, cx)))
         };
         let mut body = v_flex().gap_2().w_full();
         if !self.current(cx) {
@@ -457,6 +487,13 @@ impl Render for Tab {
                 body = body.child(tr("General comment"))
             }
             body = body.child(text.clone()).children(f.url.clone());
+            if job.stale
+                && let Some(editor) = self.editors.get(&f.index)
+            {
+                body = body
+                    .child(tr("Local edit for the previous version"))
+                    .child(editor.clone());
+            }
             if self.proposal.is_none()
                 && publish
                 && matches!(f.state.as_str(), "available" | "failed")
