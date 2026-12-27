@@ -2,6 +2,7 @@ use super::*;
 
 const CHANGED: &str = "Queue changed. Review again";
 const DENIED: &str = "Task action unavailable";
+const HEAD_ONLY: &str = "Only the first message will run. The rest stay paused.";
 const LIMIT: &str = "Attempt limit reached (32)";
 
 #[derive(Clone, PartialEq, Eq)]
@@ -44,6 +45,7 @@ struct DraftEditor {
 }
 
 struct Confirmation {
+    execution: Option<Box<(g06::Execution, String)>>,
     snapshot: Arc<Snapshot>,
     command: Command,
     plan: Option<Plan>,
@@ -382,7 +384,7 @@ impl Board {
                             Some(CHANGED)
                         }
                     }
-                    Ok(Response::Plan(plan)) => {
+                    Ok(Response::Plan(plan, execution)) => {
                         if let Command::Preview(request) = &command
                             && this
                                 .snapshot(cx)
@@ -399,6 +401,7 @@ impl Board {
                                 vec![]
                             };
                             this.queues.review = Some(Confirmation {
+                                execution,
                                 snapshot,
                                 command: write,
                                 plan: Some(plan),
@@ -527,6 +530,7 @@ impl Board {
                 self.queues.review = Some(Confirmation {
                     snapshot,
                     command,
+                    execution: None,
                     plan: None,
                     text: String::new(),
                     all: vec![],
@@ -552,6 +556,7 @@ impl Board {
                 self.queues.review = Some(Confirmation {
                     snapshot,
                     command,
+                    execution: None,
                     plan: None,
                     text: String::new(),
                     all: vec![],
@@ -836,6 +841,10 @@ impl Board {
                 Command::QueueResume(value) => (&value.task_id, "Resume queue"),
                 Command::MessagesEnqueue(value) => (&value.task_id, "Add message"),
                 Command::MessagesEdit(value) => (&value.task_id, "Save message"),
+                Command::MessagesResume(value) if snapshot.configured_context => {
+                    body = body.child(div().w_full().text_sm().child(label(HEAD_ONLY)));
+                    (&value.task_id, "Confirm first message")
+                }
                 Command::MessagesResume(value) => (&value.task_id, "Confirm entire queue"),
                 _ => return body.child(Label::new(label(DENIED))),
             };
@@ -855,11 +864,10 @@ impl Board {
             if let Some(plan) = &review.plan {
                 body = body
                     .child(Label::new(label("Plan preview")).color(Color::Accent))
-                    .child(Label::new(format!(
-                        "{} · {} · {}",
-                        plan.agent,
-                        plan.model.as_deref().unwrap_or_default(),
-                        plan.policy
+                    .child(div().w_full().text_sm().child(plan_details(
+                        plan,
+                        review.execution.as_deref(),
+                        matches!(UiLanguage::current(cx), UiLanguage::Russian),
                     )));
                 if let Some(reason) = plan.wait_reason.as_deref() {
                     body = body.child(
@@ -1028,7 +1036,12 @@ impl Board {
                 button!(B::Discard, "Discard local draft");
             }
             if self.queues.permits(card, "messages.resume") {
-                button!(B::ResumeMessages, "Review entire queue");
+                if snapshot.configured_context {
+                    body = body.child(div().w_full().text_sm().child(label(HEAD_ONLY)));
+                    button!(B::ResumeMessages, "Review first message");
+                } else {
+                    button!(B::ResumeMessages, "Review entire queue");
+                }
             }
             return body;
         }

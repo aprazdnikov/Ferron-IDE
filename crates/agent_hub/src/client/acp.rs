@@ -338,6 +338,20 @@ impl Chat {
     pub fn presented(&self, line: &str) -> Result<String> {
         self.incoming(line)?;
         let mut frame: Value = serde_json::from_str(line)?;
+        // Hub uses -32000 for all RPC refusals. ACP reserves it for authentication.
+        if self.resume.is_some()
+            && frame.get("method").is_none()
+            && frame["error"]["code"] == -32000
+            && frame["error"]["data"]["kind"] == "stale_run"
+            && self
+                .state()?
+                .opening
+                .as_ref()
+                .is_some_and(|id| frame.get("id") == Some(id))
+        {
+            let message = self.label("The agent or attempt changed. Open the task and request a new ACP chat without loading history.");
+            frame["error"] = json!({"code":-32602,"message":message,"data":{"kind":"stale_run"}});
+        }
         if frame["method"] == "session/request_permission"
             && frame["params"]["_meta"]["hub"]["kind"] == "plan"
         {
@@ -727,6 +741,30 @@ mod tests {
         assert!(!chat.can_cancel());
         chat.revoke();
         assert!(chat.outgoing(&cancel.to_string()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_load_is_not_an_authentication_request() -> Result<()> {
+        for kind in ["stale_run", "access_denied"] {
+            let (_directory, mut chat) = chat()?;
+            chat.resume = Some(chat.restored("s".into(), Some(1), None));
+            open(&chat, "session/load")?;
+            let reply = json!({"id":2,"error":{"code":-32000,"message":kind,"data":{"kind":kind}}});
+            let shown: Value = serde_json::from_str(&chat.presented(&reply.to_string())?)?;
+            if kind == "stale_run" {
+                assert_eq!(shown["error"]["code"], -32602);
+                assert!(
+                    shown["error"]["message"]
+                        .as_str()
+                        .is_some_and(|message| message.contains("ACP"))
+                );
+            } else {
+                assert_eq!(shown, reply);
+            }
+            assert!(chat.check().is_err());
+            assert!(chat.pending()?.is_none());
+        }
         Ok(())
     }
 

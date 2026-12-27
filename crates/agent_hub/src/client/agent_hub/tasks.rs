@@ -42,7 +42,7 @@ pub enum Response {
     Messages(MessagesReply),
     Details(GetTaskReply),
     Copies(WorktreesReply),
-    Plan(Plan),
+    Plan(Plan, Option<Box<(g06::Execution, String)>>),
     Receipt(Receipt),
 }
 
@@ -661,17 +661,15 @@ impl Command {
                 };
                 request.validate().map_err(hub_client::Error::Protocol)?;
                 let result = client.call(request.clone())?;
-                let mut display = result.plan.clone();
-                display.prompt = format!(
-                    "#{} · {} · {} · SHA256 {}\n\n{}",
-                    run,
-                    result.execution.cli,
-                    result.execution.workspace,
-                    result.snapshot_sha256,
-                    display.prompt
+                let response = Response::Plan(
+                    result.plan.clone(),
+                    Some(Box::new((
+                        result.execution.clone(),
+                        result.snapshot_sha256.clone(),
+                    ))),
                 );
                 connection.followup = Some(Box::new((request, result)));
-                return Ok(Response::Plan(display));
+                return Ok(response);
             }
         }
         if let Some((request, plan)) = connection.followup.as_deref() {
@@ -724,7 +722,9 @@ impl Command {
             }
             Self::Get(value) => return client.call(value).map(Response::Details),
             Self::Copies(value) => return client.call(value).map(Response::Copies),
-            Self::Preview(value) => return client.call(value).map(Response::Plan),
+            Self::Preview(value) => {
+                return client.call(value).map(|plan| Response::Plan(plan, None));
+            }
             Self::CreateFromEditor(value) => {
                 let lookup = OperationGet {
                     project_id: value.project_id.clone(),

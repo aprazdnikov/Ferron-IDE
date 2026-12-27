@@ -157,11 +157,106 @@ fn allowed(card: &Card, method: &str) -> bool {
 }
 
 struct Confirmation {
+    execution: Option<Box<(g06::Execution, String)>>,
     snapshot: Arc<Snapshot>,
     request: Preview,
     plan: Plan,
     action: Action,
 }
+fn plan_details(plan: &Plan, details: Option<&(g06::Execution, String)>, ru: bool) -> String {
+    let Some((execution, digest)) = details else {
+        return format!(
+            "{} · {} · {}",
+            plan.agent,
+            plan.model.as_deref().unwrap_or_default(),
+            plan.policy
+        );
+    };
+    let unknown = if ru {
+        "неизвестно"
+    } else {
+        "unknown"
+    };
+    let model = plan
+        .model
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(unknown);
+    let provider = plan
+        .provider
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(unknown);
+    let mode = execution.mode.as_deref().unwrap_or(if ru {
+        "наследуется"
+    } else {
+        "inherited"
+    });
+    let network = match (ru, execution.network) {
+        (true, true) => "возможна",
+        (true, false) => "нет",
+        (false, true) => "possible",
+        (false, false) => "no",
+    };
+    let approval = &execution.approval;
+    let details = if ru {
+        format!(
+            "Модель: {model} · Провайдер: {provider}\nРежим доступа: {mode} · Сеть: {network} · Согласие: {approval}\nЗапись в рабочую папку разрешена"
+        )
+    } else {
+        format!(
+            "Model: {model} · Provider: {provider}\nAccess mode: {mode} · Network: {network} · Approval: {approval}\nWorkspace writes allowed"
+        )
+    };
+    format!(
+        "#{} · {} · {} · {} · {}\n{details}\nSHA256 {digest}",
+        plan.last_run.map_or(0, NonZeroU32::get),
+        plan.agent,
+        execution.cli,
+        execution.workspace,
+        plan.policy
+    )
+}
+
+#[test]
+fn followup_discloses_unknown_recipient_without_changing_prompt() -> anyhow::Result<()> {
+    let plan: Plan = serde_json::from_value(
+        serde_json::json!({"project_id":"p","task_id":"1","rules_revision":"7","last_run":2,"agent":"fixture","prompt":"original","base":"workspace","policy":"configured","preview_id":"followup:test"}),
+    )?;
+    let execution = serde_json::from_value(
+        serde_json::json!({"agent":"fixture","cli":"fixture","policy":"configured","approval":"provider","network":true,"checks":[],"workspace":"workspace","source_writable":true}),
+    )?;
+    let details = (execution, "digest".into());
+    for (ru, fields) in [
+        (
+            true,
+            [
+                "Модель: неизвестно",
+                "Провайдер: неизвестно",
+                "наследуется",
+                "возможна",
+                "Согласие: provider",
+            ],
+        ),
+        (
+            false,
+            [
+                "Model: unknown",
+                "Provider: unknown",
+                "inherited",
+                "possible",
+                "Approval: provider",
+            ],
+        ),
+    ] {
+        let text = plan_details(&plan, Some(&details), ru);
+        assert!(fields.iter().all(|field| text.contains(field)));
+        assert!(text.contains("SHA256 digest"));
+        assert_eq!(plan.prompt, "original");
+    }
+    Ok(())
+}
+
 impl Confirmation {
     fn permitted(&self) -> bool {
         self.plan.wait_reason.is_none()
@@ -1461,7 +1556,7 @@ impl Board {
                     };
                     let advanced = matches!(&result, Ok(Response::Receipt(receipt)) if newer_creation(receipt));
                     this.message = match result {
-                        Ok(Response::Plan(plan)) => {
+                        Ok(Response::Plan(plan, execution)) => {
                             if let Some(request) = preview
                                 && plan.revision.map(|value| value.0)
                                     == Some(request.expected_revision.0)
@@ -1472,6 +1567,7 @@ impl Board {
                                 && this.prompt.read(cx).text(cx) == text
                             {
                                 this.confirmation = Some(Confirmation {
+                                    execution,
                                     snapshot,
                                     request,
                                     plan,
@@ -3278,11 +3374,10 @@ impl Render for Board {
                         .p_2()
                         .bg(cx.theme().colors().element_background)
                         .child(Label::new(label("Plan preview")).color(Color::Accent))
-                        .child(Label::new(format!(
-                            "{} · {} · {}",
-                            plan.agent,
-                            plan.model.as_deref().unwrap_or_default(),
-                            plan.policy
+                        .child(div().w_full().text_sm().child(plan_details(
+                            plan,
+                            confirmation.execution.as_deref(),
+                            matches!(UiLanguage::current(cx), UiLanguage::Russian),
                         )))
                         .child(
                             Label::new(format!(
@@ -3473,6 +3568,7 @@ mod tests {
                     json!({"project_id":"p","task_id":"1","revision":"4","rules_revision":"7","agent":"fixture","prompt":"Replacement","base":"workspace","policy":"offline","preview_id":"current","allowed_actions":["tasks.start"]}),
                 )?;
                 let mut confirmation = Confirmation {
+                    execution: None,
                     snapshot: snapshot.clone(),
                     request,
                     plan,
