@@ -515,3 +515,39 @@ impl Call for hub_protocol::context::ProfilePreview {
         self.preview.accept(reply, session, now)
     }
 }
+
+fn followup_access(
+    q: &hub_protocol::context::FollowupPreview,
+    session: Option<&Session>,
+) -> Result<(), Kind> {
+    q.validate()?;
+    let grant = session.ok_or(Kind::AccessDenied)?;
+    grant.require(&q.project_id, "tasks.read")?;
+    grant.require(&q.project_id, "tasks.write")?;
+    if q.confirm_method.starts_with("messages.") {
+        grant.require(&q.project_id, "messages")?;
+    }
+    Ok(())
+}
+impl Call for hub_protocol::context::FollowupPreview {
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        followup_access(self, session)
+    }
+}
+macro_rules! followup_call {
+    ($($ty:ident),*)=>{$(
+        impl Call for hub_protocol::context::$ty{
+            fn authorize(&self,session:Option<&Session>)->Result<(),Kind>{
+                if self.preview.confirm_method!=Self::NAME{return Err(Kind::Unsupported);}
+                followup_access(&self.preview,session)
+            }
+        }
+    )*}
+}
+followup_call!(
+    ConfirmRetry,
+    ConfirmResume,
+    ConfirmQueueResume,
+    ConfirmMessage,
+    ConfirmMessagesResume
+);
