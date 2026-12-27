@@ -140,7 +140,65 @@ fn read_failure(error: hub_client::Error) -> anyhow::Error {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Sample {
+    owner: u64,
+    high_water: u64,
+    at: std::time::Instant,
+}
+impl Sample {
+    fn observe(previous: Option<Self>, owner: u64, at: std::time::Instant) -> Option<Self> {
+        if owner == 0 {
+            return None;
+        }
+        let high_water = match previous {
+            Some(previous) => owner.max(previous.now(at)?),
+            None => owner,
+        };
+        Some(Self {
+            owner,
+            high_water,
+            at,
+        })
+    }
+    fn now(self, at: std::time::Instant) -> Option<u64> {
+        self.high_water.checked_add(
+            at.checked_duration_since(self.at)?
+                .as_millis()
+                .try_into()
+                .ok()?,
+        )
+    }
+    fn age(self, timestamp: u64, at: std::time::Instant) -> Option<u64> {
+        if timestamp == 0 || timestamp > self.owner {
+            return None;
+        }
+        self.now(at)?
+            .checked_sub(timestamp)
+            .filter(|age| *age < 15_000)
+    }
+}
+
+#[test]
+fn indicator_age_tracks_owner_and_never_renews_a_repeated_sample() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    for owner in [40_000, 1_900_000_000_000] {
+        let sample = Sample::observe(None, owner, start).context("No sample")?;
+        assert_eq!(sample.age(owner - 1000, start), Some(1000));
+        assert_eq!(sample.age(owner + 1, start), None);
+        assert_eq!(sample.age(owner - 15_000, start), None);
+        let later = start + Duration::from_secs(14);
+        let repeated = Sample::observe(Some(sample), owner, later).context("No repeated sample")?;
+        assert_eq!(repeated.age(owner - 1000, later), None);
+        assert_eq!(repeated.age(owner, later), Some(14_000));
+        assert_eq!(repeated.age(owner, later + Duration::from_secs(1)), None);
+    }
+    Ok(())
+}
+
 pub struct Session {
+    sample: Option<Sample>,
     receipts: Receipts,
     proposal: Option<(Draft, Preview, Vec<crate::review::transfer::RegisteredCopy>)>,
     pending: Option<Command>,
@@ -154,6 +212,7 @@ pub struct Session {
 }
 #[derive(Clone)]
 pub struct State {
+    sample: Option<Sample>,
     selected: Option<String>,
     pub cards: Vec<Card>,
     pub requests: Vec<Pending>,
@@ -163,6 +222,10 @@ pub struct State {
     pub attached: Option<Catalog>,
 }
 impl State {
+    pub fn observation_age(&self, timestamp: u64) -> Option<u64> {
+        self.sample?.age(timestamp, std::time::Instant::now())
+    }
+
     pub fn ssh_copy_confirmed(&self, parent: &Path, task: &str, repo: &Repository) -> bool {
         let (Some(all), Some(attached), Some(copy)) =
             (&self.catalog, &self.attached, &repo.worktree)
@@ -218,6 +281,7 @@ impl Session {
         let (project, _binding) =
             grant(&mut connection, root, &directory, &valid, scope.actions())?;
         let mut session = Self {
+            sample: None,
             receipts,
             proposal: None,
             pending: None,
@@ -263,6 +327,7 @@ impl Session {
         let project_id = self.project_id.clone();
         let client = &mut self.connection.client;
         let mut state = State {
+            sample: None,
             selected: task.map(str::to_owned),
             cards: Vec::new(),
             requests: Vec::new(),
@@ -327,6 +392,7 @@ impl Session {
                 state.plan = Some(result);
             }
             if repositories {
+                let started = std::time::Instant::now();
                 state.attached = Some(
                     client
                         .call(Repositories {
@@ -335,6 +401,28 @@ impl Session {
                         })
                         .map_err(read_failure)?,
                 );
+                let owner = state
+                    .attached
+                    .as_ref()
+                    .and_then(|catalog| catalog.observed_at_ms)
+                    .map(|counter| counter.0)
+                    .or_else(|| {
+                        if self.endpoint.is_remote() {
+                            return None;
+                        }
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?
+                            .as_millis()
+                            .try_into()
+                            .ok()
+                    });
+                if let Some(sample) =
+                    owner.and_then(|owner| Sample::observe(self.sample, owner, started))
+                {
+                    self.sample = Some(sample);
+                    state.sample = Some(sample);
+                }
             }
             let view = client.view().context("Missing subscription")?;
             ensure!(view.tasks.iter().any(|card|card.task_id==task_id && card.revision.0==reply.task.revision.0),ChangedSnapshot);
@@ -1116,6 +1204,7 @@ mod tests {
         repo.worktree = Some("/copies/a".into());
         let repo = repo.clone();
         let mut state = State {
+            sample: None,
             selected: Some("7".into()),
             cards: vec![],
             requests: vec![],

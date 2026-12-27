@@ -703,12 +703,10 @@ impl gpui::Global for HubIndicators {}
 
 impl HubIndicators {
     pub fn now_ms() -> Option<u64> {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis()
-            .try_into()
-            .ok()
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        // Leave room for observations already up to one TTL old on the first poll.
+        let elapsed = START.get_or_init(std::time::Instant::now).elapsed();
+        u64::try_from(elapsed.as_millis()).ok()?.checked_add(15_000)
     }
 
     pub fn replace(owner: gpui::EntityId, paths: Option<HubPaths>, cx: &mut App) {

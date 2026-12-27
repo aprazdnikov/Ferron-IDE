@@ -299,12 +299,17 @@ impl Tab {
                 continue;
             };
             for change in &repo.changes {
+                let Some(observed_ms) = HubIndicators::now_ms()
+                    .and_then(|now| now.checked_sub(state.observation_age(change.observed_at.0)?))
+                else {
+                    continue;
+                };
                 let observation = HubObservation {
                     task: change.task_id.clone(),
                     repository: repo.repository_id.clone(),
                     worktree: copy.into(),
                     backend: change.backend.clone(),
-                    observed_ms: change.observed_at.0,
+                    observed_ms,
                 };
                 if change.source == "git"
                     && self.task.as_ref() == Some(&change.task_id)
