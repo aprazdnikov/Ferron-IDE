@@ -93,7 +93,7 @@ fn worker(cx: &App) -> Result<Child> {
         }
         None => if cfg!(windows) { "python" } else { "python3" }.into(),
     };
-    Ok(new_command(python)
+    new_command(python)
         .args(["-I", "-u", "-X", "utf8", "-c", WORKER])
         .kill_on_drop(true)
         .stdin(Stdio::piped())
@@ -103,7 +103,7 @@ fn worker(cx: &App) -> Result<Child> {
         .context(settings::UiLanguage::label(
             cx,
             "Cannot start Python 3. Check FERRON_SQL_PYTHON",
-        ))?)
+        ))
 }
 
 fn quote(name: &str) -> String {
@@ -1602,7 +1602,7 @@ impl DatabasePanel {
         let mut line = h_flex()
             .w(px(136. * self.result.columns.len() as f32 + 26.))
             .flex_none()
-            .when(number % 2 == 0, |line| {
+            .when(number.is_multiple_of(2), |line| {
                 line.bg(cx.theme().colors().element_background)
             })
             .when(deleting, |line| {
