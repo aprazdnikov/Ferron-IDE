@@ -460,7 +460,25 @@ impl Tab {
                 self.markers = !self.markers;
                 self.publish(cx);
             }
+            let suggest = matches!(edit, Edit::Pair) && !self.form.pair;
             self.form.edit(edit);
+            if suggest
+                && let Some(state) = &self.state
+                && let Some(pair) = state
+                    .attached
+                    .as_ref()
+                    .and_then(agent_hub::client::teams::writable_pair)
+                && let Some(office) = &state.office
+            {
+                let mut groups = office.teams.iter().filter(|team| team.available);
+                for (route, repo) in self.form.routes.iter_mut().zip(pair) {
+                    route.0 = repo.repository_id.clone();
+                    route.1 = groups
+                        .next()
+                        .map(|team| team.group.clone())
+                        .unwrap_or_default();
+                }
+            }
             cx.notify();
             return;
         }
@@ -1160,13 +1178,8 @@ impl Render for Tab {
                         let mut steps = Vec::new();
                         if self.form.dispatch == "parallel"
                             && let Some(catalog) = &state.attached
-                            && catalog.mode.as_deref() == Some("manual")
-                            && catalog
-                                .repositories
-                                .iter()
-                                .filter(|repo| !repo.read_only)
-                                .count()
-                                >= 2
+                            && matches!(catalog.mode.as_deref(), Some("manual" | "agent"))
+                            && agent_hub::client::teams::writable_pair(catalog).is_some()
                         {
                             body = body.child(
                                 button(
@@ -1244,10 +1257,19 @@ impl Render for Tab {
                                 }
                             }
                         }
-                        body = body.child(button(
-                            tr("Preview team launch").into(),
-                            preview("teams.start", steps, None, None),
-                        ));
+                        let incomplete = self.form.dispatch == "parallel"
+                            && (self.form.pair
+                                || state.attached.as_ref().is_some_and(|catalog| {
+                                    catalog.mode.as_deref() == Some("agent")
+                                }))
+                            && steps.len() != 2;
+                        body = body.child(
+                            button(
+                                tr("Preview team launch").into(),
+                                preview("teams.start", steps, None, None),
+                            )
+                            .disabled(incomplete),
+                        );
                     }
                 }
                 if resume {

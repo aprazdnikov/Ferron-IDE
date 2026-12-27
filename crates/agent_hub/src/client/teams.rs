@@ -221,6 +221,42 @@ pub struct State {
     pub catalog: Option<Catalog>,
     pub attached: Option<Catalog>,
 }
+pub fn writable_pair(catalog: &Catalog) -> Option<[&Repository; 2]> {
+    let mut writable = catalog.repositories.iter().filter(|repo| !repo.read_only);
+    let first = writable.next()?;
+    let second = writable.find(|repo| {
+        repo.repository_id != first.repository_id
+            && repo.root != first.root
+            && (repo.worktree.is_none() || repo.worktree != first.worktree)
+    })?;
+    Some([first, second])
+}
+
+#[test]
+fn automatic_routes_skip_read_only_and_duplicate_targets() -> Result<()> {
+    let mut catalog: Catalog = serde_json::from_value(
+        serde_json::json!({"project_id":"A","task_id":"1","revision":"1","rules_revision":"1","mode":"agent","allowed_actions":[],"repositories":[{"repository_id":"one","root":"/work/a","worktree":null,"branch":null,"base_sha":null,"read_only":false,"complete":true,"checks":[],"changes":[]}]}),
+    )?;
+    let mut other = catalog.repositories.first().context("missing")?.clone();
+    other.repository_id = "two".into();
+    catalog.repositories.push(other.clone());
+    assert!(writable_pair(&catalog).is_none());
+    catalog.repositories.pop();
+    other.root = "/work/b".into();
+    other.read_only = true;
+    catalog.repositories.push(other.clone());
+    assert!(writable_pair(&catalog).is_none());
+    catalog.repositories.pop();
+    other.read_only = false;
+    catalog.repositories.push(other);
+    let [first, second] = writable_pair(&catalog).context("missing pair")?;
+    assert_eq!(
+        (&*first.repository_id, &*second.repository_id),
+        ("one", "two")
+    );
+    Ok(())
+}
+
 impl State {
     pub fn observation_age(&self, timestamp: u64) -> Option<u64> {
         self.sample?.age(timestamp, std::time::Instant::now())
@@ -800,10 +836,24 @@ impl Draft {
                             };
                             ensure!(
                                 query.dispatch == "parallel"
-                                    && attached.mode.as_deref() == Some("manual")
+                                    && matches!(attached.mode.as_deref(), Some("manual" | "agent"))
+                                    && writable_pair(attached).is_some()
                                     && first.group != second.group
                                     && first.repository_id != second.repository_id,
                                 "Invalid parallel plan"
+                            );
+                            let selected = |step: &Step| {
+                                attached.repositories.iter().find(|repo| {
+                                    !repo.read_only
+                                        && Some(&repo.repository_id) == step.repository_id.as_ref()
+                                })
+                            };
+                            let left = selected(first).context("Missing first repository")?;
+                            let right = selected(second).context("Missing second repository")?;
+                            ensure!(
+                                left.root != right.root
+                                    && (left.worktree.is_none() || left.worktree != right.worktree),
+                                "Shared writable target"
                             );
                             for step in &query.steps {
                                 ensure!(
