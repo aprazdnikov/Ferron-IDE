@@ -139,6 +139,25 @@ impl Connection {
         )? != 0)
     }
 
+    pub(super) fn request_extension_access(
+        &mut self,
+        query: hub_protocol::AccessRequest,
+    ) -> Result<hub_protocol::Access, hub_client::Error> {
+        // ACP binds the grant on a second channel.
+        if self.welcome.version == "1.9"
+            && self
+                .welcome
+                .capabilities
+                .iter()
+                .any(|name| name == "access.session")
+            && !query.actions.iter().any(|name| name == "acp")
+        {
+            self.client.request_session(query)
+        } else {
+            self.client.call(query)
+        }
+    }
+
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
     }
@@ -151,7 +170,7 @@ impl Connection {
     }
 
     pub fn configured_context(&self) -> bool {
-        (self.welcome.version == "1.6" || self._bridge.is_some())
+        matches!(self.welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
             && [
                 "tasks.read",
                 "tasks.write",
@@ -212,14 +231,15 @@ impl Connection {
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
             Negotiation::Remote(_) => client.hello_remote(),
-            Negotiation::Automation => client.hello_g08(),
-            Negotiation::Office(_) => client.hello_g07(),
-            Negotiation::Extension(_) => client.hello_g06(),
+            Negotiation::Automation
+            | Negotiation::Office(_)
+            | Negotiation::Extension(_)
+            | Negotiation::Current(_)
+            | Negotiation::Review(_) => client.hello_g08(),
             Negotiation::Read => client.hello(),
             Negotiation::Write if confirm => client.hello_confirm(),
             Negotiation::Write => client.hello_context(),
             Negotiation::Git => client.hello_git_context(),
-            Negotiation::Current(_) | Negotiation::Review(_) => client.hello_review(),
         }
         .map_err(|error| match error {
             hub_client::Error::Protocol(Kind::IncompatibleVersion)
@@ -246,7 +266,7 @@ impl Connection {
             Negotiation::Remote(_) => true,
             Negotiation::Current(_) => {
                 !write
-                    || (welcome.version == "1.6"
+                    || (matches!(welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
                         && [
                             "agents.select",
                             "tasks.read",
@@ -261,7 +281,7 @@ impl Connection {
             Negotiation::Office(scope) => scope.is_none_or(|scope| scope.supported(&welcome)),
             Negotiation::Extension(feature) => {
                 let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
-                welcome.version == "1.7"
+                matches!(welcome.version.as_str(), "1.7" | "1.8" | "1.9")
                     && ["tasks.read", "tasks.write", feature].into_iter().all(has)
                     && (feature != "acp" || has("interactions"))
             }
@@ -271,13 +291,13 @@ impl Connection {
                     || confirm && welcome.version == "1.3"
             }
             Negotiation::Review(true) => {
-                welcome.version == "1.6"
+                matches!(welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
                     && ["review", "agents.select", "tasks.read", "git.prepare"]
                         .iter()
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap))
             }
             Negotiation::Review(false) => {
-                welcome.version == "1.6"
+                matches!(welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
                     && [
                         "review",
                         "tasks.read",
@@ -1094,6 +1114,8 @@ mod tests {
             ("1.6", "tasks.write", false, false),
             ("1.6", "agents.select", true, false),
             ("1.6", "review", true, false),
+            ("1.9", "", true, true),
+            ("1.9", "", false, true),
             ("1.6", "", true, true),
             ("1.6", "", false, true),
         ] {
@@ -1113,7 +1135,7 @@ mod tests {
                 reader.read_line(&mut request)?;
                 let frame: serde_json::Value = serde_json::from_str(&request)?;
                 assert_eq!(frame["method"], "system.hello");
-                assert_eq!(frame["params"]["max_version"], "1.6");
+                assert_eq!(frame["params"]["max_version"], "1.9");
                 response["id"] = frame["id"].clone();
                 writeln!(owner, "{response}")?;
                 assert_eq!(reader.read_line(&mut request)?, 0);

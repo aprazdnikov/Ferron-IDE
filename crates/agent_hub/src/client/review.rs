@@ -260,24 +260,14 @@ pub(super) fn grant(
         valid.load(Ordering::Acquire) && directory.matches(root),
         "Access revoked"
     );
-    // ACP reuses the binding on a second channel.
-    let ephemeral = connection
-        .welcome()
-        .capabilities
-        .iter()
-        .any(|name| name == "access.session")
-        && !actions.iter().any(|name| name == "acp");
     let query = AccessRequest {
         root: path.clone(),
         operation_id: OperationId(Uuid::new_v4()),
         actions: actions.clone(),
     };
-    let request = if ephemeral {
-        connection.client.request_session(query)
-    } else {
-        connection.client.call(query)
-    }
-    .map_err(failure)?;
+    let request = connection
+        .request_extension_access(query)
+        .map_err(failure)?;
     let _pending = connection.pending(&request.request_id, &actions)?;
     let client = &mut connection.client;
     let deadline = request

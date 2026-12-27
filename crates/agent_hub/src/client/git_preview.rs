@@ -22,6 +22,14 @@ impl std::fmt::Display for CheckoutUnavailable {
 impl std::error::Error for CheckoutUnavailable {}
 
 #[derive(Debug)]
+pub struct UnknownReceipt;
+impl std::fmt::Display for UnknownReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Receipt outcome unknown")
+    }
+}
+
+#[derive(Debug)]
 pub struct Evicted;
 
 impl std::fmt::Display for Evicted {
@@ -71,6 +79,8 @@ pub(super) fn failure(error: Error) -> anyhow::Error {
                 error.context(AccessRefused)
             } else if remote.data.reason.as_deref() == Some("result_evicted") {
                 error.context(Evicted)
+            } else if remote.data.kind == Kind::OutcomeUnknown {
+                error.context(UnknownReceipt)
             } else {
                 error
             }
@@ -190,9 +200,8 @@ impl Stand {
             );
             actions.push("git.prepare".into());
         }
-        let client = &mut connection.client;
-        let request = client
-            .call(AccessRequest {
+        let request = connection
+            .request_extension_access(AccessRequest {
                 root: root.clone(),
                 operation_id,
                 actions: actions.clone(),
@@ -201,9 +210,17 @@ impl Stand {
         let _pending = connection.pending(&request.request_id, &actions)?;
         let client = &mut connection.client;
         pending();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = request
+            .deadline
+            .as_deref()
+            .map(chrono::DateTime::parse_from_rfc3339)
+            .transpose()?;
         let grant = loop {
-            ensure!(Instant::now() < deadline, "Access timeout");
+            ensure!(
+                deadline.is_none_or(|end| chrono::Utc::now() < end)
+                    && directory.matches(Path::new(&root)),
+                "Access expired or root replaced"
+            );
             std::thread::sleep(Duration::from_millis(100));
             let grant = client
                 .call(AccessStatus {
@@ -1568,7 +1585,7 @@ pub(super) fn agent_list(
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
     ensure!(
         (connection.configured_context()
-            || (connection.welcome().version == "1.7"
+            || (matches!(connection.welcome().version.as_str(), "1.7" | "1.8" | "1.9")
                 && connection
                     .welcome()
                     .capabilities

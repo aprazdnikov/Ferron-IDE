@@ -489,6 +489,7 @@ struct LostStart {
     session: uuid::Uuid,
     root: String,
     task: String,
+    start_revision: u64,
     enqueue_revision: Option<u64>,
     // A direct unknown outcome needs manual review, even after another grant.
     manual: bool,
@@ -506,6 +507,7 @@ impl Queue {
             session: uuid::Uuid::new_v4(),
             root,
             task: "task".into(),
+            start_revision: 0,
             enqueue_revision,
             manual: true,
             operation,
@@ -681,10 +683,17 @@ impl Worker {
             query.project_id = project.project_id.clone();
         }
         let selection_task = match &command {
-            Command::Start(request) => Some((request.task_id.clone(), None)),
-            Command::StartSelection(request) => Some((request.start.task_id.clone(), None)),
+            Command::Start(request) => {
+                Some((request.task_id.clone(), request.expected_revision.0, None))
+            }
+            Command::StartSelection(request) => Some((
+                request.start.task_id.clone(),
+                request.start.expected_revision.0,
+                None,
+            )),
             Command::QueueSelection(request) => Some((
                 request.enqueue.task_id.clone(),
+                request.enqueue.expected_revision.0,
                 Some(request.enqueue.expected_revision.0),
             )),
             _ => None,
@@ -712,12 +721,13 @@ impl Worker {
         let verify_creation = matches!(command, Command::LookupCreation(_));
         // SSH disconnect invalidates the worker generation even while the owner
         // is accepting the request. Record the lookup key before crossing IPC.
-        if let Some((task, enqueue_revision)) = selection_task.as_ref() {
+        if let Some((task, start_revision, enqueue_revision)) = selection_task.as_ref() {
             let mut shared = self.current()?;
             shared.tasks.lost_start = Some(LostStart {
                 session: shared.session_id,
                 root: project.actual_root.clone(),
                 task: task.clone(),
+                start_revision: *start_revision,
                 enqueue_revision: *enqueue_revision,
                 manual: false,
                 operation: operation.clone().ok_or(Phase::Failed)?,
@@ -730,6 +740,13 @@ impl Worker {
                 Err(hub_client::Error::Protocol(Kind::WrongProject))
             );
         let mut result = match response {
+            Ok(Response::Receipt(receipt))
+                if selection_task
+                    .as_ref()
+                    .is_some_and(|(_, revision, _)| receipt.task.revision.0 <= *revision) =>
+            {
+                Err(Kind::OutcomeUnknown)
+            }
             Ok(response) => Ok(response),
             Err(hub_client::Error::Remote(error)) => Err(error.data.kind),
             Err(hub_client::Error::Protocol(Kind::OutcomeUnknown)) => Err(Kind::OutcomeUnknown),
@@ -811,6 +828,7 @@ impl Worker {
                 && lost.root == project.actual_root
             {
                 if lost.operation == receipt.operation_id
+                    && receipt.task.revision.0 > lost.start_revision
                     && lost.enqueue_revision.is_none_or(|revision| {
                         receipt.active.is_none()
                             && revision.checked_add(1) == Some(receipt.task.revision.0)
@@ -819,7 +837,10 @@ impl Worker {
                     && project.project_id == receipt.project_id
                 {
                     shared.tasks.forget_start();
-                } else if lost.enqueue_revision.is_some() {
+                } else {
+                    if let Some(record) = &mut shared.tasks.lost_start {
+                        record.manual = true;
+                    }
                     // A mismatched lookup is not an operation_conflict from the owner.
                     result = Err(Kind::OutcomeUnknown);
                 }

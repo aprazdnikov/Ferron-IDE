@@ -26,6 +26,7 @@ pub(super) enum ButtonAction {
     Refresh,
     Regrant,
     Adopt(usize),
+    FinishManual,
     Recover,
 }
 use ButtonAction as Click;
@@ -328,7 +329,17 @@ impl Board {
                 },
             });
         }
-        if action == Click::Back {
+        if action == Click::FinishManual {
+            let form = self
+                .collaboration
+                .as_mut()
+                .context("Missing template form")?;
+            form.session
+                .as_mut()
+                .context("Access required")?
+                .finish_manual_template_review()?;
+        }
+        if matches!(action, Click::Back | Click::FinishManual) {
             if let Some(form) = self.collaboration.take() {
                 form.valid.store(false, Ordering::Release);
                 if form.feature == Feature::Handoff
@@ -681,6 +692,11 @@ impl Board {
                 button!(Click::Recover, tr("Grant access and reconcile"), false);
             } else {
                 body = body.child(Label::new(tr("Receipt lookup unavailable. Compare the template catalog manually. Do not repeat the write.")));
+                button!(
+                    Click::FinishManual,
+                    UiLanguage::label(cx, "Finish manual review"),
+                    false
+                );
                 for version in &form.data.catalog {
                     if let Some(template) = &version.template {
                         body = body.child(Label::new(format!(

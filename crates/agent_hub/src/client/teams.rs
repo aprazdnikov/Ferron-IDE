@@ -49,8 +49,7 @@ impl Scope {
         actions.into_iter().map(String::from).collect()
     }
     pub(super) fn supported(self, welcome: &Welcome) -> bool {
-        (welcome.version == "1.8"
-            || welcome.version == "1.9" && welcome.capabilities.iter().any(|name| name == "remote"))
+        matches!(welcome.version.as_str(), "1.8" | "1.9")
             && self
                 .actions()
                 .iter()

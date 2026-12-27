@@ -1597,7 +1597,7 @@ while True:
                     operation_id: operation_id.clone()
                 })
             ));
-            let request=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
+            let request=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",2)["tasks"][0],"active":null}))?;
             assert_eq!(request, lookup["params"]);
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {

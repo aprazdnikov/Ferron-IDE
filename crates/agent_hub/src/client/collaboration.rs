@@ -490,6 +490,11 @@ impl Session {
                 .iter()
                 .any(|name| name == "templates.receipt")
     }
+    pub fn finish_manual_template_review(&mut self) -> Result<()> {
+        self.check(Feature::Templates)?;
+        ensure!(!self.can_read_receipt(), "Receipt lookup available");
+        self.finish()
+    }
     pub fn reconcile_template(&mut self) -> Result<wire::Change> {
         self.refresh(Feature::Templates)?;
         ensure!(self.can_read_receipt(), "Receipt lookup unavailable");

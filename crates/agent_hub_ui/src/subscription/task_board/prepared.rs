@@ -47,6 +47,7 @@ pub(super) enum Action {
     ReplaceSelection,
     Exclude(usize),
     RemoveFrame(usize, usize),
+    FinishManual,
     Exit,
 }
 
@@ -102,6 +103,7 @@ pub(super) struct Flow {
     error: Option<String>,
     reconnect: bool,
     evicted: bool,
+    unknown: bool,
     checkout_unavailable: bool,
 }
 
@@ -475,7 +477,6 @@ impl Flow {
                 let plan = plan.clone();
                 let refresh = Stage::Ready(ready.clone());
                 let revision = query.expected_revision;
-                self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
                 if let Some(records) = &self.remote_starts {
                     records.insert(RemoteStart {
                         profile: home.to_owned(),
@@ -487,6 +488,7 @@ impl Flow {
                         operation: operation.clone(),
                     })?;
                 }
+                self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
                 let receipt = match stand.launch(query, &plan, queue, operation.clone()) {
                     Ok(receipt) => receipt,
                     Err(error) => {
@@ -720,7 +722,18 @@ impl Board {
             }
             return;
         }
-        if action == Action::Exit {
+        if action == Action::FinishManual {
+            let Some(flow) = &self.git else { return };
+            if !flow.evicted && !flow.unknown {
+                return;
+            }
+            if let (Some(records), Stage::Submitted(id, ..)) = (&flow.remote_starts, &flow.stage) {
+                if records.remove(id).log_err().is_none() {
+                    return;
+                }
+            }
+        }
+        if matches!(action, Action::Exit | Action::FinishManual) {
             self.contexts.followup.retain(|scope| scope.accepted);
             self.git = None;
             self.contexts.primary = None;
@@ -1048,6 +1061,10 @@ impl Board {
                         Ok(())
                     })
                     .err();
+                flow.unknown = matches!(action, Action::Lookup | Action::Reauthorize)
+                    && error.as_ref().is_some_and(|error| {
+                        error.is::<agent_hub::client::git_preview::UnknownReceipt>()
+                    });
                 flow.evicted = error
                     .as_ref()
                     .is_some_and(|error| error.is::<agent_hub::client::git_preview::Evicted>());
@@ -1067,24 +1084,47 @@ impl Board {
                 );
                 let mut stand = request(working, &home, &root, start.git_access)?;
                 let rules = stand.rules()?;
-                let receipt = stand.lookup(start.operation.clone())?;
-                stand.verify_launch(
-                    &receipt,
-                    &start.task,
-                    &start.operation,
-                    start.revision,
-                    start.queue,
-                )?;
+                let (stage, error, evicted, unknown) = match stand.lookup(start.operation.clone()) {
+                    Ok(receipt) => {
+                        stand.verify_launch(
+                            &receipt,
+                            &start.task,
+                            &start.operation,
+                            start.revision,
+                            start.queue,
+                        )?;
+                        (Stage::Done(receipt, start.queue), None, false, false)
+                    }
+                    Err(error) => {
+                        let evicted = error.is::<agent_hub::client::git_preview::Evicted>();
+                        let unknown = error.is::<agent_hub::client::git_preview::UnknownReceipt>();
+                        if !evicted && !unknown {
+                            return Err(error);
+                        }
+                        (
+                            Stage::Submitted(
+                                start.operation,
+                                start.task,
+                                start.queue,
+                                start.revision,
+                            ),
+                            Some(error.to_string()),
+                            evicted,
+                            unknown,
+                        )
+                    }
+                };
                 return Ok(Flow {
                     remote_starts,
                     stand: Some(stand),
                     rules,
                     title: String::new(),
                     prompt: String::new(),
-                    stage: Stage::Done(receipt, start.queue),
-                    error: None,
+                    stage,
+                    error,
                     reconnect: false,
-                    evicted: false,
+                    evicted,
+                    unknown,
                     checkout_unavailable: false,
                 });
             }
@@ -1104,6 +1144,7 @@ impl Board {
                 error: None,
                 reconnect: false,
                 evicted: false,
+                unknown: false,
                 checkout_unavailable: false,
             };
             if let Some(card) = existing {
@@ -1254,6 +1295,12 @@ impl Board {
                 } else {
                     "Preparation interrupted. Refresh the Git preview."
                 }
+            } else if flow.unknown {
+                if ru {
+                    "Результат неизвестен. Сверьте задачу вручную перед завершением проверки. Не повторяйте запуск."
+                } else {
+                    "Outcome unknown. Check the task manually before finishing review. Do not start it again."
+                }
             } else if flow.evicted {
                 if ru {
                     "Квитанция больше не хранится. Вернитесь к списку и проверьте задачу."
@@ -1283,9 +1330,9 @@ impl Board {
             };
             body = body.child(Label::new(message).color(Color::Error));
         }
-        if flow.evicted {
-            return body.child(route.button(
-                Control::Git(Action::Exit),
+        if flow.evicted || flow.unknown {
+            body = body.child(route.button(
+                Control::Git(Action::FinishManual),
                 Button::new(
                     "finish-evicted",
                     UiLanguage::label(cx, "Finish manual review"),
@@ -1293,6 +1340,9 @@ impl Board {
                 window,
                 cx,
             ));
+        }
+        if flow.evicted {
+            return body;
         }
         if flow.reconnect && !flow.pending_write() {
             let name = if ru {
@@ -1912,4 +1962,45 @@ fn preview_failure_does_not_suggest_receipt_lookup() {
         assert!(!reconnect_message(false, russian).contains(receipt));
         assert!(reconnect_message(true, russian).contains(receipt));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pending_start_blocks_second_operation_until_manual_resolution() -> Result<()> {
+    let records = RemoteStarts::default();
+    let first = RemoteStart {
+        profile: "/host/profile".into(),
+        root: "/work/project".into(),
+        operation: OperationId(Uuid::new_v4()),
+        task: "A".into(),
+        revision: Counter(1),
+        queue: false,
+        git_access: true,
+    };
+    let second = RemoteStart {
+        task: "B".into(),
+        operation: OperationId(Uuid::new_v4()),
+        queue: true,
+        ..first.clone()
+    };
+    records.insert(first.clone())?;
+    assert!(records.insert(second.clone()).is_err());
+    records.remove(&second.operation)?;
+    assert!(records.find(Path::new("/other"), &first.root).is_none());
+    assert_eq!(
+        records
+            .find(&first.profile, &first.root)
+            .map(|item| item.operation),
+        Some(first.operation.clone())
+    );
+    records.remove(&first.operation)?;
+    records.insert(second)?;
+    assert_eq!(
+        records
+            .find(&first.profile, &first.root)
+            .map(|item| item.task)
+            .as_deref(),
+        Some("B")
+    );
+    Ok(())
 }
