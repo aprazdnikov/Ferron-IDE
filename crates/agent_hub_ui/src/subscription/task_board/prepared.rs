@@ -31,6 +31,7 @@ pub(super) enum Action {
     WorkspaceAccess,
     Workspace,
     Agent(usize, bool),
+    Profile(Option<usize>),
     VerifyOrigin(usize),
     ForgetOrigin(usize),
     Shared,
@@ -94,6 +95,7 @@ impl RemoteStarts {
 }
 
 pub(super) struct Flow {
+    profile: Option<context::RuleProfile>,
     remote_starts: Option<RemoteStarts>,
     stand: Option<Stand>,
     title: String,
@@ -409,8 +411,15 @@ impl Flow {
                 }
                 let size = context_preview::rules_prefix(&self.rules)
                     .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
+                let addition = self
+                    .profile
+                    .as_ref()
+                    .map(|value| value.prefix())
+                    .transpose()
+                    .map_err(|_| anyhow::anyhow!("Invalid rule profile"))?
+                    .unwrap_or_default();
                 let expected = draft
-                    .execution_prompt(&format!("{size}{}", self.prompt), stand.working())
+                    .execution_prompt(&format!("{size}{addition}{}", self.prompt), stand.working())
                     .map_err(anyhow::Error::msg)?;
                 ensure!(
                     expected.len() <= crate::context::LIMIT,
@@ -427,13 +436,18 @@ impl Flow {
                         .map(|fragment| fragment.source.clone())
                         .collect(),
                 )?;
-                let (query, result) =
-                    stand.prepared_preview(ready.git.as_ref(), query, queue, || {
+                let (query, result) = stand.prepared_preview(
+                    ready.git.as_ref(),
+                    query,
+                    queue,
+                    self.profile.as_ref(),
+                    || {
                         if let Some(path) = draft.stale_file() {
                             anyhow::bail!("Source changed: {path}")
                         }
                         validate()
-                    })?;
+                    },
+                )?;
                 ensure!(
                     result.plan.prompt == expected
                         && context_preview::same_rules(&self.rules, &result.context.rules),
@@ -489,7 +503,13 @@ impl Flow {
                     })?;
                 }
                 self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
-                let receipt = match stand.launch(query, &plan, queue, operation.clone()) {
+                let receipt = match stand.launch(
+                    query,
+                    &plan,
+                    queue,
+                    self.profile.as_ref(),
+                    operation.clone(),
+                ) {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
@@ -689,6 +709,37 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Action::Profile(selected) = action {
+            if let Some(flow) = &mut self.git
+                && matches!(flow.stage, Stage::Ready(_))
+                && flow.stand.as_ref().is_some_and(Stand::supports_profiles)
+            {
+                let profile = selected.and_then(|index| {
+                    self.source
+                        .read(cx)
+                        .settings
+                        .rule_profiles
+                        .as_ref()?
+                        .iter()
+                        .nth(index)
+                        .map(|(name, text)| context::RuleProfile {
+                            name: name.clone(),
+                            text: text.clone(),
+                        })
+                });
+                if selected.is_none()
+                    || profile.as_ref().is_some_and(|profile| {
+                        profile.prefix().is_ok()
+                            && safe_text(&profile.text)
+                            && safe_text(&profile.name)
+                    })
+                {
+                    flow.profile = profile;
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if let Action::ForgetOrigin(index) = action {
             if self
                 .contexts
@@ -1122,6 +1173,7 @@ impl Board {
                     }
                 };
                 return Ok(Flow {
+                    profile: None,
                     remote_starts,
                     stand: Some(stand),
                     rules,
@@ -1142,6 +1194,7 @@ impl Board {
             let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
             let mut flow = Flow {
+                profile: None,
                 remote_starts,
                 stand: Some(stand),
                 rules,
@@ -1596,6 +1649,51 @@ impl Board {
                 }
             }
             Stage::Ready(ready) => {
+                body = body.child(Label::new(format!("#{} · {}", ready.task_id, flow.title)));
+                if flow.stand.as_ref().is_some_and(Stand::supports_profiles) {
+                    body = body.child(
+                        route.button(
+                            Control::Git(Action::Profile(None)),
+                            Button::new(
+                                "default-rules",
+                                if ru {
+                                    "Правила проекта"
+                                } else {
+                                    "Project rules"
+                                },
+                            )
+                            .toggle_state(flow.profile.is_none()),
+                            window,
+                            cx,
+                        ),
+                    );
+                    if let Some(profiles) = &self.source.read(cx).settings.rule_profiles {
+                        for (index, (name, text)) in profiles.iter().enumerate() {
+                            let profile = context::RuleProfile {
+                                name: name.clone(),
+                                text: text.clone(),
+                            };
+                            if profile.prefix().is_ok() && safe_text(text) && safe_text(name) {
+                                body = body.child(
+                                    route.button(
+                                        Control::Git(Action::Profile(Some(index))),
+                                        Button::new(("rule-profile", index), format!("+ {name}"))
+                                            .toggle_state(
+                                                flow.profile
+                                                    .as_ref()
+                                                    .is_some_and(|selected| selected.name == *name),
+                                            ),
+                                        window,
+                                        cx,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(profile) = &flow.profile {
+                        body = body.child(div().child(profile.text.clone()));
+                    }
+                }
                 if let Some(target) = &ready.git {
                     body = body.child(Label::new(format!(
                         "Ready · {}\n{}\n{}",

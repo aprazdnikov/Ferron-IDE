@@ -347,6 +347,7 @@ pub enum AgentHubMemoryMode {
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct AgentHubSettingsContent {
+    pub rule_profiles: Option<BTreeMap<String, String>>,
     pub enabled: Option<bool>,
     pub binary: Option<String>,
     pub auto_start: Option<bool>,
@@ -361,7 +362,7 @@ fn project_cannot_supply_binary() -> anyhow::Result<()> {
         "disable_ai": true,
         "agent_hub": {
             "enabled": true, "binary": "/tmp/untrusted", "args": ["--anything"],
-            "auto_start": true, "notifications": true, "profile": "test", "memory_mode": "read_write"
+            "auto_start": true, "notifications": true, "profile": "test", "rule_profiles":{"Tests":"Run checks"}, "memory_mode": "read_write"
         }
     }"#;
     let project = ProjectSettingsContent::parse_json_with_comments(json)?;
@@ -369,6 +370,13 @@ fn project_cannot_supply_binary() -> anyhow::Result<()> {
     assert!(serde_json::to_value(project)?.get("agent_hub").is_none());
 
     let user = SettingsContent::parse_json_with_comments(json)?;
+    assert_eq!(
+        user.agent_hub
+            .as_ref()
+            .and_then(|hub| hub.rule_profiles.as_ref()?.get("Tests"))
+            .map(String::as_str),
+        Some("Run checks")
+    );
     let hub = user
         .agent_hub
         .ok_or_else(|| anyhow::anyhow!("missing Agent Hub settings"))?;

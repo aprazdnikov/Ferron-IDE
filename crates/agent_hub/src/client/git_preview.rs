@@ -763,8 +763,8 @@ mod tests {
 use hub_protocol::{
     GetTask, OperationGet, Receipt,
     context::{
-        ConfirmMethod, ConfirmPreview, ContextPlan, ContextPreview, EnqueuePreview, Rules,
-        RulesQuery,
+        ConfirmMethod, ConfirmPreview, ContextPlan, ContextPreview, EnqueuePreview, ProfilePreview,
+        RuleProfile, Rules, RulesQuery,
     },
     git,
 };
@@ -1351,11 +1351,22 @@ impl Stand {
         })
     }
 
+    pub fn supports_profiles(&self) -> bool {
+        self.working()
+            && self
+                .connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|name| name == "context.profile")
+    }
+
     pub fn prepared_preview(
         &mut self,
         git: Option<&PreparedCheckout>,
         mut query: ContextPreview,
         queue: bool,
+        profile: Option<&RuleProfile>,
         validate_sources: impl FnOnce() -> Result<()>,
     ) -> Result<(ContextPreview, ContextPlan)> {
         let rules = self.rules()?;
@@ -1405,7 +1416,21 @@ impl Stand {
             self.verify_target(prepared)?;
         }
         validate_sources()?;
-        let result = if queue {
+        let result = if let Some(profile) = profile {
+            ensure!(
+                self.supports_profiles() && profile.prefix().is_ok(),
+                "Invalid rule profile"
+            );
+            self.connection.client.call(ProfilePreview {
+                preview: query.clone(),
+                confirm_method: if queue {
+                    ConfirmMethod::Enqueue
+                } else {
+                    ConfirmMethod::Start
+                },
+                rule_profile: profile.clone(),
+            })
+        } else if queue {
             self.connection
                 .client
                 .call(EnqueuePreview::new(query.clone()))
@@ -1484,6 +1509,7 @@ impl Stand {
         query: ContextPreview,
         plan: &ContextPlan,
         queue: bool,
+        profile: Option<&RuleProfile>,
         operation: OperationId,
     ) -> Result<Receipt> {
         self.check().context(RefreshRequired)?;
@@ -1497,7 +1523,27 @@ impl Stand {
             Start(hub_protocol::context::ConfirmStart),
             Queue(hub_protocol::context::ConfirmEnqueue),
         }
-        let dispatch = if queue {
+        let dispatch = if let Some(profile) = profile {
+            ensure!(self.supports_profiles(), "Profile unavailable");
+            let request = ProfilePreview {
+                preview: query,
+                confirm_method: if queue {
+                    ConfirmMethod::Enqueue
+                } else {
+                    ConfirmMethod::Start
+                },
+                rule_profile: profile.clone(),
+            };
+            if queue {
+                request
+                    .enqueue(plan, operation.clone())
+                    .map(Dispatch::Queue)
+            } else {
+                request
+                    .confirm(plan, operation.clone())
+                    .map(Dispatch::Start)
+            }
+        } else if queue {
             EnqueuePreview::new(query)
                 .confirm(plan, operation.clone())
                 .map(Dispatch::Queue)
