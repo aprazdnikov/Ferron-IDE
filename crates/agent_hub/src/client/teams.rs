@@ -221,12 +221,58 @@ pub struct State {
     pub catalog: Option<Catalog>,
     pub attached: Option<Catalog>,
 }
+pub fn specialists<'a>(office: &'a Office, owner: &'a str) -> impl Iterator<Item = &'a Team> {
+    office.teams.iter().filter(move |team| {
+        team.available && team.group != owner && !team.specialty.trim().is_empty()
+    })
+}
+
+#[test]
+fn parallel_routes_exclude_owner_and_blank_specialties() {
+    let mut office = Office {
+        project_id: ProjectId("p".into()),
+        enabled: true,
+        allowed_actions: vec![],
+        teams: ["north", "south", "lobby"]
+            .into_iter()
+            .map(|name| Team {
+                group: name.into(),
+                name: name.into(),
+                specialty: "test".into(),
+                available: true,
+                reason: None,
+                roles: vec![],
+            })
+            .collect(),
+    };
+    assert_eq!(
+        specialists(&office, "north")
+            .map(|team| team.group.as_str())
+            .collect::<Vec<_>>(),
+        ["south", "lobby"]
+    );
+    assert_eq!(
+        specialists(&office, "south")
+            .map(|team| team.group.as_str())
+            .collect::<Vec<_>>(),
+        ["north", "lobby"]
+    );
+    if let Some(team) = office.teams.last_mut() {
+        team.specialty = " ".into();
+    }
+    assert_eq!(specialists(&office, "north").count(), 1);
+}
+
 pub fn writable_pair(catalog: &Catalog) -> Option<[&Repository; 2]> {
+    if catalog.mode.as_deref() != Some("manual") || catalog.repositories.len() != 2 {
+        return None;
+    }
     let mut writable = catalog.repositories.iter().filter(|repo| !repo.read_only);
     let first = writable.next()?;
     let second = writable.find(|repo| {
         repo.repository_id != first.repository_id
-            && repo.root != first.root
+            && !Path::new(&repo.root).starts_with(&first.root)
+            && !Path::new(&first.root).starts_with(&repo.root)
             && (repo.worktree.is_none() || repo.worktree != first.worktree)
     })?;
     Some([first, second])
@@ -249,6 +295,8 @@ fn automatic_routes_skip_read_only_and_duplicate_targets() -> Result<()> {
     catalog.repositories.pop();
     other.read_only = false;
     catalog.repositories.push(other);
+    assert!(writable_pair(&catalog).is_none());
+    catalog.mode = Some("manual".into());
     let [first, second] = writable_pair(&catalog).context("missing pair")?;
     assert_eq!(
         (&*first.repository_id, &*second.repository_id),
@@ -836,7 +884,6 @@ impl Draft {
                             };
                             ensure!(
                                 query.dispatch == "parallel"
-                                    && matches!(attached.mode.as_deref(), Some("manual" | "agent"))
                                     && writable_pair(attached).is_some()
                                     && first.group != second.group
                                     && first.repository_id != second.repository_id,
@@ -858,7 +905,8 @@ impl Draft {
                             for step in &query.steps {
                                 ensure!(
                                     step.depends_on.is_empty()
-                                        && available(&step.group)
+                                        && specialists(office, &query.group)
+                                            .any(|team| team.group == step.group)
                                         && [&step.title, &step.instruction, &step.expected_result]
                                             .iter()
                                             .all(|text| !text.trim().is_empty())

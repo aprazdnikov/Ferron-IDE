@@ -3,7 +3,7 @@ use crate::memory::field;
 use agent_hub::client::teams::{Decision, Pending, Receipts, Response};
 use agent_hub::client::{
     repositories::Repository,
-    teams::{Draft, Scope, Session, State, allows, wire::*},
+    teams::{Draft, Scope, Session, State, allows, specialists, wire::*},
 };
 use editor::Editor;
 use gpui::Entity;
@@ -61,7 +61,13 @@ impl Form {
                     self.items.remove(&id);
                 }
             }
-            Edit::Group(value) => self.group = value,
+            Edit::Group(value) => {
+                if self.group != value {
+                    self.pair = false;
+                    self.routes = Default::default();
+                }
+                self.group = value;
+            }
             Edit::Dispatch(value) => self.dispatch = value,
             Edit::Target(value) => self.target = value,
             Edit::Step(index) => {
@@ -470,7 +476,7 @@ impl Tab {
                     .and_then(agent_hub::client::teams::writable_pair)
                 && let Some(office) = &state.office
             {
-                let mut groups = office.teams.iter().filter(|team| team.available);
+                let mut groups = specialists(office, &self.form.group);
                 for (route, repo) in self.form.routes.iter_mut().zip(pair) {
                     route.0 = repo.repository_id.clone();
                     route.1 = groups
@@ -1178,8 +1184,8 @@ impl Render for Tab {
                         let mut steps = Vec::new();
                         if self.form.dispatch == "parallel"
                             && let Some(catalog) = &state.attached
-                            && matches!(catalog.mode.as_deref(), Some("manual" | "agent"))
                             && agent_hub::client::teams::writable_pair(catalog).is_some()
+                            && specialists(office, &self.form.group).count() >= 2
                         {
                             body = body.child(
                                 button(
@@ -1230,7 +1236,7 @@ impl Render for Tab {
                                     {
                                         body = body.child(Label::new(selected.root.clone()));
                                     }
-                                    for team in office.teams.iter().filter(|team| team.available) {
+                                    for team in specialists(office, &self.form.group) {
                                         body = body.child(
                                             button(
                                                 team.group.clone(),
@@ -1260,7 +1266,7 @@ impl Render for Tab {
                         let incomplete = self.form.dispatch == "parallel"
                             && (self.form.pair
                                 || state.attached.as_ref().is_some_and(|catalog| {
-                                    catalog.mode.as_deref() == Some("agent")
+                                    matches!(catalog.mode.as_deref(), Some("agent" | "manual"))
                                 }))
                             && steps.len() != 2;
                         body = body.child(
