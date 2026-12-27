@@ -197,6 +197,9 @@ impl Subscription {
         }
         let state = session.state();
         if state.phase != Phase::Ready {
+            if state.phase==Phase::Pending && session.selection().machine!="local" {
+                return Err("Waiting for approval in the trusted SSH terminal…");
+            }
             return Err(phase_label(state.phase));
         }
         state.snapshot.ok_or(phase_label(Phase::Connecting))
@@ -697,6 +700,14 @@ impl Render for HubPanel {
                     .p_3()
                     .gap_2()
                     .child(Label::new(label(reason)).color(Color::Muted));
+                if source.project.read(cx).is_remote() && let Some((selection,_))=source.permission(cx) {
+                    info=info.child(Label::new(selection.machine)).child(Label::new(selection.profile));
+                    if let Some(state)=&state && let Some(id)=&state.request {
+                        info=info.child(Label::new(state.requested_actions.join(", ")))
+                            .child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
+                            .child(Label::new(format!("agent-hub --remote-access approve {id}")));
+                    }
+                }
                 if source.can_request_write(cx)
                     && let Some((selection, _)) = source.permission(cx)
                 {

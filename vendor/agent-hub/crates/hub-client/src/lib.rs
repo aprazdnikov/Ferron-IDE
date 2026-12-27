@@ -240,6 +240,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::NAME == "desktop.open" && hello.capabilities.iter().any(|c| c == "remote") {
+            return Err(Kind::Unsupported.into());
+        }
         if M::NAME.starts_with("automation.")
             && (hello.version != "1.9"
                 || !hello.capabilities.iter().any(|c| c == "automation.read"))

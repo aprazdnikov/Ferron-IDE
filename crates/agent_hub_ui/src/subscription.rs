@@ -365,6 +365,21 @@ impl Subscription {
         self.failed = false;
     }
 
+    fn invalidate_access(&mut self, cx:&App) {
+        #[cfg(target_arch="x86_64")]
+        if self.project.read(cx).is_via_remote_server()
+            && !matches!(self.project.read(cx).remote_connection_state(cx), Some(agent_hub::client::agent_hub::ConnectionState::Connected))
+            && let Some(session)=self.session.as_mut()
+            && session.selection().machine.starts_with("ssh://")
+            && session.has_binding() {
+                if session.state().phase!=Phase::Disconnected {session.disconnect();}
+                self.pending_creation=None;
+                self.context_drafts.clear();
+                return;
+        }
+        self.clear_access();
+    }
+
     fn clear_access(&mut self) {
         self.pending_creation = None;
         self.context_drafts.clear();
@@ -403,7 +418,7 @@ impl Subscription {
                 .permission(cx)
                 .is_none_or(|(selection, _)| session.selection() != &selection)
         {
-            self.clear_access();
+            self.invalidate_access(cx);
         }
         if self.session.as_ref().is_none_or(|session| {
             matches!(
@@ -477,6 +492,10 @@ impl Subscription {
                 }
             });
         }
+        #[cfg(target_arch="x86_64")]
+        if let Some(ssh)=self.ssh(cx) && let Some(session)=self.session.as_mut() {
+            session.replace_ssh(ssh)?;
+        }
         if let Some(session) = &mut self.session {
             match scope {
                 AccessScope::Read => session.connect_with(access, installation)?,
@@ -534,7 +553,7 @@ impl Render for Subscription {
         let label = |text| UiLanguage::label(cx, text);
         let allowed = self.permission(cx).is_some();
         if !allowed {
-            self.clear_access();
+            self.invalidate_access(cx);
         }
         let state = self.session.as_ref().map(Session::state);
         let phase = if self.failed {
@@ -544,8 +563,8 @@ impl Render for Subscription {
                 .as_ref()
                 .map_or(Phase::Disconnected, |state| state.phase)
         };
-        let message = phase_label(phase);
         let remote = !self.project.read(cx).is_local();
+        let message = if remote && phase==Phase::Pending {"Waiting for approval in the trusted SSH terminal…"} else {phase_label(phase)};
         let instructions = label(if remote {
             "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host."
         } else {
@@ -614,7 +633,7 @@ impl Render for Subscription {
                         body = body.child(Label::new(profile.clone()));
                     }
                     if let Some(request) = &state.request {
-                        body=body.child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
+                        body=body.child(Label::new(state.requested_actions.join(", "))).child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
                         .child(Label::new(format!("agent-hub --remote-access approve {request}")))
                         .child(Label::new(format!("agent-hub --remote-access deny {request}")));
                     }

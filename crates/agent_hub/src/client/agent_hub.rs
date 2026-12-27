@@ -62,6 +62,7 @@ pub struct Snapshot {
 pub struct State {
     pub phase: Phase,
     pub request: Option<String>,
+    pub requested_actions: Vec<String>,
     pub welcome: Option<Arc<Welcome>>,
     pub agents: Option<Arc<[AgentInfo]>>,
     pub snapshot: Option<Arc<Snapshot>>,
@@ -72,6 +73,7 @@ impl State {
         Self {
             phase,
             request: None,
+            requested_actions: Vec::new(),
             welcome: None,
             agents: None,
             snapshot: None,
@@ -257,6 +259,14 @@ impl Session {
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
+    #[cfg(all(feature="ferron", target_arch="x86_64"))]
+    pub fn replace_ssh(&mut self, ssh: HubSsh) -> Result<()> {
+        ensure!(self.selection==ssh_selection(&ssh,self.selection.canonical_root.clone()),"SSH identity changed");
+        let Transport::Ssh { command,.. }=&mut self.endpoint else {anyhow::bail!("Not an SSH session")};
+        *command=Arc::new(move||ssh.bridge());
+        Ok(())
+    }
+
     pub fn can_reconnect(&self, selection: &Selection) -> bool {
         self.selection == *selection
             && self.profile_valid()
@@ -701,17 +711,7 @@ impl Worker {
             .ok_or(Phase::Denied)?
             .to_owned();
         let previous = self.current()?.binding.clone();
-        let mut grant = if let Some((binding_id, _)) = &previous {
-            connection.client.call(Bind {
-                root: root.clone(),
-                operation_id: operation(),
-                binding_id: binding_id.clone(),
-            })
-        } else {
-            connection.client.call(AccessRequest {
-                root: root.clone(),
-                operation_id: operation(),
-                actions: if interactions {
+        let actions: Vec<String> = if interactions {
                     vec![
                         "tasks.read".into(),
                         "tasks.write".into(),
@@ -724,7 +724,18 @@ impl Worker {
                     vec!["tasks.read".into(), "tasks.write".into()]
                 } else {
                     vec!["tasks.read".into()]
-                },
+                };
+        let mut grant = if let Some((binding_id, _)) = &previous {
+            connection.client.call(Bind {
+                root: root.clone(),
+                operation_id: operation(),
+                binding_id: binding_id.clone(),
+            })
+        } else {
+            connection.client.call(AccessRequest {
+                root: root.clone(),
+                operation_id: operation(),
+                actions:actions.clone(),
             })
         }
         .map_err(failure)?;
@@ -732,6 +743,8 @@ impl Worker {
             {
                 let mut shared = self.current()?;
                 shared.state.phase = Phase::Pending;
+                if grant.request_id.is_empty() || grant.request_id.len()>128 || !grant.request_id.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')) {return Err(Phase::Denied);}
+                shared.state.requested_actions=actions.clone();
                 shared.state.request = Some(grant.request_id.clone());
             }
             self.notify();
