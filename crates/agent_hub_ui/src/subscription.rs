@@ -395,7 +395,7 @@ impl Subscription {
     }
 
     #[cfg(target_arch = "x86_64")]
-    fn visit_remote(
+    pub(crate) fn visit_remote(
         source: &Entity<Self>,
         paths: Vec<PathBuf>,
         window: &mut Window,

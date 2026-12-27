@@ -65,11 +65,18 @@ fn open_review(
     };
     let project = workspace.project().clone();
     let owner = cx.weak_entity();
-    if !permitted(&project, &root, cx) {
+    if endpoint.is_remote() != project.read(cx).is_remote()
+        || (!endpoint.is_remote() && !permitted(&project, &root, cx))
+    {
         return;
     }
-    let Ok(directory) = Directory::capture(&root) else {
-        return;
+    let directory = if endpoint.is_remote() {
+        None
+    } else {
+        let Ok(directory) = Directory::capture(&root) else {
+            return;
+        };
+        Some(directory)
     };
     let item = cx.new(|cx| {
         let store = project.read(cx).worktree_store().downgrade();
@@ -97,6 +104,7 @@ fn open_review(
             focus: cx.focus_handle(),
             owner,
             mismatch: None,
+            symbol_line: None,
             project,
             endpoint,
             subscription: source
@@ -159,6 +167,7 @@ struct Live {
     focus: FocusHandle,
     owner: gpui::WeakEntity<Workspace>,
     mismatch: Option<wire::Comment>,
+    symbol_line: Option<usize>,
     project: Entity<Project>,
     subscription: Option<uuid::Uuid>,
     endpoint: Endpoint,
@@ -166,7 +175,7 @@ struct Live {
     #[cfg(feature = "git-context-test")]
     fixture_home: Option<PathBuf>,
     root: PathBuf,
-    directory: Directory,
+    directory: Option<Directory>,
     copy: Option<RegisteredCopy>,
     _subscription: Option<Subscription>,
     _settings_guard: Subscription,
@@ -238,8 +247,16 @@ enum Response {
     Confirmed,
 }
 impl Live {
+    fn directory_matches(&self) -> bool {
+        self.directory.as_ref().map_or_else(
+            || self.endpoint.is_remote(),
+            |directory| directory.matches(&self.root),
+        )
+    }
+
     fn permitted(&self, cx: &App) -> bool {
-        permitted(&self.project, &self.root, cx)
+        self.endpoint.is_remote() == self.project.read(cx).is_remote()
+            && (self.endpoint.is_remote() || permitted(&self.project, &self.root, cx))
             && (!self.endpoint.is_working()
                 || self
                     .source
@@ -266,6 +283,7 @@ impl Live {
         self.compare = None;
         self.copy = None;
         self.artifact = None;
+        self.symbol_line = None;
         self.mismatch = None;
         self.plan = None;
         self.transfer = None;
@@ -289,7 +307,7 @@ impl Live {
             .collect()
     }
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.busy || !self.directory.matches(&self.root) || !self.permitted(cx) {
+        if self.busy || !self.directory_matches() || !self.permitted(cx) {
             return;
         }
         if self.pending.is_some()
@@ -410,6 +428,9 @@ impl Live {
                 if let Action::Load(run) = action {
                     let view = Arc::new(client.load(&run.0, run.1)?);
                     let registration = (|| {
+                        if endpoint.is_remote() {
+                            return None;
+                        }
                         let copy = Path::new(view.summary.actual_root.as_deref()?);
                         if endpoint.is_working()
                             && (!view.checkout_matches(copy)
@@ -473,7 +494,7 @@ impl Live {
                 this.busy = false;
                 this.pending = pending;
                 if !this.valid.load(Ordering::Acquire)
-                    || !this.directory.matches(&this.root)
+                    || !this.directory_matches()
                     || !this.permitted(cx)
                 {
                     this.clear_projection();
@@ -611,7 +632,7 @@ impl Render for Live {
             .track_focus(&self.focus)
             .gap_2()
             .p_4();
-        if !self.permitted(cx) || !self.directory.matches(&self.root) {
+        if !self.permitted(cx) || !self.directory_matches() {
             return view.child(Label::new(label("Review access required")));
         }
         if self.endpoint.is_working() {
@@ -953,7 +974,31 @@ impl Render for Live {
                         cx,
                     ));
                 }
-                if self.session.is_some() && self.copy_path().is_some() {
+                if self.endpoint.is_remote()
+                    && let Some(checkout) = &summary.checkout
+                {
+                    view = view
+                        .child(Label::new(format!(
+                            "{} · {} · {}",
+                            checkout.worktree, checkout.branch, checkout.head_sha
+                        )))
+                        .child(
+                            Button::new(
+                                "remote-checkout",
+                                label("Verify and open SSH copy for a manual check"),
+                            )
+                            .disabled(self.busy || self.session.is_none())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_remote_check(window, cx)
+                                }),
+                            ),
+                        );
+                }
+                if self.session.is_some()
+                    && self.copy_path().is_some()
+                    && summary.checkout.is_some()
+                {
                     for (index, path) in
                         crate::context::python_checks(self.project.read(cx), &self.root, cx)
                             .into_iter()
@@ -1044,29 +1089,55 @@ impl Render for Live {
                             .filter(|note| note.side == wire::Side::New)
                             .enumerate()
                         {
+                            let target = note.clone();
                             view = view.child(
                                 h_flex()
+                                    .flex_wrap()
                                     .gap_1()
                                     .child(Label::new(format!("{}:{}", note.path, note.line)))
-                                    .children(
-                                        [
-                                            (Visit::File, "Open file"),
-                                            (Visit::Definition, "Go to definition"),
-                                            (Visit::References, "Find references"),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(visit, title)| {
-                                                let note = note.clone();
-                                                Button::new((title, index), label(title)).on_click(
-                                                    cx.listener(move |this, _, window, cx| {
-                                                        this.visit(note.clone(), visit, window, cx)
-                                                    }),
-                                                )
-                                            },
+                                    .child(
+                                        Button::new(("file", index), label("Open file")).on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.visit(target.clone(), Visit::File, window, cx)
+                                            }),
                                         ),
+                                    )
+                                    .child(
+                                        Button::new(("symbols", index), label("Choose symbol"))
+                                            .toggle_state(self.symbol_line == Some(index))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.symbol_line = (this.symbol_line
+                                                    != Some(index))
+                                                .then_some(index);
+                                                cx.notify();
+                                            })),
                                     ),
                             );
+                            if self.symbol_line == Some(index) {
+                                view = view.child(div().child(note.fragment.clone()));
+                                for (column, symbol) in symbols(&note.fragment) {
+                                    let mut row =
+                                        h_flex().flex_wrap().gap_1().child(Label::new(format!(
+                                            "{} · {}",
+                                            note.fragment[..column].chars().count() + 1,
+                                            symbol
+                                        )));
+                                    for (title, visit) in [
+                                        ("Go to definition", Visit::Definition(column)),
+                                        ("Find references", Visit::References(column)),
+                                    ] {
+                                        let target = note.clone();
+                                        row = row.child(
+                                            Button::new((title, column), label(title)).on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.visit(target.clone(), visit, window, cx)
+                                                }),
+                                            ),
+                                        );
+                                    }
+                                    view = view.child(row);
+                                }
+                            }
                         }
                     } else {
                         view = view.child(Label::new(label("File unavailable")));
@@ -1182,6 +1253,9 @@ impl Render for Live {
 }
 impl Live {
     fn copy_path(&self) -> Option<PathBuf> {
+        if self.endpoint.is_remote() {
+            return None;
+        }
         let view = self.current()?;
         let copy = PathBuf::from(view.summary.actual_root.as_ref()?);
         if self.endpoint.is_working() && !view.checkout_matches(&copy) {
@@ -1192,6 +1266,68 @@ impl Live {
             .matches(&self.root, &copy)
             .then_some(copy)
     }
+    fn open_remote_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.endpoint.is_remote() || self.busy || !self.permitted(cx) {
+            return;
+        }
+        let Some(view) = self.current().cloned() else {
+            return;
+        };
+        let Some(checkout) = &view.summary.checkout else {
+            return;
+        };
+        let path = PathBuf::from(&checkout.worktree);
+        let Some(mut session) = self.session.take() else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        let original = view.clone();
+        let job = cx.background_spawn(async move {
+            let checked = session.verify_repeat(&original);
+            (session, checked)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (session, checked) = job.await;
+            let open = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                cx.notify();
+                if !this.permitted(cx) || !this.valid.load(Ordering::Acquire) {
+                    this.clear_projection();
+                    return None;
+                }
+                this.session = Some(session);
+                this.message = "Review changed. Preview again.";
+                if checked.is_err()
+                    || !this
+                        .current()
+                        .is_some_and(|active| Arc::ptr_eq(active, &view))
+                {
+                    return None;
+                }
+                let task = crate::subscription::Subscription::visit_remote(
+                    &this.source,
+                    vec![path],
+                    window,
+                    cx,
+                )
+                .log_err()?;
+                this.message = "";
+                Some(task)
+            })?;
+            if let Some(open) = open
+                && open.await.is_err()
+            {
+                this.update(cx, |this, cx| {
+                    this.message = "File unavailable";
+                    cx.notify();
+                })?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn repeat_python(&mut self, path: project::ProjectPath, cx: &mut Context<Self>) {
         let (Some(copy), Some(view)) = (self.copy_path(), self.current().cloned()) else {
             return;
@@ -1201,10 +1337,25 @@ impl Live {
         }
         let root = self.root.clone();
         let relative = PathBuf::from(path.path.as_unix_str());
+        let Some(mut session) = self.session.take() else {
+            return;
+        };
+        let original = view.clone();
+        let job = cx.background_spawn(async move {
+            let checked = session.verify_repeat(&original);
+            (session, checked)
+        });
         self.busy = true;
         self.detail.clear();
         cx.spawn(async move |this, cx| {
+            let (session, checked) = job.await;
+            this.update(cx, |live, cx| {
+                if live.valid.load(Ordering::Acquire) && live.permitted(cx) {
+                    live.session = Some(session);
+                }
+            })?;
             let result = async {
+                checked?;
                 validate_live_copy(&view, &root, &copy).await?;
                 agent_hub::review::transfer::run_python(
                     &copy,
@@ -1215,7 +1366,7 @@ impl Live {
                         this.read_with(cx, |live, cx| {
                             live.valid.load(Ordering::Acquire)
                                 && live.permitted(cx)
-                                && live.directory.matches(&root)
+                                && live.directory_matches()
                                 && live.copy_path().as_ref() == Some(&copy)
                                 && live.session.is_some()
                                 && live
@@ -1278,7 +1429,7 @@ impl Live {
         };
         if self.session.is_none()
             || !self.valid.load(Ordering::Acquire)
-            || !self.directory.matches(&self.root)
+            || !self.directory_matches()
             || !self.permitted(cx)
         {
             return false;
@@ -1302,11 +1453,7 @@ impl Live {
             })
     }
     fn inspect(&mut self, cx: &mut Context<Self>) {
-        if self.busy
-            || self.session.is_none()
-            || !self.directory.matches(&self.root)
-            || !self.permitted(cx)
-        {
+        if self.busy || self.session.is_none() || !self.directory_matches() || !self.permitted(cx) {
             return;
         }
         self.transfer = None;
@@ -1387,10 +1534,44 @@ impl Live {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visit {
     File,
-    Definition,
-    References,
+    Definition(usize),
+    References(usize),
     Current,
 }
+fn line_matches(text: &str, line: usize, fragment: &str) -> bool {
+    text.lines().nth(line) == Some(fragment.strip_suffix('\r').unwrap_or(fragment))
+}
+
+fn symbols(fragment: &str) -> impl Iterator<Item = (usize, &str)> {
+    fragment
+        .match_indices(|c: char| c == '_' || c.is_alphabetic())
+        .filter(|(index, _)| {
+            fragment
+                .get(..*index)
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_none_or(|c| c != '_' && !c.is_alphanumeric())
+        })
+        .map(|(index, _)| {
+            let tail = &fragment[index..];
+            let end = tail
+                .find(|c: char| c != '_' && !c.is_alphanumeric())
+                .unwrap_or(tail.len());
+            (index, &tail[..end])
+        })
+}
+
+#[test]
+fn review_symbol_offsets_preserve_the_snapshot() {
+    let fragment = "  имя = foo(foo)\r";
+    assert!(line_matches("x\r\n  имя = foo(foo)\r\n", 1, fragment));
+    assert!(line_matches("x\n  имя = foo(foo)\n", 1, fragment));
+    assert!(!line_matches("x\n  имя = foo(foo) \n", 1, fragment));
+    assert_eq!(
+        symbols(fragment).collect::<Vec<_>>(),
+        [(2, "имя"), (11, "foo"), (15, "foo")]
+    );
+}
+
 async fn validate_live_copy(view: &ResultView, root: &Path, copy: &Path) -> Result<()> {
     if view.summary.mode == "workspace" {
         ensure!(root == copy, "Wrong workspace");
@@ -1448,7 +1629,7 @@ impl Live {
         };
         if !self.valid.load(Ordering::Acquire)
             || !self.permitted(cx)
-            || !self.directory.matches(&self.root)
+            || !self.directory_matches()
             || self.session.is_none()
         {
             return;
@@ -1472,7 +1653,7 @@ impl Live {
         };
         let line = note.line.get() as usize - 1;
         if visit != Visit::Current
-            && (file.lines().nth(line) != Some(note.fragment.as_str())
+            && (!line_matches(&file, line, &note.fragment)
                 || self
                     .project
                     .read(cx)
@@ -1493,6 +1674,7 @@ impl Live {
             cx.notify();
             return;
         }
+        self.symbol_line = None;
         self.mismatch = None;
         self.message = "";
         let job = owner.update(cx, |workspace, cx| {
@@ -1515,7 +1697,9 @@ impl Live {
                 }
                 editor.update(cx, |editor, cx| {
                     let text = editor.text(cx);
-                    if text.lines().nth(line) != Some(note.fragment.as_str()) {
+                    if editor.is_dirty(cx) || !line_matches(&text, line, &note.fragment) {
+                        this.mismatch = Some(note.clone());
+                        this.message = "File differs from snapshot";
                         return;
                     }
                     let offset = text
@@ -1523,8 +1707,10 @@ impl Live {
                         .take(line)
                         .map(str::len)
                         .sum::<usize>()
-                        + note.fragment.len()
-                        - note.fragment.trim_start().len();
+                        + match visit {
+                            Visit::Definition(column) | Visit::References(column) => column,
+                            _ => note.fragment.len() - note.fragment.trim_start().len(),
+                        };
                     editor.change_selections(
                         editor::SelectionEffects::default(),
                         window,
@@ -1537,14 +1723,14 @@ impl Live {
                         },
                     );
                     match visit {
-                        Visit::Definition => editor
+                        Visit::Definition(_) => editor
                             .go_to_definition(
                                 &editor::actions::GoToDefinition::default(),
                                 window,
                                 cx,
                             )
                             .detach_and_log_err(cx),
-                        Visit::References => {
+                        Visit::References(_) => {
                             if let Some(job) = editor.find_all_references(
                                 &editor::actions::FindAllReferences::default(),
                                 window,

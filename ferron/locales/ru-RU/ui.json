@@ -71,6 +71,8 @@
   "ui-hub-fixture-test": "Запустить локальный тест",
   "ui-hub-fixture-preview": "Передать ошибку и несохранённый sample.txt для просмотра",
   "ui-hub-fixture-start": "Подтвердить тестовый запуск",
+  "ui-hub-review-symbol": "Выбрать символ",
+  "ui-hub-review-check-ssh": "Проверить и открыть копию по SSH для ручной проверки",
   "ui-hub-fixture-repeat": "Повторить в копии задачи",
   "ui-hub-review-stale": "Снимок изменился. Выберите попытку заново.",
   "ui-hub-review-unknown": "Исход неизвестен. Повторите сверку или откройте историю.",

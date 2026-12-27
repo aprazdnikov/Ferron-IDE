@@ -866,6 +866,26 @@ impl Endpoint {
     }
 
     pub(super) fn connect_review(&self) -> Result<Connection> {
+        if let Some(link) = &self.link {
+            let connection = link.open(true)?;
+            ensure!(
+                [
+                    "review",
+                    "agents.select",
+                    "tasks.read",
+                    "tasks.write",
+                    "git.prepare"
+                ]
+                .iter()
+                .all(|cap| connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == cap)),
+                Incompatible
+            );
+            return Ok(connection);
+        }
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Review owner unavailable")?;
         self.separate(stream, deadline, Negotiation::Review(self.is_working()))

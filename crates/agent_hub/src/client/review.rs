@@ -60,7 +60,7 @@ pub struct Session {
     endpoint: Endpoint,
     connection: Connection,
     root: PathBuf,
-    directory: Directory,
+    directory: super::ssh::Location,
     project: ProjectId,
     valid: Arc<AtomicBool>,
 }
@@ -335,7 +335,7 @@ impl Session {
         Self::open(endpoint, root, valid)
     }
     pub fn open(endpoint: Endpoint, root: &Path, valid: Arc<AtomicBool>) -> Result<Self> {
-        let directory = Directory::capture(root)?;
+        let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.connect_review()?;
         let actions = [
@@ -406,6 +406,59 @@ impl Session {
             .map(|attempt| (attempt.task_id.clone(), attempt.run.get()))
             .collect())
     }
+    pub fn verify_repeat(&mut self, view: &ResultView) -> Result<()> {
+        self.check()?;
+        let original = &view.summary;
+        ensure!(
+            self.connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|cap| cap == "review.checkout"),
+            "Checkout verification unavailable"
+        );
+        let checkout = original.checkout.as_ref().context("Missing checkout")?;
+        ensure!(
+            original.project_id == self.project
+                && Path::new(&checkout.project_root) == self.root
+                && original.repository_id.as_ref() == Some(&self.repository)
+                && original.root_identity.is_some()
+                && matches!(
+                    (
+                        original.mode.as_str(),
+                        checkout.worktree == checkout.project_root
+                    ),
+                    ("shared", true) | ("isolated", false)
+                ),
+            "Wrong checkout"
+        );
+        let current = self
+            .connection
+            .client
+            .call(wire::Get {
+                project_id: self.project.clone(),
+                task_id: original.task_id.clone(),
+                run: original.run,
+            })
+            .map_err(review_error)?;
+        self.check()?;
+        let fresh = current.checkout.as_ref().context("Unregistered checkout")?;
+        ensure!(
+            current.project_id == self.project
+                && current.revision.0 == original.revision.0
+                && current.rules_revision.0 == original.rules_revision.0
+                && current.repository_id == original.repository_id
+                && saved_summary(&current)? == saved_summary(original)?
+                && fresh.project_root == checkout.project_root
+                && fresh.worktree == checkout.worktree
+                && fresh.branch == checkout.branch
+                && fresh.base_sha == checkout.base_sha
+                && fresh.head_sha == checkout.head_sha,
+            "Checkout changed"
+        );
+        Ok(())
+    }
+
     pub fn load(&mut self, task: &str, run: u32) -> Result<ResultView> {
         self.refresh()?;
         ensure!(

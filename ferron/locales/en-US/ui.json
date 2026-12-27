@@ -71,6 +71,8 @@
   "ui-hub-fixture-test": "Run local test",
   "ui-hub-fixture-preview": "Send failure and unsaved sample for preview",
   "ui-hub-fixture-start": "Confirm test run",
+  "ui-hub-review-symbol": "Choose symbol",
+  "ui-hub-review-check-ssh": "Verify and open SSH copy for a manual check",
   "ui-hub-fixture-repeat": "Repeat in task copy",
   "ui-hub-review-stale": "Snapshot changed. Select the attempt again.",
   "ui-hub-review-unknown": "Outcome unknown. Check the receipt again or inspect the history.",
