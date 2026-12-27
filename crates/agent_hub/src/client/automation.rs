@@ -106,7 +106,7 @@ fn same_job(a: &Job, b: &Job) -> bool {
 pub fn permitted(scope: Scope, job: &Job, method: &str) -> bool {
     if !job.verified
         || job.stale
-        || job.policy == "local"
+        || !matches!(job.policy.as_str(), "manual" | "automatic" | "local")
         || !matches!(
             job.status.as_str(),
             "pending"
@@ -137,10 +137,7 @@ pub fn permitted(scope: Scope, job: &Job, method: &str) -> bool {
         }
         "automation.stop" => {
             scope == Scope::Manage
-                && matches!(
-                    job.status.as_str(),
-                    "pending" | "queued" | "running" | "review" | "publishing"
-                )
+                && matches!(job.status.as_str(), "pending" | "queued" | "running")
         }
         "automation.create_task" => {
             scope == Scope::Manage
@@ -222,6 +219,29 @@ impl Proposal {
             "Changed review"
         );
         Ok(())
+    }
+    fn resolved(&self, job: &Job) -> bool {
+        let Choice::Publish(edits) = &self.choice else {
+            return false;
+        };
+        same_job(&self.job, job)
+            && job.verified
+            && !job.stale
+            && job.author == self.job.author
+            && job.policy == self.job.policy
+            && job.revision.0 > self.job.revision.0
+            && matches!(
+                job.status.as_str(),
+                "review" | "done" | "failed" | "cancelled"
+            )
+            && edits.iter().all(|edit| {
+                job.findings.get(edit.index).is_some_and(|item| {
+                    item.index == edit.index
+                        && item.position == edit.position
+                        && item.body == edit.body
+                        && matches!(item.state.as_str(), "published" | "failed")
+                })
+            })
     }
     fn check_draft(&self, receipt: &Receipt) -> Result<()> {
         ensure!(
@@ -372,6 +392,15 @@ impl Session {
             job.stale = true;
             job.allowed_actions.clear();
         }
+        if let Some((_, proposal)) = self.pending()?
+            && proposal.resolved(&job)
+        {
+            self.receipts
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Receipt lock"))?
+                .retain(|item| item.proposal.operation != proposal.operation);
+        }
         Ok(job)
     }
     fn matches(&self, item: &Outstanding) -> bool {
@@ -432,7 +461,7 @@ impl Session {
         if let Ok(receipt) = &result {
             proposal.check_draft(receipt)?;
         }
-        if result.is_ok()
+        if result.is_ok() && !matches!(proposal.choice(), Choice::Publish(_))
             || matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
         {
             self.receipts
@@ -535,6 +564,35 @@ mod tests {
         changed = original.clone();
         changed.allowed_actions.clear();
         assert!(proposal.check(&changed).is_err());
+        Ok(())
+    }
+    #[test]
+    fn accepted_publication_waits_for_each_result() -> Result<()> {
+        let job = example("2")?;
+        let proposal = Proposal::new(Scope::Publish, &job, edits(&job))?;
+        let mut partial = example("4")?;
+        assert!(!proposal.resolved(&partial));
+        partial.findings.get_mut(1).context("missing")?.state = "failed".into();
+        assert!(proposal.resolved(&partial));
+        partial
+            .findings
+            .get_mut(1)
+            .context("missing")?
+            .body
+            .push('!');
+        assert!(!proposal.resolved(&partial));
+        Ok(())
+    }
+    #[test]
+    fn local_policy_allows_management_only() -> Result<()> {
+        let mut job = example("5")?;
+        job.policy = "local".into();
+        job.status = "review".into();
+        assert!(permitted(Scope::Manage, &job, "automation.create_task"));
+        job.status = "running".into();
+        job.allowed_actions.push("automation.stop".into());
+        assert!(permitted(Scope::Manage, &job, "automation.stop"));
+        assert!(!permitted(Scope::Read, &job, "automation.stop"));
         Ok(())
     }
     #[test]
