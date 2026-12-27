@@ -263,6 +263,8 @@
   "ui-hub-task-finish-manual-review": "Finish manual review",
   "ui-hub-task-receipt-found": "Receipt found",
   "ui-hub-task-task-options": "Task options",
+  "ui-hub-task-options-inherit": "Leave mode and effort empty to inherit them. Use the available model or leave it empty.",
+  "ui-hub-task-options-rejected": "Cannot verify task options. Check the agent and model. Leave mode and effort empty.",
   "ui-hub-task-save-task-options": "Save task options",
   "ui-hub-task-all-tasks": "All tasks",
   "ui-hub-task-waiting": "Waiting",

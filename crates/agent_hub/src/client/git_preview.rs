@@ -309,10 +309,7 @@ impl Stand {
         if explicit_model {
             let mut options = default_options();
             options.model = Some(selected.model.clone().context("Unknown model")?);
-            ensure!(
-                hub_protocol::context::configured(&selected.backend, &options),
-                "Unsupported model"
-            );
+            ensure!(selected.supports_options(&options), "Unsupported model");
         }
         self.explicit_model = explicit_model;
         self.selected = Some(selected);
@@ -907,7 +904,10 @@ impl Stand {
             "Agent changed"
         );
         if let Some(task) = &self.existing {
-            ensure!(task.agent == selection.backend, "Wrong agent");
+            ensure!(
+                task.agent == selection.backend && selection.supports_options(&task.options),
+                "Wrong agent or options"
+            );
             return Ok((task.agent.clone(), task.options.clone()));
         }
         let mut options = default_options();
@@ -1197,7 +1197,7 @@ impl Stand {
         let selection = self
             .agents
             .iter()
-            .find(|item| item.backend == agent)
+            .find(|item| item.backend == agent && item.supports_options(&options))
             .context("Agent unavailable")?;
         self.selected = Some(selection.clone());
         self.existing = Some(ExistingTask {
@@ -1655,7 +1655,7 @@ fn unique_attempt<'a>(
     Ok(Some(entry))
 }
 
-fn selected_options(options: hub_protocol::TaskOptions) -> hub_protocol::TaskOptions {
+pub(super) fn selected_options(options: hub_protocol::TaskOptions) -> hub_protocol::TaskOptions {
     hub_protocol::TaskOptions {
         model: options.model.filter(|value| !value.is_empty()),
         mode: options.mode.filter(|value| !value.is_empty()),
@@ -1688,6 +1688,71 @@ fn default_options() -> hub_protocol::TaskOptions {
         effort: None,
     }
 }
+pub(super) fn verify_edit_options(
+    connection: &mut Connection,
+    project: &Resolved,
+    edit: &hub_protocol::Edit,
+) -> Result<()> {
+    let Some(options) = edit.options.clone() else {
+        return Ok(());
+    };
+    let detail = connection
+        .client
+        .call(GetTask {
+            project_id: project.project_id.clone(),
+            task_id: edit.task_id.clone(),
+        })
+        .map_err(failure)?;
+    ensure!(
+        detail.project_id == project.project_id
+            && edit.project_id == project.project_id
+            && detail.task.task_id == edit.task_id
+            && detail.task.revision.0 == edit.expected_revision.0
+            && detail
+                .task
+                .allowed_actions
+                .iter()
+                .any(|name| name == "tasks.edit"),
+        "Task changed"
+    );
+    let backend = detail.backend.context("Missing agent")?;
+    let options = selected_options(options);
+    ensure!(
+        available_agents(connection, project)?
+            .iter()
+            .any(|item| item.backend == backend && item.supports_options(&options)),
+        "Unsupported options"
+    );
+    Ok(())
+}
+
+#[test]
+fn configured_options_require_the_available_model() -> Result<()> {
+    let mut agent: hub_protocol::AgentInfo = serde_json::from_value(serde_json::json!({
+        "backend":"codex","cli":"/test/codex","state":"available","model":"a".repeat(128)
+    }))?;
+    let mut options = default_options();
+    assert!(agent.supports_options(&options));
+    options.model = agent.model.clone();
+    assert!(agent.supports_options(&options));
+    options.mode = Some("read-only".into());
+    assert!(!agent.supports_options(&options));
+    options.mode = Some("on-request".into());
+    assert!(!agent.supports_options(&options));
+    options.mode = None;
+    options.effort = Some("high".into());
+    assert!(!agent.supports_options(&options));
+    options.effort = None;
+    options.model = Some("another".into());
+    assert!(!agent.supports_options(&options));
+    for name in ["a".repeat(129), "b+name".into(), "-x".into()] {
+        agent.model = Some(name);
+        options.model = agent.model.clone();
+        assert!(!agent.supports_options(&options));
+    }
+    Ok(())
+}
+
 pub(super) fn available_agents(
     connection: &mut Connection,
     project: &Resolved,
@@ -1728,7 +1793,7 @@ pub(super) fn selectable(agents: Vec<hub_protocol::AgentInfo>) -> Vec<hub_protoc
                 .is_some_and(|cli| Path::new(cli).is_absolute() && !cli.contains(char::is_control))
                 && agent.state == "available"
                 && agent.authorization.as_deref() != Some("unauthorized")
-                && hub_protocol::context::configured(&agent.backend, &default_options())
+                && agent.supports_options(&default_options())
         })
         .collect()
 }

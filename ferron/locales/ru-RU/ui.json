@@ -263,6 +263,8 @@
   "ui-hub-task-finish-manual-review": "Завершить ручную сверку",
   "ui-hub-task-receipt-found": "Квитанция найдена",
   "ui-hub-task-task-options": "Параметры задачи",
+  "ui-hub-task-options-inherit": "Оставьте режим и усилие пустыми для наследования. Укажите доступную модель или оставьте поле пустым.",
+  "ui-hub-task-options-rejected": "Не удалось подтвердить параметры. Проверьте исполнителя и модель. Оставьте режим и усилие пустыми.",
   "ui-hub-task-save-task-options": "Сохранить параметры задачи",
   "ui-hub-task-all-tasks": "Все задачи",
   "ui-hub-task-waiting": "Ожидание",

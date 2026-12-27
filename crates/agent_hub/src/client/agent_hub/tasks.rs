@@ -814,6 +814,15 @@ impl Worker {
         if automatic && let Command::Lookup(query) | Command::LookupCreation(query) = &mut command {
             query.project_id = project.project_id.clone();
         }
+        if let Command::Edit(edit) = &command
+            && edit.options.is_some()
+            && connection.configured_context()
+        {
+            if super::super::git_preview::verify_edit_options(connection, project, edit).is_err() {
+                return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
+            }
+            self.check()?;
+        }
         let selection_task = match &command {
             Command::Start(request) => {
                 Some((request.task_id.clone(), request.expected_revision.0, None))

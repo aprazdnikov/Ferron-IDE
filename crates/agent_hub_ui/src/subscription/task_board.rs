@@ -278,9 +278,13 @@ impl Fields {
     fn from_reply(reply: GetTaskReply) -> Self {
         Self {
             prompt: reply.prompt,
-            options: reply
-                .options
-                .and_then(|options| Some([options.model?, options.mode?, options.effort?])),
+            options: reply.options.map(|options| {
+                [
+                    options.model.unwrap_or_default(),
+                    options.mode.unwrap_or_default(),
+                    options.effort.unwrap_or_default(),
+                ]
+            }),
         }
     }
     fn describe(&self, cx: &App) -> String {
@@ -1690,7 +1694,11 @@ let root = std::path::Path::new(&copy.actual_root);
                                     error: kind,
                                 });
                             }
-                            Some(reason(kind))
+                            if kind == Kind::Unsupported && matches!(control, Control::SaveOptions | Control::OptionField(_)) && snapshot.configured_context {
+                                Some("Cannot verify task options. Check the agent and model. Leave mode and effort empty.")
+                            } else {
+                                Some(reason(kind))
+                            }
                         }
                     };
                     cx.notify()
@@ -2958,6 +2966,9 @@ impl Render for Board {
                         ),
                     );
                     if self.options_open {
+                        if snapshot.configured_context {
+                            body = body.child(Label::new(label("Leave mode and effort empty to inherit them. Use the available model or leave it empty.")));
+                        }
                         for (index, (name, editor)) in
                             FIELDS.into_iter().zip(&self.fields).enumerate()
                         {
