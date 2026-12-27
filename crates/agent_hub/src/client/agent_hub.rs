@@ -1498,7 +1498,7 @@ while True:
             rules_revision: wire::Counter(1),
             preview_id: "preview".into(),
         });
-        let _result = session.submit(snapshot.clone(), start);
+        let _result = session.submit(snapshot, start);
         let sent: Value = wire::read(&mut server.0)?;
         assert_eq!(sent["method"], "tasks.start");
         let mut owner = if disconnect {
