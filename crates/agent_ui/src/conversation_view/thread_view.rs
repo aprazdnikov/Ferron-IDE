@@ -1037,6 +1037,7 @@ impl ThreadView {
         agent_icon_from_external_svg: Option<SharedString>,
         agent_id: AgentId,
         agent_display_name: SharedString,
+        hub_task: Option<String>,
         workspace: WeakEntity<Workspace>,
         entry_view_state: Entity<EntryViewState>,
         config_options_view: Option<Entity<ConfigOptionsView>>,
@@ -1073,7 +1074,12 @@ impl ThreadView {
         }));
 
         let has_slash_completions = session_capabilities.read().has_slash_completions();
-        let placeholder = placeholder_text(agent_display_name.as_ref(), has_slash_completions);
+        let placeholder = placeholder_text(
+            agent_display_name.as_ref(),
+            has_slash_completions,
+            hub_task.as_deref(),
+            settings::UiLanguage::current(cx),
+        );
 
         let mut should_auto_submit = false;
         let mut show_external_source_prompt_warning = false;

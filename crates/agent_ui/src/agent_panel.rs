@@ -6319,7 +6319,17 @@ impl AgentPanel {
             .justify_between();
 
         let empty_thread_title = matches!(mode, ToolbarMode::EmptyThread).then(|| {
-            Label::new(format!("New {} Thread", selected_agent_label))
+            let title = self
+                .active_conversation_view()
+                .and_then(|view| view.read(cx).hub_task_id())
+                .map(|task| {
+                    format!(
+                        "{} #{task}",
+                        settings::UiLanguage::label(cx, "New Agent Hub chat")
+                    )
+                })
+                .unwrap_or_else(|| format!("New {} Thread", selected_agent_label));
+            Label::new(title)
                 .color(Color::Muted)
                 .truncate()
                 .into_any_element()

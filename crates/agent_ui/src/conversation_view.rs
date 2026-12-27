@@ -856,6 +856,18 @@ pub struct ConversationView {
 }
 
 impl ConversationView {
+    pub(crate) fn hub_task_id(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            self.agent
+                .clone()
+                .downcast::<agent_servers::HubAgentServer>()
+                .map(|server| server.chat.task_id().to_owned())
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     fn agent_display_name(&self, connection: &dyn AgentConnection, cx: &App) -> SharedString {
         let id = self.agent.agent_id();
         self.agent_server_store
@@ -1873,6 +1885,7 @@ impl ConversationView {
                 agent_icon_from_external_svg,
                 agent_id,
                 agent_display_name,
+                self.hub_task_id(),
                 self.workspace.clone(),
                 entry_view_state,
                 config_options_view,
@@ -2450,8 +2463,12 @@ impl ConversationView {
                             session_capabilities.set_available_skills(available_skills);
                             session_capabilities.has_slash_completions()
                         };
-                        let new_placeholder =
-                            placeholder_text(agent_display_name.as_ref(), has_slash_completions);
+                        let new_placeholder = placeholder_text(
+                            agent_display_name.as_ref(),
+                            has_slash_completions,
+                            self.hub_task_id().as_deref(),
+                            settings::UiLanguage::current(cx),
+                        );
                         thread_view.message_editor.update(cx, |editor, cx| {
                             editor.set_placeholder_text(&new_placeholder, window, cx);
                         });
@@ -4020,7 +4037,22 @@ fn native_available_skills(
         .collect()
 }
 
-fn placeholder_text(agent_name: &str, has_commands: bool) -> String {
+fn placeholder_text(
+    agent_name: &str,
+    has_commands: bool,
+    hub_task: Option<&str>,
+    language: settings::UiLanguage,
+) -> String {
+    if let Some(task) = hub_task {
+        let message = language.translate("Message Agent Hub");
+        let context = language.translate("@ to include context");
+        return if has_commands {
+            let commands = language.translate("/ for commands");
+            format!("{message} #{task} — {context}, {commands}")
+        } else {
+            format!("{message} #{task} — {context}")
+        };
+    }
     if agent_name == agent::ZED_AGENT_ID.as_ref() {
         format!(
             "Message the {}, @ to include context, / for commands",
