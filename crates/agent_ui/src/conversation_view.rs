@@ -2386,13 +2386,15 @@ impl ConversationView {
                 }
             }
             AcpThreadEvent::ConnectionLost => {
-                self.handle_load_error(
-                    LoadError::Other(
-                        "Agent connection lost. Reconnect to restore the conversation.".into(),
-                    ),
-                    window,
-                    cx,
-                );
+                let message = if self.hub_task_id().is_some() {
+                    settings::UiLanguage::label(
+                        cx,
+                        "Connection to Agent Hub lost. Check access before reconnecting.",
+                    )
+                } else {
+                    "Agent connection lost. Reconnect to restore the conversation."
+                };
+                self.handle_load_error(LoadError::Other(message.into()), window, cx);
             }
             AcpThreadEvent::LoadError(error) => {
                 thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));

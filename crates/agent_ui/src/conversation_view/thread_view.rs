@@ -741,6 +741,7 @@ pub struct ThreadView {
     pub agent_icon_from_external_svg: Option<SharedString>,
     pub agent_id: AgentId,
     pub agent_display_name: SharedString,
+    is_hub_chat: bool,
     pub focus_handle: FocusHandle,
     pub workspace: WeakEntity<Workspace>,
     pub entry_view_state: Entity<EntryViewState>,
@@ -1360,6 +1361,7 @@ impl ThreadView {
             agent_icon_from_external_svg,
             agent_id,
             agent_display_name,
+            is_hub_chat: hub_task.is_some(),
             workspace,
             entry_view_state,
             title_editor,
@@ -2041,6 +2043,13 @@ impl ThreadView {
             if !thread.uses_reported_activity() {
                 return None;
             }
+            let connection_label = |text: &'static str| {
+                if self.is_hub_chat {
+                    settings::UiLanguage::label(cx, text)
+                } else {
+                    text
+                }
+            };
             thread
                 .recoverable_submissions()
                 .filter(|(submission_id, record)| {
@@ -2059,13 +2068,13 @@ impl ThreadView {
                                 false,
                             ),
                             SubmissionState::Disconnected { receipt: Some(_) } => (
-                                "Connection lost".into(),
-                                Some("The agent accepted this message, then the connection was lost.".into()),
+                                connection_label("Connection lost").into(),
+                                Some(connection_label("The agent accepted this message, then the connection was lost.").into()),
                                 true,
                             ),
                             SubmissionState::Disconnected { receipt: None } => (
-                                "Connection lost".into(),
-                                Some("The agent may already have acted on this message. Sending it again could run the same work twice.".into()),
+                                connection_label("Connection lost").into(),
+                                Some(connection_label("The agent may already have acted on this message. Sending it again could run the same work twice.").into()),
                                 true,
                             ),
                             SubmissionState::Failed(error) => (
