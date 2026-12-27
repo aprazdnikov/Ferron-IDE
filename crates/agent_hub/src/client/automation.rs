@@ -1,9 +1,9 @@
+use super::ssh::Location as Directory;
 use super::{
     connection::{Connection, Endpoint},
     git_preview::failure,
     review::grant,
 };
-use super::ssh::Location as Directory;
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol::g08::*;
 use hub_protocol::{Kind, OperationId, ProjectId, Welcome};

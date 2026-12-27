@@ -272,13 +272,26 @@ impl Tab {
             HubIndicators::replace(self.owner, None, cx);
             return;
         };
+        let source = self.source.read(cx);
+        let remote = source.project.read(cx).is_remote();
+        let selection = source.working_selection(cx);
         let mut paths = HubPaths::default();
         for repo in state
             .attached
             .iter()
             .flat_map(|catalog| &catalog.repositories)
         {
-            if !self.copies.iter().any(|(id, _)| id == &repo.repository_id) {
+            if remote {
+                if !selection
+                    .as_ref()
+                    .zip(self.task.as_deref())
+                    .is_some_and(|(selection, task)| {
+                        state.ssh_copy_confirmed(&selection.canonical_root, task, repo)
+                    })
+                {
+                    continue;
+                }
+            } else if !self.copies.iter().any(|(id, _)| id == &repo.repository_id) {
                 continue;
             }
             paths.roots.push(repo.root.clone().into());
@@ -294,6 +307,12 @@ impl Tab {
                     observed_ms: change.observed_at.0,
                 };
                 if change.source == "git"
+                    && self.task.as_ref() == Some(&change.task_id)
+                    && !change.path.chars().any(char::is_control)
+                    && !change
+                        .path
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
                     && HubIndicators::now_ms()
                         .and_then(|now| observation.age(now))
                         .is_some()
@@ -322,45 +341,98 @@ impl Tab {
         }
         HubIndicators::replace(self.owner, Some(paths), cx);
     }
-    #[cfg(target_arch="x86_64")]
-    fn visit_remote(&mut self,id:String,in_copy:bool,relative:Option<String>,window:&mut Window,cx:&mut Context<Self>){
-        if self.busy || !self.current(cx){return;}
-        let Some(state)=&self.state else{return;};
-        let Some(catalog)=state.attached.as_ref().or(state.catalog.as_ref()) else{return;};
-        let Some(repository)=catalog.repositories.iter().find(|repo|repo.repository_id==id).cloned() else{return;};
-        let Some(mut session)=self.session.take() else{return;};
-        let task=self.task.clone();
-        self.busy=true;
-        cx.spawn_in(window,async move |this,cx|{
-            let (session,result)=cx.background_spawn(async move {
-                let paths=(||{
-                    let current=session.read(task.as_deref())?;
-                    let fresh=current.attached.as_ref().or(current.catalog.as_ref()).and_then(|list|list.repositories.iter().find(|repo|repo.repository_id==id)).ok_or_else(||anyhow::anyhow!("Repository unavailable"))?;
-                    anyhow::ensure!(fresh.root==repository.root && fresh.worktree==repository.worktree && fresh.base_sha==repository.base_sha && fresh.branch==repository.branch,"SSH worktree changed");
-                    let root=if in_copy {fresh.worktree.as_deref().ok_or_else(||anyhow::anyhow!("No worktree"))?}else{&fresh.root};
-                    let mut paths=vec![std::path::PathBuf::from(root)];
-                    if let Some(path)=relative{
-                        anyhow::ensure!(!Path::new(&path).is_absolute() && fresh.changes.iter().any(|change|change.path==path),"Changed SSH file");
-                        paths.push(Path::new(root).join(path));
-                    }
-                    anyhow::Ok(paths)
-                })();
-                (session,paths)
-            }).await;
-            let opened=async {
-                let opening=this.update_in(cx,|this,window,cx|{
-                    anyhow::ensure!(this.current(cx),"Project changed");
-                    this.session=Some(session);
-                    Subscription::visit_remote(&this.source,result?,window,cx)
+    #[cfg(target_arch = "x86_64")]
+    fn visit_remote(
+        &mut self,
+        id: String,
+        in_copy: bool,
+        relative: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || !self.current(cx) {
+            return;
+        }
+        let Some(state) = &self.state else {
+            return;
+        };
+        let Some(catalog) = state.attached.as_ref().or(state.catalog.as_ref()) else {
+            return;
+        };
+        let Some(repository) = catalog
+            .repositories
+            .iter()
+            .find(|repo| repo.repository_id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(mut session) = self.session.take() else {
+            return;
+        };
+        let task = self.task.clone();
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let (session, result) = cx
+                .background_spawn(async move {
+                    let paths = (|| {
+                        let current = session.read(task.as_deref())?;
+                        let fresh = current
+                            .attached
+                            .as_ref()
+                            .or(current.catalog.as_ref())
+                            .and_then(|list| {
+                                list.repositories
+                                    .iter()
+                                    .find(|repo| repo.repository_id == id)
+                            })
+                            .ok_or_else(|| anyhow::anyhow!("Repository unavailable"))?;
+                        anyhow::ensure!(
+                            fresh.root == repository.root
+                                && fresh.worktree == repository.worktree
+                                && fresh.base_sha == repository.base_sha
+                                && fresh.branch == repository.branch,
+                            "SSH worktree changed"
+                        );
+                        let root = if in_copy {
+                            fresh
+                                .worktree
+                                .as_deref()
+                                .ok_or_else(|| anyhow::anyhow!("No worktree"))?
+                        } else {
+                            &fresh.root
+                        };
+                        let mut paths = vec![std::path::PathBuf::from(root)];
+                        if let Some(path) = relative {
+                            anyhow::ensure!(
+                                !Path::new(&path).is_absolute()
+                                    && fresh.changes.iter().any(|change| change.path == path),
+                                "Changed SSH file"
+                            );
+                            paths.push(Path::new(root).join(path));
+                        }
+                        anyhow::Ok(paths)
+                    })();
+                    (session, paths)
+                })
+                .await;
+            let opened = async {
+                let opening = this.update_in(cx, |this, window, cx| {
+                    anyhow::ensure!(this.current(cx), "Project changed");
+                    this.session = Some(session);
+                    Subscription::visit_remote(&this.source, result?, window, cx)
                 })??;
                 opening.await
-            }.await;
-            this.update(cx,|this,cx|{
-                this.busy=false;
-                this.error=opened.err().map(|_|"Copy unavailable or replaced");
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.error = opened.err().map(|_| "Copy unavailable or replaced");
                 cx.notify();
-            }).log_err();
-        }).detach();
+            })
+            .log_err();
+        })
+        .detach();
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -391,7 +463,7 @@ impl Tab {
         let Some(selection) = source.working_selection(cx) else {
             return;
         };
-        let remote=selection.machine!="local";
+        let remote = selection.machine != "local";
         let root = selection.canonical_root.clone();
         let valid = self.valid.clone();
         if !matches!(action, Action::Poll) {
@@ -595,12 +667,14 @@ impl Tab {
                         if copies.iter().any(|(existing, _)| existing == id) {
                             continue;
                         }
-                        if !remote && let Ok(binding) = Repository::capture(
-                            &root,
-                            id,
-                            Path::new(&repo.root),
-                            repo.worktree.as_deref().map(Path::new),
-                        ) {
+                        if !remote
+                            && let Ok(binding) = Repository::capture(
+                                &root,
+                                id,
+                                Path::new(&repo.root),
+                                repo.worktree.as_deref().map(Path::new),
+                            )
+                        {
                             copies.push((id.clone(), binding));
                         }
                     }
@@ -677,7 +751,11 @@ impl Tab {
                         if error.is::<agent_hub::client::git_preview::AccessRefused>()
                             || error.to_string() == "Access denied" =>
                     {
-                        this.error = Some(if this.source.read(cx).project.read(cx).is_remote(){"Remote Hub did not grant the requested permissions."}else{"Desktop did not grant the requested permissions."})
+                        this.error = Some(if this.source.read(cx).project.read(cx).is_remote() {
+                            "Remote Hub did not grant the requested permissions."
+                        } else {
+                            "Desktop did not grant the requested permissions."
+                        })
                     }
                     Err(_) => {
                         this.error =
@@ -740,12 +818,14 @@ impl Render for Tab {
             Button::new(("teams", index), title)
                 .tab_index(index as isize)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    #[cfg(target_arch="x86_64")]
-                    if let Action::Open(id,copy,path)=&action && !this.source.read(cx).project.read(cx).is_local(){
-                        this.visit_remote(id.clone(),*copy,path.clone(),window,cx);
+                    #[cfg(target_arch = "x86_64")]
+                    if let Action::Open(id, copy, path) = &action
+                        && !this.source.read(cx).project.read(cx).is_local()
+                    {
+                        this.visit_remote(id.clone(), *copy, path.clone(), window, cx);
                         return;
                     }
-                    this.act(action.clone(),cx)
+                    this.act(action.clone(), cx)
                 }))
         };
         if let Some(error) = self.error {
@@ -789,9 +869,18 @@ impl Render for Tab {
             ));
         if let Some(office) = &state.office {
             if !office.enabled {
-                body = body.child(Label::new(tr(if self.source.read(cx).project.read(cx).is_remote(){"Teams are disabled on the remote Hub."}else{"Teams are disabled in Hub Desktop."})));
+                body = body.child(Label::new(tr(
+                    if self.source.read(cx).project.read(cx).is_remote() {
+                        "Teams are disabled on the remote Hub."
+                    } else {
+                        "Teams are disabled in Hub Desktop."
+                    },
+                )));
             }
-            if self.source.read(cx).project.read(cx).is_local() && office.enabled && allows(&office.allowed_actions, "desktop.open") {
+            if self.source.read(cx).project.read(cx).is_local()
+                && office.enabled
+                && allows(&office.allowed_actions, "desktop.open")
+            {
                 body = body.child(button(tr("Open office").into(), Action::Office));
             }
         }
@@ -910,14 +999,25 @@ impl Render for Tab {
                     .toggle_state(self.full_ids),
             );
         }
-        if state.attached.is_some() {
-            body = body.child(
-                button(
-                    tr("Show file indicators").into(),
-                    Action::Edit(Edit::Indicators),
-                )
-                .toggle_state(self.markers),
-            );
+        if let Some(attached) = &state.attached {
+            if self.source.read(cx).project.read(cx).is_remote()
+                && !self.task.as_deref().is_some_and(|task| {
+                    attached
+                        .repositories
+                        .iter()
+                        .any(|repo| state.ssh_copy_confirmed(&parent, task, repo))
+                })
+            {
+                body=body.child(Label::new(tr("File indicators require a working copy confirmed by the remote Hub for this task.")));
+            } else {
+                body = body.child(
+                    button(
+                        tr("Show file indicators").into(),
+                        Action::Edit(Edit::Indicators),
+                    )
+                    .toggle_state(self.markers),
+                );
+            }
         }
         if let (Some(task), Some(attached), Some(catalog)) =
             (&self.task, &state.attached, &state.catalog)
@@ -1318,7 +1418,9 @@ impl Render for Tab {
                     repo.branch.as_deref().unwrap_or("—"),
                     repo.base_sha.as_deref().unwrap_or("—")
                 )));
-                if !self.source.read(cx).project.read(cx).is_local() || self.copies.iter().any(|(key, _)| key == id) {
+                if !self.source.read(cx).project.read(cx).is_local()
+                    || self.copies.iter().any(|(key, _)| key == id)
+                {
                     body = body.child(button(
                         tr("Open original repository").into(),
                         Action::Open(id.clone(), false, None),
@@ -1347,7 +1449,10 @@ impl Render for Tab {
                     body = body.child(Label::new(tr("Incomplete change list")));
                 }
                 for change in &repo.changes {
-                    if repo.worktree.is_some() && (!self.source.read(cx).project.read(cx).is_local() || self.copies.iter().any(|(key, _)| key == id)) {
+                    if repo.worktree.is_some()
+                        && (!self.source.read(cx).project.read(cx).is_local()
+                            || self.copies.iter().any(|(key, _)| key == id))
+                    {
                         body = body.child(button(
                             change.path.clone(),
                             Action::Open(id.clone(), true, Some(change.path.clone())),
@@ -1614,6 +1719,9 @@ async fn indicator_cleared_on_disconnect(cx: &mut gpui::TestAppContext) {
     });
     cx.run_until_parked();
     cx.update(|cx| {
+        let source = self.source.read(cx);
+        let remote = source.project.read(cx).is_remote();
+        let selection = source.working_selection(cx);
         let mut paths = HubPaths::default();
         paths.changes.insert(
             "/project/src/main.rs".into(),

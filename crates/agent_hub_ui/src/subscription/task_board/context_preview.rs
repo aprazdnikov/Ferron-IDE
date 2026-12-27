@@ -1115,14 +1115,16 @@ impl Board {
                                     return None;
                                 }
                             };
-                            if this.source.read(cx).project.read(cx).is_local() && let Err(message) = this.track_sources(
-                                &draft,
-                                &id,
-                                &plan.context.target.actual_root,
-                                plan.context.target.branch.clone(),
-                                command.operation(),
-                                &snapshot,
-                            ) {
+                            if this.source.read(cx).project.read(cx).is_local()
+                                && let Err(message) = this.track_sources(
+                                    &draft,
+                                    &id,
+                                    &plan.context.target.actual_root,
+                                    plan.context.target.branch.clone(),
+                                    command.operation(),
+                                    &snapshot,
+                                )
+                            {
                                 this.message = Some(message);
                                 return None;
                             }
@@ -1835,7 +1837,11 @@ impl Board {
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         use workspace::ferron::HubSources;
-        if !self.source.read(cx).project.read(cx).is_local(){return Err(CHANGED);}
+        if !self.source.read(cx).project.read(cx).is_local() {
+            return Err(
+                "Local Git actions and editor context are unavailable over SSH. Enter the instructions directly in the remote task.",
+            );
+        }
         let snapshot = self.snapshot(cx).ok_or(CHANGED)?;
         if self.busy || self.queues.open || self.inbox.is_some() {
             return Err(CHANGED);

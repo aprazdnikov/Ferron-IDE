@@ -1,11 +1,10 @@
+use super::ssh::{Link, Location as Directory, Notify};
 use crate::{
     Selection,
     discovery::{Installation, configure_isolated},
-
     policy::{Access, Channel},
     protocol,
 };
-use super::ssh::{Location as Directory,Link,Notify};
 use anyhow::{Context, Result, bail, ensure};
 use hub_protocol::{Kind, Welcome};
 use rustix::{
@@ -312,7 +311,7 @@ impl Connection {
             buffered,
             events,
             _bridge: None,
-            notify:None,
+            notify: None,
             welcome,
         })
     }
@@ -398,23 +397,44 @@ impl Endpoint {
         Self::new(profile, home, None)
     }
 
-    pub(super) fn remote(link:Link)->Self {
-        let profile=link.identity();
-        let home=PathBuf::from(&profile);
-        Self{directory:Directory::Host(home.clone(),profile.clone()),home,profile,installed:None,link:Some(link),startup:Default::default()}
+    pub(super) fn remote(link: Link) -> Self {
+        let profile = link.identity();
+        let home = PathBuf::from(&profile);
+        Self {
+            directory: Directory::Host(home.clone(), profile.clone()),
+            home,
+            profile,
+            installed: None,
+            link: Some(link),
+            startup: Default::default(),
+        }
     }
-    pub fn profile_path(&self)->&Path {&self.home}
-    pub fn is_remote(&self)->bool {self.link.is_some()}
-    pub(super) fn guard(&self,path:&Path)->Result<Directory>{
-        if let Some(link)=&self.link{
+    pub fn profile_path(&self) -> &Path {
+        &self.home
+    }
+    pub fn is_remote(&self) -> bool {
+        self.link.is_some()
+    }
+    pub(super) fn guard(&self, path: &Path) -> Result<Directory> {
+        if let Some(link) = &self.link {
             link.validate()?;
-            ensure!(path==link.selection.canonical_root,"Wrong SSH project");
-            Ok(Directory::Host(path.into(),link.identity()))
-        }else{Directory::capture(path)}
+            ensure!(path == link.selection.canonical_root, "Wrong SSH project");
+            Ok(Directory::Host(path.into(), link.identity()))
+        } else {
+            Directory::capture(path)
+        }
     }
-    pub(super) fn profile_guard(&self,home:&Path)->Result<Directory>{
-        if self.is_remote(){ensure!(self.home==home,"Wrong SSH profile");Ok(self.directory.clone())}
-        else {ensure!(Self::working_profile().as_deref()==Some(home),"Wrong profile");Directory::capture(home)}
+    pub(super) fn profile_guard(&self, home: &Path) -> Result<Directory> {
+        if self.is_remote() {
+            ensure!(self.home == home, "Wrong SSH profile");
+            Ok(self.directory.clone())
+        } else {
+            ensure!(
+                Self::working_profile().as_deref() == Some(home),
+                "Wrong profile"
+            );
+            Directory::capture(home)
+        }
     }
     pub fn is_working(&self) -> bool {
         self.is_remote() || self.installed.is_some()
@@ -459,7 +479,7 @@ impl Endpoint {
             home: home.to_owned(),
             directory,
             startup,
-            link:None,
+            link: None,
         };
         endpoint.validate()?;
         Ok(endpoint)
@@ -469,7 +489,9 @@ impl Endpoint {
         self.profile == other.profile && self.directory.same_directory(&other.directory)
     }
     pub(super) fn validate(&self) -> Result<()> {
-        if let Some(link)=&self.link{return link.validate();}
+        if let Some(link) = &self.link {
+            return link.validate();
+        }
         let metadata = fs::symlink_metadata(&self.home)?;
         ensure!(
             self.directory.matches(&self.home)
@@ -494,7 +516,7 @@ impl Endpoint {
     }
 
     fn attach(&self) -> Result<Option<UnixStream>> {
-        ensure!(!self.is_remote(),"Local sockets disabled");
+        ensure!(!self.is_remote(), "Local sockets disabled");
         self.validate()?;
         let path = self.socket();
         let runtime = path.parent().context("Missing Hub runtime")?;
@@ -579,7 +601,8 @@ impl Endpoint {
 
     fn check_access(&self, access: &Access, selection: &Selection) -> Result<()> {
         ensure!(
-            !self.is_remote() && access.permits(selection, Channel::Hub)
+            !self.is_remote()
+                && access.permits(selection, Channel::Hub)
                 && selection.machine == "local"
                 && selection.profile == self.profile,
             "Hub access denied"
@@ -680,7 +703,9 @@ impl Endpoint {
     }
 
     pub(super) fn automation(&self) -> Result<Connection> {
-        if let Some(link)=&self.link{return link.open(false);}
+        if let Some(link) = &self.link {
+            return link.open(false);
+        }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         Connection::negotiate(
@@ -691,7 +716,14 @@ impl Endpoint {
         )
     }
     pub(super) fn office(&self, scope: Option<super::teams::Scope>) -> Result<Connection> {
-        if let Some(link)=&self.link{let connection=link.open(scope.is_some())?;ensure!(scope.is_none_or(|s|s.supported(connection.welcome())),Incompatible);return Ok(connection);}
+        if let Some(link) = &self.link {
+            let connection = link.open(scope.is_some())?;
+            ensure!(
+                scope.is_none_or(|s| s.supported(connection.welcome())),
+                Incompatible
+            );
+            return Ok(connection);
+        }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         Connection::negotiate(
@@ -703,7 +735,19 @@ impl Endpoint {
     }
 
     pub(super) fn extension(&self, feature: &'static str) -> Result<Connection> {
-        if let Some(link)=&self.link{ensure!(matches!(feature,"handoff"|"templates"),Incompatible);let connection=link.open(true)?;ensure!(connection.welcome().capabilities.iter().any(|name|name==feature),Incompatible);return Ok(connection);}
+        if let Some(link) = &self.link {
+            ensure!(matches!(feature, "handoff" | "templates"), Incompatible);
+            let connection = link.open(true)?;
+            ensure!(
+                connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == feature),
+                Incompatible
+            );
+            return Ok(connection);
+        }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         Connection::negotiate(
@@ -730,7 +774,11 @@ impl Endpoint {
     }
 
     pub(super) fn connect_configured(&self) -> Result<Connection> {
-        if let Some(link)=&self.link{let connection=link.open(true)?;ensure!(connection.configured_context(),Incompatible);return Ok(connection);}
+        if let Some(link) = &self.link {
+            let connection = link.open(true)?;
+            ensure!(connection.configured_context(), Incompatible);
+            return Ok(connection);
+        }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Hub unavailable")?;

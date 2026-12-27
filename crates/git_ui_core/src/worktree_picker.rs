@@ -2726,7 +2726,15 @@ pub async fn open_remote_worktree(
     workspace: gpui::WeakEntity<Workspace>,
     cx: &mut gpui::AsyncWindowContext,
 ) -> anyhow::Result<()> {
-    open_verified_remote_worktree(connection_options,paths,app_state,workspace,|_,_|Ok(()),cx).await
+    open_verified_remote_worktree(
+        connection_options,
+        paths,
+        app_state,
+        workspace,
+        |_, _| Ok(()),
+        cx,
+    )
+    .await
 }
 
 pub async fn open_verified_remote_worktree(
@@ -2780,7 +2788,7 @@ pub async fn open_verified_remote_worktree(
         return Ok(());
     };
 
-    cx.update(|_,cx|verify(&session,cx))??;
+    cx.update(|_, cx| verify(&session, cx))??;
     let new_project = cx.update(|_, cx| {
         project::Project::remote(
             session,

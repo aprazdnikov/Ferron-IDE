@@ -157,10 +157,7 @@ impl Stand {
         operation_id: OperationId,
         git_access: bool,
     ) -> Result<Self> {
-        ensure!(
-            endpoint.is_working(),
-            "Wrong profile"
-        );
+        ensure!(endpoint.is_working(), "Wrong profile");
         Self::authorize(
             endpoint.clone(),
             endpoint.profile_guard(home)?,
@@ -201,8 +198,8 @@ impl Stand {
                 actions: actions.clone(),
             })
             .map_err(failure)?;
-        let _pending=connection.pending(&request.request_id,&actions)?;
-        let client=&mut connection.client;
+        let _pending = connection.pending(&request.request_id, &actions)?;
+        let client = &mut connection.client;
         pending();
         let deadline = Instant::now() + Duration::from_secs(30);
         let grant = loop {
@@ -309,6 +306,19 @@ impl Stand {
             .iter()
             .any(|c| c == "context.enqueue")
     }
+    pub fn replace_remote(&mut self, endpoint: Endpoint) -> Result<()> {
+        ensure!(
+            endpoint.is_remote()
+                && self.endpoint.same_profile(&endpoint)
+                && endpoint
+                    .guard(Path::new(&self.project.actual_root))?
+                    .same_directory(&self.directory),
+            "SSH endpoint changed"
+        );
+        self.endpoint = endpoint;
+        Ok(())
+    }
+
     pub fn matches_project(&self, home: &Path, project: &Resolved) -> bool {
         self.matches_checkout(home) && recovery_project(&self.directory, project)
     }
@@ -956,7 +966,9 @@ impl Stand {
                     || (target.mode == "isolated" && root != copy)),
             "Wrong prepared root"
         );
-        if self.endpoint.is_remote(){return self.verify_target(target);}
+        if self.endpoint.is_remote() {
+            return self.verify_target(target);
+        }
         let pin = crate::review::transfer::RegisteredCopy::capture(root, copy)?;
         self.verify_target(target)?;
         ensure!(pin.matches(root, copy), "Changed checkout");
@@ -968,9 +980,17 @@ impl Stand {
         self.check()?;
         let root = Path::new(&self.project.actual_root);
         let copy = Path::new(&target.actual_root);
-        if self.endpoint.is_remote(){
+        if self.endpoint.is_remote() {
             super::ssh::checked_path(copy)?;
-            ensure!(target.repository_id==self.project.repository_id && !target.branch.is_empty() && matches!(target.sha.len(),40|64) && target.sha.bytes().all(|c|c.is_ascii_hexdigit()) && ((target.mode=="shared" && copy==root)||(target.mode=="isolated" && copy!=root)), "Unknown SSH checkout");
+            ensure!(
+                target.repository_id == self.project.repository_id
+                    && !target.branch.is_empty()
+                    && matches!(target.sha.len(), 40 | 64)
+                    && target.sha.bytes().all(|c| c.is_ascii_hexdigit())
+                    && ((target.mode == "shared" && copy == root)
+                        || (target.mode == "isolated" && copy != root)),
+                "Unknown SSH checkout"
+            );
             return Ok(());
         }
         smol::block_on(crate::review::transfer::verify_checkout(
@@ -1191,7 +1211,10 @@ impl Stand {
             );
             self.check_card(query, queue, git)?;
             if let Some(prepared) = git {
-                ensure!(self.endpoint.is_remote() || self.checkout.is_some(), "Missing prepared checkout");
+                ensure!(
+                    self.endpoint.is_remote() || self.checkout.is_some(),
+                    "Missing prepared checkout"
+                );
                 self.verify_target(prepared)?;
             }
         }
@@ -1283,7 +1306,10 @@ impl Stand {
         if self.working()
             && let Some(prepared) = git
         {
-            ensure!(self.endpoint.is_remote() || self.checkout.is_some(), "Missing prepared checkout");
+            ensure!(
+                self.endpoint.is_remote() || self.checkout.is_some(),
+                "Missing prepared checkout"
+            );
             self.verify_target(prepared)?;
         }
         validate_sources()?;

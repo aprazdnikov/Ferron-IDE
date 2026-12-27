@@ -235,9 +235,19 @@ impl Confirmation {
         &self.plan.prompt
     }
 }
-pub(super) trait RootGuard {fn matches(&self,path:&Path)->bool;}
-impl RootGuard for Directory {fn matches(&self,path:&Path)->bool{self.matches(path)}}
-impl RootGuard for super::ssh::Location {fn matches(&self,path:&Path)->bool{self.matches(path)}}
+pub(super) trait RootGuard {
+    fn matches(&self, path: &Path) -> bool;
+}
+impl RootGuard for Directory {
+    fn matches(&self, path: &Path) -> bool {
+        self.matches(path)
+    }
+}
+impl RootGuard for super::ssh::Location {
+    fn matches(&self, path: &Path) -> bool {
+        self.matches(path)
+    }
+}
 pub(super) fn grant(
     connection: &mut Connection,
     root: &Path,
@@ -258,8 +268,8 @@ pub(super) fn grant(
             actions: actions.clone(),
         })
         .map_err(failure)?;
-    let _pending=connection.pending(&request.request_id,&actions)?;
-    let client=&mut connection.client;
+    let _pending = connection.pending(&request.request_id, &actions)?;
+    let client = &mut connection.client;
     let deadline = Instant::now() + Duration::from_secs(60);
     let grant = loop {
         ensure!(

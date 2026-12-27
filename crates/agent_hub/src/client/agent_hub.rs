@@ -1,10 +1,6 @@
 use super::connection::{Connection, Endpoint, Launch};
 use crate::discovery::Installation;
-use crate::{
-    Selection,
-    memory::Directory,
-    policy::Access,
-};
+use crate::{Selection, memory::Directory, policy::Access};
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol as wire;
 use hub_protocol::{
@@ -63,7 +59,7 @@ pub struct State {
     pub phase: Phase,
     pub request: Option<String>,
     pub requested_actions: Vec<String>,
-    pub requests: std::collections::BTreeMap<String,Vec<String>>,
+    pub requests: std::collections::BTreeMap<String, Vec<String>>,
     pub welcome: Option<Arc<Welcome>>,
     pub agents: Option<Arc<[AgentInfo]>>,
     pub snapshot: Option<Arc<Snapshot>>,
@@ -75,7 +71,7 @@ impl State {
             phase,
             request: None,
             requested_actions: Vec::new(),
-            requests:Default::default(),
+            requests: Default::default(),
             welcome: None,
             agents: None,
             snapshot: None,
@@ -130,7 +126,11 @@ pub fn ssh_selection(ssh: &HubSsh, canonical_root: PathBuf) -> Selection {
 
 #[derive(Debug)]
 struct ProfileChanged;
-impl std::fmt::Display for ProfileChanged {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("SSH profile changed")}}
+impl std::fmt::Display for ProfileChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SSH profile changed")
+    }
+}
 impl std::error::Error for ProfileChanged {}
 
 #[derive(Clone)]
@@ -266,36 +266,67 @@ impl Session {
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
-    #[cfg(all(feature="ferron", target_arch="x86_64"))]
+    #[cfg(all(feature = "ferron", target_arch = "x86_64"))]
     pub fn replace_ssh(&mut self, ssh: HubSsh) -> Result<()> {
-        ensure!(self.selection==ssh_selection(&ssh,self.selection.canonical_root.clone()),"SSH identity changed");
-        let Transport::Ssh { command,.. }=&mut self.endpoint else {anyhow::bail!("Not an SSH session")};
-        *command=Arc::new(move||ssh.bridge());
+        ensure!(
+            self.selection == ssh_selection(&ssh, self.selection.canonical_root.clone()),
+            "SSH identity changed"
+        );
+        let Transport::Ssh { command, .. } = &mut self.endpoint else {
+            anyhow::bail!("Not an SSH session")
+        };
+        *command = Arc::new(move || ssh.bridge());
         Ok(())
     }
 
-    pub fn remote_access(&self)->Option<(String, Vec<String>)>{
-        let Transport::Ssh{profile,..}=&self.endpoint else{return None};
-        let shared=self.shared.lock().ok()?;
+    pub fn remote_access(&self) -> Option<(String, Vec<String>)> {
+        let Transport::Ssh { profile, .. } = &self.endpoint else {
+            return None;
+        };
+        let shared = self.shared.lock().ok()?;
         shared.binding.as_ref()?;
         Some((profile.get()?.clone(), shared.tasks.actions()))
     }
 
-    pub fn remote_endpoint(&self)->Option<Endpoint>{
-        let Transport::Ssh{command,profile,..}=&self.endpoint else{return None};
-        let state=self.state();
-        if state.phase!=Phase::Ready || !self.has_binding(){return None;}
-        let weak=Arc::downgrade(&self.shared);
-        let changes=self.changes.clone();
-        let cancelled=self.cancelled.clone();
-        let notify=Arc::new(move|id:&str, actions:&[String]|{
-            if cancelled.load(Ordering::Acquire){return;}
-            if let Some(shared)=weak.upgrade() && let Ok(mut shared)=shared.lock() && shared.state.phase==Phase::Ready{
-                if actions.is_empty(){shared.state.requests.remove(id);}else{shared.state.requests.insert(id.into(),actions.to_vec());}
-                if let Err(async_channel::TrySendError::Closed(()))=changes.try_send(()){return;}
+    pub fn remote_endpoint(&self) -> Option<Endpoint> {
+        let Transport::Ssh {
+            command, profile, ..
+        } = &self.endpoint
+        else {
+            return None;
+        };
+        let state = self.state();
+        if state.phase != Phase::Ready || !self.has_binding() {
+            return None;
+        }
+        let weak = Arc::downgrade(&self.shared);
+        let changes = self.changes.clone();
+        let cancelled = self.cancelled.clone();
+        let notify = Arc::new(move |id: &str, actions: &[String]| {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(shared) = weak.upgrade()
+                && let Ok(mut shared) = shared.lock()
+                && shared.state.phase == Phase::Ready
+            {
+                if actions.is_empty() {
+                    shared.state.requests.remove(id);
+                } else {
+                    shared.state.requests.insert(id.into(), actions.to_vec());
+                }
+                if let Err(async_channel::TrySendError::Closed(())) = changes.try_send(()) {
+                    return;
+                }
             }
         });
-        Some(Endpoint::remote(super::ssh::Link{selection:self.selection.clone(),profile:profile.get()?.clone(),command:command.clone(),cancelled:self.cancelled.clone(),notify}))
+        Some(Endpoint::remote(super::ssh::Link {
+            selection: self.selection.clone(),
+            profile: profile.get()?.clone(),
+            command: command.clone(),
+            cancelled: self.cancelled.clone(),
+            notify,
+        }))
     }
 
     pub fn can_reconnect(&self, selection: &Selection) -> bool {
@@ -535,11 +566,17 @@ fn phase(state: AccessState) -> Phase {
 type Step<T> = std::result::Result<T, Phase>;
 
 impl tasks::Queue {
-    fn actions(&self)->Vec<String>{
-        let mut rights=vec!["tasks.read".to_string()];
-        if self.write{rights.push("tasks.write".into());}
-        if self.messages{rights.push("messages".into());}
-        if self.interactions{rights.push("interactions".into());}
+    fn actions(&self) -> Vec<String> {
+        let mut rights = vec!["tasks.read".to_string()];
+        if self.write {
+            rights.push("tasks.write".into());
+        }
+        if self.messages {
+            rights.push("messages".into());
+        }
+        if self.interactions {
+            rights.push("interactions".into());
+        }
         rights
     }
 }
@@ -723,7 +760,9 @@ impl Worker {
                 write,
             )
             .map_err(|error| {
-                if error.is::<ProfileChanged>() {Phase::ProfileChanged} else if error.is::<super::connection::Incompatible>() {
+                if error.is::<ProfileChanged>() {
+                    Phase::ProfileChanged
+                } else if error.is::<super::connection::Incompatible>() {
                     Phase::Incompatible
                 } else if error
                     .downcast_ref::<std::io::Error>()
@@ -752,7 +791,7 @@ impl Worker {
             .ok_or(Phase::Denied)?
             .to_owned();
         let previous = self.current()?.binding.clone();
-        let actions=self.current()?.tasks.actions();
+        let actions = self.current()?.tasks.actions();
         let mut grant = if let Some((binding_id, _)) = &previous {
             connection.client.call(Bind {
                 root: root.clone(),
@@ -763,7 +802,7 @@ impl Worker {
             connection.client.call(AccessRequest {
                 root: root.clone(),
                 operation_id: operation(),
-                actions:actions.clone(),
+                actions: actions.clone(),
             })
         }
         .map_err(failure)?;
@@ -771,8 +810,12 @@ impl Worker {
             {
                 let mut shared = self.current()?;
                 shared.state.phase = Phase::Pending;
-                if matches!(self.endpoint,Transport::Ssh{..}) && !super::ssh::valid_request(&grant.request_id) {return Err(Phase::Denied);}
-                shared.state.requested_actions=actions.clone();
+                if matches!(self.endpoint, Transport::Ssh { .. })
+                    && !super::ssh::valid_request(&grant.request_id)
+                {
+                    return Err(Phase::Denied);
+                }
+                shared.state.requested_actions = actions.clone();
                 shared.state.request = Some(grant.request_id.clone());
             }
             self.notify();
@@ -790,7 +833,9 @@ impl Worker {
         self.check()?;
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
-        if (matches!(self.endpoint,Transport::Ssh{..}) && (grant.actions!=actions || previous.as_ref().is_some_and(|(id,_)| id!=&binding_id)))
+        if (matches!(self.endpoint, Transport::Ssh { .. })
+            && (grant.actions != actions
+                || previous.as_ref().is_some_and(|(id, _)| id != &binding_id)))
             || previous.is_some_and(|(_, old)| old != project_id)
             || (interactions && !grant.actions.iter().any(|action| action == "interactions"))
             || (messages && !grant.actions.iter().any(|action| action == "messages"))
@@ -900,11 +945,13 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
-            configured_git: (self.endpoint.is_working() || matches!(self.endpoint,Transport::Ssh{..}))
+            configured_git: (self.endpoint.is_working()
+                || matches!(self.endpoint, Transport::Ssh { .. }))
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_git(),
-            configured_context: (self.endpoint.is_working() || matches!(self.endpoint,Transport::Ssh{..}))
+            configured_context: (self.endpoint.is_working()
+                || matches!(self.endpoint, Transport::Ssh { .. }))
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_context(),
@@ -1337,18 +1384,26 @@ mod tests {
 
     #[test]
     fn remote_resume_same_run() -> Result<()> {
-        let home=tempfile::tempdir()?;
-        let socket=home.path().join("bridge");
-        let listener=UnixListener::bind(&socket)?;
-        let selection=Selection{machine:"ssh://tester@host:2222".into(), profile:"fingerprint".into(),canonical_root:"/work/project".into()};
-        let mut grant=access(&selection);
-        grant.local=false;
-        let transport=Transport::Ssh{
-            root:selection.canonical_root.clone(),
-            profile:Default::default(),
-            command:Arc::new(move||{
-                let mut command=std::process::Command::new("python3");
-                command.args(["-IB","-c",r#"
+        let home = tempfile::tempdir()?;
+        let socket = home.path().join("bridge");
+        let listener = UnixListener::bind(&socket)?;
+        let selection = Selection {
+            machine: "ssh://tester@host:2222".into(),
+            profile: "fingerprint".into(),
+            canonical_root: "/work/project".into(),
+        };
+        let mut grant = access(&selection);
+        grant.local = false;
+        let transport = Transport::Ssh {
+            root: selection.canonical_root.clone(),
+            profile: Default::default(),
+            command: Arc::new(move || {
+                let mut command = std::process::Command::new("python3");
+                command
+                    .args([
+                        "-IB",
+                        "-c",
+                        r#"
 import socket, sys, select
 client = socket.socket(fileno=0)
 server = socket.socket(socket.AF_UNIX)
@@ -1359,44 +1414,59 @@ while True:
         if not data:
             sys.exit(0)
         (client if stream is server else server).sendall(data)
-"#]).arg(&socket);
+"#,
+                    ])
+                    .arg(&socket);
                 command
             }),
         };
-        let mut session=Session::with_transport(transport,selection)?;
-        let active=json!({"task_id":"task","run_token":"same","run":1,"role":"agent"});
-        let subscribe=|bind:bool|->Result<Server>{
-            let mut server=Server::accept(&listener)?;
+        let mut session = Session::with_transport(transport, selection)?;
+        let active = json!({"task_id":"task","run_token":"same","run":1,"role":"agent"});
+        let subscribe = |bind: bool| -> Result<Server> {
+            let mut server = Server::accept(&listener)?;
             let hello=server.reply("system.hello",json!({"version":"1.9","app_version":"1.9","capabilities":["remote",format!("remote.profile.{}","a".repeat(64)),"tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
-            assert_eq!(hello["client"],"ferron-remote");
+            assert_eq!(hello["client"], "ferron-remote");
             let request=server.reply(if bind{"access.bind"}else{"access.request"},json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"}))?;
-            if bind{assert_eq!(request["binding_id"],"handle");}
+            if bind {
+                assert_eq!(request["binding_id"], "handle");
+            }
             server.reply("projects.resolve",json!({"project_id":"A","canonical_root":"/work/project","actual_root":"/work/project","repository_id":"repo","confirmed":true}))?;
-            server.reply("agents.list",json!({"project_id":"A","agents":[]}))?;
-            let mut snapshot=view("one",if bind{2}else{1});
-            if bind {snapshot["active"]=json!([active]);}
-            server.reply("events.subscribe",snapshot)?;
+            server.reply("agents.list", json!({"project_id":"A","agents":[]}))?;
+            let mut snapshot = view("one", if bind { 2 } else { 1 });
+            if bind {
+                snapshot["active"] = json!([active]);
+            }
+            server.reply("events.subscribe", snapshot)?;
             Ok(server)
         };
         session.request_write(grant)?;
-        let mut first=subscribe(false)?;
-        wait(&session,Phase::Ready)?;
-        let snapshot=session.state().snapshot.context("snapshot")?;
-        let operation_id=operation();
-        let reply=session.submit(snapshot.clone(),tasks::Command::Start(wire::Start{
-            project_id:snapshot.view.project_id.clone(),operation_id:operation_id.clone(),
-            task_id:"task".into(),expected_revision:wire::Counter(1),rules_revision:wire::Counter(1),preview_id:"preview".into(),
-        }));
-        let sent:Value=wire::read(&mut first.0)?;
-        assert_eq!(sent["method"],"tasks.start");
+        let mut first = subscribe(false)?;
+        wait(&session, Phase::Ready)?;
+        let snapshot = session.state().snapshot.context("snapshot")?;
+        let operation_id = operation();
+        let reply = session.submit(
+            snapshot.clone(),
+            tasks::Command::Start(wire::Start {
+                project_id: snapshot.view.project_id.clone(),
+                operation_id: operation_id.clone(),
+                task_id: "task".into(),
+                expected_revision: wire::Counter(1),
+                rules_revision: wire::Counter(1),
+                preview_id: "preview".into(),
+            }),
+        );
+        let sent: Value = wire::read(&mut first.0)?;
+        assert_eq!(sent["method"], "tasks.start");
         drop(first);
-        let mut owner=subscribe(true)?;
+        let mut owner = subscribe(true)?;
         let lookup=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",2)["tasks"][0],"active":active}))?;
-        assert_eq!(lookup["operation_id"],sent["params"]["operation_id"]);
-        let Ok(tasks::Response::Receipt(receipt))=smol::block_on(reply) else{anyhow::bail!("Missing SSH receipt")};
-        let run=receipt.active.context("missing run")?;
-        assert_eq!(run.run_token.0,"same");
-        assert_eq!(run.task_id,"task");
+        assert_eq!(lookup["operation_id"], sent["params"]["operation_id"]);
+        let Ok(tasks::Response::Receipt(receipt)) = smol::block_on(reply) else {
+            anyhow::bail!("Missing SSH receipt")
+        };
+        let run = receipt.active.context("missing run")?;
+        assert_eq!(run.run_token.0, "same");
+        assert_eq!(run.task_id, "task");
         Ok(())
     }
 

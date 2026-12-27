@@ -233,7 +233,10 @@ impl Subscription {
         }
         Self {
             focus: cx.focus_handle(),
-            connect_focus: cx.focus_handle(),restore_focus:cx.focus_handle(),disconnect_focus:cx.focus_handle(),forget_focus:cx.focus_handle(),
+            connect_focus: cx.focus_handle(),
+            restore_focus: cx.focus_handle(),
+            disconnect_focus: cx.focus_handle(),
+            forget_focus: cx.focus_handle(),
             owner: owner.downgrade(),
             project,
             source,
@@ -282,9 +285,10 @@ impl Subscription {
 
     pub(super) fn working_selection(&self, cx: &App) -> Option<Selection> {
         let (selection, _) = self.permission(cx)?;
-        if selection.machine!="local"{
-            let session=self.session.as_ref()?;
-            return (session.selection()==&selection && session.remote_endpoint().is_some()).then_some(selection);
+        if selection.machine != "local" {
+            let session = self.session.as_ref()?;
+            return (session.selection() == &selection && session.remote_endpoint().is_some())
+                .then_some(selection);
         }
         (selection.machine == "local"
             && Path::new(&selection.profile) == Endpoint::working_profile()?)
@@ -292,9 +296,16 @@ impl Subscription {
     }
 
     pub(super) fn endpoint(&self, selection: &Selection, cx: &App) -> anyhow::Result<Endpoint> {
-        if selection.machine!="local" {
-            anyhow::ensure!(self.working_selection(cx).as_ref()==Some(selection),"SSH project changed");
-            return self.session.as_ref().and_then(Session::remote_endpoint).ok_or_else(||anyhow::anyhow!("SSH unavailable"));
+        if selection.machine != "local" {
+            anyhow::ensure!(
+                self.working_selection(cx).as_ref() == Some(selection),
+                "SSH project changed"
+            );
+            return self
+                .session
+                .as_ref()
+                .and_then(Session::remote_endpoint)
+                .ok_or_else(|| anyhow::anyhow!("SSH unavailable"));
         }
         anyhow::ensure!(
             selection.machine == "local" && self.project.read(cx).is_local(),
@@ -363,27 +374,71 @@ impl Subscription {
             .then_some((selection, access))
     }
 
-    #[cfg(target_arch="x86_64")]
-    fn visit_remote(source:&Entity<Self>,paths:Vec<PathBuf>,window:&mut Window,cx:&mut App)->anyhow::Result<Task<anyhow::Result<()>>>{
-        let source=source.read(cx); let selection=source.working_selection(cx).ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
-        anyhow::ensure!(selection.machine!="local" && !paths.is_empty(),"SSH required");
+    #[cfg(target_arch = "x86_64")]
+    fn visit_remote(
+        source: &Entity<Self>,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> anyhow::Result<Task<anyhow::Result<()>>> {
+        let source = source.read(cx);
+        let selection = source
+            .working_selection(cx)
+            .ok_or_else(|| anyhow::anyhow!("SSH unavailable"))?;
+        anyhow::ensure!(
+            selection.machine != "local" && !paths.is_empty(),
+            "SSH required"
+        );
         for path in &paths {
-            let value=path.to_str().ok_or_else(||anyhow::anyhow!("Invalid SSH path"))?;
-            anyhow::ensure!(path.is_absolute() && !value.chars().any(char::is_control) && !value.split('/').skip(1).any(|part|matches!(part,""|"."|"..")),"Invalid SSH path");
+            let value = path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid SSH path"))?;
+            anyhow::ensure!(
+                path.is_absolute()
+                    && !value.chars().any(char::is_control)
+                    && !value
+                        .split('/')
+                        .skip(1)
+                        .any(|part| matches!(part, "" | "." | "..")),
+                "Invalid SSH path"
+            );
         }
-        let project=source.project.clone();
-        let options=project.read(cx).remote_connection_options(cx).cloned().ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
-        let owner=source.owner.upgrade().ok_or_else(||anyhow::anyhow!("Window closed"))?;
-        let app=owner.read(cx).app_state().clone();
-        let owner=owner.downgrade();
-        Ok(window.spawn(cx,async move |cx|{
-            git_ui_core::worktree_picker::open_verified_remote_worktree(options,paths,app,owner,move |session,cx|{
-                for client in [project.read(cx).remote_client(),Some(session.clone())]{
-                    let ssh=client.and_then(|client|client.read(cx).remote_connection()?.hub_ssh()).ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
-                    anyhow::ensure!(agent_hub::client::agent_hub::ssh_selection(&ssh,selection.canonical_root.clone())==selection,"SSH identity changed");
-                }
-                Ok(())
-            },cx).await
+        let project = source.project.clone();
+        let options = project
+            .read(cx)
+            .remote_connection_options(cx)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("SSH unavailable"))?;
+        let owner = source
+            .owner
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("Window closed"))?;
+        let app = owner.read(cx).app_state().clone();
+        let owner = owner.downgrade();
+        Ok(window.spawn(cx, async move |cx| {
+            git_ui_core::worktree_picker::open_verified_remote_worktree(
+                options,
+                paths,
+                app,
+                owner,
+                move |session, cx| {
+                    for client in [project.read(cx).remote_client(), Some(session.clone())] {
+                        let ssh = client
+                            .and_then(|client| client.read(cx).remote_connection()?.hub_ssh())
+                            .ok_or_else(|| anyhow::anyhow!("SSH unavailable"))?;
+                        anyhow::ensure!(
+                            agent_hub::client::agent_hub::ssh_selection(
+                                &ssh,
+                                selection.canonical_root.clone()
+                            ) == selection,
+                            "SSH identity changed"
+                        );
+                    }
+                    Ok(())
+                },
+                cx,
+            )
+            .await
         }))
     }
 
@@ -402,17 +457,23 @@ impl Subscription {
         self.failed = false;
     }
 
-    fn invalidate_access(&mut self, cx:&App) {
-        #[cfg(target_arch="x86_64")]
+    fn invalidate_access(&mut self, cx: &App) {
+        #[cfg(target_arch = "x86_64")]
         if self.project.read(cx).is_via_remote_server()
-            && !matches!(self.project.read(cx).remote_connection_state(cx), Some(agent_hub::client::agent_hub::ConnectionState::Connected))
-            && let Some(session)=self.session.as_mut()
+            && !matches!(
+                self.project.read(cx).remote_connection_state(cx),
+                Some(agent_hub::client::agent_hub::ConnectionState::Connected)
+            )
+            && let Some(session) = self.session.as_mut()
             && session.selection().machine.starts_with("ssh://")
-            && session.has_binding() {
-                if session.state().phase!=Phase::Disconnected {session.disconnect();}
-                self.pending_creation=None;
-                self.context_drafts.clear();
-                return;
+            && session.has_binding()
+        {
+            if session.state().phase != Phase::Disconnected {
+                session.disconnect();
+            }
+            self.pending_creation = None;
+            self.context_drafts.clear();
+            return;
         }
         self.clear_access();
     }
@@ -529,8 +590,10 @@ impl Subscription {
                 }
             });
         }
-        #[cfg(target_arch="x86_64")]
-        if let Some(ssh)=self.ssh(cx) && let Some(session)=self.session.as_mut() {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(ssh) = self.ssh(cx)
+            && let Some(session) = self.session.as_mut()
+        {
             session.replace_ssh(ssh)?;
         }
         if let Some(session) = &mut self.session {
@@ -601,7 +664,13 @@ impl Render for Subscription {
                 .map_or(Phase::Disconnected, |state| state.phase)
         };
         let remote = !self.project.read(cx).is_local();
-        let message = if remote && phase==Phase::ProfileChanged {"The remote Hub profile changed. Request fresh access. To revoke the previous grant, run agent-hub --remote-access and then agent-hub --remote-access revoke REQUEST_ID in the previous profile."} else if remote && phase==Phase::Pending {"Waiting for approval in the trusted SSH terminal…"} else {phase_label(phase)};
+        let message = if remote && phase == Phase::ProfileChanged {
+            "The remote Hub profile changed. Request fresh access. To revoke the previous grant, run agent-hub --remote-access and then agent-hub --remote-access revoke REQUEST_ID in the previous profile."
+        } else if remote && phase == Phase::Pending {
+            "Waiting for approval in the trusted SSH terminal…"
+        } else {
+            phase_label(phase)
+        };
         let instructions = label(if remote {
             "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host."
         } else {
@@ -707,33 +776,54 @@ impl Render for Subscription {
                 .color(Color::Error),
             );
         }
-        let mut stops=Vec::new();
-let mut actions = h_flex().gap_2().flex_wrap();
+        let mut stops = Vec::new();
+        let mut actions = h_flex().gap_2().flex_wrap();
         if matches!(
             phase,
             Phase::Ready | Phase::Connecting | Phase::Pending | Phase::Stale
         ) {
             stops.push(self.disconnect_focus.clone());
-actions = actions.child(Button::new("disconnect", label("Disconnect")).track_focus(&self.disconnect_focus).toggle_state(self.disconnect_focus.is_focused(window)).on_click(
-                cx.listener(|this, _, _, cx| {
-                    if let Some(session) = &mut this.session {
-                        session.disconnect()
-                    }
-                    cx.notify();
-                }),
-            ));
+            actions = actions.child(
+                Button::new("disconnect", label("Disconnect"))
+                    .track_focus(&self.disconnect_focus)
+                    .toggle_state(self.disconnect_focus.is_focused(window))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(session) = &mut this.session {
+                            session.disconnect()
+                        }
+                        cx.notify();
+                    })),
+            );
         } else if remote {
             if allowed && phase != Phase::Forgetting {
-                let prior=self.session.as_ref().and_then(Session::remote_access);
-                let focus=if prior.is_some(){&self.restore_focus}else{&self.connect_focus};stops.push(focus.clone());if let Some((profile,rights))=&prior {
-                    body=body.child(Label::new(profile.clone())).child(Label::new(rights.join(", ")));
+                let prior = self.session.as_ref().and_then(Session::remote_access);
+                let focus = if prior.is_some() {
+                    &self.restore_focus
+                } else {
+                    &self.connect_focus
+                };
+                stops.push(focus.clone());
+                if let Some((profile, rights)) = &prior {
+                    body = body
+                        .child(Label::new(profile.clone()))
+                        .child(Label::new(rights.join(", ")));
                 }
                 actions = actions.child(
                     Button::new(
-                        if prior.is_some(){"restore-ssh"}else{"ssh-hub"},
-                        label(if prior.is_some() {"Restore previously approved SSH permissions"} else {"Trust this SSH host and request read access"}),
+                        if prior.is_some() {
+                            "restore-ssh"
+                        } else {
+                            "ssh-hub"
+                        },
+                        label(if prior.is_some() {
+                            "Restore previously approved SSH permissions"
+                        } else {
+                            "Trust this SSH host and request read access"
+                        }),
                     )
-                    .track_focus(focus).toggle_state(focus.is_focused(window)).on_click(cx.listener(|this, _, _, cx| {
+                    .track_focus(focus)
+                    .toggle_state(focus.is_focused(window))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.failed = this.connect(false, AccessScope::Read, cx).is_err();
                         cx.notify();
                     })),
@@ -770,21 +860,24 @@ actions = actions.child(Button::new("disconnect", label("Disconnect")).track_foc
             && !matches!(phase, Phase::Forgetting | Phase::ProfileChanged)
         {
             stops.push(self.forget_focus.clone());
-actions = actions.child(Button::new("forget", label("Forget connection")).track_focus(&self.forget_focus).toggle_state(self.forget_focus.is_focused(window)).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.profile_picker = None;
-                    let access = this
-                        .permission(cx)
-                        .map(|(_, access)| access)
-                        .unwrap_or_default();
-                    if let Some(session) = &mut this.session {
-                        this.context_drafts.clear();
-                        this.pending_creation = None;
-                        session.forget(access)
-                    }
-                    cx.notify();
-                }),
-            ));
+            actions = actions.child(
+                Button::new("forget", label("Forget connection"))
+                    .track_focus(&self.forget_focus)
+                    .toggle_state(self.forget_focus.is_focused(window))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.profile_picker = None;
+                        let access = this
+                            .permission(cx)
+                            .map(|(_, access)| access)
+                            .unwrap_or_default();
+                        if let Some(session) = &mut this.session {
+                            this.context_drafts.clear();
+                            this.pending_creation = None;
+                            session.forget(access)
+                        }
+                        cx.notify();
+                    })),
+            );
         }
         if self.revoke_unconfirmed {
             body = body.child(
@@ -795,18 +888,33 @@ actions = actions.child(Button::new("forget", label("Forget connection")).track_
             );
         }
         if remote {
-body=body.capture_key_down(move |event,window,cx|{
-let stroke=&event.keystroke;
-if stroke.key=="tab" && !stroke.modifiers.control && !stroke.modifiers.alt && !stroke.modifiers.platform {
-cx.stop_propagation();
-window.prevent_default();
-let current=stops.iter().position(|handle|handle.is_focused(window));
-let next=if stroke.modifiers.shift {current.and_then(|index|index.checked_sub(1)).and_then(|index|stops.get(index)).or_else(||stops.last())}else{current.and_then(|index|stops.get(index+1)).or_else(||stops.first())};
-if let Some(handle)=next{window.focus(handle,cx);}
-}
-});
-}
-body = body.child(actions);
+            body = body.capture_key_down(move |event, window, cx| {
+                let stroke = &event.keystroke;
+                if stroke.key == "tab"
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.alt
+                    && !stroke.modifiers.platform
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let current = stops.iter().position(|handle| handle.is_focused(window));
+                    let next = if stroke.modifiers.shift {
+                        current
+                            .and_then(|index| index.checked_sub(1))
+                            .and_then(|index| stops.get(index))
+                            .or_else(|| stops.last())
+                    } else {
+                        current
+                            .and_then(|index| stops.get(index + 1))
+                            .or_else(|| stops.first())
+                    };
+                    if let Some(handle) = next {
+                        window.focus(handle, cx);
+                    }
+                }
+            });
+        }
+        body = body.child(actions);
         if let Some(snapshot) = state.and_then(|state| state.snapshot) {
             let view = &snapshot.view;
             body = body

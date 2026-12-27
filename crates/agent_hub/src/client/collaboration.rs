@@ -1,10 +1,10 @@
+use super::ssh::Location as Directory;
 use super::{
     acp::Chat,
     connection::{Connection, Endpoint},
     git_preview::{agent_list, available_agents, failure, selectable},
     review::grant,
 };
-use super::ssh::Location as Directory;
 use anyhow::{Context, Result, bail, ensure};
 pub use hub_protocol::{AgentInfo, Counter, TaskOptions, context::Source, g06 as wire};
 use hub_protocol::{

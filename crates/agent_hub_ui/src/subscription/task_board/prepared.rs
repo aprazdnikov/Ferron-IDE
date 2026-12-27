@@ -526,6 +526,7 @@ impl Board {
         {
             return;
         }
+        let endpoint = self.working_endpoint(cx);
         previous.update(cx, |old, _| {
             if !old.git_pending() {
                 return;
@@ -547,6 +548,14 @@ impl Board {
                     .is_some_and(|stand| stand.matches_project(&home, &snapshot.project))
             }) && let Some(mut flow) = old.git.take()
             {
+                if let Some(endpoint) = endpoint.filter(Endpoint::is_remote)
+                    && !flow
+                        .stand
+                        .as_mut()
+                        .is_some_and(|stand| stand.replace_remote(endpoint).is_ok())
+                {
+                    return;
+                }
                 let mut choice = old.contexts.choice.take();
                 if let Some(choice) = &mut choice {
                     choice.scope = crate::context::DraftKey::new(&snapshot.project, "");
@@ -568,7 +577,11 @@ impl Board {
     }
     pub(super) fn git_home(&self, cx: &App) -> Option<PathBuf> {
         let (selection, _) = self.source.read(cx).permission(cx)?;
-        if selection.machine!="local"{return self.working_endpoint(cx).map(|endpoint|endpoint.profile_path().to_path_buf());}
+        if selection.machine != "local" {
+            return self
+                .working_endpoint(cx)
+                .map(|endpoint| endpoint.profile_path().to_path_buf());
+        }
         let home = Path::new(&selection.profile);
         if self.source.read(cx).working_selection(cx).is_some() {
             return Some(home.to_owned());
@@ -1419,7 +1432,9 @@ impl Board {
                         },
                     ));
                 }
-                if self.source.read(cx).project.read(cx).is_local() && let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working()) {
+                if self.source.read(cx).project.read(cx).is_local()
+                    && let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working())
+                {
                     let source = self.source.read(cx);
                     let project = source.project.read(cx);
                     let root = Path::new(stand.root());

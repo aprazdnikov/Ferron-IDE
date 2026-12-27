@@ -1,9 +1,9 @@
-use gpui::Focusable as _;
 use super::Subscription;
 use agent_hub::client::automation::*;
 use anyhow::{Context as _, Result};
 use editor::Editor;
 use gpui::Entity;
+use gpui::Focusable as _;
 use settings::UiLanguage;
 use std::{
     collections::BTreeMap,
@@ -28,7 +28,7 @@ pub(super) struct Tab {
     editors: BTreeMap<usize, Entity<Editor>>,
     proposal: Option<Proposal>,
     draft: Option<Draft>,
-    copy_editor:Option<Entity<Editor>>,
+    copy_editor: Option<Entity<Editor>>,
     busy: bool,
     message: Option<&'static str>,
     scopes: Vec<Scope>,
@@ -80,7 +80,8 @@ impl Tab {
             detail: None,
             editors: BTreeMap::new(),
             proposal: None,
-            draft: None,copy_editor:None,
+            draft: None,
+            copy_editor: None,
             busy: false,
             message: None,
             scopes: vec![],
@@ -92,7 +93,8 @@ impl Tab {
         self.detail = None;
         self.editors.clear();
         self.proposal = None;
-        self.copy_editor=None;self.draft = None;
+        self.copy_editor = None;
+        self.draft = None;
     }
     fn current(&self, cx: &App) -> bool {
         let source = self.source.read(cx);
@@ -126,16 +128,27 @@ impl Tab {
                 return;
             }
             Action::Discard => {
-                self.copy_editor=None;self.draft = None;
+                self.copy_editor = None;
+                self.draft = None;
                 return;
             }
             Action::Import => {
-                if self.source.read(cx).project.read(cx).is_remote() && self.source.read(cx).current(cx).is_ok_and(|snapshot|!snapshot.writable){
-                    if let Some(draft)=&self.draft && self.copy_editor.is_none(){
-                        let editor=crate::memory::field("Task instructions",8,window,cx);
-                        editor.update(cx,|editor,cx|editor.set_text(draft.prompt.clone(),window,cx));
-                        window.focus(&editor.focus_handle(cx),cx);
-                        self.copy_editor=Some(editor);
+                if self.source.read(cx).project.read(cx).is_remote()
+                    && self
+                        .source
+                        .read(cx)
+                        .current(cx)
+                        .is_ok_and(|snapshot| !snapshot.writable)
+                {
+                    if let Some(draft) = &self.draft
+                        && self.copy_editor.is_none()
+                    {
+                        let editor = crate::memory::field("Task instructions", 8, window, cx);
+                        editor.update(cx, |editor, cx| {
+                            editor.set_text(draft.prompt.clone(), window, cx)
+                        });
+                        window.focus(&editor.focus_handle(cx), cx);
+                        self.copy_editor = Some(editor);
                     }
                     return;
                 }
@@ -147,7 +160,8 @@ impl Tab {
                         })
                         .unwrap_or(false)
                 {
-                    self.copy_editor=None;self.draft = None
+                    self.copy_editor = None;
+                    self.draft = None
                 } else {
                     self.message = Some("Finish your task draft and grant task access first")
                 }
@@ -348,22 +362,44 @@ impl Render for Tab {
             return body.child(tr("GitLab automation requires Hub 1.9"));
         }
         if self.busy {
-            return body.child(tr(if self.source.read(cx).project.read(cx).is_remote(){"Waiting for the remote Hub. Check the trusted SSH terminal for pending requests."}else{"Waiting for Hub or Desktop approval"}));
+            return body.child(tr(if self.source.read(cx).project.read(cx).is_remote() {
+                "Waiting for the remote Hub. Check the trusted SSH terminal for pending requests."
+            } else {
+                "Waiting for Hub or Desktop approval"
+            }));
         }
         if let Some(message) = self.message {
             body = body.child(tr(message))
         }
         if let Some(draft) = &self.draft {
-            let copy_only=self.source.read(cx).project.read(cx).is_remote() && self.source.read(cx).current(cx).is_ok_and(|snapshot|!snapshot.writable);
-            body=body.child(draft.source.clone()).child(draft.sha.clone());
-            if copy_only {body=body.child(tr("GitLab access is separate. To save a CI draft, first connect Tasks with tasks.write. Copy your edits before disconnecting."));}
-            if let Some(editor)=&self.copy_editor{body=body.child(editor.clone());}else{
-            body=body.child(draft.prompt.clone()).child(button("import".into(),if copy_only{"Edit CI draft for copying"}else{"Edit CI task draft"},Action::Import));}
-            return body.child(button(
-                    "discard".into(),
-                    "Discard CI draft",
-                    Action::Discard,
+            let copy_only = self.source.read(cx).project.read(cx).is_remote()
+                && self
+                    .source
+                    .read(cx)
+                    .current(cx)
+                    .is_ok_and(|snapshot| !snapshot.writable);
+            body = body.child(draft.source.clone()).child(draft.sha.clone());
+            if copy_only {
+                body=body.child(tr("GitLab access is separate. To save a CI draft, first connect Tasks with tasks.write. Copy your edits before disconnecting."));
+            }
+            if let Some(editor) = &self.copy_editor {
+                body = body.child(editor.clone());
+            } else {
+                body = body.child(draft.prompt.clone()).child(button(
+                    "import".into(),
+                    if copy_only {
+                        "Edit CI draft for copying"
+                    } else {
+                        "Edit CI task draft"
+                    },
+                    Action::Import,
                 ));
+            }
+            return body.child(button(
+                "discard".into(),
+                "Discard CI draft",
+                Action::Discard,
+            ));
         }
         if self.proposal.is_none() {
             body = body.child(button(
@@ -540,7 +576,15 @@ impl Render for Tab {
             body = body.child(button("stop".into(), "Stop GitLab job", Action::Stop));
         }
         if writable && permitted(session.scope(), job, "automation.create_task") {
-            if self.source.read(cx).project.read(cx).is_remote() && self.source.read(cx).current(cx).is_ok_and(|snapshot|!snapshot.writable){body=body.child(tr("GitLab access is separate. To save a CI draft, first connect Tasks with tasks.write. Copy your edits before disconnecting."));}
+            if self.source.read(cx).project.read(cx).is_remote()
+                && self
+                    .source
+                    .read(cx)
+                    .current(cx)
+                    .is_ok_and(|snapshot| !snapshot.writable)
+            {
+                body=body.child(tr("GitLab access is separate. To save a CI draft, first connect Tasks with tasks.write. Copy your edits before disconnecting."));
+            }
             body = body.child(button(
                 "draft".into(),
                 "Preview CI draft request",

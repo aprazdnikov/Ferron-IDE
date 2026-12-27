@@ -325,7 +325,10 @@ impl Memory {
     }
 
     fn allowed(&self, cx: &App) -> bool {
-        if !self.default_profile() || self.config.enabled != Some(true) || self.config != config(cx)
+        if !self.project.read(cx).is_local()
+            || !self.default_profile()
+            || self.config.enabled != Some(true)
+            || self.config != config(cx)
         {
             return false;
         }
@@ -648,7 +651,11 @@ fn primary(button: Button) -> Button {
 impl Memory {
     fn connection(&self, cx: &Context<Self>) -> AnyElement {
         let mut body = v_flex().gap_3().w_full();
-        let explanation = if self.config.enabled != Some(true) {
+        let explanation = if !self.project.read(cx).is_local() {
+            Some(
+                "Project memory requires MCP. The SSH bridge does not provide MCP. Local memory is disabled for this window.",
+            )
+        } else if self.config.enabled != Some(true) {
             Some("Enable Agent Hub in your personal settings to connect.")
         } else if !self.default_profile() {
             Some("MCP uses the default Hub profile. Clear the profile field to continue.")

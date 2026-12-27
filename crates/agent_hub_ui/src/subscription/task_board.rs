@@ -1686,6 +1686,13 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.source.read(cx).project.read(cx).is_local() {
+            self.message = Some(
+                "Local Git actions and editor context are unavailable over SSH. Enter the instructions directly in the remote task.",
+            );
+            cx.notify();
+            return;
+        }
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
@@ -1911,20 +1918,36 @@ impl Form<Control> for Board {
                 }
             }
             Control::Visit(path) => {
-                if !self.source.read(cx).project.read(cx).is_local(){
-                    self.message=Some("Could not open working copy");
-                    #[cfg(target_arch="x86_64")]
-                    if self.copies.iter().any(|(candidate,pin)|candidate==&path && pin.is_none()) && let Ok(opening)=Subscription::visit_remote(&self.source,vec![path.into()],window,cx) {
-                        self.message=None;
-                        cx.spawn(async move |this,cx| {
-                            if opening.await.is_err(){this.update(cx,|this,cx|{this.message=Some("Could not open working copy");cx.notify();}).log_err();}
-                        }).detach();
+                if !self.source.read(cx).project.read(cx).is_local() {
+                    self.message = Some("Could not open working copy");
+                    #[cfg(target_arch = "x86_64")]
+                    if self
+                        .copies
+                        .iter()
+                        .any(|(candidate, pin)| candidate == &path && pin.is_none())
+                        && let Ok(opening) =
+                            Subscription::visit_remote(&self.source, vec![path.into()], window, cx)
+                    {
+                        self.message = None;
+                        cx.spawn(async move |this, cx| {
+                            if opening.await.is_err() {
+                                this.update(cx, |this, cx| {
+                                    this.message = Some("Could not open working copy");
+                                    cx.notify();
+                                })
+                                .log_err();
+                            }
+                        })
+                        .detach();
                     }
                     cx.notify();
                     return;
                 }
                 if self.copies.iter().any(|(candidate, directory)| {
-                    candidate == &path && directory.as_ref().is_some_and(|pin|pin.matches(std::path::Path::new(&path)))
+                    candidate == &path
+                        && directory
+                            .as_ref()
+                            .is_some_and(|pin| pin.matches(std::path::Path::new(&path)))
                 }) && let Ok(root) = std::fs::canonicalize(&path)
                     && root.is_dir()
                     && root == std::path::Path::new(&path)
@@ -2464,14 +2487,20 @@ impl Render for Board {
                         ));
                     } else {
                         row = row.child(
-                            Label::new(label(if self.source.read(cx).project.read(cx).is_remote(){"This request cannot be answered through this SSH connection."}else if item.details_error.is_some() {
-                                "Request too large. Open in Agent Hub Desktop"
-                            } else {
-                                "Confirm in Agent Hub Desktop"
-                            }))
+                            Label::new(label(
+                                if self.source.read(cx).project.read(cx).is_remote() {
+                                    "This request cannot be answered through this SSH connection."
+                                } else if item.details_error.is_some() {
+                                    "Request too large. Open in Agent Hub Desktop"
+                                } else {
+                                    "Confirm in Agent Hub Desktop"
+                                },
+                            ))
                             .color(Color::Warning),
                         );
-                        if self.source.read(cx).project.read(cx).is_local() && item.details_error.is_some() {
+                        if self.source.read(cx).project.read(cx).is_local()
+                            && item.details_error.is_some()
+                        {
                             row = row.child(route.button(
                                 Control::DesktopSettings(item.request_id.clone()),
                                 Button::new(

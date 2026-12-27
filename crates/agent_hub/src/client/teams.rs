@@ -1,9 +1,9 @@
+use super::ssh::Location as Directory;
 use super::{
     connection::{Connection, Endpoint},
     git_preview::failure,
     review::grant,
 };
-use super::ssh::Location as Directory;
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol::{Card, Decision, Pending, g07 as wire};
 use hub_protocol::{GetTask, ProjectId, Welcome};
@@ -49,7 +49,8 @@ impl Scope {
         actions.into_iter().map(String::from).collect()
     }
     pub(super) fn supported(self, welcome: &Welcome) -> bool {
-        (welcome.version == "1.8" || welcome.version=="1.9" && welcome.capabilities.iter().any(|name|name=="remote"))
+        (welcome.version == "1.8"
+            || welcome.version == "1.9" && welcome.capabilities.iter().any(|name| name == "remote"))
             && self
                 .actions()
                 .iter()
@@ -95,7 +96,9 @@ impl Receipts {
             operation == entry.command.operation().0,
             "Operation changed"
         );
-        entry.endpoint.validate()?;
+        if !endpoint.is_remote() {
+            entry.endpoint.validate()?;
+        }
         let mut session = Session::open(endpoint, root, valid, entry.scope, self.clone())?;
         ensure!(
             session.directory.same_directory(&entry.directory) && entry.directory.matches(root),
@@ -160,6 +163,45 @@ pub struct State {
     pub catalog: Option<Catalog>,
     pub attached: Option<Catalog>,
 }
+impl State {
+    pub fn ssh_copy_confirmed(&self, parent: &Path, task: &str, repo: &Repository) -> bool {
+        let (Some(all), Some(attached), Some(copy)) =
+            (&self.catalog, &self.attached, &repo.worktree)
+        else {
+            return false;
+        };
+        let root = Path::new(&repo.root);
+        self.selected.as_deref() == Some(task)
+            && attached.task_id.as_deref() == Some(task)
+            && all.project_id == attached.project_id
+            && all.task_id.is_none()
+            && !repo.repository_id.is_empty()
+            && root.starts_with(parent)
+            && super::ssh::checked_path(root).is_ok()
+            && copy != &repo.root
+            && super::ssh::checked_path(Path::new(copy)).is_ok()
+            && all
+                .repositories
+                .iter()
+                .any(|entry| entry.repository_id == repo.repository_id && entry.root == repo.root)
+            && attached.repositories.iter().any(|entry| {
+                entry.repository_id == repo.repository_id
+                    && entry.root == repo.root
+                    && entry.worktree == repo.worktree
+            })
+            && [all, attached].iter().all(|catalog| {
+                catalog
+                    .repositories
+                    .iter()
+                    .filter(|entry| {
+                        entry.repository_id == repo.repository_id || entry.root == repo.root
+                    })
+                    .count()
+                    == 1
+            })
+    }
+}
+
 pub fn allows(actions: &[String], action: &str) -> bool {
     actions.iter().any(|name| name == action)
 }
@@ -438,7 +480,7 @@ fn same<T: serde::Serialize>(left: &T, right: &T) -> Result<bool> {
     Ok(serde_json::to_value(left)? == serde_json::to_value(right)?)
 }
 fn verify_copies(
-    remote:bool,
+    remote: bool,
     parent: &Path,
     preview: &Preview,
     previous: Option<&[crate::review::transfer::RegisteredCopy]>,
@@ -449,10 +491,13 @@ fn verify_copies(
         let root = Path::new(&repo.root);
         if remote {
             super::ssh::checked_path(root)?;
-            ensure!(root.starts_with(parent),"Wrong SSH repository");
-            if let Some(copy)=&repo.worktree {
+            ensure!(root.starts_with(parent), "Wrong SSH repository");
+            if let Some(copy) = &repo.worktree {
                 super::ssh::checked_path(Path::new(copy))?;
-                ensure!(repo.branch.is_some() && repo.base_sha.is_some(),"Incomplete SSH worktree");
+                ensure!(
+                    repo.branch.is_some() && repo.base_sha.is_some(),
+                    "Incomplete SSH worktree"
+                );
             }
             continue;
         }
@@ -751,7 +796,7 @@ impl Session {
         .map_err(failure)?;
         self.check()?;
         draft.validate(&state, Some(&result))?;
-        let pins = verify_copies(self.endpoint.is_remote(),&self.root, &result, None)?;
+        let pins = verify_copies(self.endpoint.is_remote(), &self.root, &result, None)?;
         self.proposal = Some((draft, result.clone(), pins));
         Ok(result)
     }
@@ -769,7 +814,7 @@ impl Session {
         );
         let state = self.read(Some(draft.task()))?;
         draft.validate(&state, Some(&preview))?;
-        verify_copies(self.endpoint.is_remote(),&self.root, &preview, Some(&pins))?;
+        verify_copies(self.endpoint.is_remote(), &self.root, &preview, Some(&pins))?;
         let operation = OperationId(Uuid::new_v4());
         let command = match draft {
             Draft::Selection(query) => {
@@ -1009,6 +1054,42 @@ mod tests {
         assert_eq!(receipts.operation(&renewed, &root)?, None);
         Ok(())
     }
+    #[test]
+    fn ssh_indicators_require_matching_catalog_and_task() -> Result<()> {
+        let mut catalog: Catalog = serde_json::from_value(
+            serde_json::json!({"project_id":"A","task_id":null,"revision":null,"rules_revision":"1","mode":null,"allowed_actions":[],"repositories":[{"repository_id":"one","root":"/work/a","worktree":null,"branch":null,"base_sha":null,"read_only":false,"complete":true,"checks":[],"changes":[]}]}),
+        )?;
+        let mut attached = catalog.clone();
+        attached.task_id = Some("7".into());
+        let repo = attached
+            .repositories
+            .first_mut()
+            .context("missing repository")?;
+        repo.worktree = Some("/copies/a".into());
+        let repo = repo.clone();
+        let mut state = State {
+            selected: Some("7".into()),
+            cards: vec![],
+            requests: vec![],
+            office: None,
+            plan: None,
+            catalog: Some(catalog.clone()),
+            attached: Some(attached),
+        };
+        let parent = Path::new("/work");
+        assert!(state.ssh_copy_confirmed(parent, "7", &repo));
+        assert!(!state.ssh_copy_confirmed(parent, "8", &repo));
+        assert!(!state.ssh_copy_confirmed(Path::new("/other"), "7", &repo));
+        catalog
+            .repositories
+            .first_mut()
+            .context("missing repository")?
+            .root = "/work/b".into();
+        state.catalog = Some(catalog);
+        assert!(!state.ssh_copy_confirmed(parent, "7", &repo));
+        Ok(())
+    }
+
     #[test]
     fn snapshot_refresh_excludes_revocation_and_unsupported_protocol() {
         for kind in [

@@ -197,7 +197,7 @@ impl Subscription {
         }
         let state = session.state();
         if state.phase != Phase::Ready {
-            if state.phase==Phase::Pending && session.selection().machine!="local" {
+            if state.phase == Phase::Pending && session.selection().machine != "local" {
                 return Err("Waiting for approval in the trusted SSH terminal…");
             }
             return Err(phase_label(state.phase));
@@ -629,7 +629,9 @@ impl Render for HubPanel {
                     .child(Label::new("Agent Hub").weight(gpui::FontWeight::SEMIBOLD))
                     .child(div().flex_1())
                     .when(
-                        enabled(cx) && source.project.read(cx).is_local() && source.working_selection(cx).is_some(),
+                        enabled(cx)
+                            && source.project.read(cx).is_local()
+                            && source.working_selection(cx).is_some(),
                         |header| {
                             header.child(Button::new("review-hub", label("Saved result")).on_click(
                                 |_, window, cx| {
@@ -654,17 +656,24 @@ impl Render for HubPanel {
         {
             return body.child(board.clone());
         }
-        if let Some((selection,_))=source.permission(cx)
-            && selection.machine!="local"
-            && let Some(session)=&source.session
-            && session.selection()==&selection {
-            let state=session.state();
-            if state.phase==Phase::Ready || state.phase==Phase::Pending {
-                body=body.child(Label::new(selection.machine.clone())).child(Label::new(selection.canonical_root.display().to_string()));
-                if let Some(profile)=state.welcome.as_ref().and_then(|w|w.capabilities.iter().find(|c|c.starts_with("remote.profile."))){
-                    body=body.child(Label::new(profile.clone()));
+        if let Some((selection, _)) = source.permission(cx)
+            && selection.machine != "local"
+            && let Some(session) = &source.session
+            && session.selection() == &selection
+        {
+            let state = session.state();
+            if state.phase == Phase::Ready || state.phase == Phase::Pending {
+                body = body
+                    .child(Label::new(selection.machine.clone()))
+                    .child(Label::new(selection.canonical_root.display().to_string()));
+                if let Some(profile) = state.welcome.as_ref().and_then(|w| {
+                    w.capabilities
+                        .iter()
+                        .find(|c| c.starts_with("remote.profile."))
+                }) {
+                    body = body.child(Label::new(profile.clone()));
                 }
-                for (id,rights) in state.requests {
+                for (id, rights) in state.requests {
                     body=body.child(Label::new(label("Waiting for approval in the trusted SSH terminal…")))
                     .child(Label::new(rights.join(", ")))
                     .child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
@@ -718,13 +727,29 @@ impl Render for HubPanel {
                     .p_3()
                     .gap_2()
                     .child(Label::new(label(reason)).color(Color::Muted));
-                if source.project.read(cx).is_remote() && let Some((selection,_))=source.permission(cx) {
-                    info=info.child(Label::new(selection.machine)).child(Label::new(selection.profile));
-if let Some(state)=&state && state.request.is_some(){
-info=info.child(Label::new(selection.canonical_root.display().to_string()));
-if let Some(profile)=state.welcome.as_ref().and_then(|welcome|welcome.capabilities.iter().find(|cap|cap.starts_with("remote.profile."))){info=info.child(Label::new(profile.clone()));}
-}
-                    if let Some(state)=&state && let Some(id)=&state.request {
+                if source.project.read(cx).is_remote()
+                    && let Some((selection, _)) = source.permission(cx)
+                {
+                    info = info
+                        .child(Label::new(selection.machine))
+                        .child(Label::new(selection.profile));
+                    if let Some(state) = &state
+                        && state.request.is_some()
+                    {
+                        info =
+                            info.child(Label::new(selection.canonical_root.display().to_string()));
+                        if let Some(profile) = state.welcome.as_ref().and_then(|welcome| {
+                            welcome
+                                .capabilities
+                                .iter()
+                                .find(|cap| cap.starts_with("remote.profile."))
+                        }) {
+                            info = info.child(Label::new(profile.clone()));
+                        }
+                    }
+                    if let Some(state) = &state
+                        && let Some(id) = &state.request
+                    {
                         info=info.child(Label::new(state.requested_actions.join(", ")))
                             .child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
                             .child(Label::new(format!("agent-hub --remote-access approve {id}")));
@@ -930,7 +955,7 @@ if let Some(profile)=state.welcome.as_ref().and_then(|welcome|welcome.capabiliti
                     cx.notify();
                 }),
             ));
-        } else if self.filter!=Filter::Automation && self.filter!=Filter::Teams {
+        } else if self.filter != Filter::Automation && self.filter != Filter::Teams {
             list = list.child(
                 Label::new(label(
                     "Forget the read connection before requesting write access.",
