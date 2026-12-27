@@ -2464,14 +2464,14 @@ impl Render for Board {
                         ));
                     } else {
                         row = row.child(
-                            Label::new(label(if item.details_error.is_some() {
+                            Label::new(label(if self.source.read(cx).project.read(cx).is_remote(){"This request cannot be answered through this SSH connection."}else if item.details_error.is_some() {
                                 "Request too large. Open in Agent Hub Desktop"
                             } else {
                                 "Confirm in Agent Hub Desktop"
                             }))
                             .color(Color::Warning),
                         );
-                        if item.details_error.is_some() {
+                        if self.source.read(cx).project.read(cx).is_local() && item.details_error.is_some() {
                             row = row.child(route.button(
                                 Control::DesktopSettings(item.request_id.clone()),
                                 Button::new(

@@ -628,11 +628,11 @@ impl Board {
             }};
         }
         if self.busy {
-            return body.child(Label::new(tr("Waiting for Hub · check Desktop")));
+            return body.child(Label::new(tr(if self.source.read(cx).project.read(cx).is_remote(){"Waiting for the remote Hub. Check the trusted SSH terminal for pending requests."}else{"Waiting for Hub · check Desktop"})));
         }
         if form.failed && form.session.is_none() {
             body = body.child(
-                Label::new(tr("Requires Hub IPC 1.7 and explicit access in Desktop."))
+                Label::new(tr(if self.source.read(cx).project.read(cx).is_remote(){"Check the remote Hub version and permissions in the trusted SSH terminal."}else{"Requires Hub IPC 1.7 and explicit access in Desktop."}))
                     .color(Color::Warning),
             );
         } else if form.needs_grant {

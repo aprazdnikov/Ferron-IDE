@@ -930,7 +930,7 @@ if let Some(profile)=state.welcome.as_ref().and_then(|welcome|welcome.capabiliti
                     cx.notify();
                 }),
             ));
-        } else {
+        } else if self.filter!=Filter::Automation && self.filter!=Filter::Teams {
             list = list.child(
                 Label::new(label(
                     "Forget the read connection before requesting write access.",

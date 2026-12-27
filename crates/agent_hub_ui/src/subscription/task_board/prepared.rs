@@ -1419,7 +1419,7 @@ impl Board {
                         },
                     ));
                 }
-                if let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working()) {
+                if self.source.read(cx).project.read(cx).is_local() && let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working()) {
                     let source = self.source.read(cx);
                     let project = source.project.read(cx);
                     let root = Path::new(stand.root());

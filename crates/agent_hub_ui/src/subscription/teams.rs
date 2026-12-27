@@ -677,7 +677,7 @@ impl Tab {
                         if error.is::<agent_hub::client::git_preview::AccessRefused>()
                             || error.to_string() == "Access denied" =>
                     {
-                        this.error = Some("Desktop did not grant the requested permissions.")
+                        this.error = Some(if this.source.read(cx).project.read(cx).is_remote(){"Remote Hub did not grant the requested permissions."}else{"Desktop did not grant the requested permissions."})
                     }
                     Err(_) => {
                         this.error =
@@ -789,7 +789,7 @@ impl Render for Tab {
             ));
         if let Some(office) = &state.office {
             if !office.enabled {
-                body = body.child(Label::new(tr("Teams are disabled in Hub Desktop.")));
+                body = body.child(Label::new(tr(if self.source.read(cx).project.read(cx).is_remote(){"Teams are disabled on the remote Hub."}else{"Teams are disabled in Hub Desktop."})));
             }
             if self.source.read(cx).project.read(cx).is_local() && office.enabled && allows(&office.allowed_actions, "desktop.open") {
                 body = body.child(button(tr("Open office").into(), Action::Office));
