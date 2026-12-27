@@ -44,9 +44,11 @@ pub(crate) fn safe_path(path: &str) -> bool {
                     "id_rsa" | "id_ed25519" | "credentials" | "node_modules" | "target"
                 )
         })
-        && ![".pem", ".key", ".p12", ".pfx", ".env", ".der"]
-            .iter()
-            .any(|suffix| path.to_ascii_lowercase().ends_with(suffix))
+        && ![
+            ".crt", ".cert", ".pem", ".key", ".p12", ".pfx", ".env", ".der",
+        ]
+        .iter()
+        .any(|suffix| path.to_ascii_lowercase().ends_with(suffix))
 }
 
 #[derive(Clone, PartialEq)]

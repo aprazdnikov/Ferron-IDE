@@ -7408,17 +7408,25 @@ impl GitPanel {
                         .collect();
                     header.when_some(self.active_repository.as_ref(), |header, repository| {
                         let root = &repository.read(cx).work_directory_abs_path;
-                        header.children([true, false].into_iter().map(|staged| {
-                            crate::hub_git_button(
-                                root,
-                                workspace::ferron::GitRequest::Review {
-                                    staged,
-                                    paths: paths.clone(),
-                                },
-                                cx,
-                            )
-                            .disabled(paths.is_empty())
-                        }))
+                        header
+                            .when(self.conflicted_count > 0, |header| {
+                                header.child(crate::hub_git_button(
+                                    root,
+                                    workspace::ferron::GitRequest::Conflicts,
+                                    cx,
+                                ))
+                            })
+                            .children([true, false].into_iter().map(|staged| {
+                                crate::hub_git_button(
+                                    root,
+                                    workspace::ferron::GitRequest::Review {
+                                        staged,
+                                        paths: paths.clone(),
+                                    },
+                                    cx,
+                                )
+                                .disabled(paths.is_empty())
+                            }))
                     })
                 })
                 .min_h(Tab::container_height(cx))

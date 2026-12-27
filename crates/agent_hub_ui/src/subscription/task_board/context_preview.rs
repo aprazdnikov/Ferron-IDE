@@ -593,6 +593,9 @@ impl Board {
         fragment: &Fragment,
         cx: &App,
     ) -> bool {
+        if let Some(crate::context::LocalSource::Git(git)) = &fragment.local {
+            return git.allowed(self.source.read(cx).project.read(cx), cx);
+        }
         if let Some(stamp) = fragment.selection.as_ref() {
             return self.selection_stamp(snapshot, cx).as_ref() == Some(stamp);
         }
@@ -1860,7 +1863,7 @@ impl Board {
                     this.update_in(cx,|board,window,cx|{
                         board.busy=false;
                         board.message=result.map_err(|_|"Git data unavailable or unsafe. Check the selection, paths and size.").and_then(|git|{
-                            let text=git.text.clone();
+                            if !git.allowed(board.source.read(cx).project.read(cx),cx){ return Err(INVALID_SELECTION); } let text=git.text.clone();
                             let origin=Origin::Command {command,exit_code:Some(0),redacted:false,truncated:false,build_system:None,stack:None};
                             board.append_sources(snapshot,id,vec![(origin,text)],vec![Some(crate::context::LocalSource::Git(Arc::new(git)))],window,cx)
                         }).err();

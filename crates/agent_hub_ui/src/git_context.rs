@@ -12,10 +12,11 @@ pub(crate) struct Snapshot {
     root: PathBuf,
     directory: Directory,
     request: GitRequest,
+    paths: Vec<String>,
     pub text: String,
 }
 
-fn git(root: &Path, arguments: &[&str], paths: &[String]) -> Result<String> {
+fn command(root: &Path) -> std::process::Command {
     let mut command = util::command::new_std_command("git");
     command
         .current_dir(root)
@@ -37,7 +38,12 @@ fn git(root: &Path, arguments: &[&str], paths: &[String]) -> Result<String> {
             "-c",
             "color.ui=false",
             "--no-pager",
-        ])
+        ]);
+    command
+}
+fn git(root: &Path, arguments: &[&str], paths: &[String]) -> Result<String> {
+    let mut command = command(root);
+    command
         .args(arguments)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -85,8 +91,16 @@ fn revision(root: &Path, name: &str) -> Result<String> {
     Ok(value.into())
 }
 
-fn selected_diff(root: &Path, arguments: &[&str], paths: &[String]) -> Result<String> {
+fn selected_diff(
+    root: &Path,
+    arguments: &[&str],
+    paths: &[String],
+    checked: &mut Vec<String>,
+) -> Result<String> {
     let mut names = arguments.to_vec();
+    if names.first() == Some(&"show") {
+        names.push("--format=");
+    }
     names.extend(["--name-only", "-z"]);
     let files = git(root, &names, paths)?;
     ensure!(!files.is_empty(), "No changes");
@@ -99,13 +113,34 @@ fn selected_diff(root: &Path, arguments: &[&str], paths: &[String]) -> Result<St
             paths.is_empty() || paths.iter().any(|path| path == name),
             "Selection mismatch"
         );
+        ensure!(checked.len() < 64, "Too many files");
+        let status = command(root)
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .args(["check-ignore", "--no-index", "-q", "--", name])
+            .status()?;
+        ensure!(status.code() == Some(1), "Ignored or inaccessible path");
+        checked.push(name.to_owned());
     }
     let text = git(root, arguments, paths)?;
     ensure!(
-        !text.contains("Binary files ")
-            && !text.contains("GIT binary patch")
-            && !text.contains("120000")
-            && !text.contains("160000"),
+        !text.lines().any(|line| {
+            if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                return true;
+            }
+            [
+                "index ",
+                "old mode ",
+                "new mode ",
+                "new file mode ",
+                "deleted file mode ",
+                "mode ",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+                && line
+                    .split([' ', ',', '.'])
+                    .any(|token| matches!(token, "120000" | "160000"))
+        }),
         "Unsupported content"
     );
     Ok(text)
@@ -114,22 +149,38 @@ fn selected_diff(root: &Path, arguments: &[&str], paths: &[String]) -> Result<St
 impl Snapshot {
     pub fn capture(root: PathBuf, request: GitRequest) -> Result<Self> {
         let directory = Directory::capture(&root)?;
-        let text = Self::read(&root, &request)?;
+        let mut paths = Vec::new();
+        let text = Self::read(&root, &request, &mut paths)?;
         ensure!(directory.matches(&root), "Root changed");
         Ok(Self {
             root,
             directory,
             request,
+            paths,
             text,
         })
     }
 
     pub fn current(&self) -> bool {
-        self.directory.matches(&self.root)
-            && Self::read(&self.root, &self.request).is_ok_and(|value| self.text == value)
+        self.directory.matches(&self.root) && {
+            let mut paths = Vec::new();
+            Self::read(&self.root, &self.request, &mut paths)
+                .is_ok_and(|value| self.text == value && paths == self.paths)
+        }
     }
 
-    fn read(root: &Path, request: &GitRequest) -> Result<String> {
+    pub fn allowed(&self, project: &project::Project, cx: &gpui::App) -> bool {
+        use settings::Settings;
+        self.paths.iter().all(|name| {
+            project
+                .project_path_for_absolute_path(&self.root.join(name), cx)
+                .is_some_and(|path| {
+                    let settings = project::WorktreeSettings::get(Some((&path).into()), cx);
+                    !settings.is_path_private(&path.path) && !settings.is_path_excluded(&path.path)
+                })
+        })
+    }
+    fn read(root: &Path, request: &GitRequest, checked: &mut Vec<String>) -> Result<String> {
         ensure!(
             git(root, &["rev-parse", "--show-toplevel"], &[])?.strip_suffix('\n') == root.to_str(),
             "Wrong root"
@@ -156,13 +207,13 @@ impl Snapshot {
                 } else {
                     "Review selected unstaged changes (index → working tree)."
                 };
-                (instruction, selected_diff(root, &args, paths)?)
+                (instruction, selected_diff(root, &args, paths, checked)?)
             }
             GitRequest::Message => {
                 args.extend(["--cached", &head]);
                 (
                     "Suggest a commit message for staged changes only (HEAD → index).",
-                    selected_diff(root, &args, &[])?,
+                    selected_diff(root, &args, &[], checked)?,
                 )
             }
             GitRequest::Branch(base) => {
@@ -174,37 +225,34 @@ impl Snapshot {
                     format!(
                         "Base {base} {tip}\nMerge base {}\n{}",
                         common.trim_end(),
-                        selected_diff(root, &args, &[])?
+                        selected_diff(root, &args, &[], checked)?
                     ),
                 )
             }
             GitRequest::Explain(commit) => {
                 ensure!(revision(root, commit)? == *commit, "Commit changed");
-                let mut show = vec![
-                    "show",
-                    "--format=%H%n%P%n%s",
-                    "--first-parent",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-renames",
-                    "--full-index",
-                    commit,
-                ];
-                let text = git(root, &show, &[])?;
-                show[1] = "--format=";
-                show.extend(["--name-only", "-z"]);
-                let files = git(root, &show, &[])?;
-                ensure!(
-                    files.split_terminator('\0').all(safe_path) && !text.contains("Binary files "),
-                    "Private change"
-                );
+                let text = selected_diff(
+                    root,
+                    &[
+                        "show",
+                        "--format=%H%n%P%n%s",
+                        "--first-parent",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--no-renames",
+                        "--full-index",
+                        commit,
+                    ],
+                    &[],
+                    checked,
+                )?;
                 ("Explain this commit.", text)
             }
             GitRequest::Conflicts => {
                 args.extend(["--cc", "--diff-filter=U"]);
                 (
                     "Suggest alternatives for unresolved conflicts (index stages → working tree).",
-                    selected_diff(root, &args, &[])?,
+                    selected_diff(root, &args, &[], checked)?,
                 )
             }
             GitRequest::History { commit, path } => {
@@ -212,26 +260,23 @@ impl Snapshot {
                     safe_path(path) && revision(root, commit)? == *commit,
                     "Invalid history"
                 );
-                let text = git(
+                let text = selected_diff(
                     root,
                     &[
-                        "log",
-                        "--max-count=5",
-                        "--format=%H%n%s",
+                        "show",
+                        "--format=%H%n%P%n%s",
+                        "--first-parent",
                         "--no-ext-diff",
                         "--no-textconv",
                         "--no-renames",
-                        "-p",
-                        &head,
+                        "--full-index",
+                        commit,
                     ],
                     std::slice::from_ref(path),
+                    checked,
                 )?;
-                ensure!(
-                    !text.is_empty() && !text.contains("Binary files "),
-                    "History unavailable"
-                );
                 (
-                    "Investigate the regression in recent committed file history.",
+                    "Investigate the regression using only the selected blame commit and its path at that revision (first-parent patch).",
                     format!("Blame {commit} · {path}\n{text}"),
                 )
             }
@@ -357,6 +402,87 @@ mod tests {
         );
         assert_eq!(fs::read(root.join(".git/index"))?, index);
         assert_eq!(fs::read(root.join(path))?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn ignore_changes_invalidate_tracked_snapshots() -> Result<()> {
+        let directory = fixture()?;
+        let root = directory.path().canonicalize()?;
+        let path = "value one.rs";
+        fs::write(root.join(path), "UNIT=120000\nUNIT=160000\n")?;
+        git(&root, &["add", path], &[])?;
+        let snapshot = Snapshot::capture(root.clone(), GitRequest::Message)?;
+        for file in [".gitignore", ".git/info/exclude"] {
+            fs::write(root.join(file), "value one.rs\n")?;
+            assert!(!snapshot.current());
+            fs::write(root.join(file), "")?;
+            assert!(snapshot.current());
+        }
+        commit(&root)?;
+        let sha = revision(&root, "HEAD")?;
+        for index in 0..6 {
+            fs::write(root.join(path), format!("later {index}\n"))?;
+            git(&root, &["add", path], &[])?;
+            commit(&root)?;
+        }
+        git(&root, &["mv", path, "after.rs"], &[])?;
+        commit(&root)?;
+        let history = Snapshot::capture(
+            root.clone(),
+            GitRequest::History {
+                commit: sha,
+                path: path.into(),
+            },
+        )?;
+        assert!(history.text.contains("+UNIT=120000") && !history.text.contains("later"));
+        fs::write(root.join(".gitignore"), path)?;
+        assert!(!history.current());
+        assert!(
+            Snapshot::capture(root.clone(), GitRequest::Explain(revision(&root, "HEAD")?)).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reject_link_modes_in_history_and_explanation() -> Result<()> {
+        for mode in ["120000", "160000"] {
+            let directory = fixture()?;
+            let root = directory.path().canonicalize()?;
+            let object = if mode == "160000" {
+                revision(&root, "HEAD")?
+            } else {
+                git(&root, &["rev-parse", "HEAD:value one.rs"], &[])?
+                    .trim()
+                    .to_owned()
+            };
+            git(
+                &root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    mode,
+                    &object,
+                    "entry",
+                ],
+                &[],
+            )?;
+            assert!(Snapshot::capture(root.clone(), GitRequest::Message).is_err());
+            commit(&root)?;
+            let commit = revision(&root, "HEAD")?;
+            assert!(Snapshot::capture(root.clone(), GitRequest::Explain(commit.clone())).is_err());
+            assert!(
+                Snapshot::capture(
+                    root.clone(),
+                    GitRequest::History {
+                        commit,
+                        path: "entry".into()
+                    }
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 }
