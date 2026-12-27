@@ -255,3 +255,7 @@ def same(value, extra):
 - [IntelliJ Plugin Verifier](https://plugins.jetbrains.com/docs/intellij/verifying-plugin-compatibility.html)
 - [Механизм локализации IntelliJ](https://plugins.jetbrains.com/docs/intellij/providing-translations.html)
 - [Условия JetBrains Marketplace](https://www.jetbrains.com/legal/docs/plugins_site/plugin_marketplace/)
+
+### Установка Agent Hub
+
+Настройки Agent Hub в Ferron выбирают системный пакет отдельно от расширений. Каталог расширений, настройки проекта и MCP не задают ключ доверия или источник. Для Linux x86_64 GNU нужен единственный подписанный `agent-hub-x86_64-unknown-linux-gnu.deb` с IPC 1.9 среди поддерживаемых версий. Фактическое согласование выполняет `system.hello`. [Ручная установка и отключение](AGENT-HUB.md).
