@@ -206,7 +206,13 @@ impl Subscription {
                     this.settings = next;
                     this.apply_profile_settings = true;
                     this.profile_picker = None;
-                    if !this.forgetting() {
+                    if this.settings.enabled != Some(true) {
+                        this.clear_access();
+                        this.bookmarks.borrow_mut().clear();
+                        this.remote_starts = Default::default();
+                        this.collaboration_receipts = Default::default();
+                        cx.emit(DismissEvent);
+                    } else if !this.forgetting() {
                         this.clear_access();
                     }
                 }
@@ -797,6 +803,13 @@ impl Render for Subscription {
                 message
             },
         )));
+        if phase == Phase::Incompatible {
+            body=body.child(Label::new(label(if remote {
+                "Hub actions are unavailable. Update Agent Hub on the SSH host, then reconnect here. Active tasks are not stopped."
+            } else {
+                "Hub actions are unavailable. Update Agent Hub in Ferron settings or choose a compatible executable, then reconnect. Active tasks are not stopped."
+            })).color(Color::Warning));
+        }
         if self.profile_error {
             body = body.child(
                 Label::new(label(
@@ -862,7 +875,9 @@ impl Render for Subscription {
             for (start, text) in [
                 (
                     false,
-                    if phase == Phase::ProfileChanged {
+                    if phase == Phase::Incompatible {
+                        "Reconnect to running Hub"
+                    } else if phase == Phase::ProfileChanged {
                         "Request fresh access"
                     } else {
                         "Connect to running Hub"
@@ -870,7 +885,7 @@ impl Render for Subscription {
                 ),
                 (true, "Trust and start Hub"),
             ] {
-                if start && self.settings.binary.is_none() {
+                if start && (self.settings.binary.is_none() || phase == Phase::Incompatible) {
                     continue;
                 }
                 actions =

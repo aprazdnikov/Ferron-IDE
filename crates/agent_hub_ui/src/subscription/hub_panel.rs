@@ -232,7 +232,17 @@ fn attach_selection(
     }
 }
 
-pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(hub) = workspace.panel::<HubPanel>(cx) {
+        if !enabled(cx) {
+            workspace.remove_panel(&hub, window, cx);
+            super::alerts::remove(cx.entity_id(), cx);
+        }
+        return;
+    }
+    if !enabled(cx) {
+        return;
+    }
     let source = panel(cx.entity(), workspace, cx);
     let hub = cx.new(|cx| {
         cx.observe(&source, |_, _, cx| cx.notify()).detach();
@@ -319,8 +329,20 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             receipts: Default::default(),
         }
     });
-    let panel_id = hub.entity_id();
+    workspace.add_panel(hub, window, cx);
+}
+
+pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let source = panel(cx.entity(), workspace, cx);
+    sync_panel(workspace, window, cx);
+    cx.observe_global_in::<SettingsStore>(window, sync_panel)
+        .detach();
+
     let panel_visible = move |workspace: &Workspace, window: &Window, cx: &App| {
+        let Some(hub) = workspace.panel::<HubPanel>(cx) else {
+            return false;
+        };
+        let panel_id = hub.entity_id();
         window.is_window_active()
             && workspace.all_docks().iter().any(|dock| {
                 dock.read(cx)
@@ -342,7 +364,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         super::alerts::update(&source, panel_visible(workspace, window, cx), cx);
     })
     .detach();
-    workspace.add_panel(hub, window, cx);
+
     workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
         attach_selection(workspace, SelectionAction::Add, window, cx);
     });

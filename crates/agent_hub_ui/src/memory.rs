@@ -268,8 +268,12 @@ impl Memory {
         let mut subscriptions = vec![cx.observe_global::<SettingsStore>(|this, cx| {
             let next = config(cx);
             if this.config != next || !this.allowed(cx) {
+                let disabled = this.config.enabled == Some(true) && next.enabled != Some(true);
                 this.config = next;
                 this.reset(cx);
+                if disabled {
+                    cx.emit(DismissEvent);
+                }
             }
         })];
         let store = project.read(cx).worktree_store();

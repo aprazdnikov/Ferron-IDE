@@ -11,6 +11,94 @@ use workspace::notifications::DetachAndPromptErr as _;
 
 use crate::{SettingsWindow, components::SettingsInputField};
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+mod package;
+
+const VERSION: &str = "1.6.0";
+const SOURCE: &str = "https://github.com/aprazdnikov/agent-hub-rs";
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
+    let label = |text| UiLanguage::label(cx, text);
+    let cancel = label("Cancel");
+    let details = format!(
+        "{SOURCE}/releases/download/v{VERSION}/\nLinux x86_64 · agent-hub-x86_64-unknown-linux-gnu.deb"
+    );
+    let title = label("Install the verified package using dpkg with administrator privileges?");
+    let open = label("Install package");
+    let failed = label(
+        "Download or verification failed. Nothing was opened. Choose a trusted executable manually.",
+    );
+    let unavailable = label(
+        "Installation was cancelled or failed. Check the package and its dependencies manually.",
+    );
+    let error = label("Agent Hub installation");
+    let consent = window.prompt(
+        gpui::PromptLevel::Info,
+        label("Download and verify the Agent Hub package?"),
+        Some(&details),
+        &[cancel, label("Download package")],
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if consent.await != Ok(1) {
+                return Ok(());
+            }
+            let verified = cx
+                .background_spawn(package::download(key))
+                .await
+                .map_err(|_| anyhow::anyhow!(failed))?;
+            let verified_details = format!("{details}\nSHA-256 {}", verified.digest);
+            if cx
+                .prompt(
+                    gpui::PromptLevel::Warning,
+                    title,
+                    Some(&verified_details),
+                    &[cancel, open],
+                )
+                .await
+                != Ok(1)
+            {
+                return Ok(());
+            }
+            cx.background_spawn(verified.open())
+                .await
+                .map_err(|_| anyhow::anyhow!(unavailable))
+        })
+        .detach_and_prompt_err(error, window, cx, |error, _, _| Some(error.to_string()));
+}
+
+fn installation(_blocked: bool, cx: &App) -> impl IntoElement {
+    let label = |text| UiLanguage::label(cx, text);
+    let section = v_flex()
+        .w_full()
+        .gap_1()
+        .child(Label::new(label("Install or update Agent Hub")))
+        .child(Label::new(format!(
+            "Agent Hub {VERSION} · {} · {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )))
+        .child(Label::new(label("Package source")))
+        .child(Label::new(SOURCE))
+        .child(Label::new(label(
+            "Finish active tasks before updating. Reconnect from the Agent Hub panel afterwards.",
+        )));
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    if let Some(key) = package::release_key() {
+        return section
+            .child(
+                Button::new("hub-download", label("Download package"))
+                    .tab_index(0isize)
+                    .disabled(_blocked)
+                    .on_click(move |_, window, cx| request_package(key, window, cx)),
+            )
+            .into_any_element();
+    }
+    section.child(Label::new(label("No trusted package verification is available for this build. Install manually and choose a trusted executable below.")).color(Color::Warning)).into_any_element()
+}
+
 fn save(
     window: &Window,
     cx: &App,
@@ -86,7 +174,9 @@ pub(super) fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<
     let project = settings_window.active_project(cx)?;
     let project = project.read(cx);
     if !project.is_local() {
-        return Some("For SSH, open the Agent Hub panel and select the gear to connect. Local diagnostics, MCP and ACP are unavailable over SSH.");
+        return Some(
+            "For SSH, open the Agent Hub panel and select the gear to connect. Local diagnostics, MCP and ACP are unavailable over SSH.",
+        );
     }
     if TrustedWorktrees::has_restricted_worktrees(&project.worktree_store(), cx) {
         return Some("Agent Hub cannot access untrusted project folders.");
@@ -153,7 +243,9 @@ pub(crate) fn render_agent_hub_page(
         },
     )
     .tab_index(0);
-    let controls = controls.child(enabled);
+    let controls = controls
+        .child(enabled)
+        .child(installation(blocked.is_some(), cx));
     #[cfg(target_os = "linux")]
     let controls = controls.when_some(diagnostics, |page, diagnostics| {
         page.child(diagnostics).child(

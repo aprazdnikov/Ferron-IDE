@@ -18,6 +18,9 @@ test-support = []
 
 [target.'cfg(target_os = "linux")'.dependencies]
 agent_hub_ui.workspace = true
+ring = "0.17"
+rustix.workspace = true
+sha2.workspace = true
 
 [dependencies]
 agent.workspace = true
