@@ -25,3 +25,6 @@ pub use transport::mock::{
     MOCK_STDIO_FRAME_HEX, MockConnection, MockConnectionOptions, MockConnectionRegistry,
     MockDelegate,
 };
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use transport::ssh::ferron::HubSsh;

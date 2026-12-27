@@ -75,3 +75,109 @@ mod tests {
         Ok(())
     }
 }
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct HubSsh {
+    pub host: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    pub fingerprint: String,
+    socket: std::path::PathBuf,
+}
+
+impl HubSsh {
+    pub(super) async fn verified(
+        socket: &super::SshSocket,
+        master: &mut super::MasterProcess,
+    ) -> Option<Self> {
+        use futures::{AsyncReadExt, FutureExt};
+        let options = &socket.connection_options;
+
+        let stderr = master.as_mut().stderr.as_mut()?;
+        let mut buffer = [0; 8192];
+        let count = stderr.read(&mut buffer).now_or_never()?.ok()?;
+        let log = std::str::from_utf8(buffer.get(..count)?).ok()?;
+        let fingerprint = verified_key(log)?;
+        let mut logins = log
+            .lines()
+            .filter(|line| line.starts_with("debug1: sshconnect.c:ssh_login():"))
+            .filter_map(|line| line.split_once("): Authenticating to "));
+        let (_, login) = logins.next()?;
+        let (endpoint, user) = login.strip_suffix('\'')?.split_once(" as '")?;
+        let (address, port) = endpoint.rsplit_once(':').unwrap_or((endpoint, "22"));
+        let port = port.parse().ok()?;
+        if logins.next().is_some()
+            || user.is_empty()
+            || options
+                .username
+                .as_ref()
+                .is_some_and(|expected| expected != user)
+            || options.port.is_some_and(|expected| expected != port)
+        {
+            return None;
+        }
+        let user = user.to_owned();
+        Some(Self {
+            host: options.host.to_string(),
+            port,
+            address: address.into(),
+            user,
+            fingerprint,
+            socket: socket.socket_path.clone(),
+        })
+    }
+
+    pub fn bridge(&self) -> std::process::Command {
+        // With a dead multiplex socket OpenSSH normally opens a new connection.
+        // Fail closed instead, even if an agent or another host key is available.
+        let mut command = std::process::Command::new("/usr/bin/ssh");
+        command
+            .args([
+                "-F",
+                "/dev/null",
+                "-T",
+                "-a",
+                "-x",
+                "-oBatchMode=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oForwardAgent=no",
+                "-oProxyCommand=/bin/false",
+                "-oClearAllForwardings=yes",
+                "-S",
+            ])
+            .arg(&self.socket)
+            .args([
+                "-p",
+                &self.port.to_string(),
+                "-l",
+                &self.user,
+                "--",
+                &self.host,
+                "agent-hub --stdio-bridge",
+            ])
+            .env_remove("SSH_AUTH_SOCK");
+        command
+    }
+}
+
+fn verified_key(log: &str) -> Option<String> {
+    let mut keys = log
+        .lines()
+        .filter(|line| line.starts_with("debug1: sshconnect.c:verify_host_key():"))
+        .filter_map(|line| line.split_once("): Server host key: "));
+    let (_, key) = keys.next()?;
+    let (_, fingerprint) = key.split_once(' ')?;
+    let digest = fingerprint.strip_prefix("SHA256:")?;
+    (keys.next().is_none()
+        && digest.len() == 43
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'+'))
+        && log.lines().any(|line| {
+            line.starts_with("debug1: sshconnect.c:check_host_key():")
+                && line.contains(" is known and matches the ")
+                && line.ends_with(" host key.")
+        }))
+    .then(|| fingerprint.to_owned())
+}

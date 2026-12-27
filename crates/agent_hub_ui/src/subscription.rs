@@ -259,12 +259,34 @@ impl Subscription {
             .collect()
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn ssh(&self, cx: &App) -> Option<agent_hub::client::agent_hub::HubSsh> {
+        let project = self.project.read(cx);
+        if !matches!(
+            project.remote_connection_state(cx),
+            Some(agent_hub::client::agent_hub::ConnectionState::Connected)
+        ) {
+            return None;
+        }
+        project
+            .remote_client()?
+            .read(cx)
+            .remote_connection()?
+            .hub_ssh()
+    }
+
     pub(super) fn working_selection(&self, cx: &App) -> Option<Selection> {
         let (selection, _) = self.permission(cx)?;
-        (Path::new(&selection.profile) == Endpoint::working_profile()?).then_some(selection)
+        (selection.machine == "local"
+            && Path::new(&selection.profile) == Endpoint::working_profile()?)
+        .then_some(selection)
     }
 
     pub(super) fn endpoint(&self, selection: &Selection, cx: &App) -> anyhow::Result<Endpoint> {
+        anyhow::ensure!(
+            selection.machine == "local" && self.project.read(cx).is_local(),
+            "SSH requires a remote bridge"
+        );
         if self.working_selection(cx).as_ref() == Some(selection) {
             Endpoint::working(discover(
                 self.settings.binary.as_deref().map(Path::new),
@@ -289,14 +311,25 @@ impl Subscription {
             .worktree_for_id(path.worktree_id, cx)?
             .read(cx)
             .abs_path();
-        let profile = self.profile.as_ref()?;
-        if self.roots(cx).iter().any(|tree| profile.starts_with(tree)) {
-            return None;
-        }
-        let selection = Selection {
-            profile: profile.to_str()?.into(),
-            machine: "local".into(),
-            canonical_root: root.to_path_buf(),
+        let selection = if project.is_local() {
+            let profile = self.profile.as_ref()?;
+            if self.roots(cx).iter().any(|tree| profile.starts_with(tree)) {
+                return None;
+            }
+            Selection {
+                profile: profile.to_str()?.into(),
+                machine: "local".into(),
+                canonical_root: root.to_path_buf(),
+            }
+        } else {
+            #[cfg(target_arch = "x86_64")]
+            {
+                agent_hub::client::agent_hub::ssh_selection(&self.ssh(cx)?, root.to_path_buf())
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return None;
+            }
         };
         let file = self
             .source
@@ -313,7 +346,7 @@ impl Subscription {
             cx,
         );
         access
-            .permits(&selection, Channel::Hub)
+            .session_permitted(&selection)
             .then_some((selection, access))
     }
 
@@ -403,7 +436,15 @@ impl Subscription {
             anyhow::bail!("Access denied")
         };
         let roots = self.roots(cx);
-        let selection = select(&selection.profile, &roots, Some(&selection.canonical_root))?;
+        let selection = if selection.machine == "local" {
+            select(&selection.profile, &roots, Some(&selection.canonical_root))?
+        } else {
+            anyhow::ensure!(
+                !start && roots.contains(&selection.canonical_root),
+                "SSH access changed"
+            );
+            selection
+        };
         let installation = if start {
             Some(discover(
                 self.settings.binary.as_deref().map(Path::new),
@@ -417,10 +458,24 @@ impl Subscription {
             .as_ref()
             .is_none_or(|session| !session.can_reconnect(&selection))
         {
-            let endpoint = self.endpoint(&selection, cx)?;
             self.pending_creation = None;
             self.context_drafts.clear();
-            self.session = Some(Session::new(endpoint, selection)?);
+            self.session = Some(if selection.machine == "local" {
+                Session::new(self.endpoint(&selection, cx)?, selection)?
+            } else {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    Session::ssh(
+                        self.ssh(cx)
+                            .ok_or_else(|| anyhow::anyhow!("SSH disconnected"))?,
+                        selection,
+                    )?
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    anyhow::bail!("SSH unavailable")
+                }
+            });
         }
         if let Some(session) = &mut self.session {
             match scope {
@@ -490,9 +545,12 @@ impl Render for Subscription {
                 .map_or(Phase::Disconnected, |state| state.phase)
         };
         let message = phase_label(phase);
-        let instructions = label(
-            "Select a project root. Use the current Hub profile or choose an isolated profile. Request read access to tasks.",
-        );
+        let remote = !self.project.read(cx).is_local();
+        let instructions = label(if remote {
+            "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host."
+        } else {
+            "Select a project root. Use the current Hub profile or choose an isolated profile. Request read access to tasks."
+        });
         let mut body = v_flex()
             .track_focus(&self.focus)
             .key_context("AgentHubMemory")
@@ -538,8 +596,34 @@ impl Render for Subscription {
                 ),
             );
         }
-        body = body
-            .child(
+        if remote {
+            body = body.child(Label::new(label(
+                "ACP, MCP and Desktop are unavailable over SSH. There is no local fallback.",
+            )));
+            if let Some((selection, _)) = self.permission(cx) {
+                body = body
+                    .child(Label::new(selection.machine))
+                    .child(Label::new(selection.profile));
+                if let Some(state) = &state {
+                    if let Some(profile) = state.welcome.as_ref().and_then(|welcome| {
+                        welcome
+                            .capabilities
+                            .iter()
+                            .find(|value| value.starts_with("remote.profile."))
+                    }) {
+                        body = body.child(Label::new(profile.clone()));
+                    }
+                    if let Some(request) = &state.request {
+                        body=body.child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))
+                        .child(Label::new(format!("agent-hub --remote-access approve {request}")))
+                        .child(Label::new(format!("agent-hub --remote-access deny {request}")));
+                    }
+                }
+            } else {
+                body=body.child(Label::new(label("Check AI settings, project trust and the SSH host key. Open a new verified SSH session in Ferron.")));
+            }
+        } else {
+            body = body.child(
                 h_flex()
                     .gap_2()
                     .child(
@@ -550,14 +634,15 @@ impl Render for Subscription {
                     .when_some(self.profile.as_ref(), |row, profile| {
                         row.child(Label::new(profile.display().to_string()).truncate())
                     }),
-            )
-            .child(Label::new(label(
-                if !allowed && self.path.is_some() && self.profile.is_some() {
-                    "Check AI settings, project trust and profile location."
-                } else {
-                    message
-                },
-            )));
+            );
+        }
+        body = body.child(Label::new(label(
+            if !remote && !allowed && self.path.is_some() && self.profile.is_some() {
+                "Check AI settings, project trust and profile location."
+            } else {
+                message
+            },
+        )));
         if self.profile_error {
             body = body.child(
                 Label::new(label(
@@ -579,6 +664,19 @@ impl Render for Subscription {
                     cx.notify();
                 }),
             ));
+        } else if remote {
+            if allowed && phase != Phase::Forgetting {
+                actions = actions.child(
+                    Button::new(
+                        "ssh-hub",
+                        label("Trust this SSH host and request read access"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.failed = this.connect(false, AccessScope::Read, cx).is_err();
+                        cx.notify();
+                    })),
+                );
+            }
         } else if phase != Phase::Forgetting {
             for (start, text) in [
                 (

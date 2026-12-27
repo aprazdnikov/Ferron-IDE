@@ -527,7 +527,7 @@ impl Session {
             || !snapshot.project.confirmed
             || !self.is_current(snapshot)
             || !self
-                .root
+                .endpoint
                 .matches(std::path::Path::new(&snapshot.project.actual_root))
         {
             return None;
@@ -564,7 +564,7 @@ impl Session {
             && snapshot.project.confirmed
             && self.is_current(snapshot)
             && self
-                .root
+                .endpoint
                 .matches(std::path::Path::new(&snapshot.project.actual_root))
             && self.shared.lock().is_ok_and(|shared| {
                 shared.session_id == snapshot.session_id

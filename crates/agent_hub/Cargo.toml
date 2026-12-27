@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+log.workspace = true
 async-channel.workspace = true
 hub-client = { path = "../../vendor/agent-hub/crates/hub-client" }
 hub-protocol = { path = "../../vendor/agent-hub/crates/hub-protocol" }
@@ -27,6 +28,7 @@ uuid = { workspace = true, features = ["v4"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 gpui = { workspace = true, optional = true }
+remote = { workspace = true, optional = true }
 project = { workspace = true, optional = true }
 settings = { workspace = true, optional = true }
 util = { workspace = true, optional = true }
@@ -35,7 +37,7 @@ util = { workspace = true, optional = true }
 git-ipc-test = []
 context-confirm-test = []
 context-queue-test = []
-ferron = ["dep:gpui", "dep:project", "dep:settings", "dep:util"]
+ferron = ["dep:remote", "dep:gpui", "dep:project", "dep:settings", "dep:util"]
 ferron-tests = ["ferron", "project/test-support", "gpui/test-support", "settings/test-support"]
 
 [dev-dependencies]

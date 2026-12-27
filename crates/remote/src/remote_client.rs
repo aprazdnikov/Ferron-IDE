@@ -1522,6 +1522,10 @@ pub struct OpenWslPath {
 
 #[async_trait(?Send)]
 pub trait RemoteConnection: Send + Sync {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn hub_ssh(&self) -> Option<crate::HubSsh> {
+        None
+    }
     fn start_proxy(
         &self,
         unique_identifier: String,

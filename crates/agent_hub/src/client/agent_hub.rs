@@ -3,7 +3,7 @@ use crate::discovery::Installation;
 use crate::{
     Selection,
     memory::Directory,
-    policy::{Access, Channel},
+    policy::Access,
 };
 use anyhow::{Context, Result, ensure};
 pub use hub_protocol as wire;
@@ -61,6 +61,7 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct State {
     pub phase: Phase,
+    pub request: Option<String>,
     pub welcome: Option<Arc<Welcome>>,
     pub agents: Option<Arc<[AgentInfo]>>,
     pub snapshot: Option<Arc<Snapshot>>,
@@ -70,6 +71,7 @@ impl State {
     fn new(phase: Phase) -> Self {
         Self {
             phase,
+            request: None,
             welcome: None,
             agents: None,
             snapshot: None,
@@ -107,12 +109,93 @@ struct Shared {
     generation: u64,
 }
 
+#[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+pub use remote::{ConnectionState, HubSsh};
+
+#[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+pub fn ssh_selection(ssh: &HubSsh, canonical_root: PathBuf) -> Selection {
+    Selection {
+        machine: format!(
+            "ssh://{}@{}:{} ({})",
+            ssh.user, ssh.address, ssh.port, ssh.host
+        ),
+        profile: ssh.fingerprint.clone(),
+        canonical_root,
+    }
+}
+
+#[derive(Clone)]
+enum Transport {
+    Local(Endpoint, Directory),
+    Ssh {
+        root: PathBuf,
+        profile: Arc<std::sync::OnceLock<String>>,
+        command: Arc<dyn Fn() -> std::process::Command + Send + Sync>,
+    },
+}
+
+impl Transport {
+    fn is_working(&self) -> bool {
+        matches!(self, Self::Local(endpoint,_) if endpoint.is_working())
+    }
+
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Local(endpoint, _) => endpoint.validate(),
+            Self::Ssh { .. } => Ok(()),
+        }
+    }
+
+    fn matches(&self, path: &std::path::Path) -> bool {
+        match self {
+            Self::Local(_, root) => root.matches(path),
+            Self::Ssh { root, .. } => path.is_absolute() && root == path,
+        }
+    }
+
+    fn connect_mode(
+        &self,
+        access: &Access,
+        selection: &Selection,
+        launch: Launch<'_>,
+        cancelled: Arc<AtomicBool>,
+        write: bool,
+    ) -> Result<Connection> {
+        match self {
+            Self::Local(endpoint, _) => {
+                endpoint.connect_mode(access, selection, launch, cancelled, write)
+            }
+            Self::Ssh {
+                profile, command, ..
+            } => {
+                ensure!(
+                    matches!(launch, Launch::AttachOnly)
+                        && access.session_permitted(selection)
+                        && self.matches(&selection.canonical_root),
+                    "SSH access denied"
+                );
+                let connection = Connection::remote(command(), cancelled, write)?;
+                let announced = connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .find(|cap| cap.starts_with("remote.profile."))
+                    .context("Missing SSH profile")?;
+                ensure!(
+                    profile.get_or_init(|| announced.clone()) == announced,
+                    super::connection::Incompatible
+                );
+                Ok(connection)
+            }
+        }
+    }
+}
+
 pub struct Session {
     changes: async_channel::Sender<()>,
     receiver: async_channel::Receiver<()>,
-    endpoint: Endpoint,
+    endpoint: Transport,
     selection: Selection,
-    root: Directory,
     shared: Arc<Mutex<Shared>>,
     cancelled: Arc<AtomicBool>,
     forget: Arc<AtomicBool>,
@@ -128,14 +211,34 @@ pub enum AccessScope {
 
 impl Session {
     pub fn new(endpoint: Endpoint, selection: Selection) -> Result<Self> {
+        ensure!(selection.machine == "local", "Not a local project");
         let root = Directory::capture(&selection.canonical_root)?;
+        Self::with_transport(Transport::Local(endpoint, root), selection)
+    }
+
+    #[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+    pub fn ssh(ssh: HubSsh, selection: Selection) -> Result<Self> {
+        ensure!(
+            selection == ssh_selection(&ssh, selection.canonical_root.clone()),
+            "SSH identity changed"
+        );
+        Self::with_transport(
+            Transport::Ssh {
+                root: selection.canonical_root.clone(),
+                profile: Default::default(),
+                command: Arc::new(move || ssh.bridge()),
+            },
+            selection,
+        )
+    }
+
+    fn with_transport(endpoint: Transport, selection: Selection) -> Result<Self> {
         let (changes, receiver) = async_channel::bounded(1);
         Ok(Self {
             changes,
             receiver,
             endpoint,
             selection,
-            root,
             shared: Arc::new(Mutex::new(Shared {
                 session_id: uuid::Uuid::new_v4(),
                 tasks: Default::default(),
@@ -157,7 +260,7 @@ impl Session {
     pub fn can_reconnect(&self, selection: &Selection) -> bool {
         self.selection == *selection
             && self.profile_valid()
-            && self.root.matches(&selection.canonical_root)
+            && self.endpoint.matches(&selection.canonical_root)
     }
 
     pub fn profile_valid(&self) -> bool {
@@ -168,7 +271,7 @@ impl Session {
         if !self.profile_valid() {
             return State::new(Phase::ProfileChanged);
         }
-        if !self.root.matches(&self.selection.canonical_root) {
+        if !self.endpoint.matches(&self.selection.canonical_root) {
             return State::new(Phase::Denied);
         }
         self.shared
@@ -199,8 +302,8 @@ impl Session {
     }
 
     pub fn forget(&mut self, access: Access) {
-        let permitted = access.permits(&self.selection, Channel::Hub)
-            && self.root.matches(&self.selection.canonical_root);
+        let permitted = access.session_permitted(&self.selection)
+            && self.endpoint.matches(&self.selection.canonical_root);
         let Ok(mut shared) = self.shared.lock() else {
             return;
         };
@@ -285,7 +388,7 @@ impl Session {
         scope: AccessScope,
     ) -> Result<()> {
         self.disconnect();
-        if !access.permits(&self.selection, Channel::Hub) || !self.can_reconnect(&self.selection) {
+        if !access.session_permitted(&self.selection) || !self.can_reconnect(&self.selection) {
             if let Ok(mut shared) = self.shared.lock() {
                 shared.binding = None;
                 shared.state = State::new(Phase::Denied);
@@ -327,7 +430,6 @@ impl Session {
             installation,
             endpoint: self.endpoint.clone(),
             selection: self.selection.clone(),
-            root: self.root.clone(),
             access,
             shared: self.shared.clone(),
             cancelled: self.cancelled.clone(),
@@ -346,9 +448,8 @@ impl Drop for Session {
 struct Worker {
     changes: async_channel::Sender<()>,
     installation: Option<Installation>,
-    endpoint: Endpoint,
+    endpoint: Transport,
     selection: Selection,
-    root: Directory,
     access: Access,
     shared: Arc<Mutex<Shared>>,
     cancelled: Arc<AtomicBool>,
@@ -406,7 +507,7 @@ impl Worker {
         if self.endpoint.validate().is_err() {
             return Err(Phase::ProfileChanged);
         }
-        if !self.root.matches(&self.selection.canonical_root) {
+        if !self.endpoint.matches(&self.selection.canonical_root) {
             return Err(Phase::Denied);
         }
         Ok(())
@@ -628,7 +729,11 @@ impl Worker {
         }
         .map_err(failure)?;
         while grant.state == AccessState::Pending {
-            self.current()?.state.phase = Phase::Pending;
+            {
+                let mut shared = self.current()?;
+                shared.state.phase = Phase::Pending;
+                shared.state.request = Some(grant.request_id.clone());
+            }
             self.notify();
             self.wait(Duration::from_millis(250))?;
             grant = connection
@@ -652,8 +757,20 @@ impl Worker {
         {
             return Err(Phase::Denied);
         }
+        self.current()?.state.request = None;
         self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
-        let project = connection.client.call(Resolve { root }).map_err(failure)?;
+        let project = connection
+            .client
+            .call(Resolve { root: root.clone() })
+            .map_err(failure)?;
+        if matches!(self.endpoint, Transport::Ssh { .. })
+            && (!project.confirmed
+                || project.project_id != project_id
+                || project.canonical_root != root
+                || project.actual_root != root)
+        {
+            return Err(Phase::ProjectMismatch);
+        }
         self.check()?;
         let agents = match connection.client.call(hub_protocol::Agents {
             project_id: project_id.clone(),
@@ -801,7 +918,7 @@ mod tests {
             local: true,
             consent: Some(Consent {
                 selection: selection.clone(),
-                channel: Channel::Hub,
+                channel: crate::policy::Channel::Hub,
             }),
             ..Default::default()
         }

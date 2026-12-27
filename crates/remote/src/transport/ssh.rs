@@ -1,5 +1,5 @@
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod ferron;
+pub(crate) mod ferron;
 
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteOs, RemotePlatform,
@@ -46,6 +46,8 @@ use util::{
 const SSH_CONNECTION_PROMPT_TIMEOUT: Duration = Duration::from_secs(17);
 
 pub(crate) struct SshRemoteConnection {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    hub_ssh: Option<ferron::HubSsh>,
     socket: SshSocket,
     master_process: Mutex<Option<MasterProcess>>,
     /// Whether `kill()` has been called. Separate from `master_process` because
@@ -325,6 +327,8 @@ impl MasterProcess {
         ];
 
         let mut master_process = util::command::new_command("ssh");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+master_process.arg("-oLogVerbose=sshconnect.c:verify_host_key():*,sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*");
         master_process
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -428,6 +432,13 @@ impl AsMut<Child> for MasterProcess {
 
 #[async_trait(?Send)]
 impl RemoteConnection for SshRemoteConnection {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn hub_ssh(&self) -> Option<crate::HubSsh> {
+        if self.has_been_killed() {
+            return None;
+        }
+        self.hub_ssh.clone()
+    }
     async fn kill(&self) -> Result<()> {
         self.killed.store(true, Ordering::Release);
         let Some(mut process) = self.master_process.lock().take() else {
@@ -993,7 +1004,18 @@ impl SshRemoteConnection {
             _ => (PathStyle::Unix, String::from("/bin/sh")),
         };
 
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let mut master_process_option = master_process_option;
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let hub_ssh = match master_process_option.as_mut() {
+            Some(master) if matches!(ssh_platform.os, RemoteOs::Linux) => {
+                ferron::HubSsh::verified(&socket, master).await
+            }
+            _ => None,
+        };
         let mut this = Self {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            hub_ssh,
             socket,
             master_process: Mutex::new(master_process_option),
             killed: AtomicBool::new(false),

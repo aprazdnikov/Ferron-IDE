@@ -23,12 +23,25 @@ pub struct Access {
 }
 
 impl Access {
+    pub fn session_permitted(&self, selection: &Selection) -> bool {
+        if selection.machine == "local" {
+            return self.permits(selection, Channel::Hub);
+        }
+        !self.local
+            && selection.machine.starts_with("ssh://")
+            && self.enabled()
+            && self
+                .consent
+                .as_ref()
+                .is_some_and(|grant| grant.selection == *selection && grant.channel == Channel::Hub)
+    }
+
     fn allowed(&self) -> bool {
-        self.user_enabled
-            && !self.project_disabled
-            && !self.file_disabled
-            && self.trusted
-            && self.local
+        self.enabled() && self.local
+    }
+
+    fn enabled(&self) -> bool {
+        self.user_enabled && !self.project_disabled && !self.file_disabled && self.trusted
     }
 
     #[cfg(feature = "ferron")]

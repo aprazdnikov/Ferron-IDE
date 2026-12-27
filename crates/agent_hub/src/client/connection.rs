@@ -63,10 +63,12 @@ pub struct Connection {
     buffered: Arc<AtomicBool>,
     welcome: Welcome,
     events: UnixStream,
+    _bridge: Option<Bridge>,
 }
 
 #[derive(Clone, Copy)]
 enum Negotiation {
+    Remote(bool),
     Current(bool),
     Read,
     Write,
@@ -77,7 +79,44 @@ enum Negotiation {
     Automation,
 }
 
+struct Bridge(std::process::Child);
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.kill() {
+            log::debug!("SSH bridge exit: {error}");
+        }
+        if let Err(error) = self.0.wait() {
+            log::warn!("SSH bridge wait failed: {error}");
+        }
+    }
+}
+
 impl Connection {
+    pub(super) fn remote(
+        mut command: std::process::Command,
+        cancelled: Arc<AtomicBool>,
+        write: bool,
+    ) -> Result<Self> {
+        use std::os::fd::OwnedFd;
+        let (client, peer) = UnixStream::pair()?;
+        let bridge = Bridge(
+            command
+                .stdin(OwnedFd::from(peer.try_clone()?))
+                .stdout(OwnedFd::from(peer))
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        drop(command);
+        let mut connection = Self::negotiate(
+            client,
+            cancelled,
+            Instant::now() + TIMEOUT,
+            Negotiation::Remote(write),
+        )?;
+        connection._bridge = Some(bridge);
+        Ok(connection)
+    }
+
     pub(super) fn readable(&self) -> io::Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         // The socket may be empty when subscribe and the first event arrived in one read.
@@ -156,6 +195,7 @@ impl Connection {
         let write = !matches!(
             mode,
             Negotiation::Read
+                | Negotiation::Remote(false)
                 | Negotiation::Current(false)
                 | Negotiation::Office(None)
                 | Negotiation::Automation
@@ -165,6 +205,7 @@ impl Connection {
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
+            Negotiation::Remote(_) => client.hello_remote(),
             Negotiation::Automation => client.hello_g08(),
             Negotiation::Office(_) => client.hello_g07(),
             Negotiation::Extension(_) => client.hello_g06(),
@@ -196,6 +237,7 @@ impl Connection {
             "Invalid Hub limits"
         );
         let compatible = match mode {
+            Negotiation::Remote(_) => true,
             Negotiation::Current(_) => {
                 !write
                     || (welcome.version == "1.6"
@@ -266,6 +308,7 @@ impl Connection {
             client,
             buffered,
             events,
+            _bridge: None,
             welcome,
         })
     }
@@ -825,7 +868,13 @@ mod tests {
             });
             for write in [false, true] {
                 let error = endpoint
-                    .connect_mode(&access, &selection, Launch::AttachOnly, Arc::default(), write)
+                    .connect_mode(
+                        &access,
+                        &selection,
+                        Launch::AttachOnly,
+                        Arc::default(),
+                        write,
+                    )
                     .err()
                     .context("A remote selection reached the local Hub")?;
                 assert_eq!(error.to_string(), "Hub access denied");
