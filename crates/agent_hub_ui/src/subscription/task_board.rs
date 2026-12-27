@@ -14,6 +14,7 @@ use agent_hub::client::agent_hub::{
     tasks::{Command, Response},
     wire::*,
 };
+use agent_hub::client::journal;
 use editor::{Editor, EditorEvent};
 use gpui::{Entity, FocusHandle, Focusable};
 use settings::UiLanguage;
@@ -24,6 +25,8 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    CheckSaved(Uuid),
+    FinishSaved(Uuid),
     Collaborate(collaboration::ButtonAction),
     Git(prepared::Action),
     Context(context_preview::ButtonAction),
@@ -390,6 +393,10 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    receipt_store: Option<journal::Store>,
+    saved_operations: Vec<journal::Record>,
+    journal_result: Option<(Uuid, &'static str)>,
+    journal_valid: Arc<std::sync::atomic::AtomicBool>,
     collaboration: Option<collaboration::FormState>,
     bookmarks: super::Bookmarks,
     chats: HashMap<String, Arc<agent_hub::client::acp::Chat>>,
@@ -443,6 +450,10 @@ impl Board {
             this.observe_queues(cx);
             this.refresh_messages(cx);
             if this.snapshot(cx).is_none() {
+                this.journal_valid
+                    .store(false, std::sync::atomic::Ordering::Release);
+                this.saved_operations.clear();
+                this.journal_result = None;
                 this.copies.clear();
                 this.close_extensions();
             }
@@ -532,7 +543,18 @@ impl Board {
             }
         })
         .detach();
+        let board = cx.weak_entity();
+        cx.defer(move |cx| {
+            board
+                .update(cx, |this, cx| this.load_journal(cx))
+                .log_err()
+                .unwrap_or_default()
+        });
         Self {
+            receipt_store: None,
+            saved_operations: Vec::new(),
+            journal_result: None,
+            journal_valid: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             git: None,
             git_in_flight: false,
             contexts: Default::default(),
@@ -1780,6 +1802,93 @@ fn remote_copy_must_still_be_registered_on_click() {
     assert!(!confirmed_remote_copy(&project, &reply, path));
 }
 
+impl Board {
+    fn load_journal(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot(cx) else {
+            return;
+        };
+        let Some(endpoint) = self.working_endpoint(cx) else {
+            return;
+        };
+        let Some(welcome) = self
+            .source
+            .read(cx)
+            .session
+            .as_ref()
+            .and_then(|session| session.state().welcome)
+        else {
+            return;
+        };
+        let root = std::path::PathBuf::from(&snapshot.project.canonical_root);
+        let job = cx.background_spawn(async move {
+            let store = journal::Store::open(&endpoint, &root, &welcome)?;
+            let records = store.unfinished()?;
+            anyhow::Ok((store, records))
+        });
+        cx.spawn(async move |this,cx|{
+            let result=job.await;
+            this.update(cx,|this,cx|{
+                if this.snapshot(cx).is_some(){
+                    match result {
+                        Ok((store,records))=>{this.receipt_store=Some(store); this.saved_operations=records;}
+                        Err(_)=>this.message=Some("Cannot read the operation journal. Check the profile and file permissions."),
+                    }
+                    cx.notify();
+                }
+            }).log_err();
+        }).detach();
+    }
+
+    fn check_saved(&mut self, id: Uuid, finish: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.snapshot(cx) else {
+            return;
+        };
+        let Some(store) = self.receipt_store.clone() else {
+            return;
+        };
+        let Some(record) = self.saved_operations.iter().find(|r| r.id == id).cloned() else {
+            return;
+        };
+        let Some(endpoint) = self.working_endpoint(cx) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(&snapshot.project.canonical_root);
+        let valid = self.journal_valid.clone();
+        let job = cx.background_spawn(async move {
+            if finish {
+                anyhow::ensure!(
+                    valid.load(std::sync::atomic::Ordering::Acquire),
+                    "Access changed"
+                );
+                store.remove(&record)?;
+                Ok(None)
+            } else {
+                store.check(&endpoint, &root, &record, &valid).map(Some)
+            }
+        });
+        self.busy = true;
+        self.journal_result = None;
+        cx.notify();
+        cx.spawn_in(window,async move |this,cx|{
+            let outcome=job.await;
+            this.update_in(cx,|this,window,cx|{
+                this.busy=false;
+                if this.snapshot(cx).is_none() || !this.journal_valid.load(std::sync::atomic::Ordering::Acquire){return}
+                let message=match outcome {
+                    Ok(None)=>{this.saved_operations.retain(|entry|entry.id!=id);cx.notify();return;}
+                    Ok(Some(journal::Outcome::Confirmed))=>"Original receipt verified. No action was repeated.",
+                    Ok(Some(journal::Outcome::Accepted))=>"Publication accepted. Delivery is uncertain. Check GitLab manually.",
+                    Ok(Some(journal::Outcome::Draft(draft)))=>{
+                        if this.open_ci(&draft,window,cx) {"CI draft recovered. Save it separately."}else{"Close the current form and check the receipt again."}
+                    }
+                    Err(_)=>"Receipt not verified. Check access and the original result manually. Do not retry the action.",
+                };
+                this.journal_result=Some((id,message));
+                cx.notify();
+            }).log_err();
+        }).detach();
+    }
+}
 impl Form<Control> for Board {
     fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
@@ -1791,6 +1900,10 @@ impl Form<Control> for Board {
                 Control::Context(context_preview::ButtonAction::Back)
             )
         {
+            return;
+        }
+        if let Control::CheckSaved(id) | Control::FinishSaved(id) = control {
+            self.check_saved(id, matches!(control, Control::FinishSaved(_)), window, cx);
             return;
         }
         if let Control::Context(context_preview::ButtonAction::RepeatTests(operation, index)) =
@@ -2297,6 +2410,37 @@ impl Render for Board {
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
+        }
+        if !self.editing && self.git.is_none() {
+            for entry in &self.saved_operations {
+                let id = entry.id;
+                body = body
+                    .child(
+                        Label::new(label("Unfinished operation. It may not have been sent."))
+                            .color(Color::Warning),
+                    )
+                    .child(Label::new(entry.action.method()))
+                    .child(Label::new(id.to_string()).size(LabelSize::Small))
+                    .child(route.button(
+                        Control::CheckSaved(id),
+                        Button::new(
+                            format!("receipt-{id}"),
+                            label("Grant access and check receipt"),
+                        ),
+                        window,
+                        cx,
+                    ));
+                if let Some((selected, message)) = self.journal_result
+                    && selected == id
+                {
+                    body = body.child(Label::new(label(message))).child(route.button(
+                        Control::FinishSaved(id),
+                        Button::new(format!("finish-{id}"), label("Finish manual review")),
+                        window,
+                        cx,
+                    ));
+                }
+            }
         }
         if self.pending_remote_start(&snapshot, cx).is_some() {
             body = body

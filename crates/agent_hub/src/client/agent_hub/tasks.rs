@@ -1,3 +1,4 @@
+use super::super::journal::{Action as JournalAction, Record, Store};
 use super::{Connection, Phase, Session, Snapshot, Step, Worker, wire::*};
 use std::sync::Arc;
 
@@ -52,6 +53,61 @@ pub fn unexpired(pending: &Pending) -> bool {
 }
 
 impl Command {
+    fn record(&self) -> Option<Record> {
+        use JournalAction as A;
+        let id = self.operation()?.0;
+        let record = match self {
+            Self::Create(v) | Self::CreateFromEditor(v) => Record::new(id, A::Create, &v.title, 0),
+            Self::QueueSelection(v) => Record::new(
+                id,
+                A::QueueEnqueue,
+                &v.enqueue.task_id,
+                v.enqueue.expected_revision.0,
+            ),
+            Self::StartSelection(v) => {
+                Record::new(id, A::Start, &v.start.task_id, v.start.expected_revision.0)
+            }
+            Self::Archive(v) => Record::new(id, A::Archive, &v.task_id, v.expected_revision.0)
+                .version(if v.archived { "archive" } else { "restore" }.into()),
+            Self::Approve(v) => {
+                Record::new(id, A::Decision, &v.task_id, v.expected_revision.0).run(&v.run_token.0)
+            }
+            Self::Answer(v) => {
+                Record::new(id, A::Question, &v.task_id, v.expected_revision.0).run(&v.run_token.0)
+            }
+            Self::Stop(v) => Record::new(id, A::TaskStop, &v.task_id, v.expected_revision.0),
+            Self::Start(v) => Record::new(id, A::Start, &v.task_id, v.expected_revision.0),
+            Self::Edit(v) => Record::new(id, A::Edit, &v.task_id, v.expected_revision.0),
+            Self::Retry(v) => Record::new(id, A::Retry, &v.task_id, v.expected_revision.0),
+            Self::Resume(v) => Record::new(id, A::Resume, &v.task_id, v.expected_revision.0),
+            Self::QueueEnqueue(v) => {
+                Record::new(id, A::QueueEnqueue, &v.task_id, v.expected_revision.0)
+            }
+            Self::QueueResume(v) => {
+                Record::new(id, A::QueueResume, &v.task_id, v.expected_revision.0)
+            }
+            Self::QueueDequeue(v) => {
+                Record::new(id, A::QueueDequeue, &v.task_id, v.expected_revision.0)
+            }
+            Self::MessagesEnqueue(v) => {
+                Record::new(id, A::MessagesEnqueue, &v.task_id, v.expected_revision.0)
+            }
+            Self::MessagesMove(v) => {
+                Record::new(id, A::MessagesMove, &v.task_id, v.expected_revision.0)
+            }
+            Self::MessagesEdit(v) => {
+                Record::new(id, A::MessagesEdit, &v.task_id, v.expected_revision.0)
+            }
+            Self::MessagesRemove(v) => {
+                Record::new(id, A::MessagesRemove, &v.task_id, v.expected_revision.0)
+            }
+            Self::MessagesResume(v) => {
+                Record::new(id, A::MessagesResume, &v.task_id, v.expected_revision.0)
+            }
+            _ => return None,
+        };
+        Some(record)
+    }
     pub fn operation(&self) -> Option<OperationId> {
         match self {
             Self::QueueEnqueue(value) => Some(value.operation_id.clone()),
@@ -117,14 +173,83 @@ impl Command {
                         && request.enqueue.expected_revision.0.checked_add(1)
                             == Some(receipt.task.revision.0)
                 }
-                Self::StartSelection(request) => request.start.task_id == receipt.task.task_id,
+                Self::StartSelection(request) => {
+                    ({
+                        let mut checked = request.start.clone();
+                        checked.project_id = project.clone();
+                        checked.check(receipt).is_ok()
+                    }) && receipt.task.revision.0 > request.start.expected_revision.0
+                }
+                Self::Start(request) => {
+                    ({
+                        let mut checked = request.clone();
+                        checked.project_id = project.clone();
+                        checked.check(receipt).is_ok()
+                    }) && receipt.task.revision.0 > request.expected_revision.0
+                }
+                Self::Approve(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::Answer(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::Stop(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::QueueEnqueue(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::QueueDequeue(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::QueueResume(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::MessagesEnqueue(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::MessagesEdit(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::MessagesRemove(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::MessagesMove(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+                Self::MessagesResume(request) => {
+                    let mut checked = request.clone();
+                    checked.project_id = project.clone();
+                    checked.check(receipt).is_ok()
+                }
+
                 Self::Retry(step) => step.task_id == receipt.task.task_id,
                 Self::Resume(step) => step.task_id == receipt.task.task_id,
                 Self::Archive(request) => {
                     request.task_id == receipt.task.task_id
                         && request.archived == receipt.task.archived
                 }
-                _ => true,
+                _ => false,
             }
     }
 
@@ -470,6 +595,7 @@ impl Command {
 
 type Reply = Result<Response, Kind>;
 struct Request {
+    previous: Option<Record>,
     snapshot: Option<Arc<Snapshot>>,
     command: Command,
     reply: async_channel::Sender<Reply>,
@@ -629,6 +755,7 @@ impl Session {
                 .is_some_and(|active| Arc::ptr_eq(active, &snapshot))
         {
             shared.tasks.pending = Some(Request {
+                previous: None,
                 snapshot: Some(snapshot),
                 command,
                 reply,
@@ -653,6 +780,7 @@ impl Worker {
         project: &Resolved,
     ) -> Step<bool> {
         let Some(Request {
+            previous,
             snapshot,
             command,
             reply,
@@ -717,6 +845,33 @@ impl Worker {
             }
             _ => None,
         };
+        let origin = command.record();
+        let store = match &self.endpoint {
+            super::Transport::Local(endpoint, _) if endpoint.is_working() => Some(Store::open(
+                endpoint,
+                &self.selection.canonical_root,
+                connection.welcome(),
+            )),
+            super::Transport::Ssh { profile, .. } => profile.get().map(|announced| {
+                let key = format!(
+                    "{} {} {}",
+                    self.selection.machine, self.selection.profile, announced
+                );
+                Store::scoped(
+                    std::path::Path::new(&key),
+                    &self.selection.canonical_root,
+                    true,
+                    connection.welcome(),
+                )
+            }),
+            _ => None,
+        };
+        let store = store.transpose().map_err(|_| Phase::Failed)?;
+        if let (Some(store), Some(record)) = (&store, &origin)
+            && store.begin(record).is_err()
+        {
+            return Ok(reply.try_send(Err(Kind::Busy)).is_ok());
+        }
         let editor_create = matches!(command, Command::CreateFromEditor(_));
         let verify_creation = matches!(command, Command::LookupCreation(_));
         // SSH disconnect invalidates the worker generation even while the owner
@@ -777,6 +932,7 @@ impl Worker {
                         operation_id,
                     };
                     shared.tasks.pending = Some(Request {
+                        previous: origin,
                         snapshot: None,
                         command: if editor_create {
                             Command::LookupCreation(query)
@@ -846,6 +1002,32 @@ impl Worker {
                 }
             }
         }
+        if let Some(store) = &store {
+            let checked = origin.as_ref().or(previous.as_ref());
+            if let (Some(record), Ok(Response::Receipt(receipt))) = (checked, &result)
+                && (receipt.project_id != project.project_id
+                    || record.verify_task(receipt).is_err())
+            {
+                result = Err(Kind::OutcomeUnknown);
+            }
+            if let Some(record) = checked
+                && (matches!(result, Ok(Response::Receipt(_)))
+                    || origin.is_some()
+                        && matches!(
+                            result,
+                            Err(Kind::StaleRevision
+                                | Kind::StaleRules
+                                | Kind::StaleResult
+                                | Kind::AccessDenied
+                                | Kind::Expired
+                                | Kind::Unsupported
+                                | Kind::Busy)
+                        ))
+                && store.finish(record.id).is_err()
+            {
+                result = Err(Kind::OutcomeUnknown);
+            }
+        }
         let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));
         let denied = !(decision && matches!(result, Err(Kind::Expired)))
             && matches!(
@@ -883,6 +1065,39 @@ impl Worker {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn same_uuid_cannot_confirm_another_task_or_run() -> anyhow::Result<()> {
+        use anyhow::Context;
+        let mut receipt: Receipt = serde_json::from_value(
+            json!({"project_id":"A","task":{"task_id":"1","revision":"7","title":"Test","status":"planned","archived":false,"allowed_actions":[]},"active":{"task_id":"1","run_token":"other","run":1,"role":"executor"},"operation_id":uuid::Uuid::new_v4()}),
+        )?;
+        let command = Command::Approve(Approve {
+            project_id: receipt.project_id.clone(),
+            operation_id: receipt.operation_id.clone(),
+            task_id: "1".into(),
+            expected_revision: Counter(7),
+            request_id: "question".into(),
+            run_token: RunToken("original".into()),
+            allow: true,
+        });
+        assert!(!command.confirms(&receipt, &receipt.project_id));
+        receipt
+            .active
+            .as_mut()
+            .context("missing active run")?
+            .run_token = RunToken("original".into());
+        assert!(command.confirms(&receipt, &receipt.project_id));
+        receipt.active = None;
+        let command = Command::QueueDequeue(QueueDequeue {
+            project_id: receipt.project_id.clone(),
+            operation_id: receipt.operation_id.clone(),
+            task_id: "2".into(),
+            expected_revision: Counter(6),
+        });
+        assert!(!command.confirms(&receipt, &receipt.project_id));
+        Ok(())
+    }
 
     #[test]
     fn archive_receipt_must_confirm_task_and_direction() -> anyhow::Result<()> {

@@ -4,6 +4,7 @@ pub mod automation;
 pub mod collaboration;
 pub mod connection;
 pub mod git_preview;
+pub mod journal;
 pub mod repositories;
 pub mod review;
 #[cfg(feature = "context-queue-test")]

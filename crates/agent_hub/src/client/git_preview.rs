@@ -422,6 +422,14 @@ impl Stand {
         // Keep the original UUID and body even if the owner disconnects after accepting the write.
         #[cfg(feature = "git-ipc-test")]
         eprintln!("{}", serde_json::to_string(&request)?);
+        if self.working() {
+            super::journal::Store::open(
+                &self.endpoint,
+                Path::new(self.root()),
+                self.connection.welcome(),
+            )?
+            .begin(&super::journal::Record::prepare(&request))?;
+        }
         match self.connection.client.call(request.clone()) {
             Ok(_) | Err(Error::Protocol(_)) => (),
             Err(Error::Io(error)) => self.lost_prepare = Some(error.kind()),
@@ -570,6 +578,14 @@ impl Stand {
                 })?;
             verify(request, &reply)?;
             if reply.state != State::Preparing {
+                if self.working() {
+                    super::journal::Store::open(
+                        &self.endpoint,
+                        Path::new(self.root()),
+                        self.connection.welcome(),
+                    )?
+                    .finish(request.operation_id.0)?;
+                }
                 return Ok(reply);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -801,6 +817,23 @@ impl Stand {
                 .map_err(Error::Protocol)
                 .map_err(failure)
                 .context(RefreshRequired)?;
+            super::journal::Store::open(
+                &self.endpoint,
+                Path::new(self.root()),
+                self.connection.welcome(),
+            )
+            .context(RefreshRequired)?
+            .begin(&super::journal::Record::new(
+                operation_id.0,
+                if self.git_access {
+                    super::journal::Action::GitCreate
+                } else {
+                    super::journal::Action::Create
+                },
+                &title,
+                0,
+            ))
+            .context(RefreshRequired)?;
             self.creation = Some(create.clone());
             self.connection.client.call(create)
         } else {
@@ -869,6 +902,14 @@ impl Stand {
         {
             let receipt = client.recover_selected(create).map_err(failure)?;
             verify_creation(create, &receipt)?;
+            if self.working() {
+                super::journal::Store::open(
+                    &self.endpoint,
+                    Path::new(self.root()),
+                    self.connection.welcome(),
+                )?
+                .finish(operation_id.0)?;
+            }
             receipt
         } else {
             client
@@ -1413,11 +1454,35 @@ impl Stand {
         if query.project_id != self.project.project_id || !self.supports_prepared() {
             return Err(anyhow::anyhow!("Wrong project").context(RefreshRequired));
         }
+        use super::journal::{Action, Record, Store};
+        let task = query.task_id.clone();
+        let revision = query.expected_revision;
+        let store = if self.endpoint.is_working() {
+            let store = Store::open(
+                &self.endpoint,
+                Path::new(self.root()),
+                self.connection.welcome(),
+            )
+            .context(RefreshRequired)?;
+            let action = if queue {
+                Action::Queue
+            } else if self.git_access {
+                Action::Prepared
+            } else {
+                Action::Start
+            };
+            store
+                .begin(&Record::new(operation.0, action, &task, revision.0))
+                .context(RefreshRequired)?;
+            Some(store)
+        } else {
+            None
+        };
         let client = &mut self.connection.client;
-        if queue {
+        let result = if queue {
             client.call(
                 EnqueuePreview::new(query)
-                    .confirm(plan, operation)
+                    .confirm(plan, operation.clone())
                     .map_err(Error::Protocol)
                     .map_err(failure)
                     .context(RefreshRequired)?,
@@ -1428,13 +1493,22 @@ impl Stand {
                     preview: query,
                     confirm_method: ConfirmMethod::Start,
                 }
-                .confirm(plan, operation)
+                .confirm(plan, operation.clone())
                 .map_err(Error::Protocol)
                 .map_err(failure)
                 .context(RefreshRequired)?,
             )
         }
-        .map_err(write_failure)
+        .map_err(write_failure);
+        if let Some(store) = store {
+            if let Ok(receipt) = &result {
+                self.verify_launch(receipt, &task, &operation, revision, queue)?;
+            }
+            if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<RefreshRequired>()) {
+                store.finish(operation.0)?;
+            }
+        }
+        result
     }
 }
 

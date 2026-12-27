@@ -417,6 +417,41 @@ enum Command {
     Answer(hub_protocol::Answer),
 }
 impl Command {
+    fn record(&self) -> super::journal::Record {
+        use super::journal::{Action, Record};
+        let id = self.operation().0;
+        match self {
+            Self::Start(r) => Record::new(
+                id,
+                Action::TeamStart,
+                &r.preview.task_id,
+                r.preview.expected_revision.0,
+            ),
+            Self::Resume(r) => Record::new(
+                id,
+                Action::TeamResume,
+                &r.preview.task_id,
+                r.preview.expected_revision.0,
+            ),
+            Self::Handoff(r) => Record::new(
+                id,
+                Action::Handoff,
+                &r.preview.task_id,
+                r.preview.expected_revision.0,
+            ),
+            Self::Selection(r) => Record::new(
+                id,
+                Action::Repositories,
+                &r.preview.task_id,
+                r.preview.expected_revision.0,
+            ),
+            Self::Stop(r) => Record::new(id, Action::TeamStop, &r.task_id, r.expected_revision.0),
+            Self::Approve(r) => Record::new(id, Action::Approve, &r.task_id, r.expected_revision.0)
+                .run(&r.run_token.0),
+            Self::Answer(r) => Record::new(id, Action::Answer, &r.task_id, r.expected_revision.0)
+                .run(&r.run_token.0),
+        }
+    }
     fn operation(&self) -> OperationId {
         match self {
             Self::Start(command) => command.operation_id.clone(),
@@ -860,6 +895,8 @@ impl Session {
                         && entry.directory.same_directory(&self.directory)),
                 "Receipt pending"
             );
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+                .begin(&command.record())?;
             entries.push(Outstanding {
                 endpoint: self.endpoint.clone(),
                 directory: self.directory.clone(),
@@ -895,6 +932,8 @@ impl Session {
     }
     fn finish_receipt(&mut self) -> Result<()> {
         let operation = self.pending().context("Missing operation")?;
+        super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+            .finish(operation)?;
         self.receipts
             .0
             .lock()

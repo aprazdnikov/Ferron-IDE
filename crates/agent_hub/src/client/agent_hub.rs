@@ -106,6 +106,7 @@ struct Shared {
     tasks: tasks::Queue,
     state: State,
     binding: Option<(String, hub_protocol::ProjectId)>,
+    bound_profile: Option<String>,
     generation: u64,
 }
 
@@ -253,6 +254,7 @@ impl Session {
                 tasks: Default::default(),
                 state: State::new(Phase::Disconnected),
                 binding: None,
+                bound_profile: None,
                 generation: 0,
             })),
             cancelled: Arc::default(),
@@ -703,6 +705,11 @@ impl Worker {
             )
             .map_err(|_| Phase::RevokeFailed)?;
         self.check()?;
+        if self.current()?.bound_profile.as_deref()
+            != wire::g08::local_profile(connection.welcome())
+        {
+            return Err(Phase::RevokeFailed);
+        }
         let grant = connection
             .client
             .call(Bind {
@@ -794,7 +801,11 @@ impl Worker {
             .to_owned();
         let previous = self.current()?.binding.clone();
         let actions = self.current()?.tasks.actions();
+        let owner_profile = wire::g08::local_profile(connection.welcome()).map(str::to_owned);
         let mut grant = if let Some((binding_id, _)) = &previous {
+            if self.current()?.bound_profile != owner_profile {
+                return Err(Phase::ProfileChanged);
+            }
             connection.client.call(Bind {
                 root: root.clone(),
                 operation_id: operation(),
@@ -847,6 +858,7 @@ impl Worker {
             return Err(Phase::Denied);
         }
         self.current()?.state.request = None;
+        self.current()?.bound_profile = owner_profile;
         self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
         let project = connection
             .client
@@ -1537,7 +1549,10 @@ while True:
         );
         let query = owner.reply("operations.get",json!({"operation_id":operation,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
         assert_eq!(query["operation_id"], sent["params"]["operation_id"]);
-        assert!(matches!(smol::block_on(lookup), Err(wire::Kind::OutcomeUnknown)));
+        assert!(matches!(
+            smol::block_on(lookup),
+            Err(wire::Kind::OutcomeUnknown)
+        ));
         Ok(())
     }
 

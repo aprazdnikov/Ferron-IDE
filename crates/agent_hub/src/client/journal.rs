@@ -1,0 +1,705 @@
+use super::{connection::Endpoint, review::grant};
+use anyhow::{Context, Result, bail, ensure};
+use hub_protocol::{OperationGet, OperationId, Receipt, Welcome, g06, g08};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use uuid::Uuid;
+
+fn digest(bytes: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Create,
+    GitCreate,
+    Prepare,
+    Edit,
+    Archive,
+    Retry,
+    Resume,
+    TaskStop,
+    Decision,
+    Question,
+    QueueEnqueue,
+    QueueDequeue,
+    QueueResume,
+    MessagesEnqueue,
+    MessagesEdit,
+    MessagesMove,
+    MessagesRemove,
+    MessagesResume,
+    Start,
+    Prepared,
+    Queue,
+    Assign,
+    Opinion,
+    Save,
+    Delete,
+    TeamStart,
+    TeamResume,
+    Handoff,
+    Repositories,
+    TeamStop,
+    Approve,
+    Answer,
+    Publish,
+    Stop,
+    Draft,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub id: Uuid,
+    pub action: Action,
+    revision: u64,
+    target: String,
+    token: Option<String>,
+    version: Option<String>,
+    selected: Vec<(usize, String)>,
+    instance: Uuid,
+}
+fn instance() -> Uuid {
+    static INSTANCE: OnceLock<Uuid> = OnceLock::new();
+    *INSTANCE.get_or_init(Uuid::new_v4)
+}
+impl Record {
+    pub(super) fn new(id: Uuid, action: Action, target: &str, revision: u64) -> Self {
+        Self {
+            id,
+            action,
+            revision,
+            target: digest(target),
+            token: None,
+            version: None,
+            selected: Vec::new(),
+            instance: instance(),
+        }
+    }
+    pub(super) fn version(mut self, value: String) -> Self {
+        self.version = Some(value);
+        self
+    }
+    pub(super) fn prepare(request: &hub_protocol::git::Prepare) -> Self {
+        Self::new(
+            request.operation_id.0,
+            Action::Prepare,
+            &request.task_id,
+            request.expected_revision.0,
+        )
+        .version(digest(&request.expected_sha))
+    }
+    pub(super) fn run(mut self, token: &str) -> Self {
+        self.token = Some(digest(token));
+        self
+    }
+    pub(super) fn automation(&mut self, job: &g08::Job, edits: &[g08::Edit]) -> Result<()> {
+        self.version = Some(event(job)?);
+        for edit in edits {
+            self.selected.push((
+                edit.index,
+                digest(serde_json::to_vec(&(&edit.body, &edit.position))?),
+            ));
+        }
+        Ok(())
+    }
+}
+fn event(job: &g08::Job) -> Result<String> {
+    Ok(digest(serde_json::to_vec(&(
+        &job.job_id,
+        &job.kind,
+        &job.host,
+        &job.repository,
+        &job.root,
+        &job.event_id,
+        &job.url,
+        &job.version,
+        &job.head_sha,
+        &job.base_sha,
+        &job.start_sha,
+        &job.author,
+        &job.policy,
+    ))?))
+}
+#[derive(Clone)]
+pub struct Store {
+    path: PathBuf,
+    identity: String,
+    verified: bool,
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    let info = fs::symlink_metadata(path)?;
+    ensure!(
+        info.is_dir()
+            && info.uid() == rustix::process::geteuid().as_raw()
+            && info.mode() & 0o077 == 0,
+        "Unsafe receipt directory"
+    );
+    Ok(())
+}
+
+impl Store {
+    pub fn open(endpoint: &Endpoint, root: &Path, welcome: &Welcome) -> Result<Self> {
+        endpoint.validate()?;
+        Self::scoped(endpoint.profile_path(), root, endpoint.is_remote(), welcome)
+    }
+    pub(super) fn scoped(
+        profile: &Path,
+        root: &Path,
+        remote: bool,
+        welcome: &Welcome,
+    ) -> Result<Self> {
+        let mut scope = Sha256::new();
+        for path in [profile, root] {
+            scope.update(path.as_os_str().as_encoded_bytes());
+            scope.update([0]);
+            if !remote {
+                let info = path.metadata()?;
+                ensure!(
+                    info.is_dir() && path.canonicalize()? == path,
+                    "Project changed"
+                );
+                scope.update(info.dev().to_be_bytes());
+                scope.update(info.ino().to_be_bytes());
+            }
+        }
+        let announced = if remote {
+            let mut ids = welcome
+                .capabilities
+                .iter()
+                .filter(|value| value.starts_with("remote.profile."));
+            let id = ids.next().context("Missing SSH identity")?;
+            ensure!(
+                ids.next().is_none() && profile.to_str().is_some_and(|key| key.ends_with(id)),
+                "SSH profile changed"
+            );
+            Some(id.as_str())
+        } else {
+            g08::local_profile(welcome)
+        };
+        scope.update(announced.unwrap_or("manual"));
+        let base = std::env::var_os("XDG_STATE_HOME")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|home| home.join(".local/state")))
+            .context("No state directory")?;
+        ensure!(base.is_absolute(), "Invalid state directory");
+        Ok(Self {
+            path: base.join("ferron-hub-receipts-v1"),
+            identity: hex::encode(scope.finalize()),
+            verified: announced.is_some(),
+        })
+    }
+    fn file(&self, record: &Record) -> PathBuf {
+        self.path
+            .join(format!("{}-{}.json", self.identity, record.id))
+    }
+    fn encode(&self, record: &Record) -> Result<Vec<u8>> {
+        let data = serde_json::to_vec(record)?;
+        let mut hash = Sha256::new();
+        hash.update(self.identity.as_bytes());
+        hash.update(&data);
+        Ok(serde_json::to_vec(&(record, hex::encode(hash.finalize())))?)
+    }
+    fn read(&self, path: &Path) -> Result<Record> {
+        let meta = fs::symlink_metadata(path)?;
+        ensure!(
+            meta.is_file()
+                && meta.uid() == rustix::process::geteuid().as_raw()
+                && meta.mode() & 0o077 == 0
+                && meta.len() <= 1024 * 1024,
+            "Unsafe journal entry"
+        );
+        let bytes = fs::read(path)?;
+        let (record, _): (Record, String) = serde_json::from_slice(&bytes)?;
+        ensure!(
+            path == self.file(&record) && self.encode(&record)? == bytes,
+            "Damaged journal entry"
+        );
+        Ok(record)
+    }
+    fn entries(&self) -> Result<Vec<Record>> {
+        if !self.path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        private_directory(&self.path)?;
+        let mut entries = Vec::new();
+        for path in fs::read_dir(&self.path)? {
+            let path = path?;
+            if path
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&self.identity) && name.ends_with(".json"))
+            {
+                entries.push(self.read(&path.path())?);
+            }
+        }
+        entries.sort_by_key(|r| r.id);
+        Ok(entries)
+    }
+    pub fn unfinished(&self) -> Result<Vec<Record>> {
+        Ok(self
+            .entries()?
+            .into_iter()
+            .filter(|r| r.instance != instance())
+            .collect())
+    }
+    fn insert(&self, record: &Record) -> Result<()> {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&self.path)?;
+        private_directory(&self.path)?;
+        File::open(self.path.parent().context("No state directory")?)?.sync_all()?;
+        let temp = self.path.join(format!(".{}", Uuid::new_v4()));
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        let result = (|| -> Result<()> {
+            file.write_all(&self.encode(record)?)?;
+            file.sync_all()?;
+            // Create without replacing a pending operation, even from a second IDE.
+            fs::hard_link(&temp, self.file(record))?;
+            File::open(&self.path)?.sync_all()?;
+            Ok(())
+        })();
+        fs::remove_file(temp)?;
+        result
+    }
+    pub fn remove(&self, record: &Record) -> Result<()> {
+        private_directory(&self.path)?;
+        let path = self.file(record);
+        ensure!(self.read(&path)? == *record, "Operation changed");
+        fs::remove_file(path)?;
+        File::open(&self.path)?.sync_all()?;
+        Ok(())
+    }
+    pub(super) fn finish(&self, id: Uuid) -> Result<()> {
+        if let Some(record) = self.entries()?.into_iter().find(|r| r.id == id) {
+            self.remove(&record)?;
+        }
+        Ok(())
+    }
+    pub(super) fn begin(&self, record: &Record) -> Result<()> {
+        ensure!(
+            !self.entries()?.iter().any(|old| old.action == record.action
+                && old.target == record.target
+                && old.version == record.version),
+            "Check prior receipt"
+        );
+        self.insert(record)
+    }
+}
+pub enum Outcome {
+    Confirmed,
+    Draft(g08::Draft),
+    Accepted,
+}
+
+impl Action {
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Create => "tasks.create",
+            Self::GitCreate => "tasks.create",
+            Self::Prepare => "git.prepare",
+            Self::Edit => "tasks.edit",
+            Self::Archive => "tasks.archive",
+            Self::Retry => "tasks.retry",
+            Self::Resume => "tasks.resume",
+            Self::TaskStop => "tasks.stop",
+            Self::Decision => "approvals.respond",
+            Self::Question => "questions.respond",
+            Self::QueueEnqueue => "queue.enqueue",
+            Self::QueueDequeue => "queue.dequeue",
+            Self::QueueResume => "queue.resume",
+            Self::MessagesEnqueue => "messages.enqueue",
+            Self::MessagesEdit => "messages.edit",
+            Self::MessagesMove => "messages.move",
+            Self::MessagesRemove => "messages.remove",
+            Self::MessagesResume => "messages.resume",
+            Self::Start | Self::Prepared => "tasks.start",
+            Self::Queue => "queue.enqueue",
+            Self::Assign => "tasks.assign",
+            Self::Opinion => "tasks.second_opinion",
+            Self::Save => "templates.save",
+            Self::Delete => "templates.delete",
+            Self::TeamStart => "teams.start",
+            Self::TeamResume => "teams.resume",
+            Self::Handoff => "teams.handoff",
+            Self::Repositories => "tasks.set_repositories",
+            Self::TeamStop => "tasks.stop",
+            Self::Approve => "approvals.respond",
+            Self::Answer => "questions.respond",
+            Self::Publish => "automation.publish",
+            Self::Stop => "automation.stop",
+            Self::Draft => "automation.create_task",
+        }
+    }
+    fn actions(self) -> Vec<String> {
+        let mut actions = vec!["tasks.read"];
+        if self != Self::Publish {
+            actions.push("tasks.write");
+        }
+        match self {
+            Self::Question | Self::Decision => actions.extend(["messages", "interactions"]),
+            Self::MessagesEdit
+            | Self::MessagesMove
+            | Self::MessagesEnqueue
+            | Self::MessagesResume
+            | Self::MessagesRemove => actions.push("messages"),
+            Self::GitCreate | Self::Prepare | Self::Prepared | Self::Queue => {
+                actions.push("git.prepare")
+            }
+            Self::Assign | Self::Opinion => actions.push("handoff"),
+            Self::Save | Self::Delete => actions.push("templates"),
+            Self::TeamStart
+            | Self::TeamResume
+            | Self::Handoff
+            | Self::TeamStop
+            | Self::Approve
+            | Self::Answer => actions.extend(["interactions", "git.prepare", "teams"]),
+            Self::Repositories => actions.extend(["git.prepare", "repositories"]),
+            Self::Publish => actions.extend(["automation.read", "automation.publish"]),
+            Self::Stop | Self::Draft => actions.push("automation.read"),
+            _ => {}
+        }
+        actions.into_iter().map(String::from).collect()
+    }
+}
+impl Record {
+    pub(super) fn verify_task(&self, receipt: &Receipt) -> Result<()> {
+        use Action::*;
+        let task = &receipt.task;
+        let active = receipt.active.as_ref();
+        ensure!(
+            receipt.operation_id.0 == self.id
+                && (self.action == Archive || !task.archived)
+                && active.is_none_or(|run| run.task_id == task.task_id
+                    && self
+                        .token
+                        .as_ref()
+                        .is_none_or(|expected| digest(&run.run_token.0) == *expected)),
+            "Wrong operation or run"
+        );
+        if matches!(self.action, Create | GitCreate) {
+            ensure!(
+                digest(&task.title) == self.target && task.revision.0 == 1 && active.is_none(),
+                "Wrong creation"
+            );
+            return Ok(());
+        }
+        if self.action == Opinion {
+            ensure!(
+                task.opinion_of
+                    .as_ref()
+                    .is_some_and(|id| digest(id) == self.target)
+                    && digest(&task.task_id) != self.target
+                    && task.revision.0 == 1
+                    && active.is_none()
+                    && matches!(task.status, hub_protocol::TaskStatus::Planned),
+                "Wrong opinion"
+            );
+            return Ok(());
+        }
+        ensure!(self.target == digest(&task.task_id), "Wrong task");
+        let revision = task.revision.0;
+        ensure!(
+            match self.action {
+                Edit => self.revision.checked_add(1) == Some(revision),
+                Archive =>
+                    active.is_none()
+                        && self.version.as_deref()
+                            == Some(if task.archived { "archive" } else { "restore" }),
+                QueueEnqueue | QueueDequeue | QueueResume | MessagesEnqueue | MessagesEdit
+                | MessagesRemove | MessagesMove | MessagesResume => revision >= self.revision,
+                Start | Retry | Resume => revision > self.revision,
+                Prepared => self.revision.checked_add(1) == Some(revision) && active.is_some(),
+                Queue | Assign =>
+                    self.revision.checked_add(1) == Some(revision) && active.is_none(),
+                TeamStart | TeamResume => revision >= self.revision && active.is_some(),
+                Handoff | Repositories => revision >= self.revision && active.is_none(),
+                TaskStop | TeamStop => revision == self.revision && active.is_none(),
+                Decision | Question | Approve | Answer => revision >= self.revision,
+                _ => false,
+            },
+            "Unexpected receipt"
+        );
+        Ok(())
+    }
+    fn gitlab(
+        &self,
+        connection: &mut super::connection::Connection,
+        project: hub_protocol::ProjectId,
+        root: &Path,
+    ) -> Result<Outcome> {
+        use super::git_preview::failure;
+        let client = &mut connection.client;
+        let catalog = client
+            .automation_catalog(&g08::List {
+                project_id: project.clone(),
+            })
+            .map_err(failure)?;
+        let job = catalog
+            .jobs
+            .into_iter()
+            .find(|job| digest(&job.job_id) == self.target)
+            .context("No matching job")?;
+        ensure!(
+            job.project_id == project && super::automation::valid_target(&job, root),
+            "Wrong source"
+        );
+        let result = client
+            .call(g08::ReceiptQuery {
+                project_id: project.clone(),
+                job_id: job.job_id.clone(),
+                operation_id: OperationId(self.id),
+                action: self.action.method().into(),
+            })
+            .map_err(failure)?;
+        ensure!(
+            result.version == job.version
+                && self
+                    .revision
+                    .checked_add(u64::from(self.action != Action::Draft))
+                    == Some(result.revision.0),
+            "Wrong receipt"
+        );
+        let current = client
+            .call(g08::Get {
+                project_id: project.clone(),
+                job_id: job.job_id,
+            })
+            .map_err(failure)?;
+        ensure!(
+            current.project_id == project
+                && current.verified
+                && !current.stale
+                && self.version.as_ref() == Some(&event(&current)?)
+                && current.revision.0 >= result.revision.0
+                && super::automation::valid_target(&current, root),
+            "Job changed"
+        );
+        match self.action {
+            Action::Draft => {
+                let draft = result.draft.context("Missing draft")?;
+                ensure!(
+                    draft.source == current.url && draft.sha == current.head_sha,
+                    "Changed draft"
+                );
+                Ok(Outcome::Draft(draft))
+            }
+            Action::Stop => Ok(Outcome::Confirmed),
+            Action::Publish => {
+                ensure!(!self.selected.is_empty(), "No selected findings");
+                for (index, hash) in &self.selected {
+                    let item = current
+                        .findings
+                        .get(*index)
+                        .context("Finding disappeared")?;
+                    if item.index != *index
+                        || item.state != "published"
+                        || item.url.is_none()
+                        || digest(serde_json::to_vec(&(&item.body, &item.position))?) != *hash
+                    {
+                        return Ok(Outcome::Accepted);
+                    }
+                }
+                Ok(Outcome::Confirmed)
+            }
+            _ => bail!("Unexpected GitLab receipt"),
+        }
+    }
+}
+
+impl Store {
+    pub fn check(
+        &self,
+        endpoint: &Endpoint,
+        root: &Path,
+        record: &Record,
+        valid: &AtomicBool,
+    ) -> Result<Outcome> {
+        use super::git_preview::failure;
+        ensure!(
+            self.verified && self.read(&self.file(record))? == *record,
+            "No verified profile"
+        );
+        let directory = endpoint.guard(root)?;
+        let mut connection = endpoint.office(None)?;
+        ensure!(
+            Self::open(endpoint, root, connection.welcome())?.identity == self.identity,
+            "Profile changed"
+        );
+        let actions = record.action.actions();
+        let has = |name: &str| {
+            connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|cap| cap == name)
+        };
+        ensure!(
+            actions.iter().all(|cap| has(cap))
+                && match record.action {
+                    Action::Save | Action::Delete => has("templates.receipt"),
+                    Action::Publish | Action::Stop | Action::Draft => has("automation.receipt"),
+                    _ => true,
+                },
+            "Receipt unavailable"
+        );
+        let (resolved, _) = grant(&mut connection, root, &directory, valid, actions)?;
+        let project_id = resolved.project_id;
+        connection
+            .client
+            .subscribe(project_id.clone())
+            .map_err(failure)?;
+        let operation_id = OperationId(record.id);
+        let outcome = match record.action {
+            Action::Prepare => {
+                use hub_protocol::git;
+                let accepted = connection
+                    .client
+                    .call(git::Lookup {
+                        project_id: project_id.clone(),
+                        operation_id: operation_id.clone(),
+                    })
+                    .map_err(failure)?;
+                ensure!(
+                    accepted.operation_id == operation_id
+                        && accepted.project_id == project_id
+                        && digest(&accepted.task.task_id) == record.target
+                        && record.revision.checked_add(1) == Some(accepted.task.revision.0),
+                    "Wrong Git receipt"
+                );
+                let status = connection
+                    .client
+                    .call(git::Status {
+                        project_id,
+                        operation_id,
+                    })
+                    .map_err(failure)?;
+                ensure!(
+                    status.task_id == accepted.task.task_id
+                        && status.state == git::State::Ready
+                        && status.prepared_sha.as_ref().map(digest) == record.version
+                        && status
+                            .fetched_sha
+                            .as_ref()
+                            .is_none_or(|sha| Some(digest(sha)) == record.version)
+                        && record.revision.checked_add(2) == Some(status.revision.0),
+                    "Unverified Git result"
+                );
+                Outcome::Confirmed
+            }
+            Action::Publish | Action::Stop | Action::Draft => {
+                record.gitlab(&mut connection, project_id, root)?
+            }
+            Action::Save | Action::Delete => {
+                let change = connection
+                    .client
+                    .call(g06::TemplateReceipt {
+                        project_id,
+                        operation_id,
+                    })
+                    .map_err(failure)?;
+                ensure!(
+                    change.deleted == (record.action == Action::Delete)
+                        && digest(change.template_id) == record.target
+                        && record.revision.checked_add(1) == Some(change.revision.0),
+                    "Wrong template"
+                );
+                Outcome::Confirmed
+            }
+            _ => {
+                let receipt = connection
+                    .client
+                    .call(OperationGet {
+                        project_id: project_id.clone(),
+                        operation_id,
+                    })
+                    .map_err(failure)?;
+                ensure!(receipt.project_id == project_id, "Wrong project");
+                record.verify_task(&receipt)?;
+                Outcome::Confirmed
+            }
+        };
+        ensure!(
+            valid.load(Ordering::Acquire)
+                && directory.matches(root)
+                && Self::open(endpoint, root, connection.welcome())?.identity == self.identity,
+            "Access changed"
+        );
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn separate_entries_survive_reopen_and_manual_completion_is_exact() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("receipts");
+        let store = Store {
+            path: path.clone(),
+            identity: digest("profile-a"),
+            verified: true,
+        };
+        let operation = Uuid::new_v4();
+        let first = Record::new(operation, Action::Start, "private target", 7);
+        let second = Record::new(Uuid::new_v4(), Action::Delete, "private template", 2);
+        store.insert(&first)?;
+        store.insert(&second)?;
+        drop(store);
+        let reopened = Store {
+            path: path.clone(),
+            identity: digest("profile-a"),
+            verified: true,
+        };
+        assert_eq!(reopened.entries()?.len(), 2);
+        assert!(reopened.insert(&first).is_err());
+        let other = Store {
+            identity: digest("profile-b"),
+            ..reopened.clone()
+        };
+        assert!(other.entries()?.is_empty());
+        for entry in fs::read_dir(&path)? {
+            let bytes = fs::read_to_string(entry?.path())?;
+            assert!(!bytes.contains("private") && !bytes.contains("profile-a"));
+        }
+        reopened.remove(&first)?;
+        assert_eq!(reopened.entries()?, vec![second]);
+        Ok(())
+    }
+    #[test]
+    fn corrupt_or_redirected_entries_are_not_used() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store {
+            path: home.path().join("receipts"),
+            identity: digest("one"),
+            verified: true,
+        };
+        let first = Record::new(Uuid::new_v4(), Action::Start, "1", 7);
+        store.insert(&first)?;
+        let file = store.file(&first);
+        fs::write(&file, b"{}")?;
+        assert!(store.entries().is_err());
+        fs::remove_file(&file)?;
+        std::os::unix::fs::symlink("/dev/null", file)?;
+        assert!(store.entries().is_err());
+        Ok(())
+    }
+}

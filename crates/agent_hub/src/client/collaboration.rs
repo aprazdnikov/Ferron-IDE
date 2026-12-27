@@ -210,6 +210,27 @@ impl Session {
             )),
             "Reconcile first"
         );
+        use super::journal::{Action, Record, Store};
+        let (action, target, revision) = match &command {
+            Write::Assign(r) => (
+                Action::Assign,
+                &r.preview.task_id,
+                r.preview.expected_revision,
+            ),
+            Write::Opinion(r) => (
+                Action::Opinion,
+                &r.preview.task_id,
+                r.preview.expected_revision,
+            ),
+            Write::Save(r) => (Action::Save, &r.template.template_id, r.expected_revision),
+            Write::Delete(r) => (Action::Delete, &r.template_id, r.expected_revision),
+        };
+        Store::open(&self.endpoint, &self.root, self.connection.welcome())?.begin(&Record::new(
+            command.id(),
+            action,
+            target,
+            revision.0,
+        ))?;
         items.push(Outstanding {
             endpoint: self.endpoint.clone(),
             directory: self.directory.clone(),
@@ -221,6 +242,8 @@ impl Session {
     }
     fn finish(&mut self) -> Result<()> {
         let id = self.unresolved().context("No receipt")?;
+        super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+            .finish(id)?;
         self.receipts
             .0
             .lock()

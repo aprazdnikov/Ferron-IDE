@@ -51,7 +51,7 @@ impl Scope {
 fn number(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('0') && value.bytes().all(|byte| byte.is_ascii_digit())
 }
-fn valid_target(job: &Job, root: &Path) -> bool {
+pub(super) fn valid_target(job: &Job, root: &Path) -> bool {
     let path = match job.kind.as_str() {
         "merge_request" => "merge_requests",
         "failed_pipeline" => "pipelines",
@@ -432,8 +432,11 @@ impl Session {
             job.allowed_actions.clear();
         }
         if let Some((_, proposal)) = self.pending(&job)?
+            && proposal.accepted.is_some()
             && proposal.resolved(&job)
         {
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+                .finish(proposal.operation.0)?;
             self.receipts
                 .0
                 .lock()
@@ -484,6 +487,20 @@ impl Session {
                     .any(|item| self.matches(item) && same_job(&item.proposal.job, &proposal.job)),
                 "Reconcile first"
             );
+            use super::journal::{Action, Record, Store};
+            let (action, edits) = match &proposal.choice {
+                Choice::Draft => (Action::Draft, &[][..]),
+                Choice::Stop => (Action::Stop, &[][..]),
+                Choice::Publish(items) => (Action::Publish, items.as_slice()),
+            };
+            let mut record = Record::new(
+                proposal.operation.0,
+                action,
+                &proposal.job.job_id,
+                proposal.job.revision.0,
+            );
+            record.automation(&proposal.job, edits)?;
+            Store::open(&self.endpoint, &self.root, self.connection.welcome())?.begin(&record)?;
             items.push(Outstanding {
                 endpoint: self.endpoint.clone(),
                 root: self.directory.clone(),
@@ -505,7 +522,9 @@ impl Session {
         let (scope, proposal) = self.pending(job)?.context("No receipt")?;
         ensure!(scope == self.scope, "Wrong scope");
         self.check()?;
-        if let Some(receipt) = &proposal.accepted {
+        if let Some(receipt) = &proposal.accepted
+            && !matches!(proposal.choice(), Choice::Publish(_))
+        {
             ensure!(job.project_id == self.project, "Project changed");
             proposal.validate_delivery(job, receipt)?;
             return Ok(receipt.as_ref().clone());
@@ -534,6 +553,8 @@ impl Session {
             .context("No receipt")?;
         let item = items.get(index).context("Missing operation")?;
         item.proposal.validate_delivery(job, receipt)?;
+        super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+            .finish(receipt.operation_id.0)?;
         items.remove(index);
         Ok(())
     }
@@ -542,9 +563,7 @@ impl Session {
         if let Ok(receipt) = &result {
             proposal.check_draft(receipt)?;
         }
-        if let Ok(receipt) = &result
-            && !matches!(proposal.choice(), Choice::Publish(_))
-        {
+        if let Ok(receipt) = &result {
             // The refresh can lose its channel after a successful write. Keep the
             // validated reply until the current view actually takes delivery.
             let mut items = self
@@ -556,10 +575,16 @@ impl Session {
                 .iter_mut()
                 .find(|item| item.proposal.operation == proposal.operation)
                 .context("Missing operation")?;
-            item.proposal.accept_management(receipt)?;
+            if matches!(proposal.choice(), Choice::Publish(_)) {
+                item.proposal.accepted = Some(Arc::new(receipt.clone()));
+            } else {
+                item.proposal.accept_management(receipt)?;
+            }
         } else if !recovering
             && matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
         {
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+                .finish(proposal.operation.0)?;
             self.receipts
                 .0
                 .lock()
