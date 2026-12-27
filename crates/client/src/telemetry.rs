@@ -269,13 +269,9 @@ impl Telemetry {
         })
         .detach();
 
-        cx.observe_global::<SettingsStore>({
-            let state = state.clone();
-
-            move |cx| {
-                let mut state = state.lock();
-                state.settings = *TelemetrySettings::get_global(cx);
-            }
+        cx.observe_global::<SettingsStore>(move |cx| {
+            let mut state = state.lock();
+            state.settings = *TelemetrySettings::get_global(cx);
         })
         .detach();
 
