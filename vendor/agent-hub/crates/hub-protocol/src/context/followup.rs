@@ -113,3 +113,16 @@ macro_rules! followup {
     )+}
 }
 followup!(ConfirmRetry,"tasks.retry",retry; ConfirmResume,"tasks.resume",resume;ConfirmQueueResume,"queue.resume",queue_resume;ConfirmMessage,"messages.enqueue",message;ConfirmMessagesResume,"messages.resume",messages_resume);
+
+#[must_use]
+pub fn extension_schemas() -> serde_json::Value {
+    use crate::schema;
+    serde_json::json!({"version":"1.9","grants":["tasks.read","tasks.write"],"methods":{
+        "tasks.preview":{"context.profile":schema::<super::ProfilePreview>(),"context.followup":schema::<FollowupPreview>()},
+        "tasks.retry":schema::<ConfirmRetry>(),
+        "tasks.resume":schema::<ConfirmResume>(),
+        "queue.resume":schema::<ConfirmQueueResume>(),
+        "messages.enqueue":schema::<ConfirmMessage>(),
+        "messages.resume":schema::<ConfirmMessagesResume>()
+    }})
+}
