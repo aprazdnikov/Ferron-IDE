@@ -1072,7 +1072,7 @@ mod tests {
         assert!(!first.same_profile(&second));
         assert!(!second.same_profile(&first));
         assert!(!first.same_profile(&legacy));
-        assert!(!legacy.same_profile(&endpoint.clone().pin_local(&welcome(None)?)?));
+        assert!(!legacy.same_profile(&endpoint.pin_local(&welcome(None)?)?));
         let check = |pinned: &Endpoint,
                      announced: Option<char>,
                      mode: Negotiation,
