@@ -177,6 +177,7 @@ pub struct Proposal {
     job: Job,
     choice: Choice,
     operation: OperationId,
+    accepted: Option<Arc<Receipt>>,
 }
 impl Proposal {
     pub fn new(scope: Scope, job: &Job, choice: Choice) -> Result<Self> {
@@ -202,6 +203,7 @@ impl Proposal {
             job: job.clone(),
             choice,
             operation: OperationId(uuid::Uuid::new_v4()),
+            accepted: None,
         })
     }
     pub fn choice(&self) -> &Choice {
@@ -253,6 +255,30 @@ impl Proposal {
             "Draft changed"
         );
         Ok(())
+    }
+    fn accept_management(&mut self, receipt: &Receipt) -> Result<()> {
+        ensure!(
+            self.operation == receipt.operation_id && receipt.action == self.choice.method(),
+            "Wrong receipt"
+        );
+        self.check_draft(receipt)?;
+        self.accepted = Some(Arc::new(receipt.clone()));
+        Ok(())
+    }
+    fn validate_delivery(&self, job: &Job, receipt: &Receipt) -> Result<()> {
+        ensure!(
+            same_job(&self.job, job)
+                && job.verified
+                && !job.stale
+                && job.policy == self.job.policy
+                && job.author == self.job.author
+                && receipt.operation_id == self.operation
+                && receipt.job_id == job.job_id
+                && receipt.version == job.version
+                && receipt.action == self.choice.method(),
+            "Changed receipt target"
+        );
+        self.check_draft(receipt)
     }
     fn send(
         &self,
@@ -367,7 +393,7 @@ impl Session {
         let result = self
             .connection
             .client
-            .call(List {
+            .automation_catalog(&List {
                 project_id: self.project.clone(),
             })
             .map_err(failure)?;
@@ -479,17 +505,60 @@ impl Session {
         let (scope, proposal) = self.pending(job)?.context("No receipt")?;
         ensure!(scope == self.scope, "Wrong scope");
         self.check()?;
+        if let Some(receipt) = &proposal.accepted {
+            ensure!(job.project_id == self.project, "Project changed");
+            proposal.validate_delivery(job, receipt)?;
+            return Ok(receipt.as_ref().clone());
+        }
         self.submit(proposal, true)?
             .context("Missing recovery receipt")
+    }
+    pub fn delivered(&self, job: &Job, receipt: &Receipt) -> Result<()> {
+        if receipt.action == "automation.publish" {
+            return Ok(());
+        }
+        ensure!(
+            self.valid.load(Ordering::Acquire) && job.project_id == self.project,
+            "Access changed"
+        );
+        let mut items = self
+            .receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
+        let index = items
+            .iter()
+            .position(|item| {
+                item.scope == self.scope && item.proposal.operation == receipt.operation_id
+            })
+            .context("No receipt")?;
+        let item = items.get(index).context("Missing operation")?;
+        item.proposal.validate_delivery(job, receipt)?;
+        items.remove(index);
+        Ok(())
     }
     fn submit(&mut self, proposal: Proposal, recovering: bool) -> Result<Option<Receipt>> {
         let result = proposal.send(&mut self.connection, self.project.clone());
         if let Ok(receipt) = &result {
             proposal.check_draft(receipt)?;
         }
-        if result.is_ok() && !matches!(proposal.choice(), Choice::Publish(_))
-            || !recovering
-                && matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
+        if let Ok(receipt) = &result
+            && !matches!(proposal.choice(), Choice::Publish(_))
+        {
+            // The refresh can lose its channel after a successful write. Keep the
+            // validated reply until the current view actually takes delivery.
+            let mut items = self
+                .receipts
+                .0
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
+            let item = items
+                .iter_mut()
+                .find(|item| item.proposal.operation == proposal.operation)
+                .context("Missing operation")?;
+            item.proposal.accept_management(receipt)?;
+        } else if !recovering
+            && matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
         {
             self.receipts
                 .0
@@ -688,6 +757,39 @@ mod tests {
         job.allowed_actions.push("automation.stop".into());
         assert!(permitted(Scope::Manage, &job, "automation.stop"));
         assert!(!permitted(Scope::Read, &job, "automation.stop"));
+        Ok(())
+    }
+    #[test]
+    fn management_receipt_survives_failed_refresh_without_resubmitting() -> Result<()> {
+        for choice in [Choice::Draft, Choice::Stop] {
+            let mut job = example("5")?;
+            let mut receipt: Receipt = frame("6")?;
+            if matches!(choice, Choice::Stop) {
+                job.status = "running".into();
+                job.allowed_actions.push("automation.stop".into());
+                receipt.action = choice.method().into();
+                receipt.draft = None;
+            }
+            let mut proposal = Proposal::new(Scope::Manage, &job, choice)?;
+            receipt.operation_id = proposal.operation.clone();
+            proposal.accept_management(&receipt)?;
+            let pending = proposal.clone();
+            drop(proposal);
+            let accepted = pending
+                .accepted
+                .as_ref()
+                .context("Lost reply after disconnect")?;
+            pending.validate_delivery(&job, accepted)?;
+            assert_eq!(
+                accepted.draft.is_some(),
+                matches!(pending.choice(), Choice::Draft)
+            );
+            let mut changed = job.clone();
+            changed.root.push('2');
+            assert!(pending.validate_delivery(&changed, accepted).is_err());
+            job.stale = true;
+            assert!(pending.validate_delivery(&job, accepted).is_err());
+        }
         Ok(())
     }
     #[test]

@@ -300,6 +300,15 @@ impl Tab {
                                 }
                             }
                             if let Some(receipt) = receipt {
+                                if !this.session.as_ref().zip(this.detail.as_ref()).is_some_and(
+                                    |(client, job)| client.delivered(job, &receipt).is_ok(),
+                                ) {
+                                    this.message = Some(
+                                        "Check access and refresh. Reconcile any missing receipt.",
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
                                 this.draft = receipt.draft;
                                 this.message = Some("Request accepted. Check individual results.")
                             }
