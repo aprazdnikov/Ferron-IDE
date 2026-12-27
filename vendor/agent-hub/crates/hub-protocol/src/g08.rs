@@ -41,9 +41,9 @@ macro_rules! mutation{
  fn project(&self)->Option<&ProjectId>{Some(&self.project_id)}
  fn check(&self,r:&Receipt)->Result<(),Kind>{
  self.project_id.check(&r.project_id)?;
- if self.operation_id!=r.operation_id || self.operation_id.0.is_nil() || self.job_id.is_empty() || self.job_id!=r.job_id || self.version.is_empty() || self.version!=r.version || r.action!=Self::NAME || r.status!=$status ||
+ if !self.valid_request() || self.operation_id!=r.operation_id || self.operation_id.0.is_nil() || self.job_id.is_empty() || self.job_id!=r.job_id || self.version.is_empty() || self.version!=r.version || r.action!=Self::NAME || r.status!=$status ||
  self.expected_revision.0.checked_add(u64::from(Self::NAME!="automation.create_task"))!=Some(r.revision.0) ||
- !match &r.draft {Some(d)=>Self::NAME=="automation.create_task" && !d.prompt.trim().is_empty() && !d.source.is_empty() && sha(&d.sha)&& self.version.split(':').next()==Some(&d.sha),None=>Self::NAME!="automation.create_task"}{
+ !match &r.draft {Some(d)=>Self::NAME=="automation.create_task" && !d.prompt.trim().is_empty() && pipeline_url(&d.source) && sha(&d.sha)&& self.version.split(':').next()==Some(&d.sha),None=>Self::NAME!="automation.create_task"}{
  return Err(Kind::StaleResult)
  }
  Ok(())
@@ -60,61 +60,135 @@ impl Response for Catalog {}
 fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
+fn number(s: &str) -> bool {
+    s.parse::<u64>().is_ok_and(|n| n != 0 && n.to_string() == s)
+}
+fn path(s: &str) -> bool {
+    !s.contains('\\')
+        && !s.chars().any(char::is_control)
+        && s.split('/').all(|c| !matches!(c, "" | "." | ".."))
+}
+fn host(s: &str) -> bool {
+    url::Url::parse(s).is_ok_and(|u| {
+        u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+            && u.as_str().trim_end_matches('/') == s
+            && (u.scheme() == "https"
+                || u.scheme() == "http"
+                    && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+    })
+}
+fn pipeline_url(s: &str) -> bool {
+    s.rsplit_once("/-/pipelines/").is_some_and(|(base, id)| {
+        number(id) && host(base) && url::Url::parse(base).is_ok_and(|u| u.path().len() > 1)
+    })
+}
+fn body(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.len() <= 16384
+        && !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
 impl Position {
     #[must_use]
     pub fn valid(&self) -> bool {
-        [&self.old_path, &self.new_path]
-            .iter()
-            .all(|p| p.split('/').all(|c| !matches!(c, "" | "." | "..")))
+        path(&self.old_path)
+            && path(&self.new_path)
             && matches!(
                 (self.old_line, self.new_line),
                 (Some(1..), None) | (None, Some(1..)) | (Some(1..), Some(1..))
             )
     }
 }
+impl Stop {
+    fn valid_request(&self) -> bool {
+        true
+    }
+}
+impl CreateTask {
+    fn valid_request(&self) -> bool {
+        self.version
+            .split_once(':')
+            .is_some_and(|(h, t)| sha(h) && t.parse::<jiff::Timestamp>().is_ok())
+    }
+}
+impl Publish {
+    #[must_use]
+    pub fn valid_request(&self) -> bool {
+        let mut indices = BTreeSet::new();
+        number(&self.author)
+            && !self.findings.is_empty()
+            && self.findings.iter().all(|f| {
+                indices.insert(f.index)
+                    && body(&f.body)
+                    && f.position.as_ref().is_none_or(Position::valid)
+            })
+    }
+}
 impl Job {
     fn valid(&self, list: bool) -> bool {
         let mr = self.kind == "merge_request";
-        !self.job_id.is_empty()
-            && !self.repository.is_empty()
-            && self.root.starts_with('/')
-            && (self.host.starts_with("https://")
-                || self.host.starts_with("http://127.0.0.1:")
-                || self.host.starts_with("http://localhost:"))
-            && self.url.starts_with(&format!("{}/", self.host))
+        let kind = if mr { "merge_requests" } else { "pipelines" };
+        let expected = format!("{}/{}/-/{kind}/{}", self.host, self.repository, self.event_id);
+        !self.job_id.trim().is_empty()
+            && number(&self.event_id)
+            && path(&self.repository)
+            && !self.repository.contains(['?', '#', '%'])
+            && self.root.strip_prefix('/').is_some_and(path)
+            && host(&self.host)
+            && self.url == expected
             && sha(&self.head_sha)
+            && self.author.as_deref().is_none_or(number)
             && (if let (Some(b), Some(s)) = (&self.base_sha, &self.start_sha) {
                 mr && sha(b) && sha(s) && self.version == format!("{b}:{s}:{}", self.head_sha)
             } else {
                 self.kind == "failed_pipeline"
                     && self.base_sha.is_none()
                     && self.start_sha.is_none()
-                    && self.version.starts_with(&format!("{}:", self.head_sha))
+                    && self.version.split_once(':').is_some_and(|(h, t)| {
+                        h == self.head_sha && t.parse::<jiff::Timestamp>().is_ok()
+                    })
             })
             && matches!(self.policy.as_str(), "manual" | "automatic" | "local")
             && self.findings.iter().enumerate().all(|(i, f)| {
                 i == f.index
+                    && body(&f.body)
                     && f.position.as_ref().is_none_or(Position::valid)
-                    && matches!(
-                        f.state.as_str(),
-                        "available" | "pending" | "published" | "uncertain" | "failed"
-                    )
-                    && f.url.as_ref().is_none_or(|u| {
-                        f.state == "published" && u.starts_with(&format!("{}/", self.host))
-                    })
+                    && match f.state.as_str() {
+                        "published" => {
+                            mr && f
+                                .url
+                                .as_deref()
+                                .and_then(|u| u.strip_prefix(&format!("{}#note_", self.url)))
+                                .is_some_and(number)
+                        }
+                        "available" | "pending" | "uncertain" | "failed" => f.url.is_none(),
+                        _ => false,
+                    }
             })
             && self.allowed_actions.iter().all(|a| match a.as_str() {
                 "automation.get" => true,
-                "automation.stop" => !list,
+                _ if list || self.stale || self.status == "stale" => false,
+                "automation.stop" => {
+                    matches!(self.status.as_str(), "pending" | "queued" | "running")
+                }
                 "automation.publish" => {
-                    !list
-                        && self.verified
-                        && !self.stale
+                    self.verified
                         && mr
                         && self.policy != "local"
-                        && self.author.as_ref().is_some_and(|s| !s.is_empty())
+                        && self.author.is_some()
+                        && matches!(self.status.as_str(), "review" | "failed")
+                        && self
+                            .findings
+                            .iter()
+                            .any(|f| matches!(f.state.as_str(), "available" | "failed"))
+                        && !self
+                            .findings
+                            .iter()
+                            .any(|f| matches!(f.state.as_str(), "uncertain" | "pending"))
                 }
-                "automation.create_task" => !list && self.verified && !self.stale && !mr,
+                "automation.create_task" => self.verified && !mr,
                 _ => false,
             })
     }
