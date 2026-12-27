@@ -814,12 +814,14 @@ impl Worker {
         if automatic && let Command::Lookup(query) | Command::LookupCreation(query) = &mut command {
             query.project_id = project.project_id.clone();
         }
-        if let Command::Edit(edit) = &command
+        if let Command::Edit(edit) = &mut command
             && edit.options.is_some()
             && connection.configured_context()
         {
-            if super::super::git_preview::verify_edit_options(connection, project, edit).is_err() {
-                return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
+            if let Err(kind) =
+                super::super::git_preview::verify_edit_options(connection, project, edit)
+            {
+                return Ok(reply.try_send(Err(kind)).is_ok());
             }
             self.check()?;
         }

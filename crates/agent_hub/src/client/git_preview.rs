@@ -1688,12 +1688,17 @@ fn default_options() -> hub_protocol::TaskOptions {
         effort: None,
     }
 }
+fn normalize_edit(edit: &mut hub_protocol::Edit) {
+    edit.options = edit.options.take().map(selected_options);
+}
+
 pub(super) fn verify_edit_options(
     connection: &mut Connection,
     project: &Resolved,
-    edit: &hub_protocol::Edit,
-) -> Result<()> {
-    let Some(options) = edit.options.clone() else {
+    edit: &mut hub_protocol::Edit,
+) -> Result<(), Kind> {
+    normalize_edit(edit);
+    let Some(options) = edit.options.as_ref() else {
         return Ok(());
     };
     let detail = connection
@@ -1702,27 +1707,63 @@ pub(super) fn verify_edit_options(
             project_id: project.project_id.clone(),
             task_id: edit.task_id.clone(),
         })
-        .map_err(failure)?;
-    ensure!(
-        detail.project_id == project.project_id
-            && edit.project_id == project.project_id
-            && detail.task.task_id == edit.task_id
-            && detail.task.revision.0 == edit.expected_revision.0
-            && detail
-                .task
-                .allowed_actions
-                .iter()
-                .any(|name| name == "tasks.edit"),
-        "Task changed"
-    );
-    let backend = detail.backend.context("Missing agent")?;
-    let options = selected_options(options);
-    ensure!(
-        available_agents(connection, project)?
-            .iter()
-            .any(|item| item.backend == backend && item.supports_options(&options)),
-        "Unsupported options"
-    );
+        .map_err(|error| match error {
+            Error::Remote(remote) => remote.data.kind,
+            Error::Protocol(kind) => kind,
+            Error::Io(_) => Kind::Unavailable,
+        })?;
+    if detail.project_id != project.project_id
+        || edit.project_id != project.project_id
+        || detail.task.task_id != edit.task_id
+    {
+        return Err(Kind::WrongProject);
+    }
+    if detail.task.revision.0 != edit.expected_revision.0 {
+        return Err(Kind::StaleRevision);
+    }
+    if !detail
+        .task
+        .allowed_actions
+        .iter()
+        .any(|name| name == "tasks.edit")
+    {
+        return Err(Kind::AccessDenied);
+    }
+    let backend = detail.backend.ok_or(Kind::Unavailable)?;
+    let agents = available_agents(connection, project).map_err(|_| Kind::Unavailable)?;
+    if !agents
+        .iter()
+        .any(|item| item.backend == backend && item.supports_options(options))
+    {
+        return Err(Kind::Unsupported);
+    }
+    Ok(())
+}
+
+#[test]
+fn configured_edit_serializes_inherited_fields_and_explicit_clear() -> Result<()> {
+    for model in ["codex-test", ""] {
+        let mut edit = hub_protocol::Edit {
+            project_id: hub_protocol::ProjectId("test".into()),
+            operation_id: OperationId(uuid::Uuid::new_v4()),
+            task_id: "card".into(),
+            expected_revision: hub_protocol::Counter(1),
+            prompt: None,
+            options: Some(hub_protocol::TaskOptions {
+                model: Some(model.into()),
+                mode: Some(String::new()),
+                effort: Some(String::new()),
+            }),
+        };
+        normalize_edit(&mut edit);
+        let sent = serde_json::to_value(&edit)?;
+        assert_eq!(
+            sent.get("options"),
+            Some(
+                &serde_json::json!({"model":(!model.is_empty()).then_some(model),"mode":null,"effort":null})
+            )
+        );
+    }
     Ok(())
 }
 
