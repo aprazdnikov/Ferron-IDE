@@ -300,6 +300,7 @@ pub enum IconName {
     ZedPredictUp,
     ZedSrcCustom,
     ZedSrcExtension,
+    FerronCorner,
 }
 
 impl IconName {
