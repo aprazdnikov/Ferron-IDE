@@ -22,6 +22,7 @@ pub struct Link {
 #[derive(Default)]
 struct State {
     permission: Option<(Value, String)>,
+    owns_attempt: bool,
     initializing: Option<Value>,
     opening: Option<Value>,
     session: Option<String>,
@@ -163,6 +164,9 @@ impl Chat {
 
     pub fn bookmark(&self) -> Result<Option<Bookmark>> {
         let state = self.state()?;
+        if !state.owns_attempt {
+            return Ok(None);
+        }
         Ok(state
             .session
             .clone()
@@ -525,7 +529,19 @@ impl Chat {
             state.session = Some(session);
             state.opening = None;
         }
-        if let Some(store) = &self.store
+        // session/new can report the task's previous CLI run before the first ACP turn.
+        if opening {
+            state.owns_attempt = self.resume.is_some() || link.run.is_none();
+        } else if state.prompt.is_some()
+            && state
+                .link
+                .as_ref()
+                .is_some_and(|previous| previous.run != link.run)
+        {
+            state.owns_attempt = true;
+        }
+        if state.owns_attempt
+            && let Some(store) = &self.store
             && state.link.as_ref().map(|old| old.run) != Some(link.run)
         {
             self.check()?;
@@ -640,10 +656,12 @@ mod tests {
         let (_directory, first) = chat()?;
         open(&first, "session/new")?;
         let active = json!({"hub":{"project_id":"p1","task_id":"7","run":1,"run_token":"one"}});
-        first.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":active}}).to_string())?;
-        let mut saved = first.bookmark()?.context("active bookmark")?;
-        let operation = Uuid::new_v4();
-        saved.operation = Some(operation);
+        first.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":{"hub":{"project_id":"p1","task_id":"7","run":null,"run_token":null}}}}).to_string())?;
+        first.outgoing(&json!({"id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"fix"}]}}).to_string())?;
+        first.incoming(&json!({"method":"session/update","params":{"sessionId":"s","_meta":active,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"start"}}}}).to_string())?;
+        let saved = first.bookmark()?.context("active bookmark")?;
+        let operation = first.pending()?.context("operation")?;
+        assert_eq!(saved.operation, Some(operation));
         let (_directory, mut resumed) = chat()?;
         resumed.resume = Some(saved);
         let load = |chat: &Chat| -> Result<Value> {
@@ -709,6 +727,22 @@ mod tests {
         assert!(!chat.can_cancel());
         chat.revoke();
         assert!(chat.outgoing(&cancel.to_string()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_chat_does_not_claim_a_previous_run() -> Result<()> {
+        for run in [None, Some(1)] {
+            let (_directory, chat) = chat()?;
+            open(&chat, "session/new")?;
+            let metadata =
+                json!({"hub":{"project_id":"p1","task_id":"7","run":run,"run_token":null}});
+            chat.incoming(
+                &json!({"id":2,"result":{"sessionId":"s","_meta":metadata}}).to_string(),
+            )?;
+            assert_eq!(chat.bookmark()?.is_some(), run.is_none());
+            assert!(chat.pending()?.is_none());
+        }
         Ok(())
     }
 

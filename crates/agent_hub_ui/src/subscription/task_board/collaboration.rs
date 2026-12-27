@@ -11,6 +11,7 @@ pub(super) enum ButtonAction {
     Access(Feature),
     GitAccess(Feature),
     FreshChat,
+    NewChat(bool),
     Back,
     Field(usize),
     Agent(String),
@@ -255,11 +256,48 @@ impl Board {
                     Control::Collaborate(Click::GitAccess(feature)),
                     Button::new(
                         ("git-extension", route.stops.len()),
-                        format!("{label} · + git.prepare"),
+                        if feature == Feature::Chat {
+                            "ACP + git.prepare"
+                        } else if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
+                            "Передача + git.prepare"
+                        } else {
+                            "Handoff + git.prepare"
+                        },
                     ),
                     window,
                     cx,
                 ));
+            }
+        }
+        if self.editing
+            && !self.source.read(cx).project.read(cx).is_remote()
+            && let Some(card) = self.card(snapshot)
+            && snapshot
+                .view
+                .results
+                .iter()
+                .any(|attempt| attempt.task_id == card.task_id)
+            && !snapshot
+                .view
+                .active
+                .iter()
+                .any(|active| active.task_id == card.task_id)
+        {
+            for git in [false, true] {
+                let label = tr("New ACP chat without loading history");
+                let rights = if git {
+                    "interactions + acp + git.prepare"
+                } else {
+                    "interactions + acp"
+                };
+                body = body
+                    .child(Label::new(rights).size(LabelSize::Small))
+                    .child(route.button(
+                        Control::Collaborate(Click::NewChat(git)),
+                        Button::new(("fresh-acp", route.stops.len()), label),
+                        window,
+                        cx,
+                    ));
             }
         }
         body
@@ -301,6 +339,12 @@ impl Board {
             root == std::path::Path::new(&snapshot.project.canonical_root),
             "Project changed"
         );
+        let new_chat = matches!(action, Click::NewChat(_));
+        let action = match action {
+            Click::NewChat(true) => Click::GitAccess(Feature::Chat),
+            Click::NewChat(false) => Click::Access(Feature::Chat),
+            other => other,
+        };
         if let Click::Access(feature) | Click::GitAccess(feature) = action {
             let language = UiLanguage::current(cx);
             let tr = |original: &'static str| language.translate(original);
@@ -416,7 +460,7 @@ impl Board {
         }
         let job = match action {
             Click::Access(_) | Click::GitAccess(_) | Click::Refresh | Click::Regrant => {
-                Job::Load(false)
+                Job::Load(new_chat)
             }
             Click::FreshChat if form.changed_chat && feature == Feature::Chat => Job::Load(true),
             Click::Agent(agent) => {

@@ -375,10 +375,7 @@ impl Session {
             .map(|attempt| attempt.run.get())
             .max();
         if fresh {
-            ensure!(
-                current.is_none() && recovered.as_ref().is_none_or(|(_, run)| *run != latest),
-                "Current chat must be preserved"
-            );
+            ensure!(current.is_none(), "Current chat must be preserved");
             resume = None;
             recovered = None;
         } else if current.is_none() && recovered.as_ref().is_some_and(|(_, run)| *run != latest) {
