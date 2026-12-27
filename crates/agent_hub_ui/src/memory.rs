@@ -215,6 +215,7 @@ enum Update {
     List(Vec<Hit>),
     Read(Entry),
     Compare(Entry),
+    Relevance(anyhow::Result<Option<Entry>>),
     Saved(u32),
 }
 
@@ -452,6 +453,22 @@ impl Memory {
                         this.entry = Some(entry);
                         window.focus(&this.focus, cx);
                     }
+                    Ok(Update::Relevance(result)) => match result {
+                        Ok(Some(entry)) => {
+                            this.hits.clear();
+                            this.entry = Some(entry);
+                            this.message = Some("Project memory updated");
+                        }
+                        Ok(None) => {
+                            this.message =
+                                Some("This Hub cannot confirm relevance. Use Hub Desktop.")
+                        }
+                        Err(_) => {
+                            this.message = Some(
+                                "Could not verify the current revision. Reload before confirming.",
+                            )
+                        }
+                    },
                     Ok(Update::Compare(entry)) => {
                         if let Some(form) = this.form.as_mut()
                             && form.matches_key(&entry.key, cx)
@@ -969,24 +986,42 @@ impl Memory {
                     .flex_wrap()
                     .child(
                         primary(action("Edit entry", cx, |this, window, cx| {
-                            this.edit(false, window, cx)
+                            this.edit(window, cx)
                         }))
                         .disabled(self.task.is_some()),
                     )
                     .child(
                         action("Confirm relevance", cx, |this, window, cx| {
-                            this.edit(true, window, cx)
+                            this.confirm_relevance(window, cx)
                         })
-                        .disabled(self.task.is_some()),
+                        .disabled(self.task.is_some() || entry.status != Status::Stale),
                     ),
             );
         }
         body.into_any_element()
     }
 
-    fn edit(&mut self, review: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_relevance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode() != Mode::ReadWrite || self.task.is_some() {
+            return;
+        }
+        let Some(entry) = self
+            .entry
+            .clone()
+            .filter(|entry| entry.status == Status::Stale)
+        else {
+            return;
+        };
+        self.memory(window, cx, move |client| {
+            Ok(Update::Relevance(
+                client.with_write_access().confirm_relevance(&entry),
+            ))
+        });
+    }
+
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = &self.entry else { return };
-        let mut draft = Draft {
+        let draft = Draft {
             key: entry.key.clone(),
             title: entry.title.clone(),
             body: entry.body.clone(),
@@ -994,12 +1029,6 @@ impl Memory {
             expected_revision: entry.revision,
             sources: entry.sources.clone(),
         };
-        if review {
-            let note = format!("{} · r{}", label(cx, "Reviewed in Ferron"), entry.revision);
-            draft.sources.push(note);
-            self.message =
-                Some("The review is recorded as a source. Change the status in Hub Desktop.");
-        }
         self.form = Some(Form::new(draft, window, cx));
         cx.notify();
     }

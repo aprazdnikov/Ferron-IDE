@@ -228,6 +228,30 @@ impl MemoryClient {
         Ok(entry)
     }
 
+    pub fn confirm_relevance(&self, original: &Entry) -> Result<Option<Entry>> {
+        ensure!(
+            self.write_access && original.status == Status::Stale,
+            "Cannot confirm this entry"
+        );
+        let response = self.call("memory_confirm", json!({
+            "key": original.key, "expected_revision": original.revision, "expected_status": "stale"
+        }));
+        let current = match response {
+            Ok(value) => serde_json::from_value::<Entry>(value).ok(),
+            Err(error) if error.is::<MissingConfirmation>() => return Ok(None),
+            Err(_) => None,
+        };
+        if let Some(entry) = current.filter(|entry| confirms_relevance(original, entry)) {
+            return Ok(Some(entry));
+        }
+        let entry = self.get(&original.key, None)?;
+        ensure!(
+            confirms_relevance(original, &entry),
+            "Memory changed. Reload the current entry."
+        );
+        Ok(Some(entry))
+    }
+
     pub fn write(&self, draft: &Draft) -> Result<u32> {
         ensure!(self.write_access, "Project memory is read-only");
         let saved = self.call("memory_write", serde_json::to_value(draft)?)?;
@@ -266,7 +290,7 @@ impl MemoryClient {
                 .arg("--project-identity")
                 .arg(format!("{}:{}", metadata.dev(), metadata.ino()));
         }
-        if name != "memory_write" && self.supports_read_only {
+        if !matches!(name, "memory_write" | "memory_confirm") && self.supports_read_only {
             command.arg("--read-only");
         }
         #[cfg(test)]
@@ -321,6 +345,26 @@ impl MemoryClient {
     }
 }
 
+fn confirms_relevance(original: &Entry, current: &Entry) -> bool {
+    original.status == Status::Stale
+        && current.status == Status::Active
+        && original.key == current.key
+        && original.revision == current.revision
+        && original.title == current.title
+        && original.body == current.body
+        && original.kind == current.kind
+        && original.sources == current.sources
+}
+
+#[derive(Debug)]
+struct MissingConfirmation;
+impl fmt::Display for MissingConfirmation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Memory confirmation unavailable")
+    }
+}
+impl std::error::Error for MissingConfirmation {}
+
 fn exchange(
     mut input: impl Write,
     output: impl Read,
@@ -366,7 +410,25 @@ fn exchange(
         "Memory request cancelled"
     );
     root.validate()?;
-    writeln!(input, "{ready}\n{request}")?;
+    writeln!(input, "{ready}")?;
+    if name == "memory_confirm" {
+        let list = json!({"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}});
+        writeln!(input, "{list}")?;
+        input.flush()?;
+        let tools = receive(3)?;
+        if !tools["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().filter(|tool| tool["name"] == name).count() == 1)
+        {
+            return Err(MissingConfirmation.into());
+        }
+        root.validate()?;
+        ensure!(
+            !cancelled.load(Ordering::Acquire),
+            "Memory request cancelled"
+        );
+    }
+    writeln!(input, "{request}")?;
     input.flush()?;
     drop(input);
     let mut result = receive(2)?;
@@ -390,6 +452,56 @@ fn exchange(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn legacy_memory_never_receives_confirmation() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = Directory::capture(directory.path())?;
+        let responses = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"memory_write"}]}}"#,
+            "\n"
+        );
+        let mut sent = Vec::new();
+        let reply = exchange(
+            &mut sent,
+            responses.as_bytes(),
+            "memory_confirm",
+            json!({}),
+            &AtomicBool::new(false),
+            &root,
+        );
+        assert!(reply.is_err_and(|error| error.is::<MissingConfirmation>()));
+        assert!(!String::from_utf8(sent)?.contains("tools/call"));
+        Ok(())
+    }
+
+    #[test]
+    fn confirming_memory_requires_unchanged_sources_and_revision() {
+        let original = Entry {
+            key: "ledger".into(),
+            title: "test".into(),
+            body: "text".into(),
+            author: "user".into(),
+            revision: 2,
+            kind: Kind::Decision,
+            status: Status::Stale,
+            sources: vec!["source".into(); 8],
+            revisions: vec![1, 2],
+            history_pruned: false,
+        };
+        let mut current = original.clone();
+        current.status = Status::Active;
+        assert!(confirms_relevance(&original, &current));
+        current.revision += 1;
+        assert!(!confirms_relevance(&original, &current));
+        current.revision -= 1;
+        current.sources.clear();
+        assert!(!confirms_relevance(&original, &current));
+        current.status = Status::Archived;
+        assert!(!confirms_relevance(&original, &current));
+    }
 
     fn draft() -> Draft {
         Draft {
