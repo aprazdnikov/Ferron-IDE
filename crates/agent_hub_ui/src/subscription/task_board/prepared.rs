@@ -7,6 +7,28 @@ use anyhow::{Result, ensure};
 const UNVERIFIED_TASK: &str =
     "Could not verify the task or working copy. Check Hub compatibility and reopen the task.";
 
+fn execution_text(
+    rules: &context::Rules,
+    profile: Option<&context::RuleProfile>,
+    prompt: &str,
+    draft: &ContextDraft,
+    working: bool,
+) -> Result<String> {
+    let mut base = context_preview::rules_prefix(rules)
+        .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
+    if let Some(profile) = profile {
+        base.push_str(
+            &profile
+                .prefix()
+                .map_err(|_| anyhow::anyhow!("Invalid rule profile"))?,
+        );
+    }
+    base.push_str(prompt);
+    draft
+        .execution_prompt(&base, working)
+        .map_err(anyhow::Error::msg)
+}
+
 pub(super) fn request(
     endpoint: Option<Endpoint>,
     home: &Path,
@@ -409,18 +431,13 @@ impl Flow {
                     self.rules = current;
                     anyhow::bail!("Rules changed");
                 }
-                let size = context_preview::rules_prefix(&self.rules)
-                    .ok_or_else(|| anyhow::anyhow!("Incompatible rules"))?;
-                let addition = self
-                    .profile
-                    .as_ref()
-                    .map(|value| value.prefix())
-                    .transpose()
-                    .map_err(|_| anyhow::anyhow!("Invalid rule profile"))?
-                    .unwrap_or_default();
-                let expected = draft
-                    .execution_prompt(&format!("{size}{addition}{}", self.prompt), stand.working())
-                    .map_err(anyhow::Error::msg)?;
+                let expected = execution_text(
+                    &self.rules,
+                    self.profile.as_ref(),
+                    &self.prompt,
+                    draft,
+                    stand.working(),
+                )?;
                 ensure!(
                     expected.len() <= crate::context::LIMIT,
                     "{}",
@@ -1777,17 +1794,16 @@ impl Board {
                 if let Some(fragment) = primary.clone() {
                     complete.fragments.insert(0, fragment);
                 }
-                let total = context_preview::rules_prefix(&flow.rules)
-                    .and_then(|prefix| {
-                        complete
-                            .execution_prompt(
-                                &(prefix + &flow.prompt),
-                                flow.stand.as_ref().is_some_and(Stand::working),
-                            )
-                            .ok()
-                            .map(|text| text.len())
-                    })
-                    .map_or_else(|| "—".to_string(), |bytes| bytes.to_string());
+                let total = execution_text(
+                    &flow.rules,
+                    flow.profile.as_ref(),
+                    &flow.prompt,
+                    &complete,
+                    flow.stand.as_ref().is_some_and(Stand::working),
+                )
+                .ok()
+                .map(|text| text.len())
+                .map_or_else(|| "—".to_string(), |bytes| bytes.to_string());
                 let sizes = if ru {
                     format!("Фрагменты {size} · всего {total}/16384 B")
                 } else {
@@ -2111,5 +2127,31 @@ fn pending_start_blocks_second_operation_until_manual_resolution() -> Result<()>
             .as_deref(),
         Some("B")
     );
+    Ok(())
+}
+
+#[test]
+fn supplement_counts_towards_exact_prompt_limit() -> Result<()> {
+    let rules = context::Rules {
+        project_id: ProjectId("p".into()),
+        rules_revision: Counter(1),
+        enabled: false,
+        text: String::new(),
+        git: None,
+        workflow: None,
+        isolate_new_tasks: false,
+    };
+    let profile = context::RuleProfile {
+        name: "Тесты".into(),
+        text: "проверка".into(),
+    };
+    let prefix = profile
+        .prefix()
+        .map_err(|_| anyhow::anyhow!("Invalid fixture"))?;
+    let prompt = "a".repeat(crate::context::LIMIT - prefix.len());
+    let render =
+        |text: &str| execution_text(&rules, Some(&profile), text, &ContextDraft::default(), true);
+    assert_eq!(render(&prompt)?.len(), crate::context::LIMIT);
+    assert_eq!(render(&(prompt + "x"))?.len(), crate::context::LIMIT + 1);
     Ok(())
 }
