@@ -363,6 +363,30 @@ impl Subscription {
             .then_some((selection, access))
     }
 
+    #[cfg(target_arch="x86_64")]
+    fn visit_remote(source:&Entity<Self>,paths:Vec<PathBuf>,window:&mut Window,cx:&mut App)->anyhow::Result<Task<anyhow::Result<()>>>{
+        let source=source.read(cx); let selection=source.working_selection(cx).ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
+        anyhow::ensure!(selection.machine!="local" && !paths.is_empty(),"SSH required");
+        for path in &paths {
+            let value=path.to_str().ok_or_else(||anyhow::anyhow!("Invalid SSH path"))?;
+            anyhow::ensure!(path.is_absolute() && !value.chars().any(char::is_control) && !value.split('/').skip(1).any(|part|matches!(part,""|"."|"..")),"Invalid SSH path");
+        }
+        let project=source.project.clone();
+        let options=project.read(cx).remote_connection_options(cx).cloned().ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
+        let owner=source.owner.upgrade().ok_or_else(||anyhow::anyhow!("Window closed"))?;
+        let app=owner.read(cx).app_state().clone();
+        let owner=owner.downgrade();
+        Ok(window.spawn(cx,async move |cx|{
+            git_ui_core::worktree_picker::open_verified_remote_worktree(options,paths,app,owner,move |session,cx|{
+                for client in [project.read(cx).remote_client(),Some(session.clone())]{
+                    let ssh=client.and_then(|client|client.read(cx).remote_connection()?.hub_ssh()).ok_or_else(||anyhow::anyhow!("SSH unavailable"))?;
+                    anyhow::ensure!(agent_hub::client::agent_hub::ssh_selection(&ssh,selection.canonical_root.clone())==selection,"SSH identity changed");
+                }
+                Ok(())
+            },cx).await
+        }))
+    }
+
     fn forgetting(&self) -> bool {
         self.session
             .as_ref()

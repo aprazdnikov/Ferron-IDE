@@ -420,7 +420,7 @@ pub(super) struct Board {
     queued_selection: Option<Receipt>,
     manual_start: Option<(String, OperationId)>,
     filter: usize,
-    copies: Vec<(String, agent_hub::memory::Directory)>,
+    copies: Vec<(String, Option<agent_hub::memory::Directory>)>,
     confirmation: Option<Confirmation>,
     message: Option<&'static str>,
     busy: bool,
@@ -1432,10 +1432,11 @@ impl Board {
                                         && copy.canonical_root == snapshot.project.canonical_root
                                 })
                                 .filter_map(|copy| {
-                                    let root = std::path::Path::new(&copy.actual_root);
+                                    if !this.source.read(cx).project.read(cx).is_local(){return Some((copy.actual_root,None));}
+let root = std::path::Path::new(&copy.actual_root);
                                     let directory =
                                         agent_hub::memory::Directory::capture(root).log_err()?;
-                                    Some((copy.actual_root, directory))
+                                    Some((copy.actual_root, Some(directory)))
                                 })
                                 .collect();
                             this.copies.is_empty().then_some("No working copies")
@@ -1910,8 +1911,20 @@ impl Form<Control> for Board {
                 }
             }
             Control::Visit(path) => {
+                if !self.source.read(cx).project.read(cx).is_local(){
+                    self.message=Some("Could not open working copy");
+                    #[cfg(target_arch="x86_64")]
+                    if self.copies.iter().any(|(candidate,pin)|candidate==&path && pin.is_none()) && let Ok(opening)=Subscription::visit_remote(&self.source,vec![path.into()],window,cx) {
+                        self.message=None;
+                        cx.spawn(async move |this,cx| {
+                            if opening.await.is_err(){this.update(cx,|this,cx|{this.message=Some("Could not open working copy");cx.notify();}).log_err();}
+                        }).detach();
+                    }
+                    cx.notify();
+                    return;
+                }
                 if self.copies.iter().any(|(candidate, directory)| {
-                    candidate == &path && directory.matches(std::path::Path::new(&path))
+                    candidate == &path && directory.as_ref().is_some_and(|pin|pin.matches(std::path::Path::new(&path)))
                 }) && let Ok(root) = std::fs::canonicalize(&path)
                     && root.is_dir()
                     && root == std::path::Path::new(&path)

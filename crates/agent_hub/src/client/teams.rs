@@ -438,6 +438,7 @@ fn same<T: serde::Serialize>(left: &T, right: &T) -> Result<bool> {
     Ok(serde_json::to_value(left)? == serde_json::to_value(right)?)
 }
 fn verify_copies(
+    remote:bool,
     parent: &Path,
     preview: &Preview,
     previous: Option<&[crate::review::transfer::RegisteredCopy]>,
@@ -446,6 +447,15 @@ fn verify_copies(
     let mut pins = Vec::new();
     for repo in &preview.repositories {
         let root = Path::new(&repo.root);
+        if remote {
+            super::ssh::checked_path(root)?;
+            ensure!(root.starts_with(parent),"Wrong SSH repository");
+            if let Some(copy)=&repo.worktree {
+                super::ssh::checked_path(Path::new(copy))?;
+                ensure!(repo.branch.is_some() && repo.base_sha.is_some(),"Incomplete SSH worktree");
+            }
+            continue;
+        }
         ensure!(
             root.starts_with(parent) && root.canonicalize()? == root,
             "Wrong repository"
@@ -741,7 +751,7 @@ impl Session {
         .map_err(failure)?;
         self.check()?;
         draft.validate(&state, Some(&result))?;
-        let pins = verify_copies(&self.root, &result, None)?;
+        let pins = verify_copies(self.endpoint.is_remote(),&self.root, &result, None)?;
         self.proposal = Some((draft, result.clone(), pins));
         Ok(result)
     }
@@ -759,7 +769,7 @@ impl Session {
         );
         let state = self.read(Some(draft.task()))?;
         draft.validate(&state, Some(&preview))?;
-        verify_copies(&self.root, &preview, Some(&pins))?;
+        verify_copies(self.endpoint.is_remote(),&self.root, &preview, Some(&pins))?;
         let operation = OperationId(Uuid::new_v4());
         let command = match draft {
             Draft::Selection(query) => {

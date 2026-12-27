@@ -411,6 +411,7 @@ dependencies = [
  "db",
  "editor",
  "futures 0.3.34",
+ "git_ui_core",
  "gpui",
  "log",
  "menu",
