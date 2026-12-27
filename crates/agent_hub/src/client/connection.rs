@@ -815,6 +815,26 @@ mod tests {
     }
 
     #[test]
+    fn remote_never_falls_back_local() -> Result<()> {
+        let (_home, endpoint, mut access, mut selection) = stand()?;
+        for machine in ["ssh://user@a:2221", "ssh://user@b:2222"] {
+            selection.machine = machine.into();
+            access.consent = Some(Consent {
+                selection: selection.clone(),
+                channel: Channel::Hub,
+            });
+            for write in [false, true] {
+                let error = endpoint
+                    .connect_mode(&access, &selection, Launch::AttachOnly, Arc::default(), write)
+                    .err()
+                    .context("A remote selection reached the local Hub")?;
+                assert_eq!(error.to_string(), "Hub access denied");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn ordinary_endpoint_rejects_an_unrelated_same_uid_listener() -> Result<()> {
         let home = tempfile::tempdir()?;
         let root = home.path().join("agent-hub");

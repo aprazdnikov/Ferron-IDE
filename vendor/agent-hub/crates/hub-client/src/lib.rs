@@ -67,6 +67,35 @@ impl<R: BufRead, W: Write> Client<R, W> {
     pub fn hello_write(&mut self) -> Result<Welcome> {
         self.negotiate("1.1")
     }
+    /// Negotiate only the remote transport. Verify the profile before sending a binding.
+    pub fn hello_remote(&mut self) -> Result<Welcome> {
+        if self.id != 0 {
+            return Err(Kind::Unsupported.into());
+        }
+        let reply = self.exchange(&Hello {
+            client: "ferron-remote".into(),
+            min_version: "1.9".into(),
+            max_version: "1.9".into(),
+        })?;
+        let mut profiles =
+            reply.capabilities.iter().filter_map(|s| s.strip_prefix("remote.profile."));
+        if reply.version != "1.9"
+            || reply.limits.frame_bytes as usize != hub_protocol::MAX
+            || !reply.capabilities.iter().any(|s| s == "remote")
+            || reply
+                .capabilities
+                .iter()
+                .any(|s| matches!(s.as_str(), "acp" | "mcp" | "desktop.open"))
+            || !profiles
+                .next()
+                .is_some_and(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+            || profiles.next().is_some()
+        {
+            return Err(Kind::IncompatibleVersion.into());
+        }
+        self.welcome = Some(reply.clone());
+        Ok(reply)
+    }
     pub fn hello_g08(&mut self) -> Result<Welcome> {
         self.negotiate("1.9")
     }
