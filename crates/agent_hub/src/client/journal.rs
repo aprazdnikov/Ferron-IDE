@@ -358,6 +358,7 @@ pub enum Outcome {
     Confirmed,
     Draft(g08::Draft),
     Accepted,
+    PublicationFailed,
 }
 
 impl Action {
@@ -509,6 +510,36 @@ impl Record {
         );
         Ok(())
     }
+    pub(super) fn delivery(&self, current: &g08::Job) -> Result<Outcome> {
+        ensure!(
+            self.action == Action::Publish
+                && !self.selected.is_empty()
+                && self.version.as_ref() == Some(&event(current)?),
+            "Publication changed"
+        );
+        let mut failed = false;
+        for (index, hash) in &self.selected {
+            let item = current
+                .findings
+                .get(*index)
+                .context("Finding disappeared")?;
+            if item.index != *index
+                || digest(serde_json::to_vec(&(&item.body, &item.position))?) != *hash
+            {
+                return Ok(Outcome::Accepted);
+            }
+            match item.state.as_str() {
+                "published" if item.url.is_some() => {}
+                "failed" if item.url.is_none() => failed = true,
+                _ => return Ok(Outcome::Accepted),
+            }
+        }
+        Ok(if failed {
+            Outcome::PublicationFailed
+        } else {
+            Outcome::Confirmed
+        })
+    }
     pub(super) fn gitlab(
         &self,
         connection: &mut super::connection::Connection,
@@ -572,23 +603,7 @@ impl Record {
                 Ok(Outcome::Draft(draft))
             }
             Action::Stop => Ok(Outcome::Confirmed),
-            Action::Publish => {
-                ensure!(!self.selected.is_empty(), "No selected findings");
-                for (index, hash) in &self.selected {
-                    let item = current
-                        .findings
-                        .get(*index)
-                        .context("Finding disappeared")?;
-                    if item.index != *index
-                        || item.state != "published"
-                        || item.url.is_none()
-                        || digest(serde_json::to_vec(&(&item.body, &item.position))?) != *hash
-                    {
-                        return Ok(Outcome::Accepted);
-                    }
-                }
-                Ok(Outcome::Confirmed)
-            }
+            Action::Publish => self.delivery(&current),
             _ => bail!("Unexpected GitLab receipt"),
         }
     }

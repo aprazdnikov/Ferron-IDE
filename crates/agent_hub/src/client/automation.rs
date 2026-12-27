@@ -665,6 +665,57 @@ mod tests {
     }
 
     #[test]
+    fn failed_publication_requires_all_selected_bodies_and_positions() -> Result<()> {
+        use super::super::journal::{Action, Outcome, Record};
+        let mut job = example("2")?;
+        let Choice::Publish(selected) = edits(&job) else {
+            anyhow::bail!("Expected publication")
+        };
+        assert_eq!(selected.len(), 2);
+        let mut record = Record::new(
+            uuid::Uuid::new_v4(),
+            Action::Publish,
+            &job.job_id,
+            job.revision.0,
+        );
+        record.automation(&job, &selected)?;
+        for (item, edit) in job.findings.iter_mut().zip(&selected) {
+            item.body = edit.body.clone();
+            item.state = "failed".into();
+            item.url = None;
+        }
+        let first = job.findings.first_mut().context("Missing first")?;
+        first.state = "published".into();
+        first.url = Some(format!("{}#note_1", job.url));
+        assert!(matches!(record.delivery(&job)?, Outcome::PublicationFailed));
+        let mut changed = job.clone();
+        changed.event_id.push('1');
+        assert!(record.delivery(&changed).is_err());
+        let mut lost = job.clone();
+        lost.findings.get_mut(1).context("Missing second")?.state = "uncertain".into();
+        assert!(matches!(record.delivery(&lost)?, Outcome::Accepted));
+        let mut mismatch = job.clone();
+        mismatch
+            .findings
+            .first_mut()
+            .context("Missing first")?
+            .position = job
+            .findings
+            .get(1)
+            .context("Missing second")?
+            .position
+            .clone();
+        assert!(matches!(record.delivery(&mismatch)?, Outcome::Accepted));
+        job.findings
+            .get_mut(1)
+            .context("Missing second")?
+            .body
+            .push('!');
+        assert!(matches!(record.delivery(&job)?, Outcome::Accepted));
+        Ok(())
+    }
+
+    #[test]
     fn publish_unavailable_read_only() -> Result<()> {
         let mut job = example("2")?;
         assert!(valid_target(&job, Path::new("/lab/demo")));

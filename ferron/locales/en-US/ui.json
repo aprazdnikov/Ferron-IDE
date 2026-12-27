@@ -254,6 +254,7 @@
   "ui-hub-task-check-receipt": "Check receipt",
   "ui-hub-journal-broken": "Cannot read the operation journal. Check the profile and file permissions.",
   "ui-hub-journal-verified": "Original receipt verified. No action was repeated.",
+  "ui-hub-journal-failed": "At least one selected comment failed. Check published links before selecting unsent comments.",
   "ui-hub-journal-accepted": "Publication accepted. Delivery is uncertain. Check GitLab manually.",
   "ui-hub-journal-draft": "CI draft recovered. Save it separately.",
   "ui-hub-journal-close": "Close the current form and check the receipt again.",

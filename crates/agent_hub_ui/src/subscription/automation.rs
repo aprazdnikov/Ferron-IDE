@@ -253,6 +253,7 @@ impl Tab {
                             if !finish {
                                 checked = Some((id, match result {
                                     Ok(Some(Outcome::Confirmed)) => "Original receipt verified. No action was repeated.",
+                                    Ok(Some(Outcome::PublicationFailed)) => "At least one selected comment failed. Check published links before selecting unsent comments.",
                                     Ok(Some(Outcome::Accepted)) => "Publication accepted. Delivery is uncertain. Check GitLab manually.",
                                     _ => "Receipt not verified. Check access and the original result manually. Do not retry the action.",
                                 }));

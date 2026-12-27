@@ -1922,6 +1922,7 @@ impl Board {
                     Ok(Some(journal::Outcome::Confirmed)) => {
                         "Original receipt verified. No action was repeated."
                     }
+                    Ok(Some(journal::Outcome::PublicationFailed)) => "At least one selected comment failed. Check published links before selecting unsent comments.",
                     Ok(Some(journal::Outcome::Accepted)) => {
                         "Publication accepted. Delivery is uncertain. Check GitLab manually."
                     }
