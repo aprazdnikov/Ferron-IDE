@@ -20,3 +20,20 @@ operations.get with the original operation_id. Never infer success from absence.
 The tools/call example is MCP only. Require writable tools/list and user consent.
 After a lost response compare memory_get including revision, sources and status.
 Archive and concurrent changes require manual resolution.
+
+## Local ACP history
+
+Require local IPC 1.9 `acp.history` and ACP initialize result
+`_meta.hub.history=true`. After fresh access approval, send `session/load`
+with the saved sessionId, cwd, empty mcpServers and `_meta.hub` containing
+the fresh binding_id, task_id and numeric run. Keep no binding or message
+content in the recovery reference. The adapter checks the current profile,
+physical project, task, latest ACP attempt and backend. A different attempt
+or assignment requires a fresh decision. Never send a prompt to recover.
+
+On success the response precedes session/update. Check the returned sessionId,
+task_id and run before displaying any text. The adapter sends one
+user_message_chunk for the stored step, then the retained nonempty answer
+as agent_message_chunk for a finished run (null run_token). A live run
+continues the usual stream and outstanding permission. Missing or older turns
+are not reconstructed. Loading without run retains legacy behaviour.
