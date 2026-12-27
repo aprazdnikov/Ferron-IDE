@@ -19,6 +19,18 @@ mod tests {
             expected_revision: 2,
         };
         assert!(can_save(Mode::ReadWrite, Some(&draft), &draft));
+        let mut full = draft.clone();
+        full.sources = (1..=8).map(|i| format!("source {i}")).collect();
+        assert!(can_save(Mode::ReadWrite, Some(&full), &full));
+        full.title = "я".repeat(128);
+        full.body = "x".repeat(16384);
+        full.sources = vec!["я".repeat(1024); 8];
+        assert!(within_limits(&full));
+        full.sources = vec!["я".repeat(1025)];
+        assert!(!within_limits(&full));
+        full.sources = vec!["test".to_owned(); 8];
+        full.sources.push("overflow".into());
+        assert!(!can_save(Mode::ReadWrite, Some(&full), &full));
         assert!(!can_save(Mode::ReadOnly, Some(&draft), &draft));
         let changed = Draft {
             body: "edited".into(),
@@ -61,8 +73,15 @@ fn same_key(input: &str, remote: &str) -> bool {
     input.trim() == remote && !remote.is_empty()
 }
 
+fn within_limits(draft: &Draft) -> bool {
+    draft.title.len() <= 256
+        && draft.body.len() <= 16384
+        && (1..=8).contains(&draft.sources.len())
+        && draft.sources.iter().all(|source| source.len() <= 2048)
+}
+
 fn can_save(mode: Mode, preview: Option<&Draft>, current: &Draft) -> bool {
-    mode == Mode::ReadWrite && preview == Some(current)
+    mode == Mode::ReadWrite && preview == Some(current) && within_limits(current)
 }
 
 pub(super) fn config(cx: &App) -> Config {
@@ -137,6 +156,16 @@ impl Form {
 
     fn matches_key(&self, key: &str, cx: &App) -> bool {
         same_key(&self.key.read(cx).text(cx), key)
+    }
+
+    fn base_matches(&self, cx: &App) -> bool {
+        self.comparison.as_ref().is_none_or(|entry| {
+            !self.matches_key(&entry.key, cx)
+                || (entry.status != Status::Archived
+                    && self.base.as_ref().is_some_and(|(key, revision)| {
+                        key == &entry.key && *revision == entry.revision
+                    }))
+        })
     }
 
     fn draft(&self, cx: &App) -> Draft {
@@ -546,7 +575,7 @@ impl Memory {
         {
             return;
         }
-        if can_save(self.mode(), form.preview.as_ref(), &draft) {
+        if form.base_matches(cx) && can_save(self.mode(), form.preview.as_ref(), &draft) {
             self.memory(window, cx, move |client| {
                 client.with_write_access().write(&draft).map(Update::Saved)
             });
@@ -917,7 +946,7 @@ impl Memory {
             body = body
                 .child(Label::new(label(cx, "Older revisions were pruned.")).color(Color::Muted));
         }
-        if self.mode() == Mode::ReadWrite {
+        if self.mode() == Mode::ReadWrite && entry.status != Status::Archived {
             body = body.child(
                 h_flex()
                     .gap_2()
@@ -976,7 +1005,12 @@ impl Memory {
                 )
                 .child(Label::new(preview.title.clone()))
                 .child(div().text_ui(cx).child(preview.body.clone()))
-                .child(Label::new(preview.sources.join(" · ")).color(Color::Muted));
+                .children(
+                    preview
+                        .sources
+                        .iter()
+                        .map(|source| div().text_ui(cx).child(source.clone())),
+                );
         } else {
             body = body
                 .child(
@@ -1012,30 +1046,39 @@ impl Memory {
         if let Some(remote) = &form.comparison
             && form.matches_key(&remote.key, cx)
         {
+            let adopted = form
+                .base
+                .as_ref()
+                .is_some_and(|(key, revision)| key == &remote.key && *revision == remote.revision);
             body = body
-                .child(
-                    Label::new(format!(
-                        "{} · r{} · {}",
-                        label(cx, "Current Hub revision"),
-                        remote.revision,
-                        remote.title
-                    ))
-                    .color(Color::Accent),
-                )
+                .child(Label::new(label(cx, "Current Hub revision")).color(Color::Accent))
+                .child(div().text_ui(cx).child(format!(
+                    "{} · r{} · {} · {}",
+                    remote.key, remote.revision, label(cx, status_name(remote.status)),
+                    label(cx, kind_name(remote.kind))
+                )))
+                .child(div().text_ui(cx).child(remote.title.clone()))
                 .child(div().text_ui(cx).child(remote.body.clone()))
-                .child(
-                    h_flex().child(action("Use this revision as base", cx, |this, _, cx| {
-                        if let Some(form) = &mut this.form
-                            && let Some(remote) = form.comparison.take()
-                            && form.matches_key(&remote.key, cx)
-                        {
-                            form.key.update(cx, |editor, _| editor.set_read_only(true));
-                            form.base = Some((remote.key, remote.revision));
-                            form.preview = None;
-                            cx.notify();
-                        }
-                    })),
-                );
+                .child(Label::new(label(cx, "Sources")))
+                .children(remote.sources.iter().map(|source| div().text_ui(cx).child(source.clone())))
+                .when(remote.status != Status::Archived, |body| {
+                    body.child(div().text_ui(cx).child(label(cx,
+                        "Saving replaces this revision with your draft, including its type and sources.")))
+                    .when(!adopted, |body| body.child(
+                        h_flex().child(action("Use this revision as base", cx, |this, _, cx| {
+                            if let Some(form) = &mut this.form
+                                && let Some(remote) = &form.comparison
+                                && remote.status != Status::Archived
+                                && form.matches_key(&remote.key, cx)
+                            {
+                                form.key.update(cx, |editor, _| editor.set_read_only(true));
+                                form.base = Some((remote.key.clone(), remote.revision));
+                                form.preview = None;
+                                cx.notify();
+                            }
+                        }).disabled(self.task.is_some())),
+                    ))
+                });
         }
         let busy = self.task.is_some();
         body.child(
@@ -1075,7 +1118,10 @@ impl Memory {
                         })
                         .disabled(busy),
                     )
-                    .child(primary(action("Save revision", cx, Self::save)).disabled(busy))
+                    .child(
+                        primary(action("Save revision", cx, Self::save))
+                            .disabled(busy || !form.base_matches(cx)),
+                    )
                 })
                 .when(form.preview.is_none(), |row| {
                     row.child(
@@ -1088,7 +1134,10 @@ impl Memory {
                                     || draft.sources.is_empty()
                                 {
                                     this.message = Some("Enter a key, title, body and source.");
+                                } else if !within_limits(&draft) {
+                                    this.message = Some("Up to 8 sources. Byte limits are 2048 per source, 256 for the title and 16384 for the text.");
                                 } else {
+                                    this.message = None;
                                     form.preview = Some(draft);
                                     this.error = None;
                                 }
