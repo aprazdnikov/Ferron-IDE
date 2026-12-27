@@ -109,6 +109,12 @@ pub struct Connection {
     pub(super) client: hub_client::Client<Frames, UnixStream>,
     buffered: Arc<AtomicBool>,
     welcome: Welcome,
+    pub(super) followup: Option<
+        Box<(
+            hub_protocol::context::FollowupPreview,
+            hub_protocol::context::FollowupPlan,
+        )>,
+    >,
     events: UnixStream,
     _bridge: Option<Bridge>,
     pub(super) notify: Option<Notify>,
@@ -383,6 +389,7 @@ impl Connection {
             client,
             buffered,
             events,
+            followup: None,
             _bridge: None,
             notify: None,
             welcome,

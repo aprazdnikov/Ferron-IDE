@@ -523,7 +523,176 @@ impl Command {
             })
     }
 
+    fn accepts_followup(
+        &self,
+        enabled: bool,
+        saved: Option<&(context::FollowupPreview, context::FollowupPlan)>,
+    ) -> bool {
+        let (project, task, revision, rules, id, method, instructions, run) = match self {
+            Self::Retry(value) => (
+                &value.project_id,
+                &value.task_id,
+                value.expected_revision,
+                value.rules_revision,
+                &value.preview_id,
+                "tasks.retry",
+                value.instructions.as_deref(),
+                Some(value.run.get()),
+            ),
+            Self::Resume(value) => (
+                &value.project_id,
+                &value.task_id,
+                value.expected_revision,
+                value.rules_revision,
+                &value.preview_id,
+                "tasks.resume",
+                Some(value.instructions.as_str()),
+                None,
+            ),
+            Self::QueueResume(value) => (
+                &value.project_id,
+                &value.task_id,
+                value.expected_revision,
+                value.rules_revision,
+                &value.preview_id,
+                "queue.resume",
+                None,
+                None,
+            ),
+            Self::MessagesEnqueue(value) => (
+                &value.project_id,
+                &value.task_id,
+                value.expected_revision,
+                value.rules_revision,
+                &value.preview_id,
+                "messages.enqueue",
+                Some(value.instructions.as_str()),
+                None,
+            ),
+            Self::MessagesResume(value) => (
+                &value.project_id,
+                &value.task_id,
+                value.expected_revision,
+                value.rules_revision,
+                &value.preview_id,
+                "messages.resume",
+                None,
+                None,
+            ),
+            _ => return true,
+        };
+        if !enabled {
+            return !id.starts_with("followup:");
+        }
+        let Some((request, result)) = saved else {
+            return false;
+        };
+        request.project_id == *project
+            && request.task_id == *task
+            && request.expected_revision.0 == revision.0
+            && request.rules_revision.0 == rules.0
+            && result.plan.preview_id == *id
+            && request.confirm_method == method
+            && request.instructions.as_deref() == instructions
+            && run.is_none_or(|run| request.run == run)
+            && result.plan.wait_reason.is_none()
+            && request.check(result).is_ok()
+    }
+
     fn execute(self, connection: &mut Connection) -> Result<Response, hub_client::Error> {
+        if let Self::Preview(value) = &self {
+            connection.followup = None;
+            let method = match value.action.as_deref() {
+                Some("retry") => Some("tasks.retry"),
+                Some("resume") => Some("tasks.resume"),
+                Some(name @ ("queue.resume" | "messages.enqueue" | "messages.resume")) => {
+                    Some(name)
+                }
+                _ => None,
+            };
+            if let Some(method) = method
+                && connection
+                    .welcome()
+                    .capabilities
+                    .iter()
+                    .any(|name| name == "context.followup")
+            {
+                let client = &mut connection.client;
+                let allowed = |card: &Card| {
+                    card.task_id == value.task_id
+                        && card.revision.0 == value.expected_revision.0
+                        && !card.archived
+                        && card.allowed_actions.iter().any(|action| action == method)
+                };
+                let detail = client.call(GetTask {
+                    project_id: value.project_id.clone(),
+                    task_id: value.task_id.clone(),
+                })?;
+                if !allowed(&detail.task)
+                    || !client.view().is_some_and(|view| {
+                        view.project_id == value.project_id && view.tasks.iter().any(allowed)
+                    })
+                    || value.index.is_some()
+                {
+                    return Err(hub_client::Error::Protocol(Kind::StaleRevision));
+                }
+                let run = detail
+                    .attempts
+                    .iter()
+                    .map(|attempt| attempt.run.get())
+                    .max()
+                    .unwrap_or_default();
+                if value.run.map(|attempt| attempt.get())
+                    != (method == "tasks.retry").then_some(run)
+                {
+                    return Err(hub_client::Error::Protocol(Kind::StaleRun));
+                }
+                let rules = client.call(context::RulesQuery {
+                    project_id: value.project_id.clone(),
+                })?;
+                let request = context::FollowupPreview {
+                    project_id: value.project_id.clone(),
+                    task_id: value.task_id.clone(),
+                    expected_revision: value.expected_revision,
+                    rules_revision: rules.rules_revision,
+                    confirm_method: method.into(),
+                    run,
+                    instructions: value.instructions.clone(),
+                };
+                request.validate().map_err(hub_client::Error::Protocol)?;
+                let result = client.call(request.clone())?;
+                let mut display = result.plan.clone();
+                display.prompt = format!(
+                    "#{} · {} · {} · SHA256 {}\n\n{}",
+                    run,
+                    result.execution.cli,
+                    result.execution.workspace,
+                    result.snapshot_sha256,
+                    display.prompt
+                );
+                connection.followup = Some(Box::new((request, result)));
+                return Ok(Response::Plan(display));
+            }
+        }
+        if let Some((request, plan)) = connection.followup.as_deref() {
+            macro_rules! confirm {
+                ($value:expr,$method:ident) => {{
+                    let confirmation = request
+                        .$method(plan, $value.operation_id.clone())
+                        .map_err(hub_client::Error::Protocol)?;
+                    connection.followup = None;
+                    return connection.client.call(confirmation).map(Response::Receipt);
+                }};
+            }
+            match &self {
+                Self::Retry(value) => confirm!(value, retry),
+                Self::Resume(value) => confirm!(value, resume),
+                Self::QueueResume(value) => confirm!(value, queue_resume),
+                Self::MessagesEnqueue(value) => confirm!(value, message),
+                Self::MessagesResume(value) => confirm!(value, messages_resume),
+                _ => {}
+            }
+        }
         let client = &mut connection.client;
         match self {
             Self::Messages(project, task) => {
@@ -824,6 +993,16 @@ impl Worker {
                 return Ok(reply.try_send(Err(kind)).is_ok());
             }
             self.check()?;
+        }
+        if !command.accepts_followup(
+            connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|name| name == "context.followup"),
+            connection.followup.as_deref(),
+        ) {
+            return Ok(reply.try_send(Err(Kind::StaleResult)).is_ok());
         }
         let selection_task = match &command {
             Command::Start(request) => {
@@ -1258,4 +1437,47 @@ mod tests {
         assert!(!list.valid_for(&snapshot));
         Ok(())
     }
+}
+
+#[test]
+fn followup_requires_same_attempt_action_and_snapshot() -> anyhow::Result<()> {
+    let request = context::FollowupPreview {
+        project_id: ProjectId("p".into()),
+        task_id: "1".into(),
+        expected_revision: Counter(4),
+        rules_revision: Counter(7),
+        confirm_method: "tasks.retry".into(),
+        run: 2,
+        instructions: None,
+    };
+    let mut result: context::FollowupPlan = serde_json::from_value(
+        serde_json::json!({"project_id":"p","task_id":"1","revision":"4","rules_revision":"7","last_run":2,"agent":"fixture","prompt":"Check","base":"workspace","policy":"configured","preview_id":"followup:test","allowed_actions":["tasks.retry"],"snapshot_sha256":"","execution":{"agent":"fixture","cli":"fixture","policy":"configured","approval":"manual","network":false,"checks":[],"workspace":"workspace","source_writable":true}}),
+    )?;
+    result.snapshot_sha256 = request
+        .snapshot(&result)
+        .map_err(|_| anyhow::anyhow!("snapshot"))?;
+    let saved = (request, result);
+    let command = Command::Retry(Retry {
+        project_id: ProjectId("p".into()),
+        task_id: "1".into(),
+        operation_id: OperationId(uuid::Uuid::new_v4()),
+        expected_revision: Counter(4),
+        rules_revision: Counter(7),
+        preview_id: "followup:test".into(),
+        run: std::num::NonZeroU32::new(2).ok_or_else(|| anyhow::anyhow!("run"))?,
+        instructions: None,
+    });
+    assert!(command.accepts_followup(true, Some(&saved)));
+    assert!(!command.accepts_followup(true, None));
+    assert!(!command.accepts_followup(false, Some(&saved)));
+    let mut changed = saved.clone();
+    changed.0.run = 1;
+    assert!(!command.accepts_followup(true, Some(&changed)));
+    let mut changed = saved.clone();
+    changed.0.confirm_method = "tasks.resume".into();
+    assert!(!command.accepts_followup(true, Some(&changed)));
+    let mut changed = saved;
+    changed.1.plan.prompt.push('!');
+    assert!(!command.accepts_followup(true, Some(&changed)));
+    Ok(())
 }

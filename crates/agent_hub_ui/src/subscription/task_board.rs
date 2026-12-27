@@ -84,13 +84,33 @@ impl Action {
         }
     }
 
+    fn can_preview(self, snapshot: &Snapshot, card: &Card) -> bool {
+        if snapshot.configured_context && self != Self::Start {
+            allowed(card, self.method())
+                && match self {
+                    Self::Retry(run) => {
+                        snapshot
+                            .view
+                            .results
+                            .iter()
+                            .filter(|attempt| attempt.task_id == card.task_id)
+                            .map(|attempt| attempt.run)
+                            .max()
+                            == Some(run)
+                    }
+                    _ => true,
+                }
+        } else {
+            allowed(card, "tasks.preview")
+        }
+    }
     fn preview(
         self,
         snapshot: &Snapshot,
         card: &Card,
         text: String,
     ) -> Result<Preview, &'static str> {
-        if !allowed(card, "tasks.preview") {
+        if !self.can_preview(snapshot, card) {
             return Err("Task action unavailable");
         }
         let runs = snapshot
@@ -974,7 +994,9 @@ impl Board {
         };
         let count = attempt_count(snapshot, card);
         if count > 0 {
-            return count < 32 && self.action != Action::Start && allowed(card, "tasks.preview");
+            return count < 32
+                && self.action != Action::Start
+                && self.action.can_preview(snapshot, card);
         }
         allowed(card, "tasks.edit")
             && self
@@ -2068,7 +2090,7 @@ impl Form<Control> for Board {
                         }
                 }) {
                     if let Control::Step(_, run) = control {
-                        if !allowed(card, "tasks.preview")
+                        if !Action::Retry(run).can_preview(&snapshot, card)
                             || attempt_count(&snapshot, card) >= 32
                             || !snapshot
                                 .view
@@ -2263,7 +2285,10 @@ impl Form<Control> for Board {
                             return;
                         }
                         if control == Control::Transfer {
-                            if count == 0 || count >= 32 || !allowed(card, "tasks.preview") {
+                            if count == 0
+                                || count >= 32
+                                || !Action::Resume.can_preview(&snapshot, card)
+                            {
                                 return;
                             }
                             self.action = Action::Resume;
@@ -2836,7 +2861,9 @@ impl Render for Board {
                     if step != Some(attempt.step) {
                         step = Some(attempt.step);
                         let title = format!("{} {}", label("Saved step"), attempt.step);
-                        if allowed(card, "tasks.preview") && attempt_count(&snapshot, card) < 32 {
+                        if Action::Retry(attempt.run).can_preview(&snapshot, card)
+                            && attempt_count(&snapshot, card) < 32
+                        {
                             row = row.child(route.button(
                                 Control::Step(id.clone(), attempt.run),
                                 Button::new(
@@ -3027,7 +3054,7 @@ impl Render for Board {
                             ));
                     }
                 } else {
-                    if !attempts.is_empty() && allowed(card, "tasks.preview") {
+                    if !attempts.is_empty() && Action::Resume.can_preview(&snapshot, card) {
                         body = body
                             .child(
                                 route.button(
@@ -3039,20 +3066,29 @@ impl Render for Board {
                                 ),
                             )
                             .child(Label::new(label("Retry attempt")).size(LabelSize::Small))
-                            .child(h_flex().gap_1().flex_wrap().children(attempts.iter().map(
-                                |attempt| {
-                                    route.button(
-                                        Control::Retry(attempt.run),
-                                        Button::new(
-                                            ("retry", attempt.run.get() as usize),
-                                            format!("#{}", attempt.run),
-                                        )
-                                        .toggle_state(self.action == Action::Retry(attempt.run)),
-                                        window,
-                                        cx,
-                                    )
-                                },
-                            )));
+                            .child(
+                                h_flex().gap_1().flex_wrap().children(
+                                    attempts
+                                        .iter()
+                                        .filter(|attempt| {
+                                            Action::Retry(attempt.run).can_preview(&snapshot, card)
+                                        })
+                                        .map(|attempt| {
+                                            route.button(
+                                                Control::Retry(attempt.run),
+                                                Button::new(
+                                                    ("retry", attempt.run.get() as usize),
+                                                    format!("#{}", attempt.run),
+                                                )
+                                                .toggle_state(
+                                                    self.action == Action::Retry(attempt.run),
+                                                ),
+                                                window,
+                                                cx,
+                                            )
+                                        }),
+                                ),
+                            );
                     }
                     if self.show_prompt(&snapshot) {
                         body = body.child(h_flex().flex_none().child(route.editor(
@@ -3106,7 +3142,7 @@ impl Render for Board {
                                 ));
                             }
                         }
-                    } else if allowed(card, "tasks.preview") {
+                    } else if self.action.can_preview(&snapshot, card) {
                         if self.context_available(&snapshot, card, cx)
                             || self.has_context(&snapshot, &card.task_id, cx)
                         {
