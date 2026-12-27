@@ -215,6 +215,13 @@ impl Proposal {
         let Choice::Publish(edits) = &self.choice else {
             return false;
         };
+        let remaining = job.status == "review"
+            && permitted(Scope::Publish, job, "automation.publish")
+            && edits.iter().any(|edit| {
+                job.findings
+                    .get(edit.index)
+                    .is_some_and(|item| item.state == "published" && item.url.is_some())
+            });
         same_job(&self.job, job)
             && job.verified
             && !job.stale
@@ -230,7 +237,8 @@ impl Proposal {
                     item.index == edit.index
                         && item.position == edit.position
                         && item.body == edit.body
-                        && matches!(item.state.as_str(), "published" | "failed")
+                        && (matches!(item.state.as_str(), "published" | "failed")
+                            || remaining && item.state == "available" && item.url.is_none())
                 })
             })
     }
@@ -300,6 +308,20 @@ pub struct Session {
     valid: Arc<AtomicBool>,
     scope: Scope,
     receipts: Receipts,
+}
+fn submission(
+    result: Result<Receipt, hub_client::Error>,
+    recovering: bool,
+) -> Result<Option<Receipt>> {
+    match result {
+        Err(hub_client::Error::Remote(error))
+            if !recovering
+                && matches!(error.data.kind, Kind::StaleRevision | Kind::StaleResult) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some).map_err(failure),
+    }
 }
 impl Session {
     pub fn open(
@@ -443,21 +465,31 @@ impl Session {
                 scope: self.scope,
             });
         }
-        self.submit(proposal).map(Some)
+        let receipt = self.submit(proposal, false)?;
+        if receipt.is_none() {
+            self.check()?;
+            self.connection
+                .client
+                .subscribe(self.project.clone())
+                .map_err(failure)?;
+        }
+        Ok(receipt)
     }
     pub fn recover(&mut self, job: &Job) -> Result<Receipt> {
         let (scope, proposal) = self.pending(job)?.context("No receipt")?;
         ensure!(scope == self.scope, "Wrong scope");
         self.check()?;
-        self.submit(proposal)
+        self.submit(proposal, true)?
+            .context("Missing recovery receipt")
     }
-    fn submit(&mut self, proposal: Proposal) -> Result<Receipt> {
+    fn submit(&mut self, proposal: Proposal, recovering: bool) -> Result<Option<Receipt>> {
         let result = proposal.send(&mut self.connection, self.project.clone());
         if let Ok(receipt) = &result {
             proposal.check_draft(receipt)?;
         }
         if result.is_ok() && !matches!(proposal.choice(), Choice::Publish(_))
-            || matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
+            || !recovering
+                && matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
         {
             self.receipts
                 .0
@@ -465,7 +497,7 @@ impl Session {
                 .map_err(|_| anyhow::anyhow!("Receipt lock"))?
                 .retain(|item| item.proposal.operation != proposal.operation);
         }
-        result.map_err(failure)
+        submission(result, recovering)
     }
 }
 
@@ -595,6 +627,56 @@ mod tests {
         next.version.push('2');
         assert!(!same_job(&original, &next));
         Ok(())
+    }
+    #[test]
+    fn reconciled_first_comment_releases_only_the_unsent_remainder() -> Result<()> {
+        let original = example("2")?;
+        let initial = Proposal::new(Scope::Publish, &original, edits(&original))?;
+        let mut job = example("4")?;
+        job.status = "review".into();
+        job.allowed_actions.push("automation.publish".into());
+        assert!(!initial.resolved(&job));
+        job.findings.get_mut(1).context("missing")?.state = "available".into();
+        assert!(initial.resolved(&job));
+        assert!(Proposal::new(Scope::Publish, &job, edits(&job)).is_err());
+        let item = job.findings.get(1).context("missing")?;
+        let retry = Proposal::new(
+            Scope::Publish,
+            &job,
+            Choice::Publish(vec![Edit {
+                index: item.index,
+                position: item.position.clone(),
+                body: item.body.clone(),
+            }]),
+        )?;
+        assert_ne!(initial.operation, retry.operation);
+        assert!(
+            matches!(retry.choice(),Choice::Publish(items) if items.len()==1&&items.first().is_some_and(|edit|edit.index==1&&edit.body=="Edited 1"))
+        );
+        job.stale = true;
+        assert!(!initial.resolved(&job));
+        job.stale = false;
+        job.allowed_actions.clear();
+        assert!(!initial.resolved(&job));
+        Ok(())
+    }
+    #[test]
+    fn only_a_definitive_stale_write_returns_to_the_old_review() {
+        let remote = |kind| {
+            Err(hub_client::Error::Remote(hub_protocol::RpcError {
+                code: -1,
+                message: "test".into(),
+                data: hub_protocol::ErrorData { reason: None, kind },
+            }))
+        };
+        for kind in [Kind::StaleResult, Kind::StaleRevision] {
+            assert!(matches!(submission(remote(kind), false), Ok(None)));
+            assert!(submission(remote(kind), true).is_err());
+        }
+        for kind in [Kind::OutcomeUnknown, Kind::AccessDenied, Kind::Unavailable] {
+            assert!(submission(remote(kind), false).is_err());
+        }
+        assert!(submission(Err(hub_client::Error::Protocol(Kind::StaleResult)), false).is_err());
     }
     #[test]
     fn local_policy_allows_management_only() -> Result<()> {
