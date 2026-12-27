@@ -168,7 +168,7 @@ def main():
     print("Executor: 3 scenarios passed", flush=True)
     # The offline F5 container has no Cargo registry. Require a pinned test binary there.
     if expected := os.environ.get("FERRON_HUB_LIB_TESTS_SHA256"):
-        executable = Path("/tools/agent-hub-tests")
+        executable = Path("/repo/target/debug/agent-hub-tests")
         with executable.open("rb") as binary:
             if hashlib.file_digest(binary, "sha256").hexdigest() != expected:
                 raise ValueError("Unexpected Agent Hub test binary")

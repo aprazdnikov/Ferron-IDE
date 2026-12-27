@@ -5,7 +5,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Seek, Write},
+    io::{Read, Seek},
 };
 use util::command::{Stdio, new_command};
 
@@ -90,26 +90,37 @@ pub(super) struct Verified {
     pub(super) digest: String,
 }
 
-fn seal(item: Artifact, bytes: &[u8]) -> Result<Verified> {
-    ensure!(bytes.len() == item.size && format!("{:x}", Sha256::digest(bytes)) == item.sha256);
-    // Keep the verified bytes independent of any replaceable download path during consent.
-    let mut file = File::from(memfd_create(
+fn buffer() -> Result<File> {
+    Ok(File::from(memfd_create(
         NAME,
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )?);
-    file.write_all(bytes)?;
-    file.rewind()?;
+    )?))
+}
+
+fn freeze(mut file: File, limit: usize) -> Result<File> {
     fcntl_add_seals(
         &file,
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
     )?;
+    ensure!(file.metadata()?.len() <= limit as u64);
+    file.rewind()?;
+    Ok(file)
+}
+
+fn verify_package(item: Artifact, mut file: File) -> Result<Verified> {
+    // Hash the sealed object itself, then pass the same descriptor to dpkg.
+    let mut digest = Sha256::new();
+    ensure!(std::io::copy(&mut file, &mut digest)? == item.size as u64);
+    ensure!(format!("{:x}", digest.finalize()) == item.sha256);
+    file.rewind()?;
     Ok(Verified {
         file,
         digest: item.sha256,
     })
 }
 
-async fn fetch(name: &str, limit: usize) -> Result<Vec<u8>> {
+async fn fetch(name: &str, limit: usize) -> Result<File> {
+    let file = buffer()?;
     let output = new_command("/usr/bin/curl")
         .env_clear()
         .args([
@@ -130,19 +141,27 @@ async fn fetch(name: &str, limit: usize) -> Result<Vec<u8>> {
             &format!("{SOURCE}/releases/download/v{VERSION}/{name}"),
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::from(file.try_clone()?))
+        .stderr(Stdio::null())
         .kill_on_drop(true)
-        .output()
+        .status()
         .await?;
-    ensure!(output.status.success() && output.stdout.len() <= limit);
-    Ok(output.stdout)
+    ensure!(output.success());
+    freeze(file, limit)
 }
 
 pub(super) async fn download(key: [u8; 32]) -> Result<Verified> {
-    let bytes = fetch("agent-hub-manifest.json", MAX_MANIFEST).await?;
-    let signed = fetch("agent-hub-manifest.json.sig", 64).await?;
+    let mut bytes = Vec::new();
+    fetch("agent-hub-manifest.json", MAX_MANIFEST)
+        .await?
+        .read_to_end(&mut bytes)?;
+    let mut signed = Vec::new();
+    fetch("agent-hub-manifest.json.sig", 64)
+        .await?
+        .read_to_end(&mut signed)?;
     let item = authenticate(&key, &bytes, &signed)?;
     let package = fetch(NAME, item.size).await?;
-    seal(item, &package)
+    verify_package(item, package)
 }
 
 impl Verified {
@@ -170,6 +189,13 @@ mod tests {
     use super::*;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
+    use std::io::Write;
+
+    fn seal(item: Artifact, bytes: &[u8]) -> Result<Verified> {
+        let mut file = buffer()?;
+        file.write_all(bytes)?;
+        verify_package(item, freeze(file, MAX_PACKAGE)?)
+    }
 
     #[test]
     fn only_a_unique_signed_deb_for_this_release_can_be_handed_off() -> Result<()> {
