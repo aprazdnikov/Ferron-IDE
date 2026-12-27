@@ -55,7 +55,7 @@ record!(Change {
 });
 record!(Check { command: String, passed: bool });
 record!(Repository {repository_id:String,root:String,worktree:Option<String>,branch:Option<String>,base_sha:Option<String>,read_only:bool,complete:bool,checks:Vec<Check>,changes:Vec<Change>});
-record!(Catalog {project_id:ProjectId,task_id:Option<String>,revision:Option<Counter>,rules_revision:Counter,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
+record!(Catalog {project_id:ProjectId,observed_at_ms:Option<Counter>,task_id:Option<String>,revision:Option<Counter>,rules_revision:Counter,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
 record!(Item { repository_id: String, read_only: bool });
 record!(RepositoryPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,mode:String,items:Vec<Item>});
 record!(Preview {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,preview_id:String,action:String,prompt:String,teams:Vec<Team>,steps:Vec<Step>,repositories:Vec<Repository>,checks:Vec<String>,limitations:Vec<String>,allowed_actions:Vec<String>});

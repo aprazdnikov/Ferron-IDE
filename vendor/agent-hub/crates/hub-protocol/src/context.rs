@@ -836,3 +836,82 @@ impl Method for ConfirmEnqueue {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleProfile {
+    pub name: String,
+    pub text: String,
+}
+impl RuleProfile {
+    pub fn binding(&self) -> Result<String, Kind> {
+        Ok(format!(
+            "-profile-{}",
+            text_hash(
+                &serde_json::to_string(&(self.name.as_str(), self.text.as_str()))
+                    .map_err(|_| Kind::Unsupported)?
+            )
+        ))
+    }
+
+    pub fn prefix(&self) -> Result<String, Kind> {
+        if self.name.trim() != self.name
+            || self.name.is_empty()
+            || self.name.len() > 64
+            || self.name.chars().any(char::is_control)
+            || self.text.trim().is_empty()
+            || self.text.len() > 4096
+            || self.text.contains('\0')
+        {
+            return Err(Kind::Unsupported);
+        }
+        Ok(format!("Дополнение к правилам проекта «{}»\n{}\n\n", self.name, self.text))
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProfilePreview {
+    #[serde(flatten)]
+    pub preview: ContextPreview,
+    pub confirm_method: ConfirmMethod,
+    pub rule_profile: RuleProfile,
+}
+impl Method for ProfilePreview {
+    type Output = ContextPlan;
+    const NAME: &'static str = "tasks.preview";
+    const CAPABILITY: &'static str = "context.profile";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.preview.project_id)
+    }
+    fn check(&self, r: &ContextPlan) -> Result<(), Kind> {
+        self.preview.check_plan(r, Some(self.confirm_method))?;
+        if self.preview.fixture_options()
+            || !r.plan.preview_id.ends_with(&self.rule_profile.binding()?)
+            || !r.plan.prompt.contains(&self.rule_profile.prefix()?)
+        {
+            return Err(Kind::StaleRules);
+        }
+        Ok(())
+    }
+}
+impl ProfilePreview {
+    pub fn confirm(
+        &self,
+        plan: &ContextPlan,
+        id: super::OperationId,
+    ) -> Result<ConfirmStart, Kind> {
+        self.check(plan)?;
+        ConfirmPreview { preview: self.preview.clone(), confirm_method: self.confirm_method }
+            .confirm(plan, id)
+    }
+    pub fn enqueue(
+        &self,
+        plan: &ContextPlan,
+        id: super::OperationId,
+    ) -> Result<ConfirmEnqueue, Kind> {
+        self.check(plan)?;
+        if self.confirm_method != ConfirmMethod::Enqueue {
+            return Err(Kind::Unsupported);
+        }
+        EnqueuePreview::new(self.preview.clone()).confirm(plan, id)
+    }
+}

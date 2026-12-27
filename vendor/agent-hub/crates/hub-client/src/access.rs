@@ -492,3 +492,26 @@ impl Call for hub_protocol::g08::ReceiptQuery {
         )
     }
 }
+impl Call for hub_protocol::context::ProfilePreview {
+    fn selected(&self) -> bool {
+        self.preview.agent != "fixture"
+    }
+    fn prepared(&self) -> bool {
+        self.preview.target.base == "prepared"
+    }
+
+    fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
+        if self.rule_profile.prefix().is_err() || self.preview.agent == "fixture" {
+            return Err(Kind::Unsupported);
+        }
+        self.preview.authorize(session)
+    }
+    fn accept(
+        self,
+        reply: &mut Self::Output,
+        session: &mut Option<Session>,
+        now: Timestamp,
+    ) -> Result<(), Kind> {
+        self.preview.accept(reply, session, now)
+    }
+}

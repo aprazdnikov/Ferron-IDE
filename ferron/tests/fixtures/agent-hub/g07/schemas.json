@@ -176,6 +176,16 @@
                   "null"
                 ]
               },
+              "observed_at_ms": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Counter"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "project_id": {
                 "$ref": "#/$defs/ProjectId"
               },

@@ -101,3 +101,9 @@ check has no verdict. Exit code zero means passed, other exit codes mean
 failed. On failure the remaining copies have no verdict and review does
 not start. Resuming at the check boundary preserves step reports and runs
 checks again in all attached copies before review.
+
+Optional repositories.list result observed_at_ms is a decimal string in Unix
+milliseconds from the owner's clock after collection. Subtract each change's
+observed_at on that clock, then add elapsed monotonic time. Missing, reversed
+or zero timestamps cannot establish freshness. Repeating an observation must
+not reset its age. Discard markers on disconnect or revocation.

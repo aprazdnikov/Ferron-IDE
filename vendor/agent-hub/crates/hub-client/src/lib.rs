@@ -295,7 +295,8 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     hello.version.as_str(),
                     "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
                 ))
-            || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
+            || (M::CAPABILITY == "context.profile" && hello.version != "1.9")
+            || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue" | "context.profile")
                 && (!matches!(
                     hello.version.as_str(),
                     "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
