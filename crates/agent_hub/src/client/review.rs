@@ -279,7 +279,9 @@ pub(super) fn grant(
         ensure!(
             valid.load(Ordering::Acquire)
                 && directory.matches(root)
-                && deadline.is_none_or(|end| chrono::Utc::now() < end),
+                && deadline.is_none_or(|end| chrono::DateTime::<chrono::Utc>::from(
+                    std::time::SystemTime::now()
+                ) < end),
             "Access expired"
         );
         let status = client

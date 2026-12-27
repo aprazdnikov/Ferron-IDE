@@ -217,7 +217,9 @@ impl Stand {
             .transpose()?;
         let grant = loop {
             ensure!(
-                deadline.is_none_or(|end| chrono::Utc::now() < end)
+                deadline.is_none_or(|end| chrono::DateTime::<chrono::Utc>::from(
+                    std::time::SystemTime::now()
+                ) < end)
                     && directory.matches(Path::new(&root)),
                 "Access expired or root replaced"
             );
