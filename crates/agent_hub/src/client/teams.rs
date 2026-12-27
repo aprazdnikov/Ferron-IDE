@@ -1,7 +1,7 @@
 use super::ssh::Location as Directory;
 use super::{
     connection::{Connection, Endpoint},
-    git_preview::failure,
+    git_preview,
     review::grant,
 };
 use anyhow::{Context, Result, ensure};
@@ -115,6 +115,34 @@ impl std::fmt::Display for ChangedSnapshot {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("Inconsistent team snapshot")
     }
+}
+
+#[derive(Debug)]
+pub struct WrongProject;
+impl std::fmt::Display for WrongProject {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Wrong project")
+    }
+}
+impl std::error::Error for WrongProject {}
+
+fn failure(error: hub_client::Error) -> anyhow::Error {
+    let wrong = matches!(&error, hub_client::Error::Protocol(Kind::WrongProject))
+        || matches!(&error,hub_client::Error::Remote(remote) if remote.data.kind==Kind::WrongProject);
+    let error = git_preview::failure(error);
+    if wrong {
+        error.context(WrongProject)
+    } else {
+        error
+    }
+}
+
+#[test]
+fn wrong_project_preserves_access_reset() {
+    let error = read_failure(hub_client::Error::Protocol(Kind::WrongProject));
+    assert!(error.is::<WrongProject>());
+    assert!(git_preview::needs_access(&error));
+    assert!(!read_failure(hub_client::Error::Protocol(Kind::AccessDenied)).is::<WrongProject>());
 }
 
 fn read_failure(error: hub_client::Error) -> anyhow::Error {

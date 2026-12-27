@@ -3,13 +3,16 @@ use crate::memory::field;
 use agent_hub::client::teams::{Decision, Pending, Receipts, Response};
 use agent_hub::client::{
     repositories::Repository,
-    teams::{Draft, Scope, Session, State, allows, specialists, wire::*},
+    teams::{Draft, Scope, Session, State, WrongProject, allows, specialists, wire::*},
 };
 use editor::Editor;
 use gpui::Entity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 use workspace::ferron::{HubIndicators, HubObservation, HubPaths};
+
+const WRONG_PROJECT: &str =
+    "Project mismatch. Verify the project and working copies before requesting a new preview.";
 
 #[derive(Default)]
 struct Form {
@@ -679,6 +682,7 @@ impl Tab {
                         Err(error) if session.pending().is_some() => {
                             return anyhow::Ok((session, None, None, Vec::new(), Some(error)));
                         }
+                        Err(error) if error.is::<WrongProject>() => return Err(error),
                         Err(error) if confirming => {
                             session.discard_preview();
                             (session.read(task.as_deref())?, None, Some(error))
@@ -763,7 +767,12 @@ impl Tab {
                                     .is_some_and(|item| item.state == "pending")
                             });
                         }
-                        if failure.is_some() {
+                        if failure
+                            .as_ref()
+                            .is_some_and(|error| error.is::<WrongProject>())
+                        {
+                            this.error = Some(WRONG_PROJECT);
+                        } else if failure.is_some() {
                             this.error = Some(if confirming_plan && state.is_some() {
                                 "Confirmation failed. Review the current data and preview again."
                             } else {
@@ -776,6 +785,7 @@ impl Tab {
                         this.state = state;
                         this.copies = copies;
                     }
+                    Err(error) if error.is::<WrongProject>() => this.error = Some(WRONG_PROJECT),
                     Err(error)
                         if error.is::<agent_hub::client::git_preview::AccessRefused>()
                             || error.to_string() == "Access denied" =>
