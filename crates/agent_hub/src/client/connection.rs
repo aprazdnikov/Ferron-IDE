@@ -1162,6 +1162,99 @@ mod tests {
     }
 
     #[test]
+    fn separate_channels_negotiate_session_without_changing_acp_or_legacy_grants() -> Result<()> {
+        for (version, mode, action, method) in [
+            (
+                "1.7",
+                Negotiation::Extension("templates"),
+                "templates",
+                "access.request",
+            ),
+            ("1.8", Negotiation::Office(None), "teams", "access.request"),
+            ("1.9", Negotiation::Office(None), "teams", "access.session"),
+            (
+                "1.9",
+                Negotiation::Extension("templates"),
+                "templates",
+                "access.session",
+            ),
+            (
+                "1.9",
+                Negotiation::Extension("acp"),
+                "acp",
+                "access.request",
+            ),
+            (
+                "1.9",
+                Negotiation::Current(true),
+                "git.prepare",
+                "access.session",
+            ),
+            ("1.9", Negotiation::Review(true), "review", "access.session"),
+            (
+                "1.9",
+                Negotiation::Automation,
+                "automation.read",
+                "access.session",
+            ),
+        ] {
+            let (stream, mut owner) = UnixStream::pair()?;
+            let mut response: serde_json::Value = serde_json::from_str(&reply()?)?;
+            response["result"]["version"] = version.into();
+            let mut caps = vec![
+                "tasks.read",
+                "tasks.write",
+                "interactions",
+                "agents.select",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+                "git.prepare",
+                "review",
+                "templates",
+                "acp",
+                "teams",
+                "automation.read",
+            ];
+            if version == "1.9" {
+                caps.push("access.session");
+            }
+            response["result"]["capabilities"] = serde_json::to_value(caps)?;
+            let server = thread::spawn(move || -> Result<()> {
+                owner.set_read_timeout(Some(TIMEOUT))?;
+                let mut reader = BufReader::new(owner.try_clone()?);
+                let mut request = String::new();
+                reader.read_line(&mut request)?;
+                let frame: serde_json::Value = serde_json::from_str(&request)?;
+                assert_eq!(frame["params"]["min_version"], "1.0");
+                assert_eq!(frame["params"]["max_version"], "1.9");
+                response["id"] = frame["id"].clone();
+                writeln!(owner, "{response}")?;
+                request.clear();
+                reader.read_line(&mut request)?;
+                let frame: serde_json::Value = serde_json::from_str(&request)?;
+                assert_eq!(frame["method"], method);
+                Ok(())
+            });
+            let mut connection =
+                Connection::negotiate(stream, Arc::default(), Instant::now() + TIMEOUT, mode)?;
+            assert!(
+                connection
+                    .request_extension_access(hub_protocol::AccessRequest {
+                        operation_id: hub_protocol::OperationId(uuid::Uuid::new_v4()),
+                        root: "/work/project".into(),
+                        actions: vec!["tasks.read".into(), "tasks.write".into(), action.into()]
+                    })
+                    .is_err()
+            );
+            server
+                .join()
+                .map_err(|_| anyhow::anyhow!("access stand failed"))??;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn empty_capabilities_still_support_access_methods() -> Result<()> {
         let (_home, endpoint, access, selection) = stand()?;
         let listener = listen(&endpoint)?;

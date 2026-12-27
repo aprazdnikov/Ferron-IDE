@@ -191,24 +191,39 @@ def permissions(window, name, expected):
         xdo("mousemove", "240", "780", "click", "--repeat", "3", "5")
     xdo("mousemove", "900", "280")
     capture(name)
+    def detect():
+        pixels = screen()
+
+        def pixel(x, y):
+            start = (1400 * y + x) * 4
+            return pixels[start:start + 3]
+
+        # Desktop draws two buttons for pending requests and one for each grant.
+        buttons = []
+        for y in range(240, 928 if external or len(expected) == 3 else 850):
+            edge = pixel(30, y)
+            if edge == pixel(380 if "F03_WRITE" in os.environ else 280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
+                continue
+            if edge in (pixel(30, y - 1), pixel(30, y + 1)) or pixel(30, y + 31) != edge:
+                continue
+            if pixel(100, y) == edge != pixel(165, y):
+                buttons.append(("granted", y + 15))
+            elif pixel(100, y) != edge == pixel(165, y):
+                buttons.append(("pending", y + 15))
+        return buttons
+
+    previous = None
+
+    def ready():
+        nonlocal previous
+        current = detect()
+        confirmed = current == previous and sorted(state for state, _ in current) == sorted(expected)
+        previous = current
+        return confirmed
+
+    wait_for(ready, name + " stable consent rows")
+    buttons = previous
     pixels = screen()
-
-    def pixel(x, y):
-        start = (1400 * y + x) * 4
-        return pixels[start:start + 3]
-
-    # Desktop draws two buttons for pending requests and one for each grant.
-    buttons = []
-    for y in range(240, 928 if external or len(expected) == 3 else 850):
-        edge = pixel(30, y)
-        if edge == pixel(380 if "F03_WRITE" in os.environ else 280, y) or edge != pixel(130, y) or any(pixel(x, y) != edge for x in range(25, 85)):
-            continue
-        if edge in (pixel(30, y - 1), pixel(30, y + 1)) or pixel(30, y + 31) != edge:
-            continue
-        if pixel(100, y) == edge != pixel(165, y):
-            buttons.append(("granted", y + 15))
-        elif pixel(100, y) != edge == pixel(165, y):
-            buttons.append(("pending", y + 15))
     # Desktop versions group pending requests before or after existing grants.
     assert sorted(state for state, _ in buttons) == sorted(expected), (name, buttons)
     rows = {state: iter([y for kind, y in buttons if kind == state]) for state in set(expected)}
@@ -528,6 +543,7 @@ def resume(stack, env, neighbor, data):
 
     def check(window, name, expected):
         focus(window)
+        wait_for(lambda: task_lines() == expected, name + " task rows")
         capture(name)
         assert task_lines() == expected, name
 
@@ -4375,7 +4391,11 @@ def write_scenario(stack, env, data):
                 return call("messages.list", project_id=scope, task_id="3")["messages"]
 
             if decision:
-                view = call("events.subscribe", project_id=scope)
+                def pending_view():
+                    view = call("events.subscribe", project_id=scope)
+                    return view if view["pending"] else None
+
+                view = wait_for(pending_view, "pending decision")
                 assert len(view["pending"]) == 1
                 capture("pending")
                 select(8)
@@ -4392,12 +4412,15 @@ def write_scenario(stack, env, data):
                         assert stand.wait("callback")["text"] == "Ответ принят"
                     else:
                         select(2)
+                        wait_for(lambda: decisions, "IDE decision before Telegram callback")
+                        assert decisions[0]["request_id"] == pending["request_id"]
                         if queues == "telegram-race":
                             telegram_won = stand.wait("callback")["text"] == "Ответ принят"
                     stand.wait("closed", lambda event: event["id"] == message["id"])
                     stand.send(press)
                     assert stand.wait("callback")["text"] != "Ответ принят"
-                    time.sleep(1)
+                    wait_for(lambda: not call("events.subscribe", project_id=scope)["pending"],
+                             "closed decision removed from owner snapshot")
                     capture("closed")
                     keys("Return")
                 elif queues == "windows":
