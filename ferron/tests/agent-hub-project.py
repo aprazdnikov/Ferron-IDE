@@ -209,7 +209,9 @@ def permissions(window, name, expected):
             buttons.append(("granted", y + 15))
         elif pixel(100, y) != edge == pixel(165, y):
             buttons.append(("pending", y + 15))
-    assert [state for state, _ in buttons] == expected, (name, buttons)
+    # Desktop versions group pending requests before or after existing grants.
+    assert sorted(state for state, _ in buttons) == sorted(expected), (name, buttons)
+    rows = {state: iter([y for kind, y in buttons if kind == state]) for state in set(expected)}
     if not expected:
         # A disconnected Desktop also has zero buttons. Require its empty permissions label.
         expected_rows = [6, 6, 3, 98, 84, 74, 96, 74, 72, 100, 6, 6, 6]
@@ -222,7 +224,7 @@ def permissions(window, name, expected):
 
         # The isolated H02.4 Desktop puts permissions directly below task controls.
         assert matches_empty(243) or matches_empty(349), name
-    return [y for _, y in buttons]
+    return [next(rows[state]) for state in expected]
 
 
 def focus(window):
