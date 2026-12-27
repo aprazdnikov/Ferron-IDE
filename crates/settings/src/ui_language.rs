@@ -65,7 +65,7 @@ impl UiLanguage {
         Self::current(cx).translate(original)
     }
 
-    pub fn translate<'a>(self, original: &'a str) -> &'a str {
+    pub fn translate(self, original: &str) -> &str {
         if self == Self::English {
             return original;
         }
@@ -124,7 +124,7 @@ impl UiLanguage {
         )
     }
 
-    pub fn menu_label<'a>(self, original: &'a str) -> &'a str {
+    pub fn menu_label(self, original: &str) -> &str {
         if original == "Zed" {
             return "Ferron IDE";
         }
