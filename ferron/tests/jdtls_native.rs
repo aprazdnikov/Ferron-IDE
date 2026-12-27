@@ -2,9 +2,7 @@ use super::*;
 use anyhow::{bail, ensure};
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use std::{
-    env,
-    process::Command,
-    thread,
+    env, thread,
     time::{Duration, Instant},
 };
 
@@ -72,7 +70,8 @@ fn launch(directory: &Path, marker: &str) -> Result<ServerProcess> {
 }
 
 fn jvm(marker: &str) -> Result<Option<u32>> {
-    let output = Command::new("jps").arg("-lv").output()?;
+    let output =
+        futures_lite::future::block_on(util::command::new_command("jps").arg("-lv").output())?;
     ensure!(
         output.status.success(),
         "jps failed: {}",
