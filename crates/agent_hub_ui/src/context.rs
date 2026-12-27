@@ -308,7 +308,52 @@ fn local_draft_survives_rebinding_only_in_the_same_project_and_checkout() -> any
     Ok(())
 }
 
-pub(crate) fn python_checks(
+pub(crate) fn check_command(relative: &str) -> (&'static str, &'static str) {
+    if relative.ends_with(".sh") {
+        ("sh", "Shell")
+    } else {
+        ("python3 -B", "Python")
+    }
+}
+
+fn check_candidate(relative: &str, opened: bool) -> bool {
+    let Some((stem, extension)) = relative
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    matches!(extension, "py" | "sh")
+        && safe_path(relative)
+        && !relative.starts_with('-')
+        && !relative.chars().any(char::is_control)
+        && (opened
+            || stem.starts_with("verify")
+            || stem.starts_with("test")
+            || stem.ends_with("_test"))
+}
+
+#[test]
+fn nested_checks_are_found_without_opening_and_private_paths_stay_hidden() {
+    assert_eq!(
+        (1..=30)
+            .filter(|n| check_candidate(&format!("z/test_{n}.py"), false))
+            .count(),
+        30
+    );
+    assert!(check_candidate("z/smoke_test.sh", false));
+    for path in [
+        ".private/test_25.py",
+        "-test.py",
+        "test.sh.exe",
+        "z/../test.py",
+    ] {
+        assert!(!check_candidate(path, true));
+    }
+}
+
+pub(crate) fn available_checks(
     project: &project::Project,
     root: &std::path::Path,
     cx: &gpui::App,
@@ -323,12 +368,10 @@ pub(crate) fn python_checks(
     tree.files(false, 0)
         .filter_map(|entry| {
             let relative = entry.path.as_unix_str();
-            if !relative.ends_with(".py")
+            if !(relative.ends_with(".py") || relative.ends_with(".sh"))
                 || entry.is_private
                 || entry.is_external
                 || entry.canonical_path.is_some()
-                || !safe_path(relative)
-                || relative.starts_with('-')
                 || tree.as_local()?.settings().is_path_private(&entry.path)
             {
                 return None;
@@ -338,11 +381,7 @@ pub(crate) fn python_checks(
                 path: entry.path.clone(),
             };
             let buffer = project.get_open_buffer(&path, cx);
-            if buffer.is_none()
-                && !(relative.starts_with("verify")
-                    || relative.starts_with("test")
-                    || relative.ends_with("_test.py"))
-            {
+            if !check_candidate(relative, buffer.is_some()) {
                 return None;
             }
             (!buffer
@@ -351,17 +390,16 @@ pub(crate) fn python_checks(
                 && agent_hub::policy::Access::project_permitted(project, &path, cx))
             .then_some(path)
         })
-        .take(24)
         .collect()
 }
 
-pub(crate) fn checked_output(result: &agent_hub::review::transfer::PythonResult) -> String {
+pub(crate) fn checked_output(result: &agent_hub::review::transfer::CheckResult) -> String {
     let cleaned = workspace::ferron::clean_hub_message(&result.output);
     if safe_text(&cleaned) {
         cleaned
     } else {
         format!(
-            "Python · {}",
+            "Exit · {}",
             result
                 .status
                 .map_or_else(|| "—".into(), |status| status.to_string())
@@ -384,7 +422,7 @@ fn failed_test_context_redacted() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("check.py");
     std::fs::write(&path, "raise AssertionError()")?;
-    let mut result = agent_hub::review::transfer::PythonResult {
+    let mut result = agent_hub::review::transfer::CheckResult {
         script: agent_hub::memory::ImportedFile::read(&path, 1024)?,
         status: Some(1),
         output: "AssertionError".into(),

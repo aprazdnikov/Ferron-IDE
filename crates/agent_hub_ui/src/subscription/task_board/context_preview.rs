@@ -2563,7 +2563,7 @@ fn repeat_rejects_replaced_nested_module_even_if_checkout_matches() -> anyhow::R
 }
 
 impl Board {
-    pub(super) fn check_python(
+    pub(super) fn check_script(
         &mut self,
         path: project::ProjectPath,
         window: &mut Window,
@@ -2585,7 +2585,7 @@ impl Board {
         let relative = path.path.as_unix_str().to_owned();
         self.busy = true;
         cx.spawn_in(window, async move |this, cx| {
-            let result = agent_hub::review::transfer::run_python(
+            let result = agent_hub::review::transfer::run_check(
                 &root,
                 std::path::Path::new(&relative),
                 cx.background_executor()
@@ -2595,7 +2595,7 @@ impl Board {
                         board.snapshot(cx).is_some_and(|current| {
                             current.session_id == snapshot.session_id
                                 && board.source_path(&current, &path, cx).is_some()
-                                && crate::context::python_checks(
+                                && crate::context::available_checks(
                                     board.source.read(cx).project.read(cx),
                                     &root,
                                     cx,
@@ -2622,12 +2622,13 @@ impl Board {
                     }
                     let name = path.path.as_unix_str().to_owned();
                     let text = crate::context::checked_output(&result);
+                    let (runner, language) = crate::context::check_command(&name);
                     let command = Origin::Command {
-                        command: format!("python3 -B {name}"),
+                        command: format!("{runner} {name}"),
                         exit_code: result.status,
                         redacted: true,
                         truncated: result.truncated,
-                        build_system: Some("Python".into()),
+                        build_system: Some(language.into()),
                         stack: None,
                     };
                     let test = Origin::Test {
@@ -2636,7 +2637,7 @@ impl Board {
                         path: Some(name.clone()),
                         start_line: None,
                         end_line: None,
-                        build_system: Some("Python".into()),
+                        build_system: Some(language.into()),
                         stack: None,
                     };
                     let pin = crate::context::LocalSource::File(result.script);

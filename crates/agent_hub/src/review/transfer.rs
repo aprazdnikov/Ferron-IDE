@@ -507,29 +507,37 @@ pub async fn verify_checkout(root: &Path, copy: &Path, branch: &str, sha: &str) 
     Ok(())
 }
 
-pub struct PythonResult {
+pub struct CheckResult {
     pub script: crate::memory::ImportedFile,
     pub status: Option<i32>,
     pub output: String,
     pub truncated: bool,
 }
 
-pub async fn run_python(
+pub async fn run_check(
     root: &Path,
     relative: &Path,
     timeout: impl std::future::Future,
     allowed: impl FnOnce() -> bool,
-) -> Result<PythonResult> {
+) -> Result<CheckResult> {
     use smol::io::AsyncReadExt;
     use std::path::Component;
-    ensure!(relative.extension().is_some_and(|ext|ext=="py") && relative.components().all(|part|matches!(part,Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))) && !relative.as_os_str().as_encoded_bytes().starts_with(b"-"),"Invalid Python check");
+    let mut runner = match relative.extension().and_then(|ext| ext.to_str()) {
+        Some("py") => {
+            let mut command = Command::new("/usr/bin/python3");
+            command.arg("-B");
+            command
+        }
+        Some("sh") => Command::new("/bin/sh"),
+        _ => anyhow::bail!("Unknown check type"),
+    };
+    ensure!(relative.components().all(|part|matches!(part,Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))) && !relative.as_os_str().as_encoded_bytes().starts_with(b"-"),"Invalid check path");
     let script = crate::memory::ImportedFile::read(&root.join(relative), 1024 * 1024)?;
     ensure!(allowed() && script.current(), "Check changed");
-    let mut child = Command::new("/usr/bin/python3")
+    let mut child = runner
         .current_dir(root)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .arg("-B")
         .arg(relative)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -559,7 +567,7 @@ pub async fn run_python(
             let truncated = output.len() > LIMIT;
             output.truncate(LIMIT);
             ensure!(script.current(), "Check changed");
-            Ok(PythonResult {
+            Ok(CheckResult {
                 script,
                 status,
                 output: String::from_utf8_lossy(&output).into_owned(),
@@ -720,6 +728,26 @@ mod tests {
         })
     }
     #[test]
+    fn shell_check_is_a_single_path_and_requires_trust() -> Result<()> {
+        smol::block_on(async {
+            let temporary = tempfile::tempdir()?;
+            let root = temporary.path().canonicalize()?;
+            fs::create_dir(root.join("z"))?;
+            let script = Path::new("z/test_25; echo bypass.sh");
+            fs::write(root.join(script), "printf checked")?;
+            assert!(
+                run_check(&root, script, std::future::pending::<()>(), || false)
+                    .await
+                    .is_err()
+            );
+            let result = run_check(&root, script, std::future::pending::<()>(), || true).await?;
+            assert_eq!(result.status, Some(0));
+            assert_eq!(result.output.trim(), "checked");
+            Ok(())
+        })
+    }
+
+    #[test]
     fn selected_python_check_stays_in_registered_copy() -> Result<()> {
         smol::block_on(async {
             let temporary = tempfile::tempdir()?;
@@ -733,14 +761,14 @@ mod tests {
             verify_checkout(&root, &copy, "review/task-2", &sha).await?;
             assert!(verify_checkout(&root, &copy, "main", &sha).await.is_err());
             assert!(
-                run_python(&root, Path::new(file), std::future::pending::<()>(), || {
+                run_check(&root, Path::new(file), std::future::pending::<()>(), || {
                     false
                 })
                 .await
                 .is_err()
             );
             assert!(
-                run_python(
+                run_check(
                     &root,
                     Path::new("../test.py"),
                     std::future::pending::<()>(),
@@ -749,13 +777,13 @@ mod tests {
                 .await
                 .is_err()
             );
-            let failed = run_python(&root, Path::new(file), std::future::pending::<()>(), || {
+            let failed = run_check(&root, Path::new(file), std::future::pending::<()>(), || {
                 true
             })
             .await?;
             assert_eq!(failed.status, Some(1));
             fs::write(copy.join(file), "print('fixed')")?;
-            let passed = run_python(&copy, Path::new(file), std::future::pending::<()>(), || {
+            let passed = run_check(&copy, Path::new(file), std::future::pending::<()>(), || {
                 true
             })
             .await?;

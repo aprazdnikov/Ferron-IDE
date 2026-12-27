@@ -1629,11 +1629,11 @@ impl Board {
                     let project = source.project.read(cx);
                     let root = Path::new(stand.root());
                     body = body.child(Label::new(if ru {
-                        "Локальная проверка в исходной папке. Откройте нужный файл Python."
+                        "Локальная проверка в исходной папке. Выберите доверенный тест Python или sh."
                     } else {
-                        "Local check in the source folder. Open a Python file to choose it."
+                        "Local check in the source folder. Choose a trusted Python or sh test."
                     }));
-                    for (index, path) in crate::context::python_checks(project, root, cx)
+                    for (index, path) in crate::context::available_checks(project, root, cx)
                         .into_iter()
                         .enumerate()
                     {
@@ -1645,12 +1645,16 @@ impl Board {
                         body = body.child(
                             Button::new(
                                 ("run-check", index),
-                                format!("{title} · python3 -B {}", path.path.as_unix_str()),
+                                format!(
+                                    "{title} · {} {}",
+                                    crate::context::check_command(path.path.as_unix_str()).0,
+                                    path.path.as_unix_str()
+                                ),
                             )
                             .disabled(self.busy)
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
-                                    this.check_python(path.clone(), window, cx)
+                                    this.check_script(path.clone(), window, cx)
                                 },
                             )),
                         );

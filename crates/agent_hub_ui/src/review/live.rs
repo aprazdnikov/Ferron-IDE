@@ -1000,7 +1000,7 @@ impl Render for Live {
                     && summary.checkout.is_some()
                 {
                     for (index, path) in
-                        crate::context::python_checks(self.project.read(cx), &self.root, cx)
+                        crate::context::available_checks(self.project.read(cx), &self.root, cx)
                             .into_iter()
                             .enumerate()
                     {
@@ -1008,14 +1008,15 @@ impl Render for Live {
                             Button::new(
                                 ("repeat-python", index),
                                 format!(
-                                    "{} · python3 -B {}",
+                                    "{} · {} {}",
                                     label("Repeat in task copy"),
+                                    crate::context::check_command(path.path.as_unix_str()).0,
                                     path.path.as_unix_str()
                                 ),
                             )
                             .disabled(self.busy)
                             .on_click(cx.listener(
-                                move |this, _, _, cx| this.repeat_python(path.clone(), cx),
+                                move |this, _, _, cx| this.repeat_check(path.clone(), cx),
                             )),
                         );
                     }
@@ -1328,7 +1329,7 @@ impl Live {
         .detach_and_log_err(cx);
     }
 
-    fn repeat_python(&mut self, path: project::ProjectPath, cx: &mut Context<Self>) {
+    fn repeat_check(&mut self, path: project::ProjectPath, cx: &mut Context<Self>) {
         let (Some(copy), Some(view)) = (self.copy_path(), self.current().cloned()) else {
             return;
         };
@@ -1354,46 +1355,48 @@ impl Live {
                     live.session = Some(session);
                 }
             })?;
-            let result = async {
-                checked?;
-                validate_live_copy(&view, &root, &copy).await?;
-                agent_hub::review::transfer::run_python(
-                    &copy,
-                    &relative,
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(30)),
-                    || {
-                        this.read_with(cx, |live, cx| {
-                            live.valid.load(Ordering::Acquire)
-                                && live.permitted(cx)
-                                && live.directory_matches()
-                                && live.copy_path().as_ref() == Some(&copy)
-                                && live.session.is_some()
-                                && live
-                                    .current()
-                                    .is_some_and(|active| Arc::ptr_eq(active, &view))
-                                && crate::context::python_checks(live.project.read(cx), &root, cx)
+            let result =
+                async {
+                    checked?;
+                    validate_live_copy(&view, &root, &copy).await?;
+                    agent_hub::review::transfer::run_check(
+                        &copy,
+                        &relative,
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(30)),
+                        || {
+                            this.read_with(cx, |live, cx| {
+                                live.valid.load(Ordering::Acquire)
+                                    && live.permitted(cx)
+                                    && live.directory_matches()
+                                    && live.copy_path().as_ref() == Some(&copy)
+                                    && live.session.is_some()
+                                    && live
+                                        .current()
+                                        .is_some_and(|active| Arc::ptr_eq(active, &view))
+                                    && crate::context::available_checks(
+                                        live.project.read(cx),
+                                        &root,
+                                        cx,
+                                    )
                                     .contains(&path)
-                                && !live
-                                    .project
-                                    .read(cx)
-                                    .opened_buffers(cx)
-                                    .iter()
-                                    .any(|buffer| {
-                                        let buffer = buffer.read(cx);
-                                        buffer.is_dirty()
-                                            && buffer
-                                                .file()
-                                                .and_then(|file| file.file_system_abs_path(cx))
-                                                .is_some_and(|file| file.starts_with(&copy))
-                                    })
-                        })
-                        .unwrap_or(false)
-                    },
-                )
-                .await
-            }
-            .await;
+                                    && !live.project.read(cx).opened_buffers(cx).iter().any(
+                                        |buffer| {
+                                            let buffer = buffer.read(cx);
+                                            buffer.is_dirty()
+                                                && buffer
+                                                    .file()
+                                                    .and_then(|file| file.file_system_abs_path(cx))
+                                                    .is_some_and(|file| file.starts_with(&copy))
+                                        },
+                                    )
+                            })
+                            .unwrap_or(false)
+                        },
+                    )
+                    .await
+                }
+                .await;
             this.update(cx, |live, cx| {
                 live.busy = false;
                 if live.valid.load(Ordering::Acquire)
