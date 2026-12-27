@@ -1336,6 +1336,71 @@ mod tests {
     }
 
     #[test]
+    fn remote_resume_same_run() -> Result<()> {
+        let home=tempfile::tempdir()?;
+        let socket=home.path().join("bridge");
+        let listener=UnixListener::bind(&socket)?;
+        let selection=Selection{machine:"ssh://tester@host:2222".into(), profile:"fingerprint".into(),canonical_root:"/work/project".into()};
+        let mut grant=access(&selection);
+        grant.local=false;
+        let transport=Transport::Ssh{
+            root:selection.canonical_root.clone(),
+            profile:Default::default(),
+            command:Arc::new(move||{
+                let mut command=std::process::Command::new("python3");
+                command.args(["-IB","-c",r#"
+import socket, sys, select
+client = socket.socket(fileno=0)
+server = socket.socket(socket.AF_UNIX)
+server.connect(sys.argv[1])
+while True:
+    for stream in select.select([server, client], [], [])[0]:
+        data = stream.recv(65536)
+        if not data:
+            sys.exit(0)
+        (client if stream is server else server).sendall(data)
+"#]).arg(&socket);
+                command
+            }),
+        };
+        let mut session=Session::with_transport(transport,selection)?;
+        let active=json!({"task_id":"task","run_token":"same","run":1,"role":"agent"});
+        let subscribe=|bind:bool|->Result<Server>{
+            let mut server=Server::accept(&listener)?;
+            let hello=server.reply("system.hello",json!({"version":"1.9","app_version":"1.9","capabilities":["remote",format!("remote.profile.{}","a".repeat(64)),"tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
+            assert_eq!(hello["client"],"ferron-remote");
+            let request=server.reply(if bind{"access.bind"}else{"access.request"},json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"}))?;
+            if bind{assert_eq!(request["binding_id"],"handle");}
+            server.reply("projects.resolve",json!({"project_id":"A","canonical_root":"/work/project","actual_root":"/work/project","repository_id":"repo","confirmed":true}))?;
+            server.reply("agents.list",json!({"project_id":"A","agents":[]}))?;
+            let mut snapshot=view("one",if bind{2}else{1});
+            if bind {snapshot["active"]=json!([active]);}
+            server.reply("events.subscribe",snapshot)?;
+            Ok(server)
+        };
+        session.request_write(grant)?;
+        let mut first=subscribe(false)?;
+        wait(&session,Phase::Ready)?;
+        let snapshot=session.state().snapshot.context("snapshot")?;
+        let operation_id=operation();
+        let reply=session.submit(snapshot.clone(),tasks::Command::Start(wire::Start{
+            project_id:snapshot.view.project_id.clone(),operation_id:operation_id.clone(),
+            task_id:"task".into(),expected_revision:wire::Counter(1),rules_revision:wire::Counter(1),preview_id:"preview".into(),
+        }));
+        let sent:Value=wire::read(&mut first.0)?;
+        assert_eq!(sent["method"],"tasks.start");
+        drop(first);
+        let mut owner=subscribe(true)?;
+        let lookup=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",2)["tasks"][0],"active":active}))?;
+        assert_eq!(lookup["operation_id"],sent["params"]["operation_id"]);
+        let Ok(tasks::Response::Receipt(receipt))=smol::block_on(reply) else{anyhow::bail!("Missing SSH receipt")};
+        let run=receipt.active.context("missing run")?;
+        assert_eq!(run.run_token.0,"same");
+        assert_eq!(run.task_id,"task");
+        Ok(())
+    }
+
+    #[test]
     fn lost_start_and_lost_lookup_only_retry_the_receipt() -> Result<()> {
         use std::task::{Context as PollContext, Poll, Waker};
         for failure in [
