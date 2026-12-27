@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,7 @@ def verify_package(package):
     verify_manifest(package / "g06", source["g06_manifest_sha256"])
     verify_manifest(package / "g07", source["g07_manifest_sha256"])
     verify_manifest(package / "g08", source["g08_manifest_sha256"])
+    verify_manifest(package / "g096", source["g096_manifest_sha256"])
     subprocess.run([sys.executable, "-I", "check.py"], cwd=prepared, check=True)
     subprocess.run([sys.executable, "-I", "check.py"], cwd=git, check=True)
     client = package.parents[3] / "vendor/agent-hub"
@@ -164,21 +166,28 @@ def main():
     run_executor(script, "allow", 7, 7)
     run_executor(script, "deny", 0, 3)
     print("Executor: 3 scenarios passed", flush=True)
-    build = subprocess.run(
-        [
-            "cargo", "test", "--locked", "--offline", "-p", "agent_hub",
-            *features, "--lib", "--no-run", "--message-format=json-render-diagnostics",
-        ],
-        cwd=root,
-        text=True,
-        stdout=subprocess.PIPE,
-        check=True,
-    )
-    executable, = (
-        message["executable"]
-        for message in map(json.loads, build.stdout.splitlines())
-        if message.get("executable") and message["target"]["name"] == "agent_hub"
-    )
+    # The offline F5 container has no Cargo registry. Require a pinned test binary there.
+    if expected := os.environ.get("FERRON_HUB_LIB_TESTS_SHA256"):
+        executable = Path("/tools/agent-hub-tests")
+        with executable.open("rb") as binary:
+            if hashlib.file_digest(binary, "sha256").hexdigest() != expected:
+                raise ValueError("Unexpected Agent Hub test binary")
+    else:
+        build = subprocess.run(
+            [
+                "cargo", "test", "--locked", "--offline", "-p", "agent_hub",
+                *features, "--lib", "--no-run", "--message-format=json-render-diagnostics",
+            ],
+            cwd=root,
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        )
+        executable, = (
+            message["executable"]
+            for message in map(json.loads, build.stdout.splitlines())
+            if message.get("executable") and message["target"]["name"] == "agent_hub"
+        )
     with tempfile.TemporaryDirectory(prefix="ferron-hub-") as directory:
         env = {"HOME": directory, "ZED_HEADLESS": "1"}
         for name in ("CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME", "RUNTIME_DIR"):
