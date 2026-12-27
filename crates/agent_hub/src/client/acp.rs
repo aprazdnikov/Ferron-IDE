@@ -22,6 +22,7 @@ pub struct Link {
 #[derive(Default)]
 struct State {
     permission: Option<(Value, String)>,
+    stale_load: bool,
     owns_attempt: bool,
     initializing: Option<Value>,
     opening: Option<Value>,
@@ -335,20 +336,15 @@ impl Chat {
         }
     }
 
+    pub fn stale_load(&self) -> bool {
+        self.state().is_ok_and(|state| state.stale_load)
+    }
+
     pub fn presented(&self, line: &str) -> Result<String> {
         self.incoming(line)?;
         let mut frame: Value = serde_json::from_str(line)?;
         // Hub uses -32000 for all RPC refusals. ACP reserves it for authentication.
-        if self.resume.is_some()
-            && frame.get("method").is_none()
-            && frame["error"]["code"] == -32000
-            && frame["error"]["data"]["kind"] == "stale_run"
-            && self
-                .state()?
-                .opening
-                .as_ref()
-                .is_some_and(|id| frame.get("id") == Some(id))
-        {
+        if self.stale_load() {
             let message = self.label("The agent or attempt changed. Open the task and request a new ACP chat without loading history.");
             frame["error"] = json!({"code":-32602,"message":message,"data":{"kind":"stale_run"}});
         }
@@ -429,6 +425,10 @@ impl Chat {
             Some("session/update" | "session/request_permission") => &frame["params"],
             Some(_) => bail!("Unsupported Hub chat event"),
             None if frame.get("error").is_some() => {
+                state.stale_load = opening
+                    && self.resume.is_some()
+                    && frame["error"]["code"] == -32000
+                    && frame["error"]["data"]["kind"] == "stale_run";
                 if opening || prompted {
                     self.revoke();
                 }
@@ -752,6 +752,7 @@ mod tests {
             open(&chat, "session/load")?;
             let reply = json!({"id":2,"error":{"code":-32000,"message":kind,"data":{"kind":kind}}});
             let shown: Value = serde_json::from_str(&chat.presented(&reply.to_string())?)?;
+            assert_eq!(chat.stale_load(), kind == "stale_run");
             if kind == "stale_run" {
                 assert_eq!(shown["error"]["code"], -32602);
                 assert!(

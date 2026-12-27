@@ -3435,22 +3435,44 @@ impl ConversationView {
             LoadError::Other(msg) => ("Failed to Launch", msg.to_string()),
         };
 
+        let label = |text| settings::UiLanguage::label(cx, text);
+        #[cfg(target_os = "linux")]
+        let stale_load = matches!(e, LoadError::Other(_))
+            && self
+                .agent
+                .clone()
+                .downcast::<agent_servers::HubAgentServer>()
+                .is_some_and(|server| server.chat.stale_load());
+        #[cfg(not(target_os = "linux"))]
+        let stale_load = false;
+        let (message, diagnostic) = if stale_load {
+            let reason = label(
+                "The agent or attempt changed. Open the task and request a new ACP chat without loading history.",
+            );
+            (reason.to_owned(), format!("{reason} [stale_run]"))
+        } else {
+            (message.clone(), message)
+        };
+
         let action_slot = h_flex()
             .gap_1()
             .child(
-                Button::new("retry-agent-launch", "Retry")
-                    .tooltip(Tooltip::text("Try to restart the agent"))
+                Button::new("retry-agent-launch", label("Retry"))
+                    .tooltip(Tooltip::text(label("Try to restart the agent")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.retry_connection(window, cx);
                     })),
             )
-            .child(self.create_copy_button(message.clone()))
+            .child(
+                CopyButton::new("copy-error-message", diagnostic)
+                    .tooltip_label(label("Copy Error Message")),
+            )
             .into_any_element();
 
         Callout::new()
             .severity(Severity::Error)
             .icon(IconName::XCircleFilled)
-            .title(title)
+            .title(label(title))
             .description(message)
             .actions_slot(action_slot)
             .into_any_element()
@@ -3903,12 +3925,6 @@ impl ConversationView {
             // ACP agent - use the agent name (e.g., "Claude Agent", "Gemini CLI")
             self.agent.agent_id().0
         }
-    }
-
-    fn create_copy_button(&self, message: impl Into<String>) -> impl IntoElement {
-        let message = message.into();
-
-        CopyButton::new("copy-error-message", message).tooltip_label("Copy Error Message")
     }
 
     pub(crate) fn reauthenticate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
