@@ -2391,6 +2391,7 @@ mod tests {
     #[test]
     fn test_build_stdio_command() -> Result<()> {
         let mut connection = SshRemoteConnection {
+            hub_ssh: None,
             socket: SshSocket {
                 connection_options: SshConnectionOptions {
                     host: SshConnectionHost::from("host"),

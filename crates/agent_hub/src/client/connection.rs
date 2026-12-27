@@ -94,6 +94,10 @@ impl Drop for Bridge {
 }
 
 impl Connection {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The synchronous bridge owns both socket descriptors and reaps the std child on drop without converting to smol"
+    )]
     pub(super) fn remote(
         mut command: std::process::Command,
         cancelled: Arc<AtomicBool>,
