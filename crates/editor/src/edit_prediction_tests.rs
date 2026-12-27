@@ -497,7 +497,11 @@ async fn test_edit_prediction_jump_disabled_for_non_zed_providers(cx: &mut gpui:
     "});
 
     cx.editor(|editor, _, cx| {
-        let buffer = editor.buffer.read(cx).as_singleton().expect("single test buffer");
+        let buffer = editor
+            .buffer
+            .read(cx)
+            .as_singleton()
+            .expect("single test buffer");
         assert!(!project::DisableAiSettings::is_ai_disabled_for_buffer(
             Some(&buffer),
             cx
