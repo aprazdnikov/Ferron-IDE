@@ -4,5 +4,5 @@
   "ipc": "1.0",
   "license": "MIT",
   "changes": "Only library sources, manifests and LICENSE. Minimal workspace manifest. Omitted hub-core dev-dependency.",
-  "manifest_sha256": "5f536b917cbe8863c949f0f0f36f6c7eac73f24ad8eb4eab5543ba5d2ce3abca"
+  "manifest_sha256": "7f839e276acb5186473aa809d5c84af57e3b6e0d17dd9228e8245e3a5b9b79bc"
 }
