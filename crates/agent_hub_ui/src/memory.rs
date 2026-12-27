@@ -4,7 +4,13 @@ mod tests {
     #[test]
     fn different_keys_cannot_share_a_revision() {
         assert!(!same_key("orders", "money"));
-        assert!(same_key(" money ", "money"));
+        assert!(same_key("money", "money"));
+        assert!(!same_key(" money ", "money"));
+        assert!(valid_key(&"a".repeat(64)));
+        assert!(valid_key("Z_9-"));
+        for key in ["", "a.b", " key", "я", &"a".repeat(65)] {
+            assert!(!valid_key(key));
+        }
         assert!(!same_key("", ""));
     }
 
@@ -69,12 +75,22 @@ use ui::{ButtonStyle, TintColor, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{ModalView, Toast, Workspace, notifications::NotificationId};
 
+const KEY_ERROR: &str = "Use 1–64 ASCII letters, digits, hyphens or underscores for the key.";
+
+fn valid_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn same_key(input: &str, remote: &str) -> bool {
-    input.trim() == remote && !remote.is_empty()
+    valid_key(input) && input == remote
 }
 
 fn within_limits(draft: &Draft) -> bool {
-    draft.title.len() <= 256
+    valid_key(&draft.key)
+        && draft.title.len() <= 256
         && draft.body.len() <= 16384
         && (1..=8).contains(&draft.sources.len())
         && draft.sources.iter().all(|source| source.len() <= 2048)
@@ -170,7 +186,7 @@ impl Form {
 
     fn draft(&self, cx: &App) -> Draft {
         Draft {
-            key: self.key.read(cx).text(cx).trim().to_owned(),
+            key: self.key.read(cx).text(cx),
             title: self.title.read(cx).text(cx),
             body: self.body.read(cx).text(cx),
             kind: self.kind,
@@ -1099,7 +1115,12 @@ impl Memory {
                     row.child(
                         action("Compare with Hub", cx, |this, window, cx| {
                             if let Some(form) = &this.form {
-                                let key = form.key.read(cx).text(cx).trim().to_owned();
+                                let key = form.key.read(cx).text(cx);
+                                if !valid_key(&key) {
+                                    this.message = Some(KEY_ERROR);
+                                    cx.notify();
+                                    return;
+                                }
                                 this.memory(window, cx, move |client| {
                                     client.get(&key, None).map(Update::Compare)
                                 });
@@ -1128,8 +1149,9 @@ impl Memory {
                         primary(action("Preview", cx, |this, _, cx| {
                             if let Some(form) = &mut this.form {
                                 let draft = form.draft(cx);
-                                if draft.key.is_empty()
-                                    || draft.title.trim().is_empty()
+                                if !valid_key(&draft.key) {
+                                    this.message = Some(KEY_ERROR);
+                                } else if draft.title.trim().is_empty()
                                     || draft.body.trim().is_empty()
                                     || draft.sources.is_empty()
                                 {

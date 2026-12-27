@@ -3045,6 +3045,7 @@
   "ui-hub-memory-current": "Current Hub revision",
   "ui-hub-memory-replace": "Saving replaces this revision with your draft, including its type and sources.",
   "ui-hub-memory-source-limit": "Up to 8 sources. Byte limits are 2048 per source, 256 for the title and 16384 for the text.",
+  "ui-hub-memory-key-format": "Use 1–64 ASCII letters, digits, hyphens or underscores for the key.",
   "ui-hub-memory-base": "Use this revision as base",
   "ui-hub-memory-compare": "Compare with Hub",
   "ui-hub-memory-back-edit": "Back to editing",
