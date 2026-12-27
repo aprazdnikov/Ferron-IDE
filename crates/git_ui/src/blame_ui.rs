@@ -600,7 +600,7 @@ fn deploy_blame_entry_context_menu(
         let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
         let current = buffer.read(cx).file()?.as_local()?.abs_path(cx);
         let relative = current
-            .strip_prefix(repository.read(cx).work_directory_abs_path.to_path_buf())
+            .strip_prefix(&repository.read(cx).work_directory_abs_path)
             .ok()?;
         Some(workspace::ferron::HubSources::Git {
             root: repository.read(cx).work_directory_abs_path.to_path_buf(),

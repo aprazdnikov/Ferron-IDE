@@ -563,7 +563,7 @@ mod tests {
             .body
             .push('!');
         assert!(proposal.check(&changed).is_err());
-        changed = original.clone();
+        changed = original;
         changed.allowed_actions.clear();
         assert!(proposal.check(&changed).is_err());
         Ok(())

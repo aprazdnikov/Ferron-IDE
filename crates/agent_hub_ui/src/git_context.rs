@@ -1,8 +1,8 @@
 use crate::context::{LIMIT, safe_path, safe_text};
 use agent_hub::memory::Directory;
 use anyhow::{Context, Result, ensure};
+use futures::{AsyncReadExt, executor::block_on};
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -16,8 +16,8 @@ pub(crate) struct Snapshot {
     pub text: String,
 }
 
-fn command(root: &Path) -> std::process::Command {
-    let mut command = util::command::new_std_command("git");
+fn command(root: &Path) -> util::command::Command {
+    let mut command = util::command::new_command("git");
     command
         .current_dir(root)
         .env_clear()
@@ -55,13 +55,15 @@ fn git(root: &Path, arguments: &[&str], paths: &[String]) -> Result<String> {
     }
     let mut child = command.spawn()?;
     let mut data = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .context("Missing Git output")?
-        .take(LIMIT as u64 + 1)
-        .read_to_end(&mut data);
-    let status = child.wait()?;
+    let read = block_on(
+        child
+            .stdout
+            .take()
+            .context("Missing Git output")?
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut data),
+    );
+    let status = block_on(child.status())?;
     read?;
     ensure!(
         status.success() && data.len() <= LIMIT,
@@ -98,10 +100,12 @@ fn check_path(root: &Path, name: &str) -> Result<()> {
         safe_path(name) && !name.chars().any(char::is_control),
         "Private path"
     );
-    let status = command(root)
-        .env_remove("GIT_LITERAL_PATHSPECS")
-        .args(["check-ignore", "--no-index", "-q", "--", name])
-        .status()?;
+    let status = block_on(
+        command(root)
+            .env_remove("GIT_LITERAL_PATHSPECS")
+            .args(["check-ignore", "--no-index", "-q", "--", name])
+            .status(),
+    )?;
     ensure!(status.code() == Some(1), "Ignored or inaccessible path");
     Ok(())
 }
@@ -132,8 +136,13 @@ fn selected_diff(
         checked.push(name.to_owned());
     }
     let text = git(root, arguments, paths)?;
+    let patch = if arguments.first() == Some(&"show") {
+        text.split_once('\0').context("Missing commit separator")?.1
+    } else {
+        &text
+    };
     ensure!(
-        !text.lines().any(|line| {
+        !patch.lines().any(|line| {
             if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 return true;
             }
@@ -153,7 +162,7 @@ fn selected_diff(
         }),
         "Unsupported content"
     );
-    Ok(text)
+    Ok(text.replacen('\0', "", 1))
 }
 
 impl Snapshot {
@@ -245,7 +254,7 @@ impl Snapshot {
                     root,
                     &[
                         "show",
-                        "--format=%H%n%P%n%s",
+                        "--format=%H%n%P%n%s%x00",
                         "--first-parent",
                         "--no-ext-diff",
                         "--no-textconv",
@@ -280,7 +289,7 @@ impl Snapshot {
                     root,
                     &[
                         "show",
-                        "--format=%H%n%P%n%s",
+                        "--format=%H%n%P%n%s%x00",
                         "--first-parent",
                         "--no-ext-diff",
                         "--no-textconv",
@@ -494,7 +503,7 @@ mod tests {
             assert!(Snapshot::capture(root.clone(), GitRequest::Explain(commit.clone())).is_err());
             assert!(
                 Snapshot::capture(
-                    root.clone(),
+                    root,
                     GitRequest::History {
                         commit,
                         path: "entry".into(),
@@ -542,6 +551,46 @@ mod tests {
             },
         ] {
             assert!(Snapshot::capture(root.clone(), request).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn commit_subject_is_not_diff_metadata() -> Result<()> {
+        let directory = fixture()?;
+        let root = directory.path().canonicalize()?;
+        for subject in [
+            "mode 120000",
+            "mode 160000",
+            "Binary files differ",
+            "GIT binary patch",
+        ] {
+            fs::write(root.join("value one.rs"), format!("{subject} text\n"))?;
+            git(
+                &root,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@localhost",
+                    "commit",
+                    "-qam",
+                    subject,
+                ],
+                &[],
+            )?;
+            let sha = revision(&root, "HEAD")?;
+            for request in [
+                GitRequest::Explain(sha.clone()),
+                GitRequest::History {
+                    commit: sha,
+                    path: "value one.rs".into(),
+                    current_path: "value one.rs".into(),
+                },
+            ] {
+                let snapshot = Snapshot::capture(root.clone(), request)?;
+                assert!(snapshot.text.contains(subject) && !snapshot.text.contains('\0'));
+            }
         }
         Ok(())
     }
