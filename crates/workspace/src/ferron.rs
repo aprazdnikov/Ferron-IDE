@@ -531,12 +531,19 @@ pub enum HubSources {
 
 #[derive(Clone, PartialEq)]
 pub enum GitRequest {
-    Review { staged: bool, paths: Vec<String> },
+    Review {
+        staged: bool,
+        paths: Vec<String>,
+    },
     Message,
     Explain(String),
     Branch(String),
     Conflicts,
-    History { commit: String, path: String },
+    History {
+        commit: String,
+        path: String,
+        current_path: String,
+    },
 }
 
 impl GitRequest {

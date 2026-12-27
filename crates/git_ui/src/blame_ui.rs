@@ -596,12 +596,20 @@ fn deploy_blame_entry_context_menu(
         .read(cx)
         .blame()
         .and_then(|blame| blame.read(cx).highlighted_sha());
-    let history = crate::hub_git_enabled(cx).then(|| workspace::ferron::HubSources::Git {
-        root: repository.read(cx).work_directory_abs_path.to_path_buf(),
-        request: workspace::ferron::GitRequest::History {
-            commit: blame_entry.sha.to_string(),
-            path: blame_entry.filename.clone(),
-        },
+    let history = crate::hub_git_enabled(cx).then_some(()).and_then(|_| {
+        let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+        let current = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+        let relative = current
+            .strip_prefix(repository.read(cx).work_directory_abs_path.to_path_buf())
+            .ok()?;
+        Some(workspace::ferron::HubSources::Git {
+            root: repository.read(cx).work_directory_abs_path.to_path_buf(),
+            request: workspace::ferron::GitRequest::History {
+                commit: blame_entry.sha.to_string(),
+                path: blame_entry.filename.clone(),
+                current_path: relative.to_str()?.to_owned(),
+            },
+        })
     });
     let history_label = settings::UiLanguage::label(cx, "Hub: Investigate file history");
     let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {

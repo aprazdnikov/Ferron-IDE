@@ -34,6 +34,8 @@ fn command(root: &Path) -> std::process::Command {
             "-c",
             "diff.autoRefreshIndex=false",
             "-c",
+            "diff.submodule=short",
+            "-c",
             "core.quotePath=false",
             "-c",
             "color.ui=false",
@@ -91,6 +93,18 @@ fn revision(root: &Path, name: &str) -> Result<String> {
     Ok(value.into())
 }
 
+fn check_path(root: &Path, name: &str) -> Result<()> {
+    ensure!(
+        safe_path(name) && !name.chars().any(char::is_control),
+        "Private path"
+    );
+    let status = command(root)
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .args(["check-ignore", "--no-index", "-q", "--", name])
+        .status()?;
+    ensure!(status.code() == Some(1), "Ignored or inaccessible path");
+    Ok(())
+}
 fn selected_diff(
     root: &Path,
     arguments: &[&str],
@@ -114,11 +128,7 @@ fn selected_diff(
             "Selection mismatch"
         );
         ensure!(checked.len() < 64, "Too many files");
-        let status = command(root)
-            .env_remove("GIT_LITERAL_PATHSPECS")
-            .args(["check-ignore", "--no-index", "-q", "--", name])
-            .status()?;
-        ensure!(status.code() == Some(1), "Ignored or inaccessible path");
+        check_path(root, name)?;
         checked.push(name.to_owned());
     }
     let text = git(root, arguments, paths)?;
@@ -255,7 +265,13 @@ impl Snapshot {
                     selected_diff(root, &args, &[], checked)?,
                 )
             }
-            GitRequest::History { commit, path } => {
+            GitRequest::History {
+                commit,
+                path,
+                current_path,
+            } => {
+                check_path(root, current_path)?;
+                checked.push(current_path.clone());
                 ensure!(
                     safe_path(path) && revision(root, commit)? == *commit,
                     "Invalid history"
@@ -277,7 +293,7 @@ impl Snapshot {
                 )?;
                 (
                     "Investigate the regression using only the selected blame commit and its path at that revision (first-parent patch).",
-                    format!("Blame {commit} · {path}\n{text}"),
+                    format!("Current {current_path}\nBlame {commit} · {path}\n{text}"),
                 )
             }
         };
@@ -362,6 +378,7 @@ mod tests {
             GitRequest::History {
                 commit: sha.clone(),
                 path: path.into(),
+                current_path: path.into(),
             },
             GitRequest::Explain(sha.clone()),
         ] {
@@ -433,9 +450,12 @@ mod tests {
             GitRequest::History {
                 commit: sha,
                 path: path.into(),
+                current_path: "after.rs".into(),
             },
         )?;
         assert!(history.text.contains("+UNIT=120000") && !history.text.contains("later"));
+        fs::write(root.join(".gitignore"), "after.rs")?;
+        assert!(!history.current());
         fs::write(root.join(".gitignore"), path)?;
         assert!(!history.current());
         assert!(
@@ -477,11 +497,51 @@ mod tests {
                     root.clone(),
                     GitRequest::History {
                         commit,
-                        path: "entry".into()
+                        path: "entry".into(),
+                        current_path: "entry".into()
                     }
                 )
                 .is_err()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn nested_private_file_never_enters_a_patch() -> Result<()> {
+        let directory = fixture()?;
+        let root = directory.path().canonicalize()?;
+        let nested = root.join("plugin");
+        fs::create_dir(&nested)?;
+        git(&nested, &["init", "-q"], &[])?;
+        fs::write(nested.join(".env"), "NESTED-NOT-FOR-EXPORT")?;
+        git(&nested, &["add", "-f", ".env"], &[])?;
+        commit(&nested)?;
+        git(&root, &["add", "plugin"], &[])?;
+        for format in ["diff", "log"] {
+            git(&root, &["config", "diff.submodule", format], &[])?;
+            for request in [
+                GitRequest::Message,
+                GitRequest::Review {
+                    staged: true,
+                    paths: vec!["plugin".into()],
+                },
+            ] {
+                assert!(Snapshot::capture(root.clone(), request).is_err());
+            }
+        }
+        commit(&root)?;
+        let commit = revision(&root, "HEAD")?;
+        for request in [
+            GitRequest::Branch("baseline".into()),
+            GitRequest::Explain(commit.clone()),
+            GitRequest::History {
+                commit,
+                path: "plugin".into(),
+                current_path: "plugin".into(),
+            },
+        ] {
+            assert!(Snapshot::capture(root.clone(), request).is_err());
         }
         Ok(())
     }
