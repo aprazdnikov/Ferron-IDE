@@ -99,6 +99,7 @@ pub(super) struct Subscription {
     settings: AgentHubSettingsContent,
     session: Option<Session>,
     collaboration_receipts: agent_hub::client::collaboration::Receipts,
+    remote_starts: task_board::RemoteStarts,
     // Session replacement also replaces the pinned profile and directory handles.
     pending_creation: Option<task_board::PendingCreation>,
     context_drafts:
@@ -247,6 +248,7 @@ impl Subscription {
             settings,
             session: None,
             collaboration_receipts: Default::default(),
+            remote_starts: Default::default(),
             bookmarks: Default::default(),
             pending_creation: None,
             context_drafts: Default::default(),

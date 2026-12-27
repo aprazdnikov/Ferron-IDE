@@ -50,7 +50,50 @@ pub(super) enum Action {
     Exit,
 }
 
+#[derive(Clone)]
+pub(in crate::subscription) struct RemoteStart {
+    profile: PathBuf,
+    root: PathBuf,
+    operation: OperationId,
+    task: String,
+    revision: Counter,
+    queue: bool,
+    git_access: bool,
+}
+
+#[derive(Default, Clone)]
+pub(in crate::subscription) struct RemoteStarts(Arc<std::sync::Mutex<Vec<RemoteStart>>>);
+impl RemoteStarts {
+    fn insert(&self, start: RemoteStart) -> Result<()> {
+        let mut records = self.0.lock().map_err(|_| anyhow::anyhow!("Receipt lock"))?;
+        ensure!(
+            !records
+                .iter()
+                .any(|entry| entry.profile == start.profile && entry.root == start.root),
+            "Reconcile first"
+        );
+        records.push(start);
+        Ok(())
+    }
+    fn find(&self, profile: &Path, root: &Path) -> Option<RemoteStart> {
+        self.0
+            .lock()
+            .ok()?
+            .iter()
+            .find(|entry| entry.profile == profile && entry.root == root)
+            .cloned()
+    }
+    fn remove(&self, operation: &OperationId) -> Result<()> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?
+            .retain(|entry| entry.operation != *operation);
+        Ok(())
+    }
+}
+
 pub(super) struct Flow {
+    remote_starts: Option<RemoteStarts>,
     stand: Option<Stand>,
     title: String,
     prompt: String,
@@ -89,7 +132,7 @@ enum Stage {
     Done(Receipt, bool),
 }
 
-fn reconnect_message(pending: bool, ru: bool) -> &'static str {
+pub(super) fn reconnect_message(pending: bool, ru: bool) -> &'static str {
     match (pending, ru) {
         (true, true) => "Связь потеряна. Для сверки нужен новый доступ.",
         (true, false) => "Connection lost. Grant access again to check the receipt.",
@@ -433,10 +476,24 @@ impl Flow {
                 let refresh = Stage::Ready(ready.clone());
                 let revision = query.expected_revision;
                 self.stage = Stage::Submitted(operation.clone(), task.clone(), queue, revision);
+                if let Some(records) = &self.remote_starts {
+                    records.insert(RemoteStart {
+                        profile: home.to_owned(),
+                        root: PathBuf::from(stand.root()),
+                        task: task.clone(),
+                        revision,
+                        queue,
+                        git_access: stand.git_access(),
+                        operation: operation.clone(),
+                    })?;
+                }
                 let receipt = match stand.launch(query, &plan, queue, operation.clone()) {
                     Ok(receipt) => receipt,
                     Err(error) => {
                         if error.is::<agent_hub::client::git_preview::RefreshRequired>() {
+                            if let Some(records) = &self.remote_starts {
+                                records.remove(&operation)?;
+                            }
                             self.stage = refresh;
                         }
                         return Err(error);
@@ -590,6 +647,31 @@ impl Board {
             && selection.canonical_root == home.join("repo")
             && home.join("git-stand").is_file())
         .then(|| home.to_owned())
+    }
+    pub(super) fn pending_remote_start(
+        &self,
+        snapshot: &Snapshot,
+        cx: &App,
+    ) -> Option<RemoteStart> {
+        if self.git.is_some()
+            || !snapshot.writable
+            || !snapshot.project.confirmed
+            || snapshot.project.canonical_root != snapshot.project.actual_root
+        {
+            return None;
+        }
+        let endpoint = self.working_endpoint(cx).filter(Endpoint::is_remote)?;
+        self.source.read(cx).remote_starts.find(
+            endpoint.profile_path(),
+            Path::new(&snapshot.project.actual_root),
+        )
+    }
+    pub(super) fn remote_check_label(cx: &App) -> &'static str {
+        if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
+            "Запросить доступ и проверить квитанцию"
+        } else {
+            "Request access and check receipt"
+        }
     }
     pub(super) fn git_action(
         &mut self,
@@ -905,30 +987,46 @@ impl Board {
             .detach();
         }
         let root = PathBuf::from(&snapshot.project.canonical_root);
-        let working = if matches!(action, Action::Access | Action::WorkspaceAccess)
+        let restore = if action == Action::Reauthorize && self.git.is_none() {
+            let Some(start) = self.pending_remote_start(snapshot, cx) else {
+                return;
+            };
+            Some(start)
+        } else {
+            None
+        };
+        let working = if (restore.is_some()
+            || matches!(action, Action::Access | Action::WorkspaceAccess))
             && snapshot.configured_context
         {
             self.working_endpoint(cx)
         } else {
             None
         };
-        let existing =
-            if self.git.is_none() && snapshot.configured_context && self.selected.is_some() {
-                let Some(card) = self.card(snapshot) else {
-                    return self.notify_stale_choice(cx);
-                };
-                if self.action != super::Action::Start
-                    || (!read_original && !self.show_prompt(snapshot))
-                    || self.unsaved_task(card, cx).is_some()
-                {
-                    self.message = Some("Context changed. Review again");
-                    cx.notify();
-                    return;
-                }
-                Some(card.clone())
-            } else {
-                None
+        let remote_starts = working
+            .as_ref()
+            .filter(|endpoint| endpoint.is_remote())
+            .map(|_| self.source.read(cx).remote_starts.clone());
+        let existing = if restore.is_none()
+            && self.git.is_none()
+            && snapshot.configured_context
+            && self.selected.is_some()
+        {
+            let Some(card) = self.card(snapshot) else {
+                return self.notify_stale_choice(cx);
             };
+            if self.action != super::Action::Start
+                || (!read_original && !self.show_prompt(snapshot))
+                || self.unsaved_task(card, cx).is_some()
+            {
+                self.message = Some("Context changed. Review again");
+                cx.notify();
+                return;
+            }
+            Some(card.clone())
+        } else {
+            None
+        };
         let state = self.git.take();
         self.git_in_flight = state.is_some();
         self.busy = true;
@@ -962,6 +1060,34 @@ impl Board {
                 flow.error = error.map(|error| format!("{error:#}"));
                 return Ok(flow);
             }
+            if let Some(start) = restore {
+                ensure!(
+                    remote_starts.is_some() && start.profile == home && start.root == root,
+                    "SSH profile changed"
+                );
+                let mut stand = request(working, &home, &root, start.git_access)?;
+                let rules = stand.rules()?;
+                let receipt = stand.lookup(start.operation.clone())?;
+                stand.verify_launch(
+                    &receipt,
+                    &start.task,
+                    &start.operation,
+                    start.revision,
+                    start.queue,
+                )?;
+                return Ok(Flow {
+                    remote_starts,
+                    stand: Some(stand),
+                    rules,
+                    title: String::new(),
+                    prompt: String::new(),
+                    stage: Stage::Done(receipt, start.queue),
+                    error: None,
+                    reconnect: false,
+                    evicted: false,
+                    checkout_unavailable: false,
+                });
+            }
             ensure!(
                 matches!(action, Action::Access | Action::WorkspaceAccess),
                 "Access required"
@@ -969,6 +1095,7 @@ impl Board {
             let mut stand = request(working, &home, &root, action == Action::Access)?;
             let rules = stand.rules()?;
             let mut flow = Flow {
+                remote_starts,
                 stand: Some(stand),
                 rules,
                 title,
@@ -997,6 +1124,12 @@ impl Board {
                 match result {
                     Ok(mut flow) => {
                         if let Stage::Done(receipt, _) = &flow.stage {
+                            if this.snapshot(cx).is_none() {
+                                return;
+                            }
+                            if let Some(records) = &flow.remote_starts {
+                                records.remove(&receipt.operation_id).log_err();
+                            }
                             this.accept_sources(receipt);
                             if let Some(scope) = this.contexts.followup.iter_mut().find(|scope| {
                                 scope.operation == receipt.operation_id

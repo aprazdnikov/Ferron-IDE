@@ -2,6 +2,7 @@ mod collaboration;
 mod context_preview;
 mod inbox;
 mod prepared;
+pub(super) use prepared::RemoteStarts;
 mod queues;
 use super::Subscription;
 use crate::{
@@ -2296,6 +2297,22 @@ impl Render for Board {
         }
         if self.busy {
             return body.child(Label::new(label("Awaiting Hub response")));
+        }
+        if self.pending_remote_start(&snapshot, cx).is_some() {
+            body = body
+                .child(
+                    Label::new(prepared::reconnect_message(
+                        true,
+                        matches!(UiLanguage::current(cx), UiLanguage::Russian),
+                    ))
+                    .color(Color::Warning),
+                )
+                .child(route.button(
+                    Control::Git(prepared::Action::Reauthorize),
+                    Button::new("remote-check", Self::remote_check_label(cx)),
+                    window,
+                    cx,
+                ));
         }
         for (index, scope) in self
             .contexts
