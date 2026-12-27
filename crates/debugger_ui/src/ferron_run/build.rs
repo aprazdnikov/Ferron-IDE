@@ -574,13 +574,14 @@ impl Builds {
             entry.stop = Some(Stop(stop.clone()));
         }
         let (mut tx, rx) = futures::channel::mpsc::channel(256);
+        let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
             if let Some(python) = python
                 && let Some(toolchain) = python.await
             {
                 spec.selected = Some(std::path::PathBuf::from(toolchain.path.to_string()));
             }
-            let result = runner::run(spec, tx.clone(), stop).await;
+            let result = runner::run(&executor, spec, tx.clone(), stop).await;
             tx.send(Message::Done(result)).await.log_err();
         })
         .detach();
@@ -918,10 +919,11 @@ pub(super) fn sync(
         let timeout = cx
             .background_executor()
             .timer(std::time::Duration::from_secs(300));
+        let executor = cx.background_executor().clone();
         Ok(cx.background_spawn(async move {
             let work = async {
                 let step = plan(&root)?;
-                runner::execute(&root, step, sender.clone(), stop.clone(), None).await?;
+                runner::execute(&executor, &root, step, sender.clone(), stop.clone(), None).await?;
                 ensure!(!stop.load(Ordering::Acquire), "Stopped");
                 Ok(())
             };

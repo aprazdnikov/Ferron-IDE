@@ -978,10 +978,12 @@ mod tests {
             };
             let (root, _, _) = futures::executor::block_on(plan.check())?;
             futures::executor::block_on(plan.create(&root))?;
-            let output = std::process::Command::new(command)
-                .args(args)
-                .current_dir(&root)
-                .output()?;
+            let output = futures::executor::block_on(
+                util::command::new_command(command)
+                    .args(args)
+                    .current_dir(&root)
+                    .output(),
+            )?;
             ensure!(
                 output.status.success()
                     && String::from_utf8_lossy(&output.stdout).contains("Hello, world!"),

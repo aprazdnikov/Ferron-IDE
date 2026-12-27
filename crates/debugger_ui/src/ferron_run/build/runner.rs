@@ -102,6 +102,7 @@ fn test_lines(
 }
 
 pub(super) async fn execute(
+    executor: &gpui::BackgroundExecutor,
     root: &Path,
     step: Step,
     mut sender: Sender,
@@ -182,9 +183,9 @@ pub(super) async fn execute(
                 }
                 return Ok(());
             }
-            smol::Timer::after(std::time::Duration::from_millis(60)).await;
+            executor.timer(std::time::Duration::from_millis(60)).await;
         } else {
-            let timer = smol::Timer::after(std::time::Duration::from_millis(80));
+            let timer = executor.timer(std::time::Duration::from_millis(80));
             if let futures::future::Either::Left((item, _)) =
                 futures::future::select(lines.try_next(), timer).await
             {
@@ -203,12 +204,17 @@ pub(super) async fn execute(
     }
 }
 
-pub(super) async fn run(spec: Spec, sender: Sender, stop: Arc<AtomicBool>) -> Result<()> {
+pub(super) async fn run(
+    executor: &gpui::BackgroundExecutor,
+    spec: Spec,
+    sender: Sender,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
     let root = &spec.root;
     if spec.mode == Mode::Group {
         let group = Group::read(root)?;
         for step in group.before {
-            execute(root, step, sender.clone(), stop.clone(), None).await?;
+            execute(executor, root, step, sender.clone(), stop.clone(), None).await?;
         }
         let siblings = Arc::new(AtomicBool::new(false));
         let jobs = group.run.into_iter().map(|step| {
@@ -216,7 +222,8 @@ pub(super) async fn run(spec: Spec, sender: Sender, stop: Arc<AtomicBool>) -> Re
             let stop = stop.clone();
             let sender = sender.clone();
             async move {
-                let result = execute(root, step, sender, stop, Some(siblings.clone())).await;
+                let result =
+                    execute(executor, root, step, sender, stop, Some(siblings.clone())).await;
                 if result.is_err() {
                     siblings.store(true, Ordering::Release);
                 }
@@ -280,7 +287,7 @@ pub(super) async fn run(spec: Spec, sender: Sender, stop: Arc<AtomicBool>) -> Re
         cwd: PathBuf::new(),
     };
     let started = std::time::SystemTime::now();
-    let result = execute(root, step, sender.clone(), stop, None).await;
+    let result = execute(executor, root, step, sender.clone(), stop, None).await;
     if spec.mode == Mode::Test && matches!(system, System::Maven | System::Gradle) {
         super::reports::junit(root, started, sender).await?;
     }
@@ -317,7 +324,11 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        futures::join!(run(spec, sender, Arc::new(AtomicBool::new(false))), reader)
+        let executor = gpui::BackgroundExecutor::new(Arc::new(gpui::ThreadedDispatcher::new()));
+        futures::join!(
+            run(&executor, spec, sender, Arc::new(AtomicBool::new(false))),
+            reader
+        )
     }
 
     #[test]
