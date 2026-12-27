@@ -618,7 +618,7 @@ impl Session {
             && shared.tasks.pending.is_none()
             && !(matches!(
                 command,
-                Command::StartSelection(_) | Command::QueueSelection(_)
+                Command::Start(_) | Command::StartSelection(_) | Command::QueueSelection(_)
             ) && shared.tasks.lost_start.is_some())
             && shared
                 .state
@@ -681,6 +681,7 @@ impl Worker {
             query.project_id = project.project_id.clone();
         }
         let selection_task = match &command {
+            Command::Start(request) => Some((request.task_id.clone(), None)),
             Command::StartSelection(request) => Some((request.start.task_id.clone(), None)),
             Command::QueueSelection(request) => Some((
                 request.enqueue.task_id.clone(),
@@ -709,6 +710,19 @@ impl Worker {
         };
         let editor_create = matches!(command, Command::CreateFromEditor(_));
         let verify_creation = matches!(command, Command::LookupCreation(_));
+        // SSH disconnect invalidates the worker generation even while the owner
+        // is accepting the request. Record the lookup key before crossing IPC.
+        if let Some((task, enqueue_revision)) = selection_task.as_ref() {
+            let mut shared = self.current()?;
+            shared.tasks.lost_start = Some(LostStart {
+                session: shared.session_id,
+                root: project.actual_root.clone(),
+                task: task.clone(),
+                enqueue_revision: *enqueue_revision,
+                manual: false,
+                operation: operation.clone().ok_or(Phase::Failed)?,
+            });
+        }
         let response = command.execute(connection);
         let untrusted_enqueue = enqueue
             && matches!(
@@ -741,16 +755,6 @@ impl Worker {
                 // The write may have committed. Only query its receipt after a new bind and subscription.
                 if let Some(operation_id) = operation {
                     let mut shared = self.current()?;
-                    if let Some((task, enqueue_revision)) = selection_task {
-                        shared.tasks.lost_start = Some(LostStart {
-                            session: shared.session_id,
-                            root: project.actual_root.clone(),
-                            task,
-                            enqueue_revision,
-                            manual: false,
-                            operation: operation_id.clone(),
-                        });
-                    }
                     let query = OperationGet {
                         project_id: project.project_id.clone(),
                         operation_id,
@@ -768,19 +772,17 @@ impl Worker {
                 return Err(Phase::Stale);
             }
         };
-        if (untrusted_enqueue || matches!(result, Err(Kind::OutcomeUnknown)))
-            && let Some((task, enqueue_revision)) = selection_task
-            && let Some(operation) = operation
-        {
+        if selection_task.is_some() {
             let mut shared = self.current()?;
-            shared.tasks.lost_start = Some(LostStart {
-                session: shared.session_id,
-                root: project.actual_root.clone(),
-                task,
-                enqueue_revision,
-                manual: true,
-                operation,
-            });
+            if let Some(lost) = &mut shared.tasks.lost_start
+                && Some(&lost.operation) == operation.as_ref()
+            {
+                if untrusted_enqueue || matches!(result, Err(Kind::OutcomeUnknown)) {
+                    lost.manual = true;
+                } else {
+                    shared.tasks.forget_start();
+                }
+            }
         }
         // The automatic lookup shares the write's reply channel. Its failure says
         // nothing about whether the original command was committed.

@@ -482,8 +482,10 @@ impl Session {
                 AccessScope::WriteWithMessages | AccessScope::WriteWithDecisions
             );
             shared.tasks.interactions = scope == AccessScope::WriteWithDecisions;
-            shared.session_id = uuid::Uuid::new_v4();
         }
+        // A restored binding still has a new subscriber and must pick up any
+        // unacknowledged start left by the disconnected worker.
+        shared.session_id = uuid::Uuid::new_v4();
         shared.state = State::new(Phase::Connecting);
         let worker = self.worker(access, installation, shared.generation);
         thread::Builder::new()
@@ -1467,6 +1469,74 @@ while True:
         let run = receipt.active.context("missing run")?;
         assert_eq!(run.run_token.0, "same");
         assert_eq!(run.task_id, "task");
+        Ok(())
+    }
+
+    #[test]
+    fn plain_start_survives_owner_replacement_before_lookup() -> Result<()> {
+        start_after_channel_loss(false)
+    }
+
+    #[test]
+    fn plain_start_survives_disconnect_before_receipt() -> Result<()> {
+        start_after_channel_loss(true)
+    }
+
+    fn start_after_channel_loss(disconnect: bool) -> Result<()> {
+        let (_home, endpoint, listener, selection) = stand()?;
+        let mut session = Session::new(endpoint, selection.clone())?;
+        session.request_write(access(&selection))?;
+        let mut server = write_grant(&listener, &selection.canonical_root, false)?;
+        wait(&session, Phase::Ready)?;
+        let snapshot = session.state().snapshot.context("snapshot")?;
+        let operation_id = operation();
+        let start = tasks::Command::Start(wire::Start {
+            project_id: snapshot.view.project_id.clone(),
+            operation_id: operation_id.clone(),
+            task_id: "task".into(),
+            expected_revision: wire::Counter(1),
+            rules_revision: wire::Counter(1),
+            preview_id: "preview".into(),
+        });
+        let _result = session.submit(snapshot.clone(), start);
+        let sent: Value = wire::read(&mut server.0)?;
+        assert_eq!(sent["method"], "tasks.start");
+        let mut owner = if disconnect {
+            session.disconnect();
+            drop(server);
+            session.connect(access(&selection))?;
+            write_grant(&listener, &selection.canonical_root, true)?
+        } else {
+            drop(server);
+            let mut replacement = Server::accept(&listener)?;
+            replacement.reply("system.hello",json!({"version":"1.1","app_version":"1.6","capabilities":["tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
+            let bind: Value = wire::read(&mut replacement.0)?;
+            assert_eq!(bind["method"], "access.bind");
+            writeln!(
+                replacement.0.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0","id":bind["id"],"error":{"code":-32000,"message":"Request rejected","data":{"kind":Kind::AccessDenied}}})
+            )?;
+            wait(&session, Phase::Revoked)?;
+            session.request_write(access(&selection))?;
+            write_grant(&listener, &selection.canonical_root, false)?
+        };
+        wait(&session, Phase::Ready)?;
+        let current = session.state().snapshot.context("fresh snapshot")?;
+        let (task, operation, manual) =
+            session.begin_start_lookup(&current).context("lost UUID")?;
+        assert_eq!(task, "task");
+        assert_eq!(operation, operation_id);
+        assert!(!manual);
+        let _lookup = session.submit(
+            current.clone(),
+            tasks::Command::Lookup(wire::OperationGet {
+                project_id: current.view.project_id.clone(),
+                operation_id: operation.clone(),
+            }),
+        );
+        let query = owner.reply("operations.get",json!({"operation_id":operation,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
+        assert_eq!(query["operation_id"], sent["params"]["operation_id"]);
         Ok(())
     }
 
