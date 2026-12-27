@@ -267,6 +267,30 @@ fn scope_label(scope: Scope) -> &'static str {
         Scope::Publish => "Request publication access",
     }
 }
+fn state(value: &str, cx: &App) -> String {
+    let description = match value {
+        "review" => "Awaiting review",
+        "publishing" => "Publishing comments",
+        "pending" => "Pending",
+        "queued" => "Queued",
+        "running" => "Running",
+        "done" => "Finished",
+        "skipped" => "Skipped",
+        "cancelled" => "Cancelled",
+        "stale" => "Out of date",
+        "failed" => "Failed",
+        "available" => "Available",
+        "uncertain" => "Outcome unknown",
+        "published" => "Published",
+        "manual" => "Manual publication",
+        "automatic" => "Automatic publication",
+        "local" => "Local only",
+        "stale_result" => "Outdated result",
+        "outcome_unknown" => "Reconciliation required",
+        _ => return value.to_owned(),
+    };
+    format!("{} ({value})", UiLanguage::label(cx, description))
+}
 impl Render for Tab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = UiLanguage::current(cx);
@@ -341,8 +365,11 @@ impl Render for Tab {
                     ));
                 }
             }
+            if !self.jobs.is_empty() {
+                body = body.child(tr("Local list. Verify before acting."));
+            }
             for (index, item) in self.jobs.iter().enumerate() {
-                body = body.child(format!("{} · {}", item.url, item.status));
+                body = body.child(format!("{} · {}", item.url, state(&item.status, cx)));
                 if item
                     .allowed_actions
                     .iter()
@@ -365,16 +392,38 @@ impl Render for Tab {
                 job.source_branch.as_deref().unwrap_or("—"),
                 job.target_branch.as_deref().unwrap_or("—")
             ))
-            .child(job.version.clone())
+            .when_some(job.base_sha.as_ref(), |body, sha| {
+                body.child(format!("{} · {sha}", tr("Merge base (base SHA)")))
+            })
+            .when_some(job.start_sha.as_ref(), |body, sha| {
+                body.child(format!(
+                    "{} · {sha}",
+                    tr("Target at comparison (start SHA)")
+                ))
+            })
+            .child(format!(
+                "{} · {}",
+                if job.verified && !job.stale {
+                    tr("Verified head SHA")
+                } else {
+                    tr("Recorded head SHA")
+                },
+                job.head_sha
+            ))
+            .when(job.kind == "failed_pipeline", |body| {
+                body.when_some(job.version.split_once(':'), |body, (_, time)| {
+                    body.child(format!("{} · {time}", tr("Pipeline updated")))
+                })
+            })
             .child(format!(
                 "{} · {} · {} · {}",
-                job.status,
-                job.policy,
+                state(&job.status, cx),
+                state(&job.policy, cx),
                 tr("GitLab author ID"),
                 job.author.as_deref().unwrap_or("—")
             ))
             .child(job.summary.clone())
-            .children(job.reason.clone());
+            .children(job.reason.as_deref().map(|value| state(value, cx)));
         if job.stale || !job.verified {
             body = body.child(tr("Stale or unverified. Read only."))
         }
@@ -392,7 +441,7 @@ impl Render for Tab {
                     continue;
                 }
             }
-            body = body.child(format!("#{} · {}", f.index, f.state));
+            body = body.child(format!("#{} · {}", f.index, state(&f.state, cx)));
             if let Some(position) = &f.position {
                 let line = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
                 body = body.child(format!(
