@@ -22,6 +22,8 @@ def serve():
         if method == "initialize":
             result = {"protocolVersion": 1, "agentCapabilities": {}}
         elif method == "session/new":
+            with Path("/tmp/sessions").open("a") as sessions:
+                print(os.getpid(), file=sessions)
             Path("/tmp/workspace").write_text(request["params"]["cwd"])
             result = {"sessionId": "fixture"}
         elif method == "session/prompt":
@@ -89,6 +91,12 @@ def main():
             ]
         )
     )
+    toggle_hub = os.environ.get("F10_DISABLE_HUB") == "1"
+    settings_file = config / "settings.json"
+    if toggle_hub:
+        preferences = json.loads(settings_file.read_text())
+        preferences["agent_hub"] = {"enabled": True, "auto_start": False}
+        settings_file.write_text(json.dumps(preferences))
     with subprocess.Popen(
         ["target/debug/ferron", project, source],
         env=dict(os.environ, HOME=str(home), SHELL="/bin/bash"),
@@ -115,11 +123,17 @@ def main():
             prompt = Path("/tmp/prompt")
             wait_for(prompt.exists, "ACP prompt")
             assert "Explain the fixture" in prompt.read_text()
+            if toggle_hub:
+                preferences["agent_hub"]["enabled"] = False
+                settings_file.write_text(json.dumps(preferences))
             time.sleep(1)
             xdo("type", "Follow up")
             xdo("key", "Return")
             wait_for(lambda: "Follow up" in prompt.read_text(), "ACP follow-up")
             assert json.loads(prompt.read_text())["sessionId"] == "fixture"
+            if toggle_hub:
+                assert len(Path("/tmp/sessions").read_text().splitlines()) == 1
+                print("Disabling Hub preserved the ordinary ACP session")
             print("External ACP prompt and follow-up PASS")
             time.sleep(1)
             xdo("mousemove", "830", "125", "click", "1")

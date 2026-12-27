@@ -4477,7 +4477,7 @@ impl AgentPanel {
         if let BaseView::AgentThread { conversation_view } = &self.base_view {
             let conversation_view = conversation_view.read(cx);
             let thread_agent = conversation_view.agent_key().clone();
-            if self.selected_agent != thread_agent {
+            if conversation_view.hub_task_id().is_none() && self.selected_agent != thread_agent {
                 self.selected_agent = thread_agent;
                 self.serialize(cx);
             }
