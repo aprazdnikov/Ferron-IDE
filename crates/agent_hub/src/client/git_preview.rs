@@ -718,6 +718,12 @@ mod tests {
     fn reason_is_optional_and_preserved() -> Result<()> {
         let data: hub_protocol::ErrorData = serde_json::from_str(r#"{"kind":"outcome_unknown"}"#)?;
         assert_eq!(data.reason, None);
+        let missing: hub_protocol::RpcError = serde_json::from_str(
+            r#"{"code":-32000,"message":"Missing","data":{"kind":"outcome_unknown"}}"#,
+        )?;
+        let unknown = failure(Error::Remote(missing));
+        assert!(unknown.is::<UnknownReceipt>());
+        assert!(!unknown.is::<Evicted>());
         let remote: hub_protocol::RpcError = serde_json::from_str(
             r#"{"code":-32000,"message":"Missing","data":{"kind":"outcome_unknown","reason":"result_evicted"}}"#,
         )?;

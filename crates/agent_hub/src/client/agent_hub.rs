@@ -1528,7 +1528,7 @@ while True:
         assert_eq!(task, "task");
         assert_eq!(operation, operation_id);
         assert!(!manual);
-        let _lookup = session.submit(
+        let lookup = session.submit(
             current.clone(),
             tasks::Command::Lookup(wire::OperationGet {
                 project_id: current.view.project_id.clone(),
@@ -1537,6 +1537,7 @@ while True:
         );
         let query = owner.reply("operations.get",json!({"operation_id":operation,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
         assert_eq!(query["operation_id"], sent["params"]["operation_id"]);
+        assert!(matches!(smol::block_on(lookup), Err(wire::Kind::OutcomeUnknown)));
         Ok(())
     }
 

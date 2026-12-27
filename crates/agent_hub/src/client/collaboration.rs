@@ -773,6 +773,64 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn example<T: serde::de::DeserializeOwned>(id: &str, field: &str) -> Result<T> {
+        for line in
+            include_str!("../../../../ferron/tests/fixtures/agent-hub/g06/examples.jsonl").lines()
+        {
+            let frame: serde_json::Value = serde_json::from_str(line)?;
+            if frame.get("id").and_then(|value| value.as_str()) == Some(id)
+                && let Some(data) = frame.get(field)
+            {
+                return Ok(serde_json::from_value(data.clone())?);
+            }
+        }
+        anyhow::bail!("Missing example")
+    }
+
+    #[test]
+    fn lost_collaboration_commands_require_same_profile_directory_and_target() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        for path in [home.path(), other.path()] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let root = home.path().join("shop");
+        let sibling = other.path().join("shop");
+        std::fs::create_dir(&root)?;
+        std::fs::create_dir(&sibling)?;
+        let renewed = Endpoint::isolated("test", home.path())?;
+        let foreign = Endpoint::isolated("test", other.path())?;
+        let directory = renewed.guard(&root)?;
+        for (id, command) in [
+            ("2", Write::Assign(example("2", "params")?)),
+            ("4", Write::Opinion(example("4", "params")?)),
+            ("6", Write::Save(example("6", "params")?)),
+            ("8", Write::Delete(example("8", "params")?)),
+        ] {
+            let item = Outstanding {
+                endpoint: Endpoint::isolated("test", home.path())?,
+                directory: renewed.guard(&root)?,
+                root: root.clone(),
+                command,
+            };
+            let target = item.command.target();
+            assert!(item.matches(&renewed, &directory, &root, target));
+            assert!(!item.matches(&foreign, &directory, &root, target));
+            assert!(!item.matches(&renewed, &renewed.guard(&sibling)?, &sibling, target));
+            assert!(!item.matches(&renewed, &directory, &root, (target.0, "other")));
+            let mut rebound = item.command.clone();
+            rebound.rebind(hub_protocol::ProjectId("new".into()));
+            assert_eq!(item.command.id(), rebound.id());
+            if target.0 == Feature::Templates {
+                let mut change: wire::Change = example(id, "result")?;
+                item.command.verify_change(&change)?;
+                change.operation_id = OperationId(Uuid::new_v4());
+                assert!(item.command.verify_change(&change).is_err());
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn template_material_cannot_cross_sessions() {
         let origin = Uuid::new_v4();
