@@ -400,6 +400,30 @@ impl Render for GitLog {
                 .border_b_1()
                 .border_color(cx.theme().colors().border_variant)
                 .child(Label::new(UiLanguage::label(cx, "Git Log")))
+                .when(crate::hub_git_enabled(cx), |row| {
+                    let root = repo.work_directory_abs_path.to_path_buf();
+                    row.child(
+                        Button::new("hub-explain", UiLanguage::label(cx, "Hub: Explain commit"))
+                            .tab_index(0isize)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(commit) = this
+                                    .graph
+                                    .as_ref()
+                                    .and_then(|graph| graph.read(cx).selected_commit_sha)
+                                {
+                                    window.dispatch_action(
+                                        Box::new(workspace::ferron::HubSources::Git {
+                                            root: root.clone(),
+                                            request: workspace::ferron::GitRequest::Explain(
+                                                commit.to_string(),
+                                            ),
+                                        }),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                })
                 .child(
                     Button::new("branches", UiLanguage::label(cx, "Branches"))
                         .toggle_state(self.show_tree)

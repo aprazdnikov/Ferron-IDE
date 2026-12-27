@@ -397,6 +397,10 @@ impl CommitModal {
                 window.dispatch_action(zed_actions::git::Branch.boxed_clone(), cx);
             }));
 
+        let hub_root = active_repo
+            .as_ref()
+            .filter(|_| crate::hub_git_enabled(cx))
+            .map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf());
         let branch_picker = PopoverMenu::new("popover-button")
             .menu(move |window, cx| {
                 Some(branch_picker::popover(
@@ -443,6 +447,28 @@ impl CommitModal {
                             .overflow_x_hidden()
                             .child(branch_picker),
                     )
+                    .when_some(hub_root, |row, root| {
+                        let request = workspace::ferron::GitRequest::Message;
+                        row.child(
+                            Button::new(
+                                "hub-message",
+                                settings::UiLanguage::label(cx, request.label()),
+                            )
+                            .tab_index(0isize)
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let action = workspace::ferron::HubSources::Git {
+                                        root: root.clone(),
+                                        request: request.clone(),
+                                    };
+                                    cx.emit(DismissEvent);
+                                    window.defer(cx, move |window, cx| {
+                                        window.dispatch_action(Box::new(action), cx)
+                                    });
+                                },
+                            )),
+                        )
+                    })
                     .children(generate_commit_message)
                     .children(co_authors),
             )

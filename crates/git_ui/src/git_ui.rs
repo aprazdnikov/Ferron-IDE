@@ -5,6 +5,26 @@ use editor::{Editor, actions::DiffClipboardWithSelectionData};
 use workspace::{Toast, notifications::NotificationId};
 
 mod blame_ui;
+
+fn hub_git_button(
+    root: &std::path::Path,
+    request: workspace::ferron::GitRequest,
+    cx: &App,
+) -> Button {
+    let title = request.label();
+    let action = workspace::ferron::HubSources::Git {
+        root: root.to_path_buf(),
+        request,
+    };
+    Button::new(title, settings::UiLanguage::label(cx, title))
+        .tab_index(0isize)
+        .label_size(LabelSize::Small)
+        .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
+}
+
+fn hub_git_enabled(cx: &App) -> bool {
+    cfg!(target_os = "linux") && workspace::ferron::hub_enabled(cx)
+}
 pub mod clone;
 
 use git::{

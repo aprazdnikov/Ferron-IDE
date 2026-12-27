@@ -508,6 +508,10 @@ pub fn project_badge(name: Option<&str>, window: &Window, cx: &App) -> Option<gp
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(no_json, no_register)]
 pub enum HubSources {
+    Git {
+        root: std::path::PathBuf,
+        request: GitRequest,
+    },
     Failure {
         problems: Vec<(Problem, String)>,
         entry: usize,
@@ -523,6 +527,30 @@ pub enum HubSources {
     },
     Files(Vec<project::ProjectPath>),
     Problems(Vec<HubProblem>),
+}
+
+#[derive(Clone, PartialEq)]
+pub enum GitRequest {
+    Review { staged: bool, paths: Vec<String> },
+    Message,
+    Explain(String),
+    Branch(String),
+    Conflicts,
+    History { commit: String, path: String },
+}
+
+impl GitRequest {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Review { staged: true, .. } => "Hub: Review staged",
+            Self::Review { staged: false, .. } => "Hub: Review unstaged",
+            Self::Message => "Hub: Suggest message",
+            Self::Explain(_) => "Hub: Explain commit",
+            Self::Branch(_) => "Hub: Review branch",
+            Self::Conflicts => "Hub: Suggest resolutions",
+            Self::History { .. } => "Hub: Investigate file history",
+        }
+    }
 }
 
 pub fn hub_enabled(cx: &App) -> bool {

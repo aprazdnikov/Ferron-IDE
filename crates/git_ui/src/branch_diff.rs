@@ -793,6 +793,16 @@ impl Render for BranchDiffToolbar {
         let is_ai_enabled = AgentSettings::get_global(cx).enabled(cx);
 
         let show_review_button = !is_multibuffer_empty && is_ai_enabled;
+        let hub_review = repository
+            .as_ref()
+            .filter(|_| crate::hub_git_enabled(cx))
+            .map(|repo| {
+                crate::hub_git_button(
+                    &repo.read(cx).work_directory_abs_path,
+                    workspace::ferron::GitRequest::Branch(base_ref.to_string()),
+                    cx,
+                )
+            });
 
         h_flex()
             .my_neg_1()
@@ -800,6 +810,7 @@ impl Render for BranchDiffToolbar {
             .gap_1p5()
             .flex_wrap()
             .justify_between()
+            .children(hub_review)
             .when(!is_multibuffer_empty, |this| {
                 this.child(DiffStat::new(
                     "branch-diff-stat",

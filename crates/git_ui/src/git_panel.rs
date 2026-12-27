@@ -7400,6 +7400,27 @@ impl GitPanel {
         Some(
             h_flex()
                 .debug_selector(|| "git-panel-changes-header".into())
+                .when(crate::hub_git_enabled(cx) && !is_branch_mode, |header| {
+                    let paths: Vec<_> = self
+                        .effective_repo_paths()
+                        .into_iter()
+                        .map(|path| path.as_unix_str().to_owned())
+                        .collect();
+                    header.when_some(self.active_repository.as_ref(), |header, repository| {
+                        let root = &repository.read(cx).work_directory_abs_path;
+                        header.children([true, false].into_iter().map(|staged| {
+                            crate::hub_git_button(
+                                root,
+                                workspace::ferron::GitRequest::Review {
+                                    staged,
+                                    paths: paths.clone(),
+                                },
+                                cx,
+                            )
+                            .disabled(paths.is_empty())
+                        }))
+                    })
+                })
                 .min_h(Tab::container_height(cx))
                 .w_full()
                 .pl_1()

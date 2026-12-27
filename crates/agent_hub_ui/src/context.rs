@@ -68,6 +68,7 @@ pub(crate) struct DiagnosticStamp {
 
 #[derive(Clone)]
 pub(crate) enum LocalSource {
+    Git(std::sync::Arc<crate::git_context::Snapshot>),
     File(agent_hub::memory::ImportedFile),
     Problem(workspace::ferron::HubProblem, DiagnosticStamp),
     Test(
@@ -153,6 +154,11 @@ pub(crate) struct ContextDraft {
 impl ContextDraft {
     pub fn stale_file(&self) -> Option<&str> {
         self.fragments.iter().find_map(|fragment| {
+            if let Some(LocalSource::Git(git)) = &fragment.local
+                && !git.current()
+            {
+                return Some("Git");
+            }
             if let Some(LocalSource::File(file)) = &fragment.local
                 && !file.current()
             {

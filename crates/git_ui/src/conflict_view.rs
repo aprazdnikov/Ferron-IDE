@@ -650,6 +650,15 @@ impl Render for MergeConflictIndicator {
             .rounded_sm()
             .border_1()
             .border_color(border_color)
+            .when(crate::hub_git_enabled(cx), |row| {
+                row.when_some(self.project.read(cx).active_repository(cx), |row, repo| {
+                    row.child(crate::hub_git_button(
+                        &repo.read(cx).work_directory_abs_path,
+                        workspace::ferron::GitRequest::Conflicts,
+                        cx,
+                    ))
+                })
+            })
             .child(
                 ButtonLike::new("update-button")
                     .tab_index(0isize)

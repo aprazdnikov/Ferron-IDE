@@ -1221,7 +1221,14 @@ impl Board {
         });
         let mut body = v_flex()
             .when_some(draft.stale_file.as_ref(), |body, path| {
-                body.child(Label::new(format!("{} · {path}", label(CHANGED))).color(Color::Error))
+                body.child(
+                    Label::new(if path == "Git" {
+                        label("Git source changed. Exclude it and add it again.").to_owned()
+                    } else {
+                        format!("{} · {path}", label(CHANGED))
+                    })
+                    .color(Color::Error),
+                )
             })
             .flex_none()
             .gap_2()
@@ -1835,6 +1842,33 @@ impl Board {
         let mut fragments = Vec::new();
         let mut provenance = Vec::new();
         match sources {
+            HubSources::Git { root, request } => {
+                if root != std::path::Path::new(&snapshot.project.canonical_root) {
+                    return Err(INVALID_SELECTION);
+                }
+                if matches!(&request,workspace::ferron::GitRequest::Review {paths,..} if paths.is_empty())
+                {
+                    return Err("Select changed files in this repository");
+                }
+                let command = settings::UiLanguage::label(cx, request.label()).to_owned();
+                let task = cx.background_spawn(async move {
+                    crate::git_context::Snapshot::capture(root, request)
+                });
+                self.busy = true;
+                cx.spawn_in(window,async move |this,cx|{
+                    let result=task.await;
+                    this.update_in(cx,|board,window,cx|{
+                        board.busy=false;
+                        board.message=result.map_err(|_|"Git data unavailable or unsafe. Check the selection, paths and size.").and_then(|git|{
+                            let text=git.text.clone();
+                            let origin=Origin::Command {command,exit_code:Some(0),redacted:false,truncated:false,build_system:None,stack:None};
+                            board.append_sources(snapshot,id,vec![(origin,text)],vec![Some(crate::context::LocalSource::Git(Arc::new(git)))],window,cx)
+                        }).err();
+                        cx.notify();
+                    }).log_err();
+                }).detach();
+                return Ok(());
+            }
             HubSources::Files(paths) => {
                 if paths.len() > 16 {
                     return Err(TOO_LONG);
@@ -2214,7 +2248,10 @@ impl Board {
                         tests.push((request, original.clone(), target));
                     }
                 }
-                Some(crate::context::LocalSource::File(_)) | None => {}
+                Some(
+                    crate::context::LocalSource::Git(_) | crate::context::LocalSource::File(_),
+                )
+                | None => {}
             }
         }
         if !problems.is_empty() || !tests.is_empty() {

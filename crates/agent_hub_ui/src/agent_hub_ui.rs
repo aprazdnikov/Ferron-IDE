@@ -2,6 +2,8 @@
 mod review;
 #[cfg(target_os = "linux")]
 mod context;
+#[cfg(target_os = "linux")]
+mod git_context;
 mod memory;
 #[cfg(target_os = "linux")]
 mod subscription;

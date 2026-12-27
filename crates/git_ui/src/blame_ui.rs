@@ -596,12 +596,23 @@ fn deploy_blame_entry_context_menu(
         .read(cx)
         .blame()
         .and_then(|blame| blame.read(cx).highlighted_sha());
+    let history = crate::hub_git_enabled(cx).then(|| workspace::ferron::HubSources::Git {
+        root: repository.read(cx).work_directory_abs_path.to_path_buf(),
+        request: workspace::ferron::GitRequest::History {
+            commit: blame_entry.sha.to_string(),
+            path: blame_entry.filename.clone(),
+        },
+    });
+    let history_label = settings::UiLanguage::label(cx, "Hub: Investigate file history");
     let context_menu = ContextMenu::build(window, cx, move |menu, _, _| {
         let sha = format!("{}", blame_entry.sha);
         let blame_revision = blame_entry.revision_target(highlighted_sha);
         let blame_previous_revision = blame_entry.previous_revision_target();
         let has_blame_targets = blame_revision.is_some() || blame_previous_revision.is_some();
         menu.on_blur_subscription(Subscription::new(|| {}))
+            .when_some(history, |menu, action| {
+                menu.action(history_label, Box::new(action))
+            })
             .entry("Copy Commit SHA", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()));
             })
