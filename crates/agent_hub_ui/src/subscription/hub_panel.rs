@@ -1085,6 +1085,7 @@ fn lists_count_tasks_requests_and_latest_non_archived_results() -> anyhow::Resul
 #[cfg(all(test, feature = "ferron-tests"))]
 #[gpui::test]
 async fn separate_windows_and_panel_focus(cx: &mut gpui::TestAppContext) {
+    use gpui::UpdateGlobal;
     use project::{FakeFs, Project};
     cx.update(|cx| {
         let store = SettingsStore::test(cx);
@@ -1094,6 +1095,18 @@ async fn separate_windows_and_panel_focus(cx: &mut gpui::TestAppContext) {
         project::DisableAiSettings::register(cx);
         crate::init(cx);
     });
+    let configure = |enabled: bool, cx: &mut App| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_user_settings(
+                    &format!(r#"{{"disable_ai":false,"agent_hub":{{"enabled":{enabled}}}}}"#),
+                    cx,
+                )
+                .expect("test preferences");
+        });
+    };
+    cx.update(|cx| configure(true, cx));
+    let mut owners = Vec::new();
     let mut sources = Vec::new();
     for _ in 0..2 {
         let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
@@ -1147,6 +1160,21 @@ async fn separate_windows_and_panel_focus(cx: &mut gpui::TestAppContext) {
         window_context.run_until_parked();
         window_context
             .update(|window, cx| assert!(!hub.read(cx).focus.contains_focused(window, cx)));
+        owners.push(owner);
     }
     assert_ne!(sources.first(), sources.last());
+    cx.update(|cx| configure(false, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        for owner in &owners {
+            assert!(owner.read(cx).panel::<HubPanel>(cx).is_none());
+        }
+    });
+    cx.update(|cx| configure(true, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        for owner in owners {
+            assert!(owner.read(cx).panel::<HubPanel>(cx).is_some());
+        }
+    });
 }
