@@ -32,6 +32,8 @@ pub(super) struct Tab {
     busy: bool,
     message: Option<&'static str>,
     scopes: Vec<Scope>,
+    saved: Vec<uuid::Uuid>,
+    checked: Option<uuid::Uuid>,
     parent: gpui::WeakEntity<super::hub_panel::HubPanel>,
 }
 #[derive(Clone, Copy)]
@@ -42,6 +44,7 @@ enum Action {
     View(usize),
     Confirm,
     Recover,
+    Publication(uuid::Uuid, bool),
     Select(usize),
     Review,
     Stop,
@@ -85,9 +88,13 @@ impl Tab {
             busy: false,
             message: None,
             scopes: vec![],
+            saved: vec![],
+            checked: None,
         }
     }
     fn clear(&mut self) {
+        self.saved.clear();
+        self.checked = None;
         self.session = None;
         self.jobs.clear();
         self.detail = None;
@@ -219,6 +226,8 @@ impl Tab {
             let result: Result<_> = cx
                 .background_spawn(async move {
                     let mut scopes = None;
+                    let mut saved = Vec::new();
+                    let mut checked = None;
                     if matches!(action, Action::Discover) {
                         scopes = Some(Scope::discover(&endpoint?)?);
                         session = None;
@@ -238,7 +247,21 @@ impl Tab {
                             }
                             _ => None,
                         };
+                        if let Action::Publication(id, finish) = action {
+                            use agent_hub::client::journal::Outcome;
+                            let result = client.check_publication(id, finish);
+                            if !finish {
+                                checked = Some((id, match result {
+                                    Ok(Some(Outcome::Confirmed)) => "Original receipt verified. No action was repeated.",
+                                    Ok(Some(Outcome::Accepted)) => "Publication accepted. Delivery is uncertain. Check GitLab manually.",
+                                    _ => "Receipt not verified. Check access and the original result manually. Do not retry the action.",
+                                }));
+                            } else {
+                                result?;
+                            }
+                        }
                         jobs = client.list()?;
+                        saved = client.saved_publications()?;
                         if matches!(action, Action::Confirm) && receipt.is_none() {
                             detail = selected;
                         } else if let Some(id) = receipt
@@ -257,16 +280,21 @@ impl Tab {
                             })?);
                         }
                     }
-                    Result::Ok((session, scopes, jobs, detail, receipt))
+                    Result::Ok((session, scopes, jobs, detail, receipt, saved, checked))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 if this.current(cx) {
                     match result {
-                        Ok((session, scopes, jobs, detail, receipt)) => {
+                        Ok((session, scopes, jobs, detail, receipt, saved, checked)) => {
                             this.session = session;
                             this.jobs = jobs;
+                            this.saved = saved;
+                            if let Some((id, message)) = checked {
+                                this.checked = Some(id);
+                                this.message = Some(message);
+                            }
                             let refused = matches!(action, Action::Confirm) && receipt.is_none();
                             if let Some(mut old) = previous
                                 && let Some(new) = &detail
@@ -437,6 +465,23 @@ impl Render for Tab {
                 "Refresh GitLab results",
                 Action::Refresh,
             ));
+            for &id in &self.saved {
+                body = body
+                    .child(tr("Unfinished operation. It may not have been sent."))
+                    .child(id.to_string())
+                    .child(button(
+                        format!("check-{id}"),
+                        "Check receipt",
+                        Action::Publication(id, false),
+                    ));
+                if self.checked == Some(id) {
+                    body = body.child(button(
+                        format!("finish-{id}"),
+                        "Finish manual review",
+                        Action::Publication(id, true),
+                    ));
+                }
+            }
             if let Ok(Some((scope, id))) = &pending {
                 body = body.child(id.to_string()).child(tr(scope_label(*scope)));
                 if *scope == session.scope() {

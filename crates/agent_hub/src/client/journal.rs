@@ -509,7 +509,7 @@ impl Record {
         );
         Ok(())
     }
-    fn gitlab(
+    pub(super) fn gitlab(
         &self,
         connection: &mut super::connection::Connection,
         project: hub_protocol::ProjectId,

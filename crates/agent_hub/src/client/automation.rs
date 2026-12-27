@@ -57,17 +57,7 @@ pub(super) fn valid_target(job: &Job, root: &Path) -> bool {
         "failed_pipeline" => "pipelines",
         _ => return false,
     };
-    let Some(host) = job.host.strip_prefix("https://").or_else(|| {
-        job.host.strip_prefix("http://").filter(|authority| {
-            authority.starts_with("localhost:") || authority.starts_with("127.0.0.1:")
-        })
-    }) else {
-        return false;
-    };
-    !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+    gitlab_host(&job.host)
         && job.repository.split('/').all(|segment| {
             !matches!(segment, "" | "." | "..")
                 && segment
@@ -113,18 +103,7 @@ pub fn permitted(scope: Scope, job: &Job, method: &str) -> bool {
     if !job.verified
         || job.stale
         || !matches!(job.policy.as_str(), "manual" | "automatic" | "local")
-        || !matches!(
-            job.status.as_str(),
-            "pending"
-                | "queued"
-                | "running"
-                | "review"
-                | "publishing"
-                | "done"
-                | "skipped"
-                | "cancelled"
-                | "failed"
-        )
+        || !ci_status(&job.status)
         || !job.allowed_actions.iter().any(|name| name == method)
     {
         return false;
@@ -145,14 +124,7 @@ pub fn permitted(scope: Scope, job: &Job, method: &str) -> bool {
             scope == Scope::Manage
                 && matches!(job.status.as_str(), "pending" | "queued" | "running")
         }
-        "automation.create_task" => {
-            scope == Scope::Manage
-                && job.kind == "failed_pipeline"
-                && matches!(
-                    job.status.as_str(),
-                    "pending" | "failed" | "review" | "done"
-                )
-        }
+        "automation.create_task" => scope == Scope::Manage && job.kind == "failed_pipeline",
         _ => false,
     }
 }
@@ -398,6 +370,54 @@ impl Session {
     pub fn scope(&self) -> Scope {
         self.scope
     }
+    pub fn saved_publications(&self) -> Result<Vec<uuid::Uuid>> {
+        self.check()?;
+        if self.scope != Scope::Publish {
+            return Ok(Vec::new());
+        }
+        let store =
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?;
+        Ok(store
+            .unfinished()?
+            .into_iter()
+            .filter(|record| record.action == super::journal::Action::Publish)
+            .map(|record| record.id)
+            .collect())
+    }
+
+    pub fn check_publication(
+        &mut self,
+        id: uuid::Uuid,
+        finish: bool,
+    ) -> Result<Option<super::journal::Outcome>> {
+        self.check()?;
+        ensure!(self.scope == Scope::Publish, "Publication access required");
+        let store =
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?;
+        let record = store
+            .unfinished()?
+            .into_iter()
+            .find(|record| record.id == id && record.action == super::journal::Action::Publish)
+            .context("Missing publication")?;
+        if finish {
+            self.list()?;
+            self.check()?;
+            store.remove(&record)?;
+            return Ok(None);
+        }
+        ensure!(
+            self.connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|name| name == "automation.receipt"),
+            "Receipt unavailable"
+        );
+        let result = record.gitlab(&mut self.connection, self.project.clone(), &self.root)?;
+        self.check()?;
+        Ok(Some(result))
+    }
+
     pub fn list(&mut self) -> Result<Vec<Job>> {
         self.check()?;
         let result = self
@@ -884,6 +904,47 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn mixed_catalog_hosts_and_ci_actions() -> Result<()> {
+        assert_eq!(
+            Scope::Publish.actions(),
+            ["tasks.read", "automation.read", "automation.publish"]
+        );
+        for host in [
+            "https://git.example/group",
+            "http://localhost",
+            "http://[::1]:8080",
+            "http://127.0.0.1",
+        ] {
+            for mut job in [example("2")?, example("5")?] {
+                job.url = job.url.replacen(&job.host, host, 1);
+                job.host = host.into();
+                assert!(valid_target(&job, Path::new("/lab/demo")));
+                assert!(!valid_target(&job, Path::new("/other")));
+                job.url.push('1');
+                assert!(!valid_target(&job, Path::new("/lab/demo")));
+            }
+        }
+        for host in [
+            "https://user@git.example",
+            "http://git.example",
+            "https://git.example/../x",
+        ] {
+            assert!(!gitlab_host(host));
+        }
+        let mut job = example("5")?;
+        for status in ["running", "skipped", "queued", "cancelled", "publishing"] {
+            job.status = status.into();
+            assert!(permitted(Scope::Manage, &job, "automation.create_task"));
+        }
+        job.stale = true;
+        assert!(!permitted(Scope::Manage, &job, "automation.create_task"));
+        job.stale = false;
+        job.allowed_actions.clear();
+        assert!(!permitted(Scope::Manage, &job, "automation.create_task"));
+        Ok(())
+    }
+
     #[test]
     fn ci_creates_draft_only() -> Result<()> {
         use hub_protocol::Method;
