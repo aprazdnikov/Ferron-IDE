@@ -98,6 +98,7 @@ pub(super) struct Subscription {
     profile: Option<PathBuf>,
     settings: AgentHubSettingsContent,
     session: Option<Session>,
+    collaboration_receipts: agent_hub::client::collaboration::Receipts,
     // Session replacement also replaces the pinned profile and directory handles.
     pending_creation: Option<task_board::PendingCreation>,
     context_drafts:
@@ -245,6 +246,7 @@ impl Subscription {
             profile,
             settings,
             session: None,
+            collaboration_receipts: Default::default(),
             bookmarks: Default::default(),
             pending_creation: None,
             context_drafts: Default::default(),

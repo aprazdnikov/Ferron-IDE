@@ -77,7 +77,17 @@ pub struct Session {
     valid: Arc<AtomicBool>,
     proposal: Option<(wire::Preview, wire::Plan)>,
     pending: Option<Write>,
+    receipts: Receipts,
 }
+#[derive(Clone, Default)]
+pub struct Receipts(Arc<std::sync::Mutex<Vec<Outstanding>>>);
+struct Outstanding {
+    endpoint: Endpoint,
+    directory: Directory,
+    root: PathBuf,
+    command: Write,
+}
+#[derive(Clone)]
 enum Write {
     Assign(wire::Assign),
     Opinion(wire::SecondOpinion),
@@ -85,6 +95,54 @@ enum Write {
     Delete(wire::Delete),
 }
 
+impl Write {
+    fn id(&self) -> Uuid {
+        match self {
+            Self::Assign(request) => request.operation_id.0,
+            Self::Opinion(request) => request.operation_id.0,
+            Self::Save(request) => request.operation_id.0,
+            Self::Delete(request) => request.operation_id.0,
+        }
+    }
+    fn target(&self) -> (Feature, &str) {
+        match self {
+            Self::Assign(request) => (Feature::Handoff, &request.preview.task_id),
+            Self::Opinion(request) => (Feature::Handoff, &request.preview.task_id),
+            Self::Save(_) | Self::Delete(_) => (Feature::Templates, ""),
+        }
+    }
+    fn rebind(&mut self, project: hub_protocol::ProjectId) {
+        match self {
+            Self::Assign(request) => request.preview.project_id = project,
+            Self::Opinion(request) => request.preview.project_id = project,
+            Self::Save(request) => request.project_id = project,
+            Self::Delete(request) => request.project_id = project,
+        }
+    }
+    fn verify_change(&self, change: &wire::Change) -> Result<()> {
+        use hub_protocol::Method;
+        match self {
+            Self::Save(command) => command.check(change),
+            Self::Delete(command) => command.check(change),
+            _ => bail!("Missing template operation"),
+        }
+        .map_err(|_| anyhow::anyhow!("Template receipt mismatch"))
+    }
+}
+impl Outstanding {
+    fn matches(
+        &self,
+        endpoint: &Endpoint,
+        directory: &Directory,
+        root: &Path,
+        target: (Feature, &str),
+    ) -> bool {
+        self.command.target() == target
+            && self.root == root
+            && self.endpoint.same_profile(endpoint)
+            && self.directory.same_directory(directory)
+    }
+}
 impl Session {
     pub fn open(
         endpoint: Endpoint,
@@ -109,9 +167,67 @@ impl Session {
             proposal: None,
             scope: Uuid::new_v4(),
             pending: None,
+            receipts: Receipts::default(),
         };
         session.refresh(feature)?;
         Ok(session)
+    }
+    pub fn attach_receipts(&mut self, receipts: Receipts, task: &str) -> Result<()> {
+        self.check(self.feature)?;
+        let mut pending = receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?
+            .iter()
+            .find(|item| {
+                item.matches(
+                    &self.endpoint,
+                    &self.directory,
+                    &self.root,
+                    (self.feature, task),
+                )
+            })
+            .map(|item| item.command.clone());
+        if let Some(command) = &mut pending {
+            command.rebind(self.project.project_id.clone());
+        }
+        self.pending = pending;
+        self.receipts = receipts;
+        Ok(())
+    }
+    fn register(&mut self, command: Write) -> Result<()> {
+        let mut items = self
+            .receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
+        ensure!(
+            !items.iter().any(|item| item.matches(
+                &self.endpoint,
+                &self.directory,
+                &self.root,
+                command.target()
+            )),
+            "Reconcile first"
+        );
+        items.push(Outstanding {
+            endpoint: self.endpoint.clone(),
+            directory: self.directory.clone(),
+            root: self.root.clone(),
+            command: command.clone(),
+        });
+        self.pending = Some(command);
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        let id = self.unresolved().context("No receipt")?;
+        self.receipts
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Receipt lock"))?
+            .retain(|item| item.command.id() != id);
+        self.pending = None;
+        Ok(())
     }
     fn check(&self, feature: Feature) -> Result<()> {
         self.endpoint.validate()?;
@@ -341,14 +457,14 @@ impl Session {
             plan.rules_revision.0,
             Checks::Template(plan.template.verification),
         )?;
-        self.pending = Some(Write::Save(wire::Save {
+        self.register(Write::Save(wire::Save {
             project_id: self.project.project_id.clone(),
             operation_id: OperationId(Uuid::new_v4()),
             expected_revision: plan.revision,
             rules_revision: plan.rules_revision,
             template: plan.template,
-        }));
-        self.reconcile_template()
+        }))?;
+        self.submit_template()
     }
     pub fn delete(&mut self, version: &Version) -> Result<wire::Change> {
         version.check(self.scope)?;
@@ -357,15 +473,43 @@ impl Session {
             self.pending.is_none() && !version.builtin && version.template.is_some(),
             "Unavailable"
         );
-        self.pending = Some(Write::Delete(wire::Delete {
+        self.register(Write::Delete(wire::Delete {
             project_id: self.project.project_id.clone(),
             operation_id: OperationId(Uuid::new_v4()),
             expected_revision: version.revision,
             template_id: version.template_id.clone(),
-        }));
-        self.reconcile_template()
+        }))?;
+        self.submit_template()
+    }
+    pub fn can_read_receipt(&self) -> bool {
+        self.feature != Feature::Templates
+            || self
+                .connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|name| name == "templates.receipt")
     }
     pub fn reconcile_template(&mut self) -> Result<wire::Change> {
+        self.refresh(Feature::Templates)?;
+        ensure!(self.can_read_receipt(), "Receipt lookup unavailable");
+        let command = self
+            .pending
+            .as_ref()
+            .context("Missing template operation")?;
+        let change = self
+            .connection
+            .client
+            .call(wire::TemplateReceipt {
+                project_id: self.project.project_id.clone(),
+                operation_id: OperationId(command.id()),
+            })
+            .map_err(template_error)?;
+        command.verify_change(&change)?;
+        self.finish()?;
+        Ok(change)
+    }
+    fn submit_template(&mut self) -> Result<wire::Change> {
         self.check(Feature::Templates)?;
         if self.connection.client.view().is_none() {
             self.refresh(Feature::Templates)?;
@@ -376,7 +520,7 @@ impl Session {
             _ => bail!("Missing template operation"),
         };
         if result.is_ok() || result.as_ref().is_err_and(rejected) {
-            self.pending = None;
+            self.finish()?;
         }
         result.map_err(template_error)
     }
@@ -537,12 +681,7 @@ impl Session {
         Ok(plan)
     }
     pub fn unresolved(&self) -> Option<Uuid> {
-        self.pending.as_ref().map(|command| match command {
-            Write::Assign(request) => request.operation_id.0,
-            Write::Opinion(request) => request.operation_id.0,
-            Write::Save(request) => request.operation_id.0,
-            Write::Delete(request) => request.operation_id.0,
-        })
+        self.pending.as_ref().map(Write::id)
     }
     pub fn confirm(&mut self, preview_id: &str) -> Result<String> {
         let (request, plan) = self.proposal.take().context("Preview required")?;
@@ -567,16 +706,16 @@ impl Session {
         let result = if assign {
             let command = wire::Assign::new(request, &plan, operation)
                 .map_err(|_| anyhow::anyhow!("Assignment unavailable"))?;
-            self.pending = Some(Write::Assign(command.clone()));
+            self.register(Write::Assign(command.clone()))?;
             self.connection.client.call(command)
         } else {
             let command = wire::SecondOpinion::new(request, &plan, operation)
                 .map_err(|_| anyhow::anyhow!("Second opinion unavailable"))?;
-            self.pending = Some(Write::Opinion(command.clone()));
+            self.register(Write::Opinion(command.clone()))?;
             self.connection.client.call(command)
         };
         if result.as_ref().is_err_and(rejected) {
-            self.pending = None;
+            self.finish()?;
         }
         self.verify_result(result.map_err(failure)?)
     }
@@ -588,7 +727,7 @@ impl Session {
                 && card.task.revision.0 >= receipt.task.revision.0,
             "Receipt mismatch"
         );
-        self.pending = None;
+        self.finish()?;
         Ok(receipt.task.task_id)
     }
     pub fn recover(&mut self) -> Result<String> {
@@ -617,12 +756,9 @@ impl Session {
         );
         let project = fresh.project.project_id.clone();
         fresh.pending = self.pending.take();
-        match &mut fresh.pending {
-            Some(Write::Assign(command)) => command.preview.project_id = project,
-            Some(Write::Opinion(command)) => command.preview.project_id = project,
-            Some(Write::Save(command)) => command.project_id = project,
-            Some(Write::Delete(command)) => command.project_id = project,
-            None => {}
+        fresh.receipts = self.receipts.clone();
+        if let Some(command) = &mut fresh.pending {
+            command.rebind(project);
         }
         *self = fresh;
         Ok(())

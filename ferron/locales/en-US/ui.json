@@ -3088,6 +3088,7 @@
   "ui-hub-g06-access-expired-draft-retained-preview-again-after-gran": "Access expired. Draft retained. Preview again after granting access.",
   "ui-hub-g06-template-changed-refresh-and-compare-with-your-draft": "Template changed. Refresh and compare with your draft.",
   "ui-hub-g06-unavailable-or-changed-check-access-rules-and-revision": "Unavailable or changed. Check access, rules and revision. Draft retained.",
+  "ui-hub-g06-manual-receipt": "Receipt lookup unavailable. Compare the template catalog manually. Do not repeat the write.",
   "ui-hub-g06-grant-access-and-reconcile": "Grant access and reconcile",
   "ui-hub-g06-back-to-task": "Back to task",
   "ui-hub-g06-request-access-again": "Request access again",

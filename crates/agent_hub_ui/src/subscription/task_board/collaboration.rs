@@ -522,6 +522,7 @@ impl Board {
             _ => return Ok(()),
         };
         let mut session = form.session.take();
+        let receipts = self.source.read(cx).collaboration_receipts.clone();
         let valid = form.valid.clone();
         let resume = if let Some(chat) = self.chats.get(&id) {
             chat.bookmark()?
@@ -535,7 +536,9 @@ impl Board {
                 .background_spawn(async move {
                     let result = (|| {
                         if session.is_none() {
-                            session = Some(Session::open(endpoint, &root, valid, feature)?);
+                            let mut fresh = Session::open(endpoint, &root, valid, feature)?;
+                            fresh.attach_receipts(receipts, &id)?;
+                            session = Some(fresh);
                         } else if regrant || matches!(job, Job::Recover) {
                             session
                                 .as_mut()
@@ -674,7 +677,20 @@ impl Board {
         }
         if let Some(operation) = form.session.as_ref().and_then(Session::unresolved) {
             body = body.child(Label::new(operation.to_string()));
-            button!(Click::Recover, tr("Grant access and reconcile"), false);
+            if form.session.as_ref().is_some_and(Session::can_read_receipt) {
+                button!(Click::Recover, tr("Grant access and reconcile"), false);
+            } else {
+                body = body.child(Label::new(tr("Receipt lookup unavailable. Compare the template catalog manually. Do not repeat the write.")));
+                for version in &form.data.catalog {
+                    if let Some(template) = &version.template {
+                        body = body.child(Label::new(format!(
+                            "{} · {} · {}",
+                            version.template_id, version.revision.0, template.instruction
+                        )));
+                    }
+                }
+            }
+            button!(Click::Back, tr("Back to task"), false);
             return body;
         }
         button!(Click::Back, tr("Back to task"), false);

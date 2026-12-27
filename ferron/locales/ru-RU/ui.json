@@ -3088,6 +3088,7 @@
   "ui-hub-g06-access-expired-draft-retained-preview-again-after-gran": "Доступ прерван. Черновик сохранён. После разрешения нужен новый просмотр.",
   "ui-hub-g06-template-changed-refresh-and-compare-with-your-draft": "Сценарий изменился. Обновите список и сравните с черновиком.",
   "ui-hub-g06-unavailable-or-changed-check-access-rules-and-revision": "Недоступно или изменилось. Проверьте доступ, правила и редакцию. Черновик сохранён.",
+  "ui-hub-g06-manual-receipt": "Сверка квитанции недоступна. Сравните каталог шаблонов вручную. Не повторяйте запись.",
   "ui-hub-g06-grant-access-and-reconcile": "Разрешить доступ и сверить",
   "ui-hub-g06-back-to-task": "Вернуться к задаче",
   "ui-hub-g06-request-access-again": "Запросить доступ снова",
