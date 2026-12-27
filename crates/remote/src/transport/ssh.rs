@@ -328,7 +328,10 @@ impl MasterProcess {
 
         let mut master_process = util::command::new_command("ssh");
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-master_process.arg("-oLogVerbose=sshconnect.c:verify_host_key():*,sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*");
+        master_process.arg(concat!(
+            "-oLogVerbose=sshconnect.c:verify_host_key():*,",
+            "sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*"
+        ));
         master_process
             .kill_on_drop(true)
             .stdin(Stdio::null())

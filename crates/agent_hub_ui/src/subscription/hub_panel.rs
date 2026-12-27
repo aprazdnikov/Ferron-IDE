@@ -221,6 +221,8 @@ fn attach_selection(
         window.defer(cx, move |window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.overview = false;
+                panel.local_context_unavailable =
+                    panel.live.is_none() && panel.source.read(cx).project.read(cx).is_remote();
                 if let Some((_, board)) = &panel.live {
                     board.update(cx, |board, cx| board.attach_selection(action, window, cx));
                 }
@@ -304,6 +306,7 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             live: None,
             suspended: None,
             overview: false,
+            local_context_unavailable: false,
             #[cfg(feature = "test-client")]
             board: (std::env::var("FERRON_HUB_TEST_CLIENT").as_deref() == Ok("1"))
                 .then(|| cx.new(|cx| crate::task::Board::new(focus.clone(), window, cx))),
@@ -352,6 +355,8 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
                 window.defer(cx, move |window, cx| {
                     panel.update(cx, |panel, cx| {
                         panel.overview = false;
+                        panel.local_context_unavailable = panel.live.is_none()
+                            && panel.source.read(cx).project.read(cx).is_remote();
                         if let Some((_, board)) = &panel.live {
                             board.update(cx, |board, cx| {
                                 board.attach_sources(sources, window, cx);
@@ -432,6 +437,7 @@ pub(super) struct HubPanel {
     decision_grant: FocusHandle,
     _keys: gpui::Subscription,
     overview: bool,
+    local_context_unavailable: bool,
     suspended: Option<Entity<super::task_board::Board>>,
     live: Option<(uuid::Uuid, Entity<super::task_board::Board>)>,
     #[cfg(feature = "test-client")]
@@ -655,6 +661,13 @@ impl Render for HubPanel {
             && enabled(cx)
         {
             return body.child(board.clone());
+        }
+        if self.local_context_unavailable && source.project.read(cx).is_remote() {
+            if source.current(cx).is_ok_and(|snapshot| snapshot.writable) {
+                self.local_context_unavailable = false;
+            } else {
+                body=body.child(Label::new(label("Local Git actions and editor context are unavailable over SSH. Enter the instructions directly in the remote task.")).color(Color::Warning));
+            }
         }
         if let Some((selection, _)) = source.permission(cx)
             && selection.machine != "local"
