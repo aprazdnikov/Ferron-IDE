@@ -256,6 +256,8 @@
   "ui-hub-journal-verified": "Original receipt verified. No action was repeated.",
   "ui-hub-journal-failed": "At least one selected comment failed. Check published links before selecting unsent comments.",
   "ui-hub-journal-reviewed": "Receipt checked. Finish this record after manual review.",
+  "ui-hub-chat-changed": "Attempt changed. Request access for a new chat",
+  "ui-hub-chat-legacy": "Update Agent Hub to load completed chat history.",
   "ui-hub-journal-accepted": "Publication accepted. Delivery is uncertain. Check GitLab manually.",
   "ui-hub-journal-draft": "CI draft recovered. Save it separately.",
   "ui-hub-journal-close": "Close the current form and check the receipt again.",

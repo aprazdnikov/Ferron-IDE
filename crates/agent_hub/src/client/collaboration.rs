@@ -35,10 +35,13 @@ impl Feature {
             Self::Templates => "templates",
         }
     }
-    fn actions(self) -> Vec<String> {
+    fn actions(self, git: bool) -> Vec<String> {
         let mut names = vec!["tasks.read", "tasks.write"];
         if self == Self::Chat {
             names.push("interactions");
+        }
+        if git {
+            names.push("git.prepare");
         }
         names.push(self.name());
         names.into_iter().map(String::from).collect()
@@ -65,7 +68,25 @@ impl<T> Scoped<T> {
 pub type Version = Scoped<wire::Version>;
 pub type TemplatePlan = Scoped<wire::TemplatePlan>;
 
+#[derive(Debug)]
+pub struct ChangedChat;
+impl std::fmt::Display for ChangedChat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Chat attempt changed")
+    }
+}
+impl std::error::Error for ChangedChat {}
+#[derive(Debug)]
+pub struct HistoryUnavailable;
+impl std::fmt::Display for HistoryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Chat history unavailable")
+    }
+}
+impl std::error::Error for HistoryUnavailable {}
+
 pub struct Session {
+    git: bool,
     scope: Uuid,
     endpoint: Endpoint,
     connection: Connection,
@@ -149,13 +170,24 @@ impl Session {
         root: &Path,
         valid: Arc<AtomicBool>,
         feature: Feature,
+        git: bool,
     ) -> Result<Self> {
+        ensure!(
+            !git || feature != Feature::Templates,
+            "Unexpected Git access"
+        );
         let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.extension(feature.name())?;
-        let (project, binding) =
-            grant(&mut connection, root, &directory, &valid, feature.actions())?;
+        let (project, binding) = grant(
+            &mut connection,
+            root,
+            &directory,
+            &valid,
+            feature.actions(git),
+        )?;
         let mut session = Self {
+            git,
             endpoint,
             connection,
             project,
@@ -309,7 +341,12 @@ impl Session {
         self.check(self.feature)?;
         Ok(reply)
     }
-    pub fn chat(&mut self, id: &str, mut resume: Option<super::acp::Bookmark>) -> Result<Chat> {
+    pub fn chat(
+        &mut self,
+        id: &str,
+        mut resume: Option<super::acp::Bookmark>,
+        fresh: bool,
+    ) -> Result<Chat> {
         self.check(Feature::Chat)?;
         let detail = self.task(id)?;
         let view = self
@@ -326,8 +363,8 @@ impl Session {
         ensure!(!self.endpoint.is_remote(), "Local chat required");
         let store =
             super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
-                .chat_store();
-        let recovered = if let Some(store) = &store {
+                .chat_store(detail.backend.as_deref().context("Missing executor")?);
+        let mut recovered = if let Some(store) = &store {
             store.read_chat(id)?
         } else {
             None
@@ -337,6 +374,27 @@ impl Session {
             .iter()
             .map(|attempt| attempt.run.get())
             .max();
+        if fresh {
+            ensure!(
+                current.is_none() && recovered.as_ref().is_none_or(|(_, run)| *run != latest),
+                "Current chat must be preserved"
+            );
+            resume = None;
+            recovered = None;
+        } else if current.is_none() && recovered.as_ref().is_some_and(|(_, run)| *run != latest) {
+            return Err(ChangedChat.into());
+        }
+        if current.is_none()
+            && recovered.as_ref().is_some_and(|(_, run)| run.is_some())
+            && !self
+                .connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|name| name == "acp.history")
+        {
+            return Err(HistoryUnavailable.into());
+        }
         if let Some((session, run)) = &recovered {
             ensure!(
                 *run == latest
@@ -351,8 +409,8 @@ impl Session {
                     "Chat changed"
                 );
             }
-        } else if store.is_some() {
-            ensure!(resume.is_none(), "Chat profile changed");
+        } else if store.is_some() && resume.is_some() {
+            return Err(ChangedChat.into());
         }
         let action = if current.is_some() {
             "acp.resume"
@@ -365,7 +423,10 @@ impl Session {
                 .allowed_actions
                 .iter()
                 .any(|name| name == action)
-                && detail.git_mode.as_deref() == Some("workspace"),
+                && matches!(
+                    (self.git, detail.git_mode.as_deref()),
+                    (false, Some("workspace")) | (true, Some("shared" | "isolated"))
+                ),
             "Chat unavailable"
         );
         let continuation = !detail.attempts.is_empty();
@@ -409,6 +470,7 @@ impl Session {
         } else if let Some(saved) = &mut resume {
             saved.mark_inactive();
         }
+        chat.workspace = detail.git_mode.context("Missing workspace")?;
         chat.store = store;
         chat.resume = resume;
         chat.continuation = continuation;
@@ -687,7 +749,7 @@ pub struct Selection {
 }
 
 impl Session {
-    fn eligible(&mut self, request: &wire::Preview) -> Result<()> {
+    fn eligible(&mut self, request: &wire::Preview) -> Result<String> {
         self.check(Feature::Handoff)?;
         let task = self.task(&request.task_id)?;
         ensure!(
@@ -713,7 +775,19 @@ impl Session {
                 .any(|agent| agent.backend == request.backend),
             "Executor unavailable"
         );
-        self.check(Feature::Handoff)
+        self.check(Feature::Handoff)?;
+        if request.action == "tasks.second_opinion" {
+            return Ok("temporary".into());
+        }
+        let mode = task.git_mode.context("Missing workspace")?;
+        ensure!(
+            matches!(
+                (self.git, mode.as_str()),
+                (false, "workspace") | (true, "shared" | "isolated")
+            ),
+            "Wrong workspace"
+        );
+        Ok(mode)
     }
     pub fn preview(&mut self, selection: Selection) -> Result<wire::Plan> {
         self.proposal = None;
@@ -735,7 +809,7 @@ impl Session {
             runs: selection.runs,
             sources: selection.sources,
         };
-        self.eligible(&request)?;
+        let workspace = self.eligible(&request)?;
         let plan = self
             .connection
             .client
@@ -751,6 +825,11 @@ impl Session {
                 Checks::Project
             },
         )?;
+        ensure!(
+            workspace == plan.execution.workspace
+                && (!self.git || selection.opinion || plan.limitations.len() >= 2),
+            "Checkout changed"
+        );
         self.proposal = Some((request, plan.clone()));
         Ok(plan)
     }
@@ -763,7 +842,10 @@ impl Session {
             self.pending.is_none() && plan.preview_id == preview_id,
             "Preview changed"
         );
-        self.eligible(&request)?;
+        ensure!(
+            self.eligible(&request)? == plan.execution.workspace,
+            "Workspace changed"
+        );
         let assign = request.action == "tasks.assign";
         self.verify(
             &plan.execution,
@@ -822,7 +904,13 @@ impl Session {
             self.root == root && self.directory.matches(root) && valid.load(Ordering::Acquire),
             "Project changed"
         );
-        let mut fresh = Self::open(self.endpoint.clone(), &self.root, valid, self.feature)?;
+        let mut fresh = Self::open(
+            self.endpoint.clone(),
+            &self.root,
+            valid,
+            self.feature,
+            self.git,
+        )?;
         ensure!(
             self.directory.matches(&fresh.root)
                 && self.project.canonical_root == fresh.project.canonical_root,
@@ -965,15 +1053,29 @@ mod tests {
     #[test]
     fn permission_groups_are_independent() {
         assert_eq!(
-            Feature::Chat.actions(),
+            Feature::Chat.actions(true),
+            [
+                "tasks.read",
+                "tasks.write",
+                "interactions",
+                "git.prepare",
+                "acp"
+            ]
+        );
+        assert_eq!(
+            Feature::Handoff.actions(true),
+            ["tasks.read", "tasks.write", "git.prepare", "handoff"]
+        );
+        assert_eq!(
+            Feature::Chat.actions(false),
             ["tasks.read", "tasks.write", "interactions", "acp"]
         );
         assert_eq!(
-            Feature::Handoff.actions(),
+            Feature::Handoff.actions(false),
             ["tasks.read", "tasks.write", "handoff"]
         );
         assert_eq!(
-            Feature::Templates.actions(),
+            Feature::Templates.actions(false),
             ["tasks.read", "tasks.write", "templates"]
         );
     }

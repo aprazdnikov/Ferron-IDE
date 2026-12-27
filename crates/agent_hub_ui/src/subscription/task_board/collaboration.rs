@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum ButtonAction {
     Access(Feature),
+    GitAccess(Feature),
+    FreshChat,
     Back,
     Field(usize),
     Agent(String),
@@ -49,7 +51,7 @@ enum Output {
     Saved(String),
 }
 enum Job {
-    Load,
+    Load(bool),
     Preview(Selection),
     Template(api::Template, u64),
     Confirm(String),
@@ -67,9 +69,9 @@ impl Job {
         language: UiLanguage,
     ) -> Result<Output> {
         Ok(match self {
-            Self::Load => {
+            Self::Load(fresh) => {
                 if feature == Feature::Chat {
-                    let mut chat = session.chat(id, resume)?;
+                    let mut chat = session.chat(id, resume, fresh)?;
                     chat.language = language;
                     let session_id = chat.resume_session();
                     return Ok(Output::Chat(Arc::new(chat), session_id));
@@ -116,6 +118,9 @@ impl Job {
 }
 
 pub(super) struct FormState {
+    git: bool,
+    changed_chat: bool,
+    no_history: bool,
     feature: Feature,
     valid: Arc<AtomicBool>,
     session: Option<Session>,
@@ -245,6 +250,17 @@ impl Board {
                     window,
                     cx,
                 ));
+            if feature != Feature::Templates {
+                body = body.child(route.button(
+                    Control::Collaborate(Click::GitAccess(feature)),
+                    Button::new(
+                        ("git-extension", route.stops.len()),
+                        format!("{label} · + git.prepare"),
+                    ),
+                    window,
+                    cx,
+                ));
+            }
         }
         body
     }
@@ -285,7 +301,7 @@ impl Board {
             root == std::path::Path::new(&snapshot.project.canonical_root),
             "Project changed"
         );
-        if let Click::Access(feature) = action {
+        if let Click::Access(feature) | Click::GitAccess(feature) = action {
             let language = UiLanguage::current(cx);
             let tr = |original: &'static str| language.translate(original);
             let id = if feature == Feature::Templates {
@@ -294,6 +310,9 @@ impl Board {
                 self.card(snapshot).context("No task")?.task_id.clone()
             };
             self.collaboration = Some(FormState {
+                git: matches!(action, Click::GitAccess(_)),
+                changed_chat: false,
+                no_history: false,
                 feature,
                 valid: Arc::new(AtomicBool::new(true)),
                 session: None,
@@ -396,7 +415,10 @@ impl Board {
             form.invalidate();
         }
         let job = match action {
-            Click::Access(_) | Click::Refresh | Click::Regrant => Job::Load,
+            Click::Access(_) | Click::GitAccess(_) | Click::Refresh | Click::Regrant => {
+                Job::Load(false)
+            }
+            Click::FreshChat if form.changed_chat && feature == Feature::Chat => Job::Load(true),
             Click::Agent(agent) => {
                 form.agent = agent;
                 return Ok(());
@@ -530,7 +552,11 @@ impl Board {
             Click::Recover => Job::Recover,
             _ => return Ok(()),
         };
+        let git = form.git;
         let mut session = form.session.take();
+        if action == Click::FreshChat {
+            session = None;
+        }
         let receipts = self.source.read(cx).collaboration_receipts.clone();
         let valid = form.valid.clone();
         let resume = if let Some(chat) = self.chats.get(&id) {
@@ -545,7 +571,7 @@ impl Board {
                 .background_spawn(async move {
                     let result = (|| {
                         if session.is_none() {
-                            let mut fresh = Session::open(endpoint, &root, valid, feature)?;
+                            let mut fresh = Session::open(endpoint, &root, valid, feature, git)?;
                             fresh.attach_receipts(receipts, &id)?;
                             session = Some(fresh);
                         } else if regrant || matches!(job, Job::Recover) {
@@ -576,6 +602,12 @@ impl Board {
                 };
                 form.session = session;
                 form.failed = result.is_err();
+                form.changed_chat = result.as_ref().is_err_and(|error| {
+                    error.is::<agent_hub::client::collaboration::ChangedChat>()
+                });
+                form.no_history = result.as_ref().is_err_and(|error| {
+                    error.is::<agent_hub::client::collaboration::HistoryUnavailable>()
+                });
                 if result.is_ok() {
                     form.needs_grant = false;
                     form.conflict = false;
@@ -710,6 +742,19 @@ impl Board {
         button!(Click::Back, tr("Back to task"), false);
         if let Some(Output::Saved(id)) = &form.preview {
             return body.child(Label::new(format!("✓ {id}")));
+        }
+        if form.feature == Feature::Chat && form.changed_chat {
+            button!(
+                Click::FreshChat,
+                tr("Attempt changed. Request access for a new chat"),
+                false
+            );
+            return body;
+        }
+        if form.feature == Feature::Chat && form.no_history {
+            return body.child(Label::new(tr(
+                "Update Agent Hub to load completed chat history.",
+            )));
         }
         if form.feature == Feature::Chat {
             return body.child(Label::new(tr(

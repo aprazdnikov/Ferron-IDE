@@ -22,6 +22,7 @@ pub struct Link {
 #[derive(Default)]
 struct State {
     permission: Option<(Value, String)>,
+    initializing: Option<Value>,
     opening: Option<Value>,
     session: Option<String>,
     link: Option<Link>,
@@ -102,6 +103,7 @@ pub struct Chat {
     task: String,
     first_prompt: String,
     pub(super) opinion: bool,
+    pub(super) workspace: String,
     valid: Arc<AtomicBool>,
     state: Mutex<State>,
 }
@@ -129,6 +131,7 @@ impl Chat {
             task,
             first_prompt,
             opinion: false,
+            workspace: "workspace".into(),
             #[cfg(feature = "ferron")]
             language: settings::UiLanguage::English,
             resume: None,
@@ -203,6 +206,7 @@ impl Chat {
         let mut state = self.state()?;
         match frame.get("method").and_then(Value::as_str) {
             Some("initialize") => {
+                state.initializing = Some(request_id(&frame)?);
                 frame["params"]["clientCapabilities"] = json!({});
             }
             Some(method @ ("session/new" | "session/load")) => {
@@ -229,6 +233,9 @@ impl Chat {
                         session.as_ref() == Some(&saved.session),
                         "Wrong resumed session"
                     );
+                    if let Some(run) = saved.link.run {
+                        frame["params"]["_meta"]["hub"]["run"] = json!(run);
+                    }
                     if let Some(token) = &saved.link.run_token {
                         frame["params"]["_meta"]["hub"]["run_token"] = json!(token);
                         if let Some(operation) = saved.operation {
@@ -339,7 +346,8 @@ impl Chat {
                         && !execution.source_writable
                         && execution.checks.is_empty()
                 } else {
-                    execution.workspace == "workspace" && execution.source_writable
+                    execution.workspace == self.workspace
+                        && execution.source_writable == (self.workspace != "isolated")
                 }) && execution.policy == "configured"
                     && execution.approval == "provider"
                     && execution.network
@@ -384,6 +392,19 @@ impl Chat {
         let frame: Value = serde_json::from_str(line)?;
         let mut state = self.state()?;
         let response = frame.get("method").is_none() && frame.get("id").is_some();
+        if response && state.initializing.as_ref() == frame.get("id") {
+            state.initializing = None;
+            if self
+                .resume
+                .as_ref()
+                .is_some_and(|saved| saved.link.run.is_some() && saved.link.run_token.is_none())
+            {
+                ensure!(
+                    frame["result"]["_meta"]["hub"]["history"] == true,
+                    "Chat history unavailable"
+                );
+            }
+        }
         let opening = response && state.opening.as_ref() == frame.get("id");
         let prompted = response && state.prompt.as_ref().map(|(id, _)| id) == frame.get("id");
         let payload = match frame["method"].as_str() {
@@ -633,6 +654,7 @@ mod tests {
         let request = load(&resumed)?;
         let metadata = &request["params"]["_meta"]["hub"];
         assert_eq!(metadata["run_token"], "one");
+        assert_eq!(metadata["run"], 1);
         assert_eq!(metadata["operation_id"], operation.to_string());
         resumed.incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":active}}).to_string())?;
         assert_eq!(
@@ -656,6 +678,11 @@ mod tests {
         assert!(metadata.get("run_token").is_none() && metadata.get("operation_id").is_none());
         reopened
             .incoming(&json!({"id":2,"result":{"sessionId":"s","_meta":history}}).to_string())?;
+        for kind in ["user_message_chunk", "agent_message_chunk"] {
+            let frame = json!({"method":"session/update","params":{"sessionId":"s","_meta":history,"update":{"sessionUpdate":kind,"content":{"type":"text","text":"fixture"}}}});
+            reopened.incoming(&frame.to_string())?;
+            assert!(reopened.pending()?.is_none());
+        }
         reopened.outgoing(&json!({"id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"next"}]}}).to_string())?;
         assert_ne!(reopened.pending()?.context("new operation")?, operation);
         Ok(())

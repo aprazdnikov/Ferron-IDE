@@ -242,10 +242,10 @@ impl Store {
             verified: announced.is_some(),
         })
     }
-    pub(super) fn chat_store(&self) -> Option<Self> {
+    pub(super) fn chat_store(&self, backend: &str) -> Option<Self> {
         self.verified.then(|| Self {
             path: self.path.with_file_name("ferron-hub-chat-v1"),
-            identity: self.identity.clone(),
+            identity: digest(format!("{}:{}", self.identity, backend)),
             verified: true,
         })
     }
@@ -1044,9 +1044,20 @@ fn private_chat_bookmark_is_scoped_and_survives_reopen() -> Result<()> {
         identity: "first".into(),
         verified: true,
     };
-    let chat = store.chat_store().context("missing verified store")?;
+    let chat = store
+        .chat_store("first-agent")
+        .context("missing verified store")?;
     chat.save_chat("card", "session-a", Some(3))?;
-    let reopened = store.chat_store().context("missing reopened store")?;
+    assert!(
+        store
+            .chat_store("another-agent")
+            .context("store")?
+            .read_chat("card")?
+            .is_none()
+    );
+    let reopened = store
+        .chat_store("first-agent")
+        .context("missing reopened store")?;
     assert_eq!(
         reopened.read_chat("card")?,
         Some(("session-a".into(), Some(3)))
@@ -1059,6 +1070,6 @@ fn private_chat_bookmark_is_scoped_and_survives_reopen() -> Result<()> {
     fs::copy(chat.chat_file("card"), other.chat_file("card"))?;
     assert!(other.read_chat("card").is_err());
     other.verified = false;
-    assert!(other.chat_store().is_none());
+    assert!(other.chat_store("first-agent").is_none());
     Ok(())
 }
