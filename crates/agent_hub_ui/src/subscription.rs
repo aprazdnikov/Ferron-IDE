@@ -86,6 +86,10 @@ type Bookmarks = std::rc::Rc<
 pub(super) struct Subscription {
     bookmarks: Bookmarks,
     focus: FocusHandle,
+    connect_focus: FocusHandle,
+    restore_focus: FocusHandle,
+    disconnect_focus: FocusHandle,
+    forget_focus: FocusHandle,
     owner: gpui::WeakEntity<workspace::Workspace>,
     project: Entity<Project>,
     source: Option<ProjectPath>,
@@ -229,6 +233,7 @@ impl Subscription {
         }
         Self {
             focus: cx.focus_handle(),
+            connect_focus: cx.focus_handle(),restore_focus:cx.focus_handle(),disconnect_focus:cx.focus_handle(),forget_focus:cx.focus_handle(),
             owner: owner.downgrade(),
             project,
             source,
@@ -572,7 +577,7 @@ impl Render for Subscription {
                 .map_or(Phase::Disconnected, |state| state.phase)
         };
         let remote = !self.project.read(cx).is_local();
-        let message = if remote && phase==Phase::Pending {"Waiting for approval in the trusted SSH terminal…"} else {phase_label(phase)};
+        let message = if remote && phase==Phase::ProfileChanged {"The remote Hub profile changed. Request fresh access. To revoke the previous grant, run agent-hub --remote-access and then agent-hub --remote-access revoke REQUEST_ID in the previous profile."} else if remote && phase==Phase::Pending {"Waiting for approval in the trusted SSH terminal…"} else {phase_label(phase)};
         let instructions = label(if remote {
             "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host."
         } else {
@@ -678,12 +683,14 @@ impl Render for Subscription {
                 .color(Color::Error),
             );
         }
-        let mut actions = h_flex().gap_2().flex_wrap();
+        let mut stops=Vec::new();
+let mut actions = h_flex().gap_2().flex_wrap();
         if matches!(
             phase,
             Phase::Ready | Phase::Connecting | Phase::Pending | Phase::Stale
         ) {
-            actions = actions.child(Button::new("disconnect", label("Disconnect")).on_click(
+            stops.push(self.disconnect_focus.clone());
+actions = actions.child(Button::new("disconnect", label("Disconnect")).track_focus(&self.disconnect_focus).toggle_state(self.disconnect_focus.is_focused(window)).on_click(
                 cx.listener(|this, _, _, cx| {
                     if let Some(session) = &mut this.session {
                         session.disconnect()
@@ -694,15 +701,15 @@ impl Render for Subscription {
         } else if remote {
             if allowed && phase != Phase::Forgetting {
                 let prior=self.session.as_ref().and_then(Session::remote_access);
-                if let Some((profile,rights))=&prior {
+                let focus=if prior.is_some(){&self.restore_focus}else{&self.connect_focus};stops.push(focus.clone());if let Some((profile,rights))=&prior {
                     body=body.child(Label::new(profile.clone())).child(Label::new(rights.join(", ")));
                 }
                 actions = actions.child(
                     Button::new(
-                        "ssh-hub",
+                        if prior.is_some(){"restore-ssh"}else{"ssh-hub"},
                         label(if prior.is_some() {"Restore previously approved SSH permissions"} else {"Trust this SSH host and request read access"}),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .track_focus(focus).toggle_state(focus.is_focused(window)).on_click(cx.listener(|this, _, _, cx| {
                         this.failed = this.connect(false, AccessScope::Read, cx).is_err();
                         cx.notify();
                     })),
@@ -738,7 +745,8 @@ impl Render for Subscription {
         if self.session.as_ref().is_some_and(Session::has_binding)
             && !matches!(phase, Phase::Forgetting | Phase::ProfileChanged)
         {
-            actions = actions.child(Button::new("forget", label("Forget connection")).on_click(
+            stops.push(self.forget_focus.clone());
+actions = actions.child(Button::new("forget", label("Forget connection")).track_focus(&self.forget_focus).toggle_state(self.forget_focus.is_focused(window)).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.profile_picker = None;
                     let access = this
@@ -762,7 +770,19 @@ impl Render for Subscription {
                 .color(Color::Warning),
             );
         }
-        body = body.child(actions);
+        if remote {
+body=body.capture_key_down(move |event,window,cx|{
+let stroke=&event.keystroke;
+if stroke.key=="tab" && !stroke.modifiers.control && !stroke.modifiers.alt && !stroke.modifiers.platform {
+cx.stop_propagation();
+window.prevent_default();
+let current=stops.iter().position(|handle|handle.is_focused(window));
+let next=if stroke.modifiers.shift {current.and_then(|index|index.checked_sub(1)).and_then(|index|stops.get(index)).or_else(||stops.last())}else{current.and_then(|index|stops.get(index+1)).or_else(||stops.first())};
+if let Some(handle)=next{window.focus(handle,cx);}
+}
+});
+}
+body = body.child(actions);
         if let Some(snapshot) = state.and_then(|state| state.snapshot) {
             let view = &snapshot.view;
             body = body

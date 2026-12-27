@@ -720,6 +720,10 @@ impl Render for HubPanel {
                     .child(Label::new(label(reason)).color(Color::Muted));
                 if source.project.read(cx).is_remote() && let Some((selection,_))=source.permission(cx) {
                     info=info.child(Label::new(selection.machine)).child(Label::new(selection.profile));
+if let Some(state)=&state && state.request.is_some(){
+info=info.child(Label::new(selection.canonical_root.display().to_string()));
+if let Some(profile)=state.welcome.as_ref().and_then(|welcome|welcome.capabilities.iter().find(|cap|cap.starts_with("remote.profile."))){info=info.child(Label::new(profile.clone()));}
+}
                     if let Some(state)=&state && let Some(id)=&state.request {
                         info=info.child(Label::new(state.requested_actions.join(", ")))
                             .child(Label::new(label("In a separate trusted terminal on this host, run agent-hub --remote-access and check the profile, path and permissions.")))

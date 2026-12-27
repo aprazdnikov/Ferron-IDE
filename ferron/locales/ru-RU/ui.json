@@ -518,6 +518,7 @@
   "ui-hub-ipc-picker-error": "Не удалось выбрать профиль Hub. Предыдущий выбор сохранён.",
   "ui-hub-ipc-connect": "Agent Hub: подключить проект",
   "ui-hub-ssh-pending": "Ожидание подтверждения в доверенном SSH-терминале…",
+  "ui-hub-ssh-changed": "Удалённый профиль Hub изменился. Запросите доступ заново. Для отзыва прежнего разрешения в прежнем профиле выполните agent-hub --remote-access, затем agent-hub --remote-access revoke REQUEST_ID.",
   "ui-hub-ssh-restore": "Восстановить ранее выданные права SSH",
   "ui-hub-ssh-host": "Только SSH. В доверенном терминале удалённого хоста запустите agent-hub --start-service. Утилиты выполняются на этом хосте.",
   "ui-hub-ssh-off": "ACP, MCP и Desktop недоступны через SSH. Локальный Hub использоваться не будет.",

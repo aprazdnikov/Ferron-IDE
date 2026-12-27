@@ -128,6 +128,11 @@ pub fn ssh_selection(ssh: &HubSsh, canonical_root: PathBuf) -> Selection {
     }
 }
 
+#[derive(Debug)]
+struct ProfileChanged;
+impl std::fmt::Display for ProfileChanged {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("SSH profile changed")}}
+impl std::error::Error for ProfileChanged {}
+
 #[derive(Clone)]
 enum Transport {
     Local(Endpoint, Directory),
@@ -187,7 +192,7 @@ impl Transport {
                     .context("Missing SSH profile")?;
                 ensure!(
                     profile.get_or_init(|| announced.clone()) == announced,
-                    super::connection::Incompatible
+                    ProfileChanged
                 );
                 Ok(connection)
             }
@@ -295,6 +300,7 @@ impl Session {
 
     pub fn can_reconnect(&self, selection: &Selection) -> bool {
         self.selection == *selection
+            && self.state().phase != Phase::ProfileChanged
             && self.profile_valid()
             && self.endpoint.matches(&selection.canonical_root)
     }
@@ -717,7 +723,7 @@ impl Worker {
                 write,
             )
             .map_err(|error| {
-                if error.is::<super::connection::Incompatible>() {
+                if error.is::<ProfileChanged>() {Phase::ProfileChanged} else if error.is::<super::connection::Incompatible>() {
                     Phase::Incompatible
                 } else if error
                     .downcast_ref::<std::io::Error>()
