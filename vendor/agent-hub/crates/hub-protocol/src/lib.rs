@@ -701,12 +701,18 @@ fn schema<M: Method>() -> serde_json::Value {
             },
         );
     }
-    if M::CAPABILITY == "tasks.write" && matches!(M::NAME, "tasks.preview" | "queue.enqueue") {
-        method["enqueue"] = if M::NAME == "tasks.preview" {
-            schema::<context::EnqueuePreview>()
-        } else {
-            schema::<context::ConfirmEnqueue>()
-        };
+    if M::CAPABILITY == "tasks.write"
+        && matches!(M::NAME, "tasks.preview" | "queue.enqueue")
+        && let Some(fields) = method.as_object_mut()
+    {
+        fields.insert(
+            "enqueue".into(),
+            if M::NAME == "tasks.preview" {
+                schema::<context::EnqueuePreview>()
+            } else {
+                schema::<context::ConfirmEnqueue>()
+            },
+        );
     }
     if matches!(M::CAPABILITY, "context.confirm" | "context.enqueue")
         && let Some(map) = method.as_object_mut()
@@ -736,8 +742,12 @@ fn schema<M: Method>() -> serde_json::Value {
     }
     if M::CAPABILITY == "context.enqueue" && M::NAME == "queue.enqueue" {
         // An omitted Option and explicit null both mean no attempt was admitted.
-        method["response"]["$defs"]["Receipt"]["properties"]["active"] =
-            serde_json::json!({"type":"null","default":null});
+        if let Some(fields) = method
+            .pointer_mut("/response/$defs/Receipt/properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            fields.insert("active".into(), serde_json::json!({"type":"null","default":null}));
+        }
     }
     if M::NAME == "operations.get"
         && let Some(map) = method.as_object_mut()

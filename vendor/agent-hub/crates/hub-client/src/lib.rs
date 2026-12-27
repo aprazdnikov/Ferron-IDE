@@ -240,6 +240,11 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::NAME == "automation.page"
+            && !hello.capabilities.iter().any(|c| c == "automation.pages")
+        {
+            return Err(Kind::Unsupported.into());
+        }
         if M::NAME == "desktop.open" && hello.capabilities.iter().any(|c| c == "remote") {
             return Err(Kind::Unsupported.into());
         }
@@ -491,5 +496,46 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
         self.install(next);
         Ok(true)
+    }
+}
+
+impl<R: BufRead, W: Write> Client<R, W> {
+    /// Collect a consistent catalog or fail without returning a partial list.
+    pub fn automation_catalog(
+        &mut self,
+        query: &hub_protocol::g08::List,
+    ) -> Result<hub_protocol::g08::Catalog> {
+        use hub_protocol::g08::{Catalog, Page};
+        if !self
+            .welcome
+            .as_ref()
+            .is_some_and(|h| h.capabilities.iter().any(|c| c == "automation.pages"))
+        {
+            return self.call(query.clone());
+        }
+        let mut request = Page { project_id: query.project_id.clone(), offset: 0, snapshot: None };
+        let mut jobs = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut remaining = 16 * 1024 * 1024_usize;
+        for _ in 0..256 {
+            let page = self.call(request.clone())?;
+            let size = serde_json::to_vec(&page).map_err(|_| Kind::StaleResult)?.len();
+            if size > hub_protocol::g08::PAGE_BYTES {
+                return Err(Kind::LimitExceeded.into());
+            }
+            remaining = remaining.checked_sub(size).ok_or(Kind::LimitExceeded)?;
+            for job in page.jobs {
+                if !ids.insert(job.job_id.clone()) {
+                    return Err(Kind::StaleResult.into());
+                }
+                jobs.push(job);
+            }
+            let Some(next) = page.next_offset else {
+                return Ok(Catalog { project_id: query.project_id.clone(), jobs });
+            };
+            request.offset = next;
+            request.snapshot = Some(page.snapshot);
+        }
+        Err(Kind::LimitExceeded.into())
     }
 }

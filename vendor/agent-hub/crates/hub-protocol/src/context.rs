@@ -496,16 +496,17 @@ impl ContextPreview {
     }
 }
 
+fn set(schema: &mut serde_json::Value, path: &str, key: &str, value: serde_json::Value) {
+    if let Some(fields) = schema.pointer_mut(path).and_then(serde_json::Value::as_object_mut) {
+        fields.insert(key.into(), value);
+    }
+}
+
 // Flattening Origin into Source requires closing the union after evaluating
 // both the common fields and the selected branch (JSON Schema 2020-12).
 pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
     use serde_json::Value;
     use serde_json::json;
-    fn set(schema: &mut Value, path: &str, key: &str, value: Value) {
-        if let Some(fields) = schema.pointer_mut(path).and_then(Value::as_object_mut) {
-            fields.insert(key.into(), value);
-        }
-    }
     for def in ["ContextPreview", "ConfirmPreview", "EnqueuePreview"] {
         set(
             method,
@@ -522,13 +523,26 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
         json!(r"^context:\S+$"),
     );
     let queue = method.pointer("/request/$defs/EnqueuePreview").is_some();
-    if queue {
+    if queue && let Some(plan) = method.pointer_mut("/response/$defs/ContextPlan") {
         // The owner is optional even for a busy workspace (e.g. a reservation).
-        let plan = &mut method["response"]["$defs"]["ContextPlan"];
-        plan["properties"]["wait_reason"] = json!({"enum":[null,"workspace_busy","slots_full"]});
-        plan["if"] =
-            json!({"required":["occupied_by"],"properties":{"occupied_by":{"type":"string"}}});
-        plan["then"] = json!({"required":["wait_reason"],"properties":{"wait_reason":{"const":"workspace_busy"}}});
+        set(
+            plan,
+            "/properties",
+            "wait_reason",
+            json!({"enum":[null,"workspace_busy","slots_full"]}),
+        );
+        set(
+            plan,
+            "",
+            "if",
+            json!({"required":["occupied_by"],"properties":{"occupied_by":{"type":"string"}}}),
+        );
+        set(
+            plan,
+            "",
+            "then",
+            json!({"required":["wait_reason"],"properties":{"wait_reason":{"const":"workspace_busy"}}}),
+        );
     }
     if queue || method.pointer("/request/$defs/ConfirmPreview").is_some() {
         let intent = if queue { "queue.enqueue" } else { "tasks.start" };
@@ -581,6 +595,11 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
     };
     set(source, "", "unevaluatedProperties", json!(false));
     set(source, "/properties", "sha256", hash);
+    constrain_sources(source);
+}
+
+fn constrain_sources(source: &mut serde_json::Value) {
+    use serde_json::{Value, json};
     if let Some(branches) = source.get_mut("oneOf").and_then(Value::as_array_mut) {
         for branch in branches {
             match branch.pointer("/properties/kind/const").and_then(Value::as_str) {

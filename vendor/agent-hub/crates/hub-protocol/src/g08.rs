@@ -97,13 +97,13 @@ impl Position {
             && path(&self.new_path)
             && matches!(
                 (self.old_line, self.new_line),
-                (Some(1..), None) | (None, Some(1..)) | (Some(1..), Some(1..))
+                (Some(1..), None | Some(1..)) | (None, Some(1..))
             )
     }
 }
 impl Stop {
     fn valid_request(&self) -> bool {
-        true
+        !self.version.is_empty()
     }
 }
 impl CreateTask {
@@ -193,6 +193,42 @@ impl Job {
             })
     }
 }
+
+pub const PAGE_BYTES: usize = 960 * 1024;
+pub const PAGE_COUNT: usize = 64;
+record!(Page {project_id:ProjectId,offset:u32,snapshot:Option<String>});
+record!(PageReply {project_id:ProjectId,offset:u32,snapshot:String,jobs:Vec<Job>,next_offset:Option<u32>});
+impl Response for PageReply {}
+impl Method for Page {
+    type Output = PageReply;
+    const NAME: &'static str = "automation.page";
+    const CAPABILITY: &'static str = "automation.read";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &PageReply) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        let mut ids = BTreeSet::new();
+        let count = u32::try_from(r.jobs.len()).map_err(|_| Kind::LimitExceeded)?;
+        let end = self.offset.checked_add(count).ok_or(Kind::LimitExceeded)?;
+        if r.offset != self.offset
+            || r.snapshot.len() != 64
+            || !r.snapshot.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || (self.offset == 0) != self.snapshot.is_none()
+            || self.snapshot.as_ref().is_some_and(|s| s != &r.snapshot)
+            || (r.jobs.is_empty() && (r.offset != 0 || r.next_offset.is_some()))
+            || r.next_offset.is_some_and(|n| n != end)
+            || r.jobs.len() > PAGE_COUNT
+            || !r
+                .jobs
+                .iter()
+                .all(|j| j.project_id == self.project_id && ids.insert(&j.job_id) && j.valid(true))
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
 impl Method for List {
     type Output = Catalog;
     const NAME: &'static str = "automation.list";
@@ -227,7 +263,7 @@ impl Method for Get {
 }
 #[must_use]
 pub fn schemas() -> serde_json::Value {
-    serde_json::json!({"version":"1.9","subscription":true,"grants":{"automation.list":["tasks.read","automation.read"],"automation.get":["tasks.read","automation.read"],"automation.stop":["tasks.read","automation.read","tasks.write"],"automation.create_task":["tasks.read","automation.read","tasks.write"],"automation.publish":["tasks.read","automation.read","automation.publish"]},"finding_states":["available","pending","published","uncertain","failed"],"job_states":["pending","queued","running","review","publishing","done","skipped","cancelled","stale","failed"],"methods":{
-    List::NAME:schema::<List>(),Get::NAME:schema::<Get>(),Stop::NAME:schema::<Stop>(),Publish::NAME:schema::<Publish>(),CreateTask::NAME:schema::<CreateTask>()
+    serde_json::json!({"version":"1.9","subscription":true,"optional":{"automation.page":"automation.pages"},"grants":{"automation.page":["tasks.read","automation.read"],"automation.list":["tasks.read","automation.read"],"automation.get":["tasks.read","automation.read"],"automation.stop":["tasks.read","automation.read","tasks.write"],"automation.create_task":["tasks.read","automation.read","tasks.write"],"automation.publish":["tasks.read","automation.read","automation.publish"]},"finding_states":["available","pending","published","uncertain","failed"],"job_states":["pending","queued","running","review","publishing","done","skipped","cancelled","stale","failed"],"methods":{
+    Page::NAME:schema::<Page>(),List::NAME:schema::<List>(),Get::NAME:schema::<Get>(),Stop::NAME:schema::<Stop>(),Publish::NAME:schema::<Publish>(),CreateTask::NAME:schema::<CreateTask>()
     }})
 }

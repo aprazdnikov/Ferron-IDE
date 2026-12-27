@@ -461,3 +461,5 @@ impl Call for hub_protocol::g08::Get {}
 impl Call for hub_protocol::g08::Publish {}
 impl Call for hub_protocol::g08::Stop {}
 impl Call for hub_protocol::g08::CreateTask {}
+
+impl Call for hub_protocol::g08::Page {}

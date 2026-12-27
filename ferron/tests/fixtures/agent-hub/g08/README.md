@@ -7,3 +7,14 @@ List is local. Get checks the remote version. Show unverified or stale jobs sepa
 Publish a nonempty selection by zero-based index with the exact position and edited body. Lines start at one, old_line refers to old_path, new_line to new_path. No position means a general comment. The receipt confirms admission only. Poll Get. Show published links independently of failed items. An uncertain item permits reconciliation only. Retry the original request with the original operation_id after reconnecting and subscribing, updating only project_id. The immutable receipt does not imply a second POST. A definite failure permits a new UUID only with a fresh verified Get and explicit consent for unsent items. Never retry unknown outcomes with a new UUID. Handle access_denied, wrong_project, stale_revision, stale_result, unsupported, operation_conflict, outcome_unknown, busy, limit_exceeded and unavailable.
 
 CreateTask returns an editable local draft from allowlisted failed pipeline metadata. Discarding it has no task effect. Explicit save uses tasks.create separately. Neither draft nor stop authorizes a launch.
+
+IPC 1.9 optional capability automation.pages adds automation.page with the same
+subscription and rights as automation.list. Start at offset 0 with snapshot null.
+Pass back the exact next_offset and snapshot until next_offset is null. Offsets
+count visible jobs. A changed visible catalog returns stale_result. Discard all
+pages and restart explicitly. No snapshot grants access. The old method fails
+with limit_exceeded if the complete response cannot fit. Pages contain at most
+64 jobs and 960 KiB of JSON. A single oversized job fails explicitly.
+Client::automation_catalog(&List) falls back to automation.list only when the
+capability is absent. It accepts at most 256 pages and 16 MiB of serialized
+responses in aggregate and rejects inconsistent snapshots and repeated job IDs.
