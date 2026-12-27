@@ -586,8 +586,8 @@ impl Board {
             return;
         }
         let endpoint = self.working_endpoint(cx);
-        previous.update(cx, |old, _| {
-            if !old.git_pending() {
+        previous.update(cx, |old, cx| {
+            if !old.git_pending() || !self.can_restore(old.endpoint_at_open.as_ref(), cx) {
                 return;
             }
             for mut scope in std::mem::take(&mut old.contexts.followup) {
@@ -629,6 +629,13 @@ impl Board {
         });
     }
 
+    pub(super) fn can_restore(&self, previous: Option<&Endpoint>, cx: &App) -> bool {
+        match (previous, self.working_endpoint(cx)) {
+            (Some(old), Some(current)) => old.same_profile(&current),
+            (None, None) => self.source.read(cx).working_selection(cx).is_none(),
+            _ => false,
+        }
+    }
     pub(super) fn working_endpoint(&self, cx: &App) -> Option<Endpoint> {
         let source = self.source.read(cx);
         let selection = source.working_selection(cx)?;

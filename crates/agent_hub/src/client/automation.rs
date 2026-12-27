@@ -330,6 +330,11 @@ struct Outstanding {
     proposal: Proposal,
     scope: Scope,
 }
+impl Outstanding {
+    fn matches(&self, endpoint: &Endpoint, root: &std::path::Path) -> bool {
+        self.endpoint.same_profile(endpoint) && self.root.matches(root)
+    }
+}
 pub struct Session {
     endpoint: Endpoint,
     connection: Connection,
@@ -445,12 +450,14 @@ impl Session {
                 .0
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Receipt lock"))?
-                .retain(|item| item.proposal.operation != proposal.operation);
+                .retain(|item| {
+                    item.proposal.operation != proposal.operation || !self.matches(item)
+                });
         }
         Ok(job)
     }
     fn matches(&self, item: &Outstanding) -> bool {
-        item.endpoint.same_profile(&self.endpoint) && item.root.matches(&self.root)
+        item.matches(&self.endpoint, &self.root)
     }
     fn pending(&self, job: &Job) -> Result<Option<(Scope, Proposal)>> {
         let items = self
@@ -552,7 +559,9 @@ impl Session {
         let index = items
             .iter()
             .position(|item| {
-                item.scope == self.scope && item.proposal.operation == receipt.operation_id
+                self.matches(item)
+                    && item.scope == self.scope
+                    && item.proposal.operation == receipt.operation_id
             })
             .context("No receipt")?;
         let item = items.get(index).context("Missing operation")?;
@@ -577,7 +586,7 @@ impl Session {
                 .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
             let item = items
                 .iter_mut()
-                .find(|item| item.proposal.operation == proposal.operation)
+                .find(|item| self.matches(item) && item.proposal.operation == proposal.operation)
                 .context("Missing operation")?;
             if matches!(proposal.choice(), Choice::Publish(_)) {
                 item.proposal.accepted = Some(Arc::new(receipt.clone()));
@@ -591,7 +600,9 @@ impl Session {
                 .0
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Receipt lock"))?
-                .retain(|item| item.proposal.operation != proposal.operation);
+                .retain(|item| {
+                    item.proposal.operation != proposal.operation || !self.matches(item)
+                });
         }
         submission(result, recovering)
     }
@@ -727,6 +738,42 @@ mod tests {
             .body
             .push('!');
         assert!(!proposal.resolved(&partial));
+        Ok(())
+    }
+    #[test]
+    fn pending_publication_stays_with_its_local_owner() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir()?;
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700))?;
+        let endpoint = Endpoint::isolated("test", home.path())?;
+        let frame: serde_json::Value = serde_json::from_str(
+            include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/hello.jsonl")
+                .lines()
+                .nth(1)
+                .context("hello")?,
+        )?;
+        let mut welcome: hub_protocol::Welcome = serde_json::from_value(frame["result"].clone())?;
+        welcome.version = "1.9".into();
+        let legacy = endpoint.clone().pin_local(&welcome)?;
+        welcome
+            .capabilities
+            .push(format!("local.profile.{}", "a".repeat(64)));
+        let first = endpoint.clone().pin_local(&welcome)?;
+        let job = example("2")?;
+        let pending = Outstanding {
+            endpoint: first.clone(),
+            root: first.guard(home.path())?,
+            proposal: Proposal::new(Scope::Publish, &job, edits(&job))?,
+            scope: Scope::Publish,
+        };
+        let original = pending.proposal.operation.clone();
+        let restored = endpoint.clone().pin_local(&welcome)?;
+        welcome.capabilities = vec![format!("local.profile.{}", "b".repeat(64))];
+        let second = endpoint.pin_local(&welcome)?;
+        assert!(!pending.matches(&second, home.path()));
+        assert!(!pending.matches(&legacy, home.path()));
+        assert!(pending.matches(&restored, home.path()));
+        assert_eq!(pending.proposal.operation, original);
         Ok(())
     }
     #[test]

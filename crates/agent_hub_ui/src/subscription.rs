@@ -315,6 +315,22 @@ impl Subscription {
             selection.machine == "local" && self.project.read(cx).is_local(),
             "SSH requires a remote bridge"
         );
+        if self.working_selection(cx).as_ref() == Some(selection)
+            && let Some(session) = self
+                .session
+                .as_ref()
+                .filter(|session| session.selection() == selection)
+        {
+            return session.local_endpoint();
+        }
+        self.initial_endpoint(selection, cx)
+    }
+
+    fn initial_endpoint(&self, selection: &Selection, cx: &App) -> anyhow::Result<Endpoint> {
+        anyhow::ensure!(
+            selection.machine == "local" && self.project.read(cx).is_local(),
+            "Local project required"
+        );
         if self.working_selection(cx).as_ref() == Some(selection) {
             Endpoint::working(discover(
                 self.settings.binary.as_deref().map(Path::new),
@@ -587,7 +603,7 @@ impl Subscription {
             self.pending_creation = None;
             self.context_drafts.clear();
             self.session = Some(if selection.machine == "local" {
-                Session::new(self.endpoint(&selection, cx)?, selection)?
+                Session::new(self.initial_endpoint(&selection, cx)?, selection)?
             } else {
                 #[cfg(target_arch = "x86_64")]
                 {

@@ -248,7 +248,11 @@ impl Session {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Receipt lock"))?
-            .retain(|item| item.command.id() != id);
+            .retain(|item| {
+                item.command.id() != id
+                    || !item.endpoint.same_profile(&self.endpoint)
+                    || item.root != self.root
+            });
         self.pending = None;
         Ok(())
     }

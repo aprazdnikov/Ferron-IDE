@@ -944,7 +944,11 @@ impl Session {
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("Receipt store unavailable"))?
-            .retain(|entry| entry.command.operation().0 != operation);
+            .retain(|entry| {
+                entry.command.operation().0 != operation
+                    || !entry.endpoint.same_profile(&self.endpoint)
+                    || !entry.directory.matches(&self.root)
+            });
         self.pending = None;
         Ok(())
     }

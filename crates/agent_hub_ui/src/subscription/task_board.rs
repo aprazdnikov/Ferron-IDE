@@ -323,6 +323,7 @@ const UNVERIFIED_ARCHIVE: &str = "Archive receipt does not match. Check again wi
 
 #[derive(Clone)]
 pub(super) struct PendingCreation {
+    endpoint_at_open: Option<agent_hub::client::connection::Endpoint>,
     command: Create,
     session: Uuid,
     root: String,
@@ -394,6 +395,7 @@ fn ordered<'a>(cards: &'a [Card], archive: bool, query: &str) -> Vec<&'a Card> {
 }
 
 pub(super) struct Board {
+    endpoint_at_open: Option<agent_hub::client::connection::Endpoint>,
     receipt_store: Option<journal::Store>,
     saved_operations: Vec<journal::Record>,
     journal_result: Option<(Uuid, &'static str)>,
@@ -557,6 +559,10 @@ impl Board {
                 .unwrap_or_default()
         });
         Self {
+            endpoint_at_open: source
+                .read(cx)
+                .working_selection(cx)
+                .and_then(|selection| source.read(cx).endpoint(&selection, cx).log_err()),
             receipt_store: None,
             saved_operations: Vec::new(),
             journal_result: None,
@@ -1190,7 +1196,8 @@ impl Board {
         let Some(pending) = &self.source.read(cx).pending_creation else {
             return;
         };
-        if pending.session == snapshot.session_id
+        if !self.can_restore(pending.endpoint_at_open.as_ref(), cx)
+            || pending.session == snapshot.session_id
             || !snapshot.project.confirmed
             || pending.root != snapshot.project.canonical_root
             || pending.checkout != snapshot.project.actual_root
@@ -1351,6 +1358,7 @@ impl Board {
             }
             self.source.update(cx, |source, _| {
                 source.pending_creation = Some(PendingCreation {
+                    endpoint_at_open: self.endpoint_at_open.clone(),
                     command: created.clone(),
                     session: snapshot.session_id,
                     root: snapshot.project.canonical_root.clone(),

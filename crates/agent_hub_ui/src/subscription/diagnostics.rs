@@ -143,7 +143,7 @@ impl Diagnostics {
             {
                 return;
             }
-            let Ok(endpoint) = panel.endpoint(&selection, cx) else {
+            let Ok(endpoint) = panel.initial_endpoint(&selection, cx) else {
                 self.notice = Some((
                     "Check the profile directory, permissions and Hub service.",
                     Color::Warning,

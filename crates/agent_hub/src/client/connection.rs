@@ -41,7 +41,53 @@ pub enum Launch<'a> {
 }
 
 #[derive(Clone)]
+enum LocalOwner {
+    Verified(String),
+    // A legacy hello cannot prove that a new socket leads to the same owner.
+    SingleChannel(Arc<AtomicBool>),
+}
+
+impl LocalOwner {
+    fn from_welcome(welcome: &Welcome) -> Result<Self> {
+        if let Some(id) = hub_protocol::g08::local_profile(welcome) {
+            return Ok(Self::Verified(id.to_owned()));
+        }
+        ensure!(
+            !welcome
+                .capabilities
+                .iter()
+                .any(|name| name.starts_with("local.profile.")
+                    || name.starts_with("remote.profile.")
+                    || name == "remote"),
+            Incompatible
+        );
+        Ok(Self::SingleChannel(Arc::default()))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Verified(first), Self::Verified(second)) => first == second,
+            (Self::SingleChannel(first), Self::SingleChannel(second)) => Arc::ptr_eq(first, second),
+            _ => false,
+        }
+    }
+
+    fn check(&self, welcome: &Welcome) -> Result<()> {
+        let presented = Self::from_welcome(welcome)?;
+        match (self, &presented) {
+            (Self::SingleChannel(used), Self::SingleChannel(_)) => ensure!(
+                !used.swap(true, Ordering::AcqRel),
+                "Legacy channel cannot be rebound"
+            ),
+            _ => ensure!(self.same(&presented), "Hub profile changed"),
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
 pub struct Endpoint {
+    owner: Option<LocalOwner>,
     profile: String,
     installed: Option<Installation>,
     home: PathBuf,
@@ -262,6 +308,9 @@ impl Connection {
                 && welcome.limits.title_bytes > 0,
             "Invalid Hub limits"
         );
+        if !matches!(mode, Negotiation::Remote(_)) {
+            LocalOwner::from_welcome(&welcome)?;
+        }
         let compatible = match mode {
             Negotiation::Remote(_) => true,
             Negotiation::Current(_) => {
@@ -425,6 +474,7 @@ impl Endpoint {
         let profile = link.identity();
         let home = PathBuf::from(&profile);
         Self {
+            owner: None,
             directory: Directory::Host(home.clone(), profile.clone()),
             home,
             profile,
@@ -498,6 +548,7 @@ impl Endpoint {
             }
         };
         let endpoint = Self {
+            owner: None,
             installed,
             profile: profile.to_owned(),
             home: home.to_owned(),
@@ -509,8 +560,39 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    pub(super) fn same_profile(&self, other: &Self) -> bool {
-        self.profile == other.profile && self.directory.same_directory(&other.directory)
+    pub(super) fn pin_local(mut self, welcome: &Welcome) -> Result<Self> {
+        ensure!(
+            !self.is_remote() && self.owner.is_none(),
+            "Unexpected endpoint"
+        );
+        self.owner = Some(LocalOwner::from_welcome(welcome)?);
+        Ok(self)
+    }
+    pub fn same_profile(&self, other: &Self) -> bool {
+        self.profile == other.profile
+            && self.directory.same_directory(&other.directory)
+            && match (&self.owner, &other.owner) {
+                (Some(left), Some(right)) => left.same(right),
+                (None, None) => {
+                    self.is_remote() && other.is_remote()
+                        || !self.is_working() && !other.is_working()
+                }
+                _ => false,
+            }
+    }
+    fn separate(
+        &self,
+        stream: UnixStream,
+        deadline: Instant,
+        mode: Negotiation,
+    ) -> Result<Connection> {
+        let connection = Connection::negotiate(stream, Arc::default(), deadline, mode)?;
+        if let Some(owner) = &self.owner {
+            owner.check(connection.welcome())?;
+        } else {
+            ensure!(!self.is_working(), "Missing main Hub subscription");
+        }
+        Ok(connection)
     }
     pub(super) fn validate(&self) -> Result<()> {
         if let Some(link) = &self.link {
@@ -732,9 +814,8 @@ impl Endpoint {
         }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
-        Connection::negotiate(
+        self.separate(
             self.attach()?.context("Hub unavailable")?,
-            Arc::default(),
             deadline,
             Negotiation::Automation,
         )
@@ -750,9 +831,8 @@ impl Endpoint {
         }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
-        Connection::negotiate(
+        self.separate(
             self.attach()?.context("Hub unavailable")?,
-            Arc::default(),
             deadline,
             Negotiation::Office(scope),
         )
@@ -774,9 +854,8 @@ impl Endpoint {
         }
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
-        Connection::negotiate(
+        self.separate(
             self.attach()?.context("Hub unavailable")?,
-            Arc::default(),
             deadline,
             Negotiation::Extension(feature),
         )
@@ -789,12 +868,7 @@ impl Endpoint {
     pub(super) fn connect_review(&self) -> Result<Connection> {
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Review owner unavailable")?;
-        Connection::negotiate(
-            stream,
-            Arc::default(),
-            deadline,
-            Negotiation::Review(self.is_working()),
-        )
+        self.separate(stream, deadline, Negotiation::Review(self.is_working()))
     }
 
     pub(super) fn connect_configured(&self) -> Result<Connection> {
@@ -806,8 +880,7 @@ impl Endpoint {
         ensure!(self.is_working(), "Working profile required");
         let deadline = Instant::now() + TIMEOUT;
         let stream = self.attach()?.context("Hub unavailable")?;
-        let connection =
-            Connection::negotiate(stream, Arc::default(), deadline, Negotiation::Current(true))?;
+        let connection = self.separate(stream, deadline, Negotiation::Current(true))?;
         ensure!(connection.configured_context(), Incompatible);
         Ok(connection)
     }
@@ -956,6 +1029,95 @@ mod tests {
             ..Access::default()
         };
         Ok((home, endpoint, access, selection))
+    }
+
+    #[test]
+    fn separate_channels_reject_another_config_before_disclosing_operations() -> Result<()> {
+        let (_home, endpoint, _, _) = stand()?;
+        let welcome = |profile: Option<char>| -> Result<Welcome> {
+            let frame: serde_json::Value = serde_json::from_str(&reply()?)?;
+            let mut hello: Welcome = serde_json::from_value(frame["result"].clone())?;
+            hello.version = "1.9".into();
+            hello.capabilities = vec![
+                "tasks.read",
+                "tasks.write",
+                "interactions",
+                "agents.select",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+                "git.prepare",
+                "review",
+                "templates",
+                "handoff",
+                "teams",
+                "repositories",
+                "automation.read",
+                "automation.publish",
+            ]
+            .into_iter()
+            .map(String::from)
+            .collect();
+            if let Some(letter) = profile {
+                hello
+                    .capabilities
+                    .push(format!("local.profile.{}", letter.to_string().repeat(64)));
+            }
+            Ok(hello)
+        };
+        let first = endpoint.clone().pin_local(&welcome(Some('a'))?)?;
+        let second = endpoint.clone().pin_local(&welcome(Some('b'))?)?;
+        let legacy = endpoint.clone().pin_local(&welcome(None)?)?;
+        assert!(first.same_profile(&endpoint.clone().pin_local(&welcome(Some('a'))?)?));
+        assert!(!first.same_profile(&second));
+        assert!(!second.same_profile(&first));
+        assert!(!first.same_profile(&legacy));
+        assert!(!legacy.same_profile(&endpoint.clone().pin_local(&welcome(None)?)?));
+        let check = |pinned: &Endpoint,
+                     announced: Option<char>,
+                     mode: Negotiation,
+                     allowed: bool|
+         -> Result<()> {
+            let (socket, mut peer) = UnixStream::pair()?;
+            let hello = welcome(announced)?;
+            let server = thread::spawn(move || -> Result<()> {
+                peer.set_read_timeout(Some(TIMEOUT))?;
+                let mut reader = BufReader::new(peer.try_clone()?);
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                let request: serde_json::Value = serde_json::from_str(&line)?;
+                assert_eq!(request["method"], "system.hello");
+                let response =
+                    serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":hello});
+                writeln!(peer, "{response}")?;
+                line.clear();
+                assert_eq!(reader.read_line(&mut line)?, 0);
+                Ok(())
+            });
+            let result = pinned.separate(socket, Instant::now() + TIMEOUT, mode);
+            assert_eq!(result.is_ok(), allowed);
+            drop(result);
+            server
+                .join()
+                .map_err(|_| anyhow::anyhow!("Synthetic owner failed"))?
+        };
+        for mode in [
+            Negotiation::Automation,
+            Negotiation::Office(None),
+            Negotiation::Extension("templates"),
+            Negotiation::Extension("handoff"),
+            Negotiation::Current(true),
+            Negotiation::Review(true),
+        ] {
+            check(&first, Some('b'), mode, false)?;
+            check(&second, Some('a'), mode, false)?;
+            check(&first, None, mode, false)?;
+            check(&first, Some('a'), mode, true)?;
+        }
+        check(&legacy, Some('b'), Negotiation::Automation, false)?;
+        check(&legacy, None, Negotiation::Automation, true)?;
+        check(&legacy, None, Negotiation::Automation, false)?;
+        Ok(())
     }
 
     #[test]

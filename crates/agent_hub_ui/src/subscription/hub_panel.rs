@@ -178,7 +178,7 @@ impl Subscription {
             })
     }
 
-    pub(super) fn current(&self, cx: &App) -> Result<Arc<Snapshot>, &'static str> {
+    pub(crate) fn current(&self, cx: &App) -> Result<Arc<Snapshot>, &'static str> {
         if !enabled(cx) {
             return Err("AI or Agent Hub is disabled");
         }

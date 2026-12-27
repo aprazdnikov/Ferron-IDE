@@ -107,6 +107,7 @@ struct Shared {
     state: State,
     binding: Option<(String, hub_protocol::ProjectId)>,
     bound_profile: Option<String>,
+    profile_known: bool,
     generation: u64,
 }
 
@@ -255,6 +256,7 @@ impl Session {
                 state: State::new(Phase::Disconnected),
                 binding: None,
                 bound_profile: None,
+                profile_known: false,
                 generation: 0,
             })),
             cancelled: Arc::default(),
@@ -288,6 +290,31 @@ impl Session {
         let shared = self.shared.lock().ok()?;
         shared.binding.as_ref()?;
         Some((profile.get()?.clone(), shared.tasks.actions()))
+    }
+
+    pub fn local_endpoint(&self) -> Result<Endpoint> {
+        let Transport::Local(endpoint, _) = &self.endpoint else {
+            anyhow::bail!("Expected a local subscription");
+        };
+        let shared = self
+            .shared
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
+        ensure!(
+            shared.state.phase == Phase::Ready && shared.binding.is_some(),
+            "Hub subscription changed"
+        );
+        let welcome = shared
+            .state
+            .welcome
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Missing hello"))?;
+        ensure!(
+            shared.profile_known
+                && shared.bound_profile.as_deref() == wire::g08::local_profile(welcome),
+            "Profile changed"
+        );
+        endpoint.clone().pin_local(welcome)
     }
 
     pub fn remote_endpoint(&self) -> Option<Endpoint> {
@@ -705,8 +732,9 @@ impl Worker {
             )
             .map_err(|_| Phase::RevokeFailed)?;
         self.check()?;
-        if self.current()?.bound_profile.as_deref()
-            != wire::g08::local_profile(connection.welcome())
+        if !self.current()?.profile_known
+            || self.current()?.bound_profile.as_deref()
+                != wire::g08::local_profile(connection.welcome())
         {
             return Err(Phase::RevokeFailed);
         }
@@ -802,10 +830,10 @@ impl Worker {
         let previous = self.current()?.binding.clone();
         let actions = self.current()?.tasks.actions();
         let owner_profile = wire::g08::local_profile(connection.welcome()).map(str::to_owned);
+        if self.current()?.profile_known && self.current()?.bound_profile != owner_profile {
+            return Err(Phase::ProfileChanged);
+        }
         let mut grant = if let Some((binding_id, _)) = &previous {
-            if self.current()?.bound_profile != owner_profile {
-                return Err(Phase::ProfileChanged);
-            }
             connection.client.call(Bind {
                 root: root.clone(),
                 operation_id: operation(),
@@ -859,6 +887,7 @@ impl Worker {
         }
         self.current()?.state.request = None;
         self.current()?.bound_profile = owner_profile;
+        self.current()?.profile_known = true;
         self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
         let project = connection
             .client

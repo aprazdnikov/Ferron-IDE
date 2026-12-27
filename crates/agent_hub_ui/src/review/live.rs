@@ -99,6 +99,11 @@ fn open_review(
             mismatch: None,
             project,
             endpoint,
+            subscription: source
+                .read(cx)
+                .current(cx)
+                .ok()
+                .map(|snapshot| snapshot.session_id),
             source,
             #[cfg(feature = "git-context-test")]
             fixture_home,
@@ -155,6 +160,7 @@ struct Live {
     owner: gpui::WeakEntity<Workspace>,
     mismatch: Option<wire::Comment>,
     project: Entity<Project>,
+    subscription: Option<uuid::Uuid>,
     endpoint: Endpoint,
     source: Entity<crate::subscription::Subscription>,
     #[cfg(feature = "git-context-test")]
@@ -239,7 +245,12 @@ impl Live {
                     .source
                     .read(cx)
                     .working_selection(cx)
-                    .is_some_and(|selection| selection.canonical_root == self.root))
+                    .is_some_and(|selection| selection.canonical_root == self.root)
+                    && self
+                        .source
+                        .read(cx)
+                        .current(cx)
+                        .is_ok_and(|snapshot| Some(snapshot.session_id) == self.subscription))
     }
     fn clear_projection(&mut self) {
         #[cfg(feature = "git-context-test")]
