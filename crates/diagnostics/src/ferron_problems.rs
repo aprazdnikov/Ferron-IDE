@@ -690,7 +690,7 @@ impl Render for ProblemsPanel {
                             })
                             .collect::<Vec<_>>();
                         window.dispatch_action(
-                            Box::new(workspace::ferron::HubSources::Problems(sources.clone())),
+                            Box::new(workspace::ferron::HubSources::Problems(sources)),
                             cx,
                         );
                     }))

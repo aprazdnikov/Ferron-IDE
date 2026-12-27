@@ -793,12 +793,12 @@ mod tests {
             lsp::Uri::from_file_path(&path).map_err(|_| anyhow::anyhow!("invalid test path"))?;
         let edit = json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"a"});
         let changes: lsp::WorkspaceEdit =
-            serde_json::from_value(json!({"changes":{(uri.as_str()):[edit.clone()]}}))?;
+            serde_json::from_value(json!({"changes":{(uri.as_str()):[edit]}}))?;
         assert!(single_file_edit(&changes, &path));
         assert!(!single_file_edit(&changes, &other));
         let text_edit = json!({"textDocument":{"uri":uri,"version":null},"edits":[edit]});
         let document: lsp::WorkspaceEdit =
-            serde_json::from_value(json!({"documentChanges":[text_edit.clone()]}))?;
+            serde_json::from_value(json!({"documentChanges":[text_edit]}))?;
         assert!(single_file_edit(&document, &path));
         assert!(!single_file_edit(&document, &other));
         let operation: lsp::WorkspaceEdit = serde_json::from_value(
