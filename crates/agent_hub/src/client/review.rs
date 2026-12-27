@@ -563,7 +563,30 @@ impl Session {
         )?;
         let summary = &result.summary;
         let mut record = Pending::new(summary, rework);
-        let operation = OperationId(record.operation);
+        let operation_id = record.operation;
+        let operation = OperationId(operation_id);
+        let store = self
+            .endpoint
+            .is_working()
+            .then(|| {
+                super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())
+            })
+            .transpose()?;
+        let begin = |pending: &Pending| -> Result<()> {
+            use super::journal::{Action, Record};
+            if let Some(store) = &store {
+                let action = if pending.rework {
+                    Action::Rework
+                } else {
+                    Action::Accept
+                };
+                store.begin(
+                    &Record::new(pending.operation, action, &pending.task, pending.revision)
+                        .review(pending.run),
+                )?;
+            }
+            Ok(())
+        };
         let response = if let Some(confirmation) = confirmation {
             let plan = confirmation.plan;
             ensure!(
@@ -582,15 +605,18 @@ impl Session {
             );
             let command = address!(Rework,plan,expected_revision:plan.expected_revision,rules_revision:plan.rules_revision,comments:plan.comments,preview_id:plan.preview_id,operation_id:operation);
             record.command = Some(command.clone());
+            begin(&record)?;
             *pending = Some(record);
             self.connection.client.call(command)
         } else {
+            begin(&record)?;
             *pending = Some(record);
             self.connection.client.call(address!(Accept,summary,expected_revision:summary.revision,rules_revision:summary.rules_revision,operation_id:operation))
         };
-        if let Err(hub_client::Error::Remote(error)) = &response
-            && !matches!(error.data.kind, hub_protocol::Kind::OutcomeUnknown)
-        {
+        if response.as_ref().is_err_and(super::journal::rejected) {
+            if let Some(store) = &store {
+                store.finish(operation_id)?;
+            }
             *pending = None;
         }
         let receipt = response.map_err(review_error)?;
@@ -600,6 +626,9 @@ impl Session {
                 .is_some_and(|record| record.matches(&receipt)),
             "Check receipt"
         );
+        if let Some(store) = store {
+            store.finish(operation_id)?;
+        }
         *pending = None;
         Ok(())
     }
@@ -623,8 +652,16 @@ impl Session {
             }
             _ => review_error(error),
         })?;
-        ensure!(pending.matches(&receipt), "Mismatched receipt");
-        self.check()
+        ensure!(
+            pending.matches(&receipt) && receipt.project_id == self.project,
+            "Mismatched receipt"
+        );
+        self.check()?;
+        if self.endpoint.is_working() {
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+                .finish(pending.operation)?;
+        }
+        Ok(())
     }
 }
 pub fn changed_lines(patch: &str) -> Vec<wire::Comment> {

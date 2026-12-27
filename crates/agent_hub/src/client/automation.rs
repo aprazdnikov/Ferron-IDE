@@ -213,6 +213,11 @@ impl Proposal {
         ensure!(unchanged(&self.job, current), "Changed review");
         Ok(())
     }
+    fn confirmed_publication(&self, job: &Job) -> bool {
+        self.accepted.as_ref().is_some_and(|receipt| {
+            self.validate_delivery(job, receipt).is_ok() && self.resolved(job)
+        })
+    }
     fn resolved(&self, job: &Job) -> bool {
         let Choice::Publish(edits) = &self.choice else {
             return false;
@@ -432,8 +437,7 @@ impl Session {
             job.allowed_actions.clear();
         }
         if let Some((_, proposal)) = self.pending(&job)?
-            && proposal.accepted.is_some()
-            && proposal.resolved(&job)
+            && proposal.confirmed_publication(&job)
         {
             super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
                 .finish(proposal.operation.0)?;
@@ -580,9 +584,7 @@ impl Session {
             } else {
                 item.proposal.accept_management(receipt)?;
             }
-        } else if !recovering
-            && matches!(&result,Err(hub_client::Error::Remote(error)) if !matches!(error.data.kind,Kind::OutcomeUnknown|Kind::Unavailable|Kind::AccessDenied|Kind::Expired|Kind::WrongProject))
-        {
+        } else if !recovering && result.as_ref().is_err_and(super::journal::rejected) {
             super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
                 .finish(proposal.operation.0)?;
             self.receipts
@@ -599,6 +601,9 @@ impl Session {
 mod tests {
     use super::*;
     fn example(id: &str) -> Result<Job> {
+        fixture(id)
+    }
+    fn fixture<T: serde::de::DeserializeOwned>(id: &str) -> Result<T> {
         frame(id)
     }
     fn frame<T: serde::de::DeserializeOwned>(id: &str) -> Result<T> {
@@ -690,6 +695,21 @@ mod tests {
         changed = original;
         changed.allowed_actions.clear();
         assert!(proposal.check(&changed).is_err());
+        Ok(())
+    }
+    #[test]
+    fn identical_job_cannot_confirm_another_publication() -> Result<()> {
+        let job = example("2")?;
+        let mut proposal = Proposal::new(Scope::Publish, &job, edits(&job))?;
+        let mut current = example("4")?;
+        current.findings.get_mut(1).context("missing")?.state = "failed".into();
+        assert!(proposal.resolved(&current));
+        assert!(!proposal.confirmed_publication(&current));
+        let receipt: Receipt = fixture("3")?;
+        proposal.accepted = Some(Arc::new(receipt.clone()));
+        assert!(!proposal.confirmed_publication(&current));
+        proposal.operation = receipt.operation_id;
+        assert!(proposal.confirmed_publication(&current));
         Ok(())
     }
     #[test]

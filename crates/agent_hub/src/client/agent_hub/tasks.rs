@@ -157,6 +157,10 @@ impl Command {
     pub fn confirms(&self, receipt: &Receipt, project: &ProjectId) -> bool {
         self.operation().as_ref() == Some(&receipt.operation_id)
             && receipt.project_id == *project
+            && receipt
+                .active
+                .as_ref()
+                .is_none_or(|active| active.task_id == receipt.task.task_id)
             && match self {
                 Self::Create(create) | Self::CreateFromEditor(create) => {
                     receipt.task.revision.0 == 1
@@ -889,6 +893,9 @@ impl Worker {
             });
         }
         let response = command.execute(connection);
+        let refused = response
+            .as_ref()
+            .is_err_and(super::super::journal::rejected);
         let untrusted_enqueue = enqueue
             && matches!(
                 &response,
@@ -977,6 +984,16 @@ impl Worker {
                 result = Err(Kind::OutcomeUnknown);
             }
         }
+        let saved = match (&store, &lookup) {
+            (Some(store), Some(id)) => store.pending(id.0).map_err(|_| Phase::Failed)?,
+            _ => None,
+        };
+        let checked = origin.as_ref().or(previous.as_ref()).or(saved.as_ref());
+        if let (Some(record), Ok(Response::Receipt(receipt))) = (checked, &result)
+            && (receipt.project_id != project.project_id || record.verify_task(receipt).is_err())
+        {
+            result = Err(Kind::OutcomeUnknown);
+        }
         if let Ok(Response::Receipt(receipt)) = &result {
             let mut shared = self.current()?;
             if let Some(lost) = &shared.tasks.lost_start
@@ -1002,31 +1019,11 @@ impl Worker {
                 }
             }
         }
-        if let Some(store) = &store {
-            let checked = origin.as_ref().or(previous.as_ref());
-            if let (Some(record), Ok(Response::Receipt(receipt))) = (checked, &result)
-                && (receipt.project_id != project.project_id
-                    || record.verify_task(receipt).is_err())
-            {
-                result = Err(Kind::OutcomeUnknown);
-            }
-            if let Some(record) = checked
-                && (matches!(result, Ok(Response::Receipt(_)))
-                    || origin.is_some()
-                        && matches!(
-                            result,
-                            Err(Kind::StaleRevision
-                                | Kind::StaleRules
-                                | Kind::StaleResult
-                                | Kind::AccessDenied
-                                | Kind::Expired
-                                | Kind::Unsupported
-                                | Kind::Busy)
-                        ))
-                && store.finish(record.id).is_err()
-            {
-                result = Err(Kind::OutcomeUnknown);
-            }
+        if let (Some(store), Some(record)) = (&store, checked)
+            && (matches!(result, Ok(Response::Receipt(_))) || origin.is_some() && refused)
+            && store.finish(record.id).is_err()
+        {
+            result = Err(Kind::OutcomeUnknown);
         }
         let project_mismatch = context_request && matches!(result, Err(Kind::WrongProject));
         let denied = !(decision && matches!(result, Err(Kind::Expired)))
@@ -1087,6 +1084,10 @@ mod tests {
             .as_mut()
             .context("missing active run")?
             .run_token = RunToken("original".into());
+        assert!(command.confirms(&receipt, &receipt.project_id));
+        let original = receipt.project_id.clone();
+        receipt.project_id = ProjectId("rebound".into());
+        assert!(!command.confirms(&receipt, &original));
         assert!(command.confirms(&receipt, &receipt.project_id));
         receipt.active = None;
         let command = Command::QueueDequeue(QueueDequeue {

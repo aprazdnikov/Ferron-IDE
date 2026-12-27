@@ -1192,7 +1192,12 @@ mod tests {
         assert_eq!(sent["method"], "tasks.create");
         drop(server);
         let mut rebound = write_grant(&listener, &selection.canonical_root, true)?;
-        let request=rebound.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",1)["tasks"][0],"active":null}))?;
+        let mut created = view("one", 1)["tasks"][0].clone();
+        created["title"] = sent["params"]["title"].clone();
+        let request = rebound.reply(
+            "operations.get",
+            json!({"operation_id":operation_id,"project_id":"A","task":created,"active":null}),
+        )?;
         assert_eq!(request["operation_id"], sent["params"]["operation_id"]);
         assert_eq!(request["project_id"], "A");
         let deadline = Instant::now() + Duration::from_secs(3);

@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    ListSaved,
     CheckSaved(Uuid),
     FinishSaved(Uuid),
     Collaborate(collaboration::ButtonAction),
@@ -543,10 +544,15 @@ impl Board {
             }
         })
         .detach();
+        cx.on_release(|this, _| {
+            this.journal_valid
+                .store(false, std::sync::atomic::Ordering::Release)
+        })
+        .detach();
         let board = cx.weak_entity();
         cx.defer(move |cx| {
             board
-                .update(cx, |this, cx| this.load_journal(cx))
+                .update(cx, |this, cx| this.load_journal(false, cx))
                 .log_err()
                 .unwrap_or_default()
         });
@@ -1803,7 +1809,7 @@ fn remote_copy_must_still_be_registered_on_click() {
 }
 
 impl Board {
-    fn load_journal(&mut self, cx: &mut Context<Self>) {
+    fn load_journal(&mut self, include_current: bool, cx: &mut Context<Self>) {
         let Some(snapshot) = self.snapshot(cx) else {
             return;
         };
@@ -1822,19 +1828,32 @@ impl Board {
         let root = std::path::PathBuf::from(&snapshot.project.canonical_root);
         let job = cx.background_spawn(async move {
             let store = journal::Store::open(&endpoint, &root, &welcome)?;
-            let records = store.unfinished()?;
+            let records = if include_current {
+                store.entries()?
+            } else {
+                store.unfinished()?
+            };
             anyhow::Ok((store, records))
         });
-        cx.spawn(async move |this,cx|{
-            let result=job.await;
-            this.update(cx,|this,cx|{
-                if this.snapshot(cx).is_some(){
-                    match result {
-                        Ok((store,records))=>{this.receipt_store=Some(store); this.saved_operations=records;}
-                        Err(_)=>this.message=Some("Cannot read the operation journal. Check the profile and file permissions."),
-                    }
-                    cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                if this.snapshot(cx).is_none() || !this.journal_valid.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
                 }
+                match result {
+                    Ok((store, records)) => {
+                        this.receipt_store = Some(store);
+                        this.saved_operations = records;
+                        if include_current && this.saved_operations.is_empty() {
+                            this.message = Some("No unfinished operations");
+                        }
+                    }
+                    Err(_) => {
+                        this.message = Some("Cannot read the operation journal. Check the profile and file permissions.");
+                    }
+                }
+                cx.notify();
             }).log_err();
         }).detach();
     }
@@ -1869,24 +1888,44 @@ impl Board {
         self.busy = true;
         self.journal_result = None;
         cx.notify();
-        cx.spawn_in(window,async move |this,cx|{
-            let outcome=job.await;
-            this.update_in(cx,|this,window,cx|{
-                this.busy=false;
-                if this.snapshot(cx).is_none() || !this.journal_valid.load(std::sync::atomic::Ordering::Acquire){return}
-                let message=match outcome {
-                    Ok(None)=>{this.saved_operations.retain(|entry|entry.id!=id);cx.notify();return;}
-                    Ok(Some(journal::Outcome::Confirmed))=>"Original receipt verified. No action was repeated.",
-                    Ok(Some(journal::Outcome::Accepted))=>"Publication accepted. Delivery is uncertain. Check GitLab manually.",
-                    Ok(Some(journal::Outcome::Draft(draft)))=>{
-                        if this.open_ci(&draft,window,cx) {"CI draft recovered. Save it separately."}else{"Close the current form and check the receipt again."}
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = job.await;
+            this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if this.snapshot(cx).is_none()
+                    || !this.journal_valid.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return;
+                }
+                let message = match outcome {
+                    Ok(None) => {
+                        this.saved_operations.retain(|entry| entry.id != id);
+                        cx.notify();
+                        return;
                     }
-                    Err(_)=>"Receipt not verified. Check access and the original result manually. Do not retry the action.",
+                    Ok(Some(journal::Outcome::Confirmed)) => {
+                        "Original receipt verified. No action was repeated."
+                    }
+                    Ok(Some(journal::Outcome::Accepted)) => {
+                        "Publication accepted. Delivery is uncertain. Check GitLab manually."
+                    }
+                    Ok(Some(journal::Outcome::Draft(draft))) => {
+                        if this.open_ci(&draft, window, cx) {
+                            "CI draft recovered. Save it separately."
+                        } else {
+                            "Close the current form and check the receipt again."
+                        }
+                    }
+                    Err(_) => {
+                        "Receipt not verified. Check access and the original result manually. Do not retry the action."
+                    }
                 };
-                this.journal_result=Some((id,message));
+                this.journal_result = Some((id, message));
                 cx.notify();
-            }).log_err();
-        }).detach();
+            })
+            .log_err();
+        })
+        .detach();
     }
 }
 impl Form<Control> for Board {
@@ -1900,6 +1939,12 @@ impl Form<Control> for Board {
                 Control::Context(context_preview::ButtonAction::Back)
             )
         {
+            return;
+        }
+        if matches!(control, Control::ListSaved) {
+            self.message = None;
+            self.journal_result = None;
+            self.load_journal(true, cx);
             return;
         }
         if let Control::CheckSaved(id) | Control::FinishSaved(id) = control {
@@ -3201,6 +3246,19 @@ impl Render for Board {
             && self.source.read(cx).working_selection(cx).is_some()
         {
             body = body.child(self.extension_buttons(&snapshot, &mut route, window, cx));
+        }
+        if !self.editing
+            && self.receipt_store.is_some()
+            && self
+                .journal_valid
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            body = body.child(route.button(
+                Control::ListSaved,
+                Button::new("list-saved", label("Show unfinished operations")),
+                window,
+                cx,
+            ));
         }
         route.previous.clear();
         self.route = route;

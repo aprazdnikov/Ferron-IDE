@@ -259,6 +259,8 @@
   "ui-hub-journal-unknown": "Квитанция не подтверждена. Проверьте доступ и исходный результат вручную. Не повторяйте действие.",
   "ui-hub-journal-pending": "Незавершённая операция. Возможно, запрос не был отправлен.",
   "ui-hub-journal-check": "Предоставить доступ и проверить квитанцию",
+  "ui-hub-task-show-unfinished-operations": "Показать незавершённые операции",
+  "ui-hub-task-no-unfinished-operations": "Нет незавершённых операций",
   "ui-hub-task-finish-manual-review": "Завершить ручную сверку",
   "ui-hub-task-receipt-found": "Квитанция найдена",
   "ui-hub-task-task-options": "Параметры задачи",

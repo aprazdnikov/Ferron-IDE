@@ -434,7 +434,18 @@ impl Stand {
             Ok(_) | Err(Error::Protocol(_)) => (),
             Err(Error::Io(error)) => self.lost_prepare = Some(error.kind()),
             Err(Error::Remote(remote)) if remote.data.kind == Kind::OutcomeUnknown => (),
-            Err(error) => return Err(failure(error)),
+            Err(error) => {
+                let error = write_failure(error);
+                if self.working() && error.is::<RefreshRequired>() {
+                    super::journal::Store::open(
+                        &self.endpoint,
+                        Path::new(self.root()),
+                        self.connection.welcome(),
+                    )?
+                    .finish(request.operation_id.0)?;
+                }
+                return Err(error);
+            }
         }
         Ok(request)
     }
@@ -846,11 +857,26 @@ impl Stand {
                 rules_revision: rules.rules_revision,
             })
         };
-        let response = result.map_err(write_failure).inspect_err(|error| {
-            if error.is::<RefreshRequired>() {
-                self.creation = None
+        let response = match result.map_err(write_failure) {
+            Ok(response) => response,
+            Err(error) => {
+                if error.is::<RefreshRequired>()
+                    && self
+                        .creation
+                        .as_ref()
+                        .is_some_and(|request| request.operation_id == operation_id)
+                {
+                    super::journal::Store::open(
+                        &self.endpoint,
+                        Path::new(self.root()),
+                        self.connection.welcome(),
+                    )?
+                    .finish(operation_id.0)?;
+                    self.creation = None;
+                }
+                return Err(error);
             }
-        })?;
+        };
         if let Some(create) = &self.creation {
             verify_creation(create, &response)?;
         }
@@ -1440,6 +1466,14 @@ impl Stand {
                 },
             "Invalid execution receipt"
         );
+        if self.working() {
+            super::journal::Store::open(
+                &self.endpoint,
+                Path::new(self.root()),
+                self.connection.welcome(),
+            )?
+            .finish(operation.0)?;
+        }
         Ok(())
     }
 
@@ -1457,6 +1491,25 @@ impl Stand {
         use super::journal::{Action, Record, Store};
         let task = query.task_id.clone();
         let revision = query.expected_revision;
+        enum Dispatch {
+            Start(hub_protocol::context::ConfirmStart),
+            Queue(hub_protocol::context::ConfirmEnqueue),
+        }
+        let dispatch = if queue {
+            EnqueuePreview::new(query)
+                .confirm(plan, operation.clone())
+                .map(Dispatch::Queue)
+        } else {
+            ConfirmPreview {
+                preview: query,
+                confirm_method: ConfirmMethod::Start,
+            }
+            .confirm(plan, operation.clone())
+            .map(Dispatch::Start)
+        }
+        .map_err(Error::Protocol)
+        .map_err(failure)
+        .context(RefreshRequired)?;
         let store = if self.endpoint.is_working() {
             let store = Store::open(
                 &self.endpoint,
@@ -1479,32 +1532,16 @@ impl Stand {
             None
         };
         let client = &mut self.connection.client;
-        let result = if queue {
-            client.call(
-                EnqueuePreview::new(query)
-                    .confirm(plan, operation.clone())
-                    .map_err(Error::Protocol)
-                    .map_err(failure)
-                    .context(RefreshRequired)?,
-            )
-        } else {
-            client.call(
-                ConfirmPreview {
-                    preview: query,
-                    confirm_method: ConfirmMethod::Start,
-                }
-                .confirm(plan, operation.clone())
-                .map_err(Error::Protocol)
-                .map_err(failure)
-                .context(RefreshRequired)?,
-            )
+        let result = match dispatch {
+            Dispatch::Start(command) => client.call(command),
+            Dispatch::Queue(command) => client.call(command),
         }
         .map_err(write_failure);
         if let Some(store) = store {
             if let Ok(receipt) = &result {
                 self.verify_launch(receipt, &task, &operation, revision, queue)?;
             }
-            if result.is_ok() || result.as_ref().is_err_and(|e| e.is::<RefreshRequired>()) {
+            if result.as_ref().is_err_and(|e| e.is::<RefreshRequired>()) {
                 store.finish(operation.0)?;
             }
         }
@@ -1513,22 +1550,18 @@ impl Stand {
 }
 
 fn write_failure(error: Error) -> anyhow::Error {
-    match error {
-        Error::Remote(remote)
-            if !matches!(
-                remote.data.kind,
-                Kind::Unknown | Kind::OutcomeUnknown | Kind::OperationConflict
-            ) =>
-        {
-            failure(Error::Remote(remote)).context(RefreshRequired)
-        }
-        other => failure(other),
+    if super::journal::rejected(&error) {
+        failure(error).context(RefreshRequired)
+    } else {
+        failure(error)
     }
 }
 
 #[test]
 fn refused_confirmation_requires_a_new_plan_but_unknown_write_keeps_uuid() {
     for (kind, refresh) in [
+        (Kind::StaleRules, true),
+        (Kind::Unavailable, false),
         (Kind::Busy, true),
         (Kind::StaleResult, true),
         (Kind::OutcomeUnknown, false),

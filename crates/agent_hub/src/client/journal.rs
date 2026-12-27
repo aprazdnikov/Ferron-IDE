@@ -15,12 +15,19 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) fn rejected(error: &hub_client::Error) -> bool {
+    use hub_protocol::Kind;
+    matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,Kind::Unknown|Kind::OutcomeUnknown|Kind::OperationConflict|Kind::Unavailable))
+}
+
 fn digest(bytes: impl AsRef<[u8]>) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Action {
+    Accept,
+    Rework,
     Create,
     GitCreate,
     Prepare,
@@ -67,6 +74,10 @@ pub struct Record {
     token: Option<String>,
     version: Option<String>,
     selected: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    collection: bool,
     instance: Uuid,
 }
 fn instance() -> Uuid {
@@ -83,8 +94,22 @@ impl Record {
             token: None,
             version: None,
             selected: Vec::new(),
+            run_number: None,
+            collection: false,
             instance: instance(),
         }
+    }
+    pub(super) fn collection(mut self, selected: bool) -> Self {
+        self.collection = selected
+            && matches!(
+                self.action,
+                Action::TeamStart | Action::TeamResume | Action::Handoff
+            );
+        self
+    }
+    pub(super) fn review(mut self, run: u32) -> Self {
+        self.run_number = Some(run);
+        self
     }
     pub(super) fn version(mut self, value: String) -> Self {
         self.version = Some(value);
@@ -175,13 +200,29 @@ impl Store {
             }
         }
         let announced = if remote {
+            ensure!(
+                welcome.version == "1.9"
+                    && welcome.capabilities.iter().any(|name| name == "remote")
+                    && !welcome
+                        .capabilities
+                        .iter()
+                        .any(|name| name.starts_with("local.profile.")),
+                "Wrong SSH peer"
+            );
             let mut ids = welcome
                 .capabilities
                 .iter()
                 .filter(|value| value.starts_with("remote.profile."));
             let id = ids.next().context("Missing SSH identity")?;
             ensure!(
-                ids.next().is_none() && profile.to_str().is_some_and(|key| key.ends_with(id)),
+                ids.next().is_none()
+                    && id.strip_prefix("remote.profile.").is_some_and(|value| {
+                        value.len() == 64
+                            && value
+                                .bytes()
+                                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+                    })
+                    && profile.to_str().is_some_and(|key| key.ends_with(id)),
                 "SSH profile changed"
             );
             Some(id.as_str())
@@ -229,7 +270,7 @@ impl Store {
         );
         Ok(record)
     }
-    fn entries(&self) -> Result<Vec<Record>> {
+    pub fn entries(&self) -> Result<Vec<Record>> {
         if !self.path.try_exists()? {
             return Ok(Vec::new());
         }
@@ -255,13 +296,19 @@ impl Store {
             .filter(|r| r.instance != instance())
             .collect())
     }
-    fn insert(&self, record: &Record) -> Result<()> {
+    fn lock(&self) -> Result<File> {
         fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
             .create(&self.path)?;
         private_directory(&self.path)?;
         File::open(self.path.parent().context("No state directory")?)?.sync_all()?;
+        let directory = File::open(&self.path)?;
+        directory.lock()?;
+        Ok(directory)
+    }
+
+    fn insert(&self, record: &Record) -> Result<()> {
         let temp = self.path.join(format!(".{}", Uuid::new_v4()));
         let mut file = File::options()
             .write(true)
@@ -287,13 +334,17 @@ impl Store {
         File::open(&self.path)?.sync_all()?;
         Ok(())
     }
+    pub(super) fn pending(&self, id: Uuid) -> Result<Option<Record>> {
+        Ok(self.entries()?.into_iter().find(|r| r.id == id))
+    }
     pub(super) fn finish(&self, id: Uuid) -> Result<()> {
-        if let Some(record) = self.entries()?.into_iter().find(|r| r.id == id) {
+        if let Some(record) = self.pending(id)? {
             self.remove(&record)?;
         }
         Ok(())
     }
     pub(super) fn begin(&self, record: &Record) -> Result<()> {
+        let _directory = self.lock()?;
         ensure!(
             !self.entries()?.iter().any(|old| old.action == record.action
                 && old.target == record.target
@@ -312,6 +363,8 @@ pub enum Outcome {
 impl Action {
     pub fn method(self) -> &'static str {
         match self {
+            Self::Accept => "tasks.accept",
+            Self::Rework => "tasks.rework",
             Self::Create => "tasks.create",
             Self::GitCreate => "tasks.create",
             Self::Prepare => "git.prepare",
@@ -348,13 +401,20 @@ impl Action {
             Self::Draft => "automation.create_task",
         }
     }
-    fn actions(self) -> Vec<String> {
+    fn actions(self, collection: bool) -> Vec<String> {
         let mut actions = vec!["tasks.read"];
-        if self != Self::Publish {
+        if !matches!(
+            self,
+            Self::Publish | Self::Approve | Self::Answer | Self::Question | Self::Decision
+        ) {
             actions.push("tasks.write");
         }
         match self {
-            Self::Question | Self::Decision => actions.extend(["messages", "interactions"]),
+            Self::Question | Self::Decision | Self::Approve | Self::Answer => {
+                actions.push("interactions")
+            }
+            Self::Accept => actions.push("review"),
+            Self::Rework => actions.extend(["git.prepare", "review"]),
             Self::MessagesEdit
             | Self::MessagesMove
             | Self::MessagesEnqueue
@@ -365,12 +425,12 @@ impl Action {
             }
             Self::Assign | Self::Opinion => actions.push("handoff"),
             Self::Save | Self::Delete => actions.push("templates"),
-            Self::TeamStart
-            | Self::TeamResume
-            | Self::Handoff
-            | Self::TeamStop
-            | Self::Approve
-            | Self::Answer => actions.extend(["interactions", "git.prepare", "teams"]),
+            Self::TeamStart | Self::TeamResume | Self::Handoff => {
+                actions.extend(["git.prepare", "teams"]);
+                if collection {
+                    actions.push("repositories");
+                }
+            }
             Self::Repositories => actions.extend(["git.prepare", "repositories"]),
             Self::Publish => actions.extend(["automation.read", "automation.publish"]),
             Self::Stop | Self::Draft => actions.push("automation.read"),
@@ -418,6 +478,16 @@ impl Record {
         let revision = task.revision.0;
         ensure!(
             match self.action {
+                Accept =>
+                    self.revision.checked_add(1) == Some(revision)
+                        && active.is_none()
+                        && task.status == hub_protocol::TaskStatus::Accepted,
+                Rework =>
+                    self.revision.checked_add(1) == Some(revision)
+                        && active.and_then(|run| run.run).is_some_and(|number| self
+                            .run_number
+                            .and_then(|old| old.checked_add(1))
+                            == Some(number.get())),
                 Edit => self.revision.checked_add(1) == Some(revision),
                 Archive =>
                     active.is_none()
@@ -543,7 +613,7 @@ impl Store {
             Self::open(endpoint, root, connection.welcome())?.identity == self.identity,
             "Profile changed"
         );
-        let actions = record.action.actions();
+        let actions = record.action.actions(record.collection);
         let has = |name: &str| {
             connection
                 .welcome()
@@ -650,6 +720,163 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
+    fn cold_checks_require_original_peer_profile_and_root() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let mut welcome: Welcome = serde_json::from_value(
+            serde_json::json!({"version":"1.9","app_version":"1.9","capabilities":[],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}),
+        )?;
+        let local = |welcome: &Welcome| Store::scoped(home.path(), root.path(), false, welcome);
+        assert!(!local(&welcome)?.verified);
+        welcome
+            .capabilities
+            .push(format!("local.profile.{}", digest("one")));
+        let original = local(&welcome)?;
+        assert!(original.verified);
+        welcome.capabilities = vec![format!("local.profile.{}", digest("two"))];
+        assert_ne!(original.identity, local(&welcome)?.identity);
+        let id = format!("remote.profile.{}", digest("remote"));
+        welcome.capabilities = vec!["remote".into(), id.clone()];
+        let ssh = |peer: &str, path: &str, welcome: &Welcome| {
+            Store::scoped(
+                Path::new(&format!("{peer} {id}")),
+                Path::new(path),
+                true,
+                welcome,
+            )
+        };
+        let first = ssh("alice@server:22 key1", "/project", &welcome)?;
+        for peer in [
+            "bob@server:22 key1",
+            "alice@server:22 key2",
+            "alice@server:23 key1",
+        ] {
+            assert_ne!(first.identity, ssh(peer, "/project", &welcome)?.identity);
+        }
+        assert_ne!(
+            first.identity,
+            ssh("alice@server:22 key1", "/other", &welcome)?.identity
+        );
+        welcome
+            .capabilities
+            .push(format!("remote.profile.{}", digest("other")));
+        assert!(ssh("alice@server:22 key1", "/project", &welcome).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_git_write_unlocks_only_its_original_operation() -> Result<()> {
+        use hub_protocol::Kind;
+        let home = tempfile::tempdir()?;
+        let store = Store {
+            path: home.path().join("receipts"),
+            identity: digest("one"),
+            verified: true,
+        };
+        for action in [Action::Prepare, Action::GitCreate] {
+            let record = Record::new(Uuid::new_v4(), action, "private", 1);
+            store.begin(&record)?;
+            for kind in [
+                Kind::OutcomeUnknown,
+                Kind::Unknown,
+                Kind::OperationConflict,
+                Kind::Unavailable,
+                Kind::StaleRules,
+            ] {
+                let error = hub_client::Error::Remote(hub_protocol::RpcError {
+                    code: -1,
+                    message: String::new(),
+                    data: hub_protocol::ErrorData { reason: None, kind },
+                });
+                if rejected(&error) {
+                    store.finish(record.id)?;
+                }
+                assert_eq!(
+                    store.pending(record.id)?.is_none(),
+                    kind == Kind::StaleRules
+                );
+            }
+            assert!(!rejected(&hub_client::Error::Protocol(Kind::StaleRules)));
+            assert!(!rejected(&hub_client::Error::Io(
+                std::io::ErrorKind::UnexpectedEof.into()
+            )));
+            store.begin(&Record::new(Uuid::new_v4(), action, "private", 1))?;
+        }
+        assert_eq!(store.entries()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn collection_and_single_team_receipts_request_only_their_own_scope() -> Result<()> {
+        use Action::*;
+        for action in [TeamStart, TeamResume, Handoff] {
+            let single = Record::new(Uuid::new_v4(), action, "1", 2);
+            let record = single.clone().collection(true);
+            let restored: Record = serde_json::from_slice(&serde_json::to_vec(&record)?)?;
+            assert_eq!(
+                action.actions(single.collection),
+                ["tasks.read", "tasks.write", "git.prepare", "teams"]
+            );
+            assert_eq!(
+                action.actions(restored.collection),
+                [
+                    "tasks.read",
+                    "tasks.write",
+                    "git.prepare",
+                    "teams",
+                    "repositories"
+                ]
+            );
+        }
+        for action in [TaskStop, TeamStop] {
+            assert_eq!(action.actions(true), ["tasks.read", "tasks.write"]);
+        }
+        for action in [Approve, Answer, Decision, Question] {
+            assert_eq!(action.actions(true), ["tasks.read", "interactions"]);
+        }
+        assert_eq!(
+            Accept.actions(false),
+            ["tasks.read", "tasks.write", "review"]
+        );
+        assert_eq!(
+            Rework.actions(false),
+            ["tasks.read", "tasks.write", "git.prepare", "review"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_team_checks_original_receipt_not_current_run() -> Result<()> {
+        for line in
+            include_str!("../../../../ferron/tests/fixtures/agent-hub/g07/examples.jsonl").lines()
+        {
+            let frame: serde_json::Value = serde_json::from_str(line)?;
+            if frame.get("id").and_then(|id| id.as_str()) != Some("8") {
+                continue;
+            }
+            let Some(result) = frame.get("result") else {
+                continue;
+            };
+            let mut receipt: Receipt = serde_json::from_value(result.clone())?;
+            let record =
+                Record::new(receipt.operation_id.0, Action::TeamStart, "1", 2).collection(true);
+            record.verify_task(&receipt)?;
+            let stop = Record::new(record.id, Action::TeamStop, "1", 3);
+            assert!(stop.verify_task(&receipt).is_err());
+            let response = Record::new(record.id, Action::Answer, "1", 3).run("other");
+            assert!(response.verify_task(&receipt).is_err());
+            receipt.active = None;
+            assert!(record.verify_task(&receipt).is_err());
+            stop.verify_task(&receipt)?;
+            response.verify_task(&receipt)?;
+            receipt.task.revision = hub_protocol::Counter(4);
+            assert!(stop.verify_task(&receipt).is_err());
+            return Ok(());
+        }
+        bail!("Missing team receipt fixture")
+    }
+
+    #[test]
     fn separate_entries_survive_reopen_and_manual_completion_is_exact() -> Result<()> {
         let home = tempfile::tempdir()?;
         let path = home.path().join("receipts");
@@ -659,18 +886,31 @@ mod tests {
             verified: true,
         };
         let operation = Uuid::new_v4();
-        let first = Record::new(operation, Action::Start, "private target", 7);
-        let second = Record::new(Uuid::new_v4(), Action::Delete, "private template", 2);
-        store.insert(&first)?;
-        store.insert(&second)?;
+        let mut first = Record::new(operation, Action::Start, "private target", 7);
+        first.instance = Uuid::new_v4();
+        let second = Record::new(Uuid::new_v4(), Action::Start, "private other", 2);
+        store.begin(&first)?;
         drop(store);
         let reopened = Store {
             path: path.clone(),
             identity: digest("profile-a"),
             verified: true,
         };
+        assert_eq!(reopened.unfinished()?, vec![first.clone()]);
+        reopened.begin(&second)?;
+        assert!(
+            reopened
+                .begin(&Record::new(
+                    Uuid::new_v4(),
+                    Action::Start,
+                    "private target",
+                    7
+                ))
+                .is_err()
+        );
+        assert_eq!(reopened.unfinished()?, vec![first.clone()]);
         assert_eq!(reopened.entries()?.len(), 2);
-        assert!(reopened.insert(&first).is_err());
+        assert!(reopened.begin(&first).is_err());
         let other = Store {
             identity: digest("profile-b"),
             ..reopened.clone()
@@ -693,7 +933,7 @@ mod tests {
             verified: true,
         };
         let first = Record::new(Uuid::new_v4(), Action::Start, "1", 7);
-        store.insert(&first)?;
+        store.begin(&first)?;
         let file = store.file(&first);
         fs::write(&file, b"{}")?;
         assert!(store.entries().is_err());

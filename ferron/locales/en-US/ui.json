@@ -259,6 +259,8 @@
   "ui-hub-journal-unknown": "Receipt not verified. Check access and the original result manually. Do not retry the action.",
   "ui-hub-journal-pending": "Unfinished operation. It may not have been sent.",
   "ui-hub-journal-check": "Grant access and check receipt",
+  "ui-hub-task-show-unfinished-operations": "Show unfinished operations",
+  "ui-hub-task-no-unfinished-operations": "No unfinished operations",
   "ui-hub-task-finish-manual-review": "Finish manual review",
   "ui-hub-task-receipt-found": "Receipt found",
   "ui-hub-task-task-options": "Task options",

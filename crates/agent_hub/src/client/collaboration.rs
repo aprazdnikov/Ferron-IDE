@@ -626,7 +626,7 @@ fn exhausted_backend(current: Option<&str>, agents: &[AgentInfo]) -> Option<Stri
 }
 
 fn rejected(error: &hub_client::Error) -> bool {
-    matches!(error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,hub_protocol::Kind::OutcomeUnknown|hub_protocol::Kind::Unknown))
+    super::journal::rejected(error)
 }
 pub struct Selection {
     pub task_id: String,

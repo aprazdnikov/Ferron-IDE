@@ -862,7 +862,11 @@ impl Session {
             },
         }
         .map_err(|_| anyhow::anyhow!("Preview changed"))?;
-        self.send(command)
+        let collection = state
+            .attached
+            .as_ref()
+            .is_some_and(|catalog| matches!(catalog.mode.as_deref(), Some("manual" | "agent")));
+        self.send(command, collection)
     }
     pub fn stop(&mut self, shown: &Plan) -> Result<()> {
         self.proposal = None;
@@ -871,15 +875,18 @@ impl Session {
             .plan
             .context("Missing plan")?;
         ensure!(same_attempt(shown, &current), "Run changed");
-        self.send(Command::Stop(Stop {
-            project_id: self.project_id.clone(),
-            operation_id: OperationId(Uuid::new_v4()),
-            task_id: shown.task_id.clone(),
-            expected_revision: shown.revision,
-            run_token: current.run_token.context("No run")?,
-        }))
+        self.send(
+            Command::Stop(Stop {
+                project_id: self.project_id.clone(),
+                operation_id: OperationId(Uuid::new_v4()),
+                task_id: shown.task_id.clone(),
+                expected_revision: shown.revision,
+                run_token: current.run_token.context("No run")?,
+            }),
+            false,
+        )
     }
-    fn send(&mut self, command: Command) -> Result<()> {
+    fn send(&mut self, command: Command, collection: bool) -> Result<()> {
         self.check()?;
         ensure!(self.pending.is_none(), "Receipt pending");
         {
@@ -896,7 +903,7 @@ impl Session {
                 "Receipt pending"
             );
             super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
-                .begin(&command.record())?;
+                .begin(&command.record().collection(collection))?;
             entries.push(Outstanding {
                 endpoint: self.endpoint.clone(),
                 directory: self.directory.clone(),
@@ -922,8 +929,7 @@ impl Session {
                 Ok(())
             }
             Err(error) => {
-                if matches!(&error,hub_client::Error::Remote(remote) if !matches!(remote.data.kind,Kind::Unknown|Kind::OutcomeUnknown))
-                {
+                if super::journal::rejected(&error) {
                     self.finish_receipt()?;
                 }
                 Err(failure(error))
@@ -1409,6 +1415,6 @@ impl Session {
                 })
             }
         };
-        self.send(command)
+        self.send(command, false)
     }
 }
