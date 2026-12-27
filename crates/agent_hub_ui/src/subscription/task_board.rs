@@ -1115,7 +1115,7 @@ impl Board {
                     project_id,
                     operation_id,
                     title,
-                    prompt: text.clone(),
+                    prompt: text,
                 })
             }
             Control::Save if self.show_prompt(&snapshot) && action == Action::Start => {
@@ -1131,7 +1131,7 @@ impl Board {
                     operation_id,
                     task_id: card.task_id.clone(),
                     expected_revision: card.revision,
-                    prompt: Some(text.clone()),
+                    prompt: Some(text),
                     options: None,
                 })
             }
@@ -1140,7 +1140,7 @@ impl Board {
                 if let Some(message) = self.unsaved_task(card, cx) {
                     return Err(message);
                 }
-                let request = action.preview(&snapshot, card, text.clone())?;
+                let request = action.preview(&snapshot, card, text)?;
                 preview = Some(request.clone());
                 Command::Preview(request)
             }
@@ -1344,7 +1344,7 @@ impl Board {
             command,
             Command::Edit(_) | Command::Retry(_) | Command::Resume(_)
         ) {
-            self.save_form(text.clone(), options.clone(), cx);
+            self.save_form(text.clone(), options, cx);
         }
         let replaced = if matches!(command, Command::Create(_)) && self.contexts.choice.is_some() {
             None
