@@ -392,7 +392,7 @@ impl Session {
             job.stale = true;
             job.allowed_actions.clear();
         }
-        if let Some((_, proposal)) = self.pending()?
+        if let Some((_, proposal)) = self.pending(&job)?
             && proposal.resolved(&job)
         {
             self.receipts
@@ -406,7 +406,7 @@ impl Session {
     fn matches(&self, item: &Outstanding) -> bool {
         item.endpoint.same_profile(&self.endpoint) && item.root.matches(&self.root)
     }
-    fn pending(&self) -> Result<Option<(Scope, Proposal)>> {
+    fn pending(&self, job: &Job) -> Result<Option<(Scope, Proposal)>> {
         let items = self
             .receipts
             .0
@@ -414,12 +414,12 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
         Ok(items
             .iter()
-            .find(|item| self.matches(item))
+            .find(|item| self.matches(item) && same_job(&item.proposal.job, job))
             .map(|item| (item.scope, item.proposal.clone())))
     }
-    pub fn outstanding(&self) -> Result<Option<(Scope, uuid::Uuid)>> {
+    pub fn outstanding(&self, job: &Job) -> Result<Option<(Scope, uuid::Uuid)>> {
         Ok(self
-            .pending()?
+            .pending(job)?
             .map(|(scope, proposal)| (scope, proposal.operation.0)))
     }
     pub fn confirm(&mut self, proposal: Proposal) -> Result<Receipt> {
@@ -438,7 +438,9 @@ impl Session {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Receipt lock"))?;
             ensure!(
-                !items.iter().any(|item| self.matches(item)),
+                !items
+                    .iter()
+                    .any(|item| self.matches(item) && same_job(&item.proposal.job, &proposal.job)),
                 "Reconcile first"
             );
             items.push(Outstanding {
@@ -450,8 +452,8 @@ impl Session {
         }
         self.submit(proposal)
     }
-    pub fn recover(&mut self) -> Result<Receipt> {
-        let (scope, proposal) = self.pending()?.context("No receipt")?;
+    pub fn recover(&mut self, job: &Job) -> Result<Receipt> {
+        let (scope, proposal) = self.pending(job)?.context("No receipt")?;
         ensure!(scope == self.scope, "Wrong scope");
         self.check()?;
         self.submit(proposal)
@@ -581,6 +583,19 @@ mod tests {
             .body
             .push('!');
         assert!(!proposal.resolved(&partial));
+        Ok(())
+    }
+    #[test]
+    fn pending_review_is_scoped_to_job_and_version() -> Result<()> {
+        let original = example("2")?;
+        assert!(same_job(&original, &example("4")?));
+        assert!(!same_job(&original, &example("5")?));
+        let mut next = original.clone();
+        next.job_id.push('2');
+        assert!(!same_job(&original, &next));
+        next = original.clone();
+        next.version.push('2');
+        assert!(!same_job(&original, &next));
         Ok(())
     }
     #[test]

@@ -19,12 +19,19 @@ enum Filter {
     Pending,
     Ready,
     Teams,
+    Automation,
 }
 
 impl Filter {
     const COUNTERS: [Self; 3] = [Self::Running, Self::Pending, Self::Ready];
 
-    const ALL: [Self; 4] = [Self::Running, Self::Pending, Self::Ready, Self::Teams];
+    const ALL: [Self; 5] = [
+        Self::Running,
+        Self::Pending,
+        Self::Ready,
+        Self::Teams,
+        Self::Automation,
+    ];
 
     fn title(self) -> &'static str {
         match self {
@@ -32,6 +39,7 @@ impl Filter {
             Self::Pending => "Pending decisions",
             Self::Ready => "Ready results",
             Self::Teams => "Teams",
+            Self::Automation => "GitLab",
         }
     }
 
@@ -39,7 +47,7 @@ impl Filter {
         let (icon, color) = match self {
             Self::Running => (IconName::PlayFilled, Color::Accent),
             Self::Pending => (IconName::CircleHelp, Color::Warning),
-            Self::Teams => (IconName::ListTodo, Color::Accent),
+            Self::Teams | Self::Automation => (IconName::ListTodo, Color::Accent),
             Self::Ready => (IconName::CheckDouble, Color::Success),
         };
         Icon::new(icon).size(IconSize::Small).color(color)
@@ -47,7 +55,7 @@ impl Filter {
 
     fn button(self, count: usize, cx: &App) -> Button {
         let title = UiLanguage::label(cx, self.title());
-        if self == Self::Teams {
+        if matches!(self, Self::Teams | Self::Automation) {
             return Button::new(self.title(), title);
         }
         Button::new(self.title(), count.to_string())
@@ -144,7 +152,7 @@ impl<'a> Lists<'a> {
             Filter::Running => &self.running,
             Filter::Pending => &self.pending,
             Filter::Ready => &self.ready,
-            Filter::Teams => &[],
+            Filter::Teams | Filter::Automation => &[],
         }
     }
 }
@@ -300,6 +308,8 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
             focus,
             filter: Filter::Running,
             teams: None,
+            automation: None,
+            automation_receipts: Default::default(),
             receipts: Default::default(),
         }
     });
@@ -411,7 +421,9 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
         .update(cx, |bar, cx| bar.add_right_item(counters, window, cx));
 }
 
-struct HubPanel {
+pub(super) struct HubPanel {
+    automation: Option<Entity<super::automation::Tab>>,
+    automation_receipts: agent_hub::client::automation::Receipts,
     grant: FocusHandle,
     message_grant: FocusHandle,
     decision_grant: FocusHandle,
@@ -429,6 +441,24 @@ struct HubPanel {
 }
 
 impl HubPanel {
+    pub(super) fn import_ci(
+        &mut self,
+        id: uuid::Uuid,
+        draft: &agent_hub::client::automation::Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some((session, board)) = &self.live
+            && *session == id
+            && board.update(cx, |board, cx| board.open_ci(draft, window, cx))
+        {
+            self.overview = false;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn request_write(&mut self, scope: AccessScope, window: &mut Window, cx: &mut Context<Self>) {
         if self.source.read(cx).can_request_write(cx) {
             self.focus.focus(window, cx);
@@ -558,7 +588,8 @@ impl Render for HubPanel {
                     Filter::Running => Filter::Pending,
                     Filter::Pending => Filter::Ready,
                     Filter::Ready => Filter::Teams,
-                    Filter::Teams => Filter::Running,
+                    Filter::Teams => Filter::Automation,
+                    Filter::Automation => Filter::Running,
                 };
                 cx.notify();
             }))
@@ -568,7 +599,8 @@ impl Render for HubPanel {
                     return;
                 }
                 this.filter = match this.filter {
-                    Filter::Running => Filter::Teams,
+                    Filter::Running => Filter::Automation,
+                    Filter::Automation => Filter::Teams,
                     Filter::Teams => Filter::Ready,
                     Filter::Pending => Filter::Running,
                     Filter::Ready => Filter::Pending,
@@ -623,6 +655,7 @@ impl Render for HubPanel {
             Ok(snapshot) => snapshot,
             Err(reason) => {
                 self.teams = None;
+                self.automation = None;
                 let state = source.session.as_ref().map(|session| session.state());
                 // Owner replacement also reports Revoked. Keep the opaque operation until
                 // both access grants are renewed against the original physical checkout.
@@ -769,8 +802,8 @@ impl Render for HubPanel {
                             .color(Color::Muted)
                             .truncate(),
                     )
-                    .child(h_flex().justify_between().gap_1().children(Filter::ALL.map(
-                        |filter| {
+                    .child(h_flex().flex_wrap().justify_between().gap_1().children(
+                        Filter::ALL.map(|filter| {
                             filter
                                 .button(lists.rows(filter).len(), cx)
                                 .toggle_state(self.filter == filter)
@@ -778,8 +811,8 @@ impl Render for HubPanel {
                                     this.filter = filter;
                                     cx.notify();
                                 }))
-                        },
-                    ))),
+                        }),
+                    )),
             )
             .child(
                 div()
@@ -809,6 +842,24 @@ impl Render for HubPanel {
                 }));
             }
             list = list.children(self.teams.clone());
+        } else if self.filter == Filter::Automation {
+            if self
+                .automation
+                .as_ref()
+                .is_none_or(|tab| tab.read(cx).session_id != snapshot.session_id)
+            {
+                let parent = cx.weak_entity();
+                self.automation = Some(cx.new(|cx| {
+                    super::automation::Tab::new(
+                        self.source.clone(),
+                        snapshot.session_id,
+                        self.automation_receipts.clone(),
+                        parent,
+                        cx,
+                    )
+                }));
+            }
+            list = list.children(self.automation.clone());
         } else if rows.is_empty() {
             list = list.child(Label::new(label("No items in this list")).color(Color::Muted));
         }

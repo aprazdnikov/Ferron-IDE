@@ -815,6 +815,34 @@ impl Board {
             .map(|editor| editor.read(cx).text(cx))
     }
 
+    pub(super) fn open_ci(
+        &mut self,
+        draft: &agent_hub::client::automation::Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.busy
+            || self.editing
+            || self.git.is_some()
+            || self.contexts.choice.is_some()
+            || self.drafts.contains_key(&None)
+        {
+            return false;
+        }
+        let Some(snapshot) = self.snapshot(cx) else {
+            return false;
+        };
+        self.open(None, &snapshot, window, cx);
+        self.title.update(cx, |editor, cx| {
+            editor.set_text(format!("CI · {}", draft.sha), window, cx)
+        });
+        self.prompt.update(cx, |editor, cx| {
+            editor.set_text(draft.prompt.clone(), window, cx)
+        });
+        self.overview = false;
+        cx.notify();
+        true
+    }
     fn open(
         &mut self,
         card: Option<&Card>,
