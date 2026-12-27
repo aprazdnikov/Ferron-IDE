@@ -551,6 +551,13 @@ async fn test_remote_telemetry_event_forwarding(
     });
 
     let ssh = RemoteClient::connect_mock(opts, cx).await;
+    cx.update(|cx| {
+        let mut store = SettingsStore::test(cx);
+        store
+            .set_user_settings(r#"{"telemetry":{"metrics":true}}"#, cx)
+            .expect("the fake client needs a metrics queue");
+        cx.set_global(store);
+    });
     let project = build_project(ssh, cx);
     project
         .update(cx, {
@@ -6555,6 +6562,9 @@ async fn test_remote_context_server_receives_env_over_stdin(
     cx.run_until_parked();
     cx.update_global(|settings_store: &mut SettingsStore, cx| {
         settings_store.set_user_settings(&settings, cx).unwrap();
+        settings_store.update_user_settings(cx, |settings| {
+            settings.project.disable_ai = Some(false.into());
+        });
     });
 
     let statuses = async {

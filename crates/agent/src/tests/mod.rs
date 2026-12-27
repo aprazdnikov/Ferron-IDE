@@ -2418,6 +2418,7 @@ async fn test_mcp_tool_truncation(cx: &mut TestAppContext) {
     fs.insert_file(
         paths::settings_file(),
         json!({
+            "disable_ai": false,
             "agent": {
                 "profiles": {
                     "test": {

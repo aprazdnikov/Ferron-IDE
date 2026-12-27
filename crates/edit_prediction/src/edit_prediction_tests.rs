@@ -3101,6 +3101,7 @@ async fn test_free_plan_edit_predictions_ended_for_zed_provider(cx: &mut TestApp
         cx.update(|cx| {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
+                    settings.project.disable_ai = Some(false.into());
                     settings
                         .project
                         .all_languages

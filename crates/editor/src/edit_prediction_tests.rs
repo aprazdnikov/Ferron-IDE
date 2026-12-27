@@ -29,7 +29,7 @@ use crate::{
     AcceptEditPrediction, CodeContextMenu, CompletionContext, CompletionProvider, EditPrediction,
     EditPredictionKeybindAction, EditPredictionKeybindSurface, MenuEditPredictionsPolicy,
     MultiBuffer, ShowCompletions,
-    editor_tests::{init_test, update_test_language_settings},
+    editor_tests::{init_prediction_test, init_test, update_test_language_settings},
     test::{
         build_editor, editor_lsp_test_context::EditorLspTestContext,
         editor_test_context::EditorTestContext,
@@ -84,7 +84,7 @@ async fn assert_edit_prediction_diff_popover_avoids_right_occluders(
     right_dock_width: Option<Pixels>,
     right_sidebar_width: Option<Pixels>,
 ) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let editor_width = px(700.);
     let window_width = editor_width
@@ -178,7 +178,7 @@ async fn test_edit_prediction_diff_popover_avoids_right_dock_and_sidebar(
 
 #[gpui::test]
 async fn test_edit_prediction_insert(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -200,7 +200,7 @@ async fn test_edit_prediction_insert(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 async fn test_edit_prediction_cursor_position_inside_insertion(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {
+    init_prediction_test(cx, |_| {
         eprintln!("");
     });
 
@@ -235,7 +235,7 @@ async fn test_edit_prediction_cursor_position_inside_insertion(cx: &mut gpui::Te
 
 #[gpui::test]
 async fn test_edit_prediction_cursor_position_outside_edit(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -266,7 +266,7 @@ async fn test_edit_prediction_cursor_position_outside_edit(cx: &mut gpui::TestAp
 
 #[gpui::test]
 async fn test_edit_prediction_cursor_position_fallback(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -285,7 +285,7 @@ async fn test_edit_prediction_cursor_position_fallback(cx: &mut gpui::TestAppCon
 
 #[gpui::test]
 async fn test_edit_prediction_modification(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -307,7 +307,7 @@ async fn test_edit_prediction_modification(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 async fn test_edit_prediction_jump_button(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -376,7 +376,7 @@ async fn test_edit_prediction_jump_button(cx: &mut gpui::TestAppContext) {
 
 #[gpui::test]
 async fn test_edit_prediction_invalidation_range(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -481,7 +481,7 @@ async fn test_edit_prediction_invalidation_range(cx: &mut gpui::TestAppContext) 
 
 #[gpui::test]
 async fn test_edit_prediction_jump_disabled_for_non_zed_providers(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeNonZedEditPredictionDelegate::default());
@@ -495,6 +495,14 @@ async fn test_edit_prediction_jump_disabled_for_non_zed_providers(cx: &mut gpui:
         line 3
         line
     "});
+
+    cx.editor(|editor, _, cx| {
+        let buffer = editor.buffer.read(cx).as_singleton().expect("single test buffer");
+        assert!(!project::DisableAiSettings::is_ai_disabled_for_buffer(
+            Some(&buffer),
+            cx
+        ));
+    });
 
     propose_edits_non_zed(
         &provider,
@@ -524,7 +532,7 @@ async fn test_edit_prediction_jump_disabled_for_non_zed_providers(cx: &mut gpui:
 
 #[gpui::test]
 async fn test_edit_prediction_refresh_suppressed_while_following(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
     let provider = cx.new(|_| FakeEditPredictionDelegate::default());
@@ -596,7 +604,7 @@ async fn test_edit_prediction_refresh_suppressed_while_following(cx: &mut gpui::
 
 #[gpui::test]
 async fn test_edit_prediction_preview_cleanup_on_toggle_off(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     // Bind `ctrl-shift-a` to accept the provided edit prediction. The actual key
     // binding here doesn't matter, we simply need to confirm that holding the
@@ -655,7 +663,7 @@ async fn test_edit_prediction_preview_cleanup_on_toggle_off(cx: &mut gpui::TestA
 async fn test_hidden_edit_prediction_does_not_open_snippet_menu_on_word_input(
     cx: &mut gpui::TestAppContext,
 ) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = hidden_edit_prediction_snippet_test_context(cx).await;
     cx.simulate_input("t");
@@ -696,7 +704,7 @@ async fn test_hidden_edit_prediction_opens_snippet_menu_for_strong_prefix_match(
 async fn test_edit_prediction_preview_activates_when_prediction_arrives_with_modifier_held(
     cx: &mut gpui::TestAppContext,
 ) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     load_default_keymap(cx);
     update_test_language_settings(cx, &|settings| {
         settings.edit_predictions.get_or_insert_default().mode = Some(EditPredictionsMode::Subtle);
@@ -869,7 +877,7 @@ async fn test_edit_prediction_preview_does_not_hide_code_actions_on_modifier_pre
 
 #[gpui::test]
 async fn test_edit_prediction_preview_supersedes_completions_menu(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     update_test_language_settings(cx, &|settings| {
         settings.edit_predictions.get_or_insert_default().mode = Some(EditPredictionsMode::Subtle);
     });
@@ -958,7 +966,7 @@ async fn test_inline_edit_prediction_keybind_selection_cases(cx: &mut gpui::Test
         expected_displayed_keystroke: ExpectedKeystroke,
     }
 
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     load_default_keymap(cx);
     let mut default_cx = EditorTestContext::new(cx).await;
     let provider = default_cx.new(|_| FakeEditPredictionDelegate::default());
@@ -1082,7 +1090,7 @@ async fn test_inline_edit_prediction_keybind_selection_cases(cx: &mut gpui::Test
     ];
 
     for case in cases {
-        init_test(cx, |_| {});
+        init_prediction_test(cx, |_| {});
         if case.use_default_keymap {
             load_default_keymap(cx);
         }
@@ -1203,7 +1211,7 @@ async fn test_inline_edit_prediction_keybind_selection_cases(cx: &mut gpui::Test
 
 #[gpui::test]
 async fn test_tab_accepts_edit_prediction_over_completion(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     load_default_keymap(cx);
 
     let mut cx = EditorTestContext::new(cx).await;
@@ -1276,7 +1284,7 @@ async fn test_cursor_popover_edit_prediction_keybind_cases(cx: &mut gpui::TestAp
     ];
 
     for case in cases {
-        init_test(cx, |_| {});
+        init_prediction_test(cx, |_| {});
         load_default_keymap(cx);
 
         let mut cx = EditorTestContext::new(cx).await;
@@ -1439,7 +1447,7 @@ fn assert_editor_active_move_completion(
 
 #[gpui::test]
 async fn test_cancel_clears_stale_edit_prediction_in_menu(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     load_default_keymap(cx);
 
     let mut cx = EditorTestContext::new(cx).await;
@@ -1466,7 +1474,7 @@ async fn test_cancel_clears_stale_edit_prediction_in_menu(cx: &mut gpui::TestApp
 
 #[gpui::test]
 async fn test_discard_clears_delegate_completion(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
     load_default_keymap(cx);
 
     let mut cx = EditorTestContext::new(cx).await;

@@ -1155,6 +1155,11 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
         });
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
 
         let http_client = FakeHttpClient::create(|_request| async move {
             Ok(http_client::Response::builder()

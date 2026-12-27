@@ -215,6 +215,7 @@ async fn test_context_server_maintain_servers_loop(cx: &mut TestAppContext) {
     let fake_descriptor_1 = Arc::new(FakeContextServerDescriptor::new(SERVER_1_ID));
 
     let (_fs, project) = setup_context_server_test(cx, json!({"code.rs": ""}), vec![]).await;
+    enable_mcp_for_test(cx);
 
     let executor = cx.executor();
     let store = project.read_with(cx, |project, _| project.context_server_store());
@@ -454,6 +455,7 @@ async fn test_context_server_enabled_disabled(cx: &mut TestAppContext) {
     let server_1_id = ContextServerId(SERVER_1_ID.into());
 
     let (_fs, project) = setup_context_server_test(cx, json!({"code.rs": ""}), vec![]).await;
+    enable_mcp_for_test(cx);
 
     let executor = cx.executor();
     let store = project.read_with(cx, |project, _| project.context_server_store());
@@ -673,6 +675,7 @@ async fn test_context_server_loaded_when_first_worktree_added(cx: &mut TestAppCo
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
+    enable_mcp_for_test(cx);
     set_context_server_configuration(
         vec![(
             server_id.0.clone(),
@@ -740,6 +743,7 @@ async fn test_stdio_server_restarts_when_project_root_becomes_available(cx: &mut
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
+    enable_mcp_for_test(cx);
 
     // Open a single-file worktree, whose `root_dir()` is `None`, so the server is
     // spawned with no working directory even though it is configured.
@@ -824,6 +828,7 @@ async fn test_global_context_servers_start_without_worktrees(cx: &mut TestAppCon
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
+    enable_mcp_for_test(cx);
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, [], cx).await;
     let store = project.read_with(cx, |project, _| project.context_server_store());
@@ -873,6 +878,7 @@ async fn test_server_ids_includes_disabled_servers(cx: &mut TestAppContext) {
     let disabled_server_id = ContextServerId(DISABLED_SERVER_ID.into());
 
     let (_fs, project) = setup_context_server_test(cx, json!({"code.rs": ""}), vec![]).await;
+    enable_mcp_for_test(cx);
 
     let executor = cx.executor();
     let store = project.read_with(cx, |project, _| project.context_server_store());
@@ -999,6 +1005,7 @@ async fn test_remote_context_server(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_http_client(client));
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
 
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
@@ -1049,6 +1056,7 @@ async fn test_http_server_authenticates_on_post_init_401(cx: &mut TestAppContext
     });
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
     set_http_context_server_configuration(&server_id, cx);
@@ -1127,6 +1135,7 @@ async fn test_http_server_authenticates_on_notification_401(cx: &mut TestAppCont
     });
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
     set_http_context_server_configuration(&server_id, cx);
@@ -1173,6 +1182,7 @@ async fn test_http_server_ignores_non_auth_transport_failure(cx: &mut TestAppCon
     });
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
     set_http_context_server_configuration(&server_id, cx);
@@ -1226,6 +1236,7 @@ async fn test_http_server_authenticates_on_initialize_401(cx: &mut TestAppContex
     set_fake_mcp_http_client(cx, |_message| Ok(unauthorized_response()));
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
     set_http_context_server_configuration(&server_id, cx);
@@ -1279,6 +1290,7 @@ async fn test_http_server_restart_clears_stale_auth_challenge(cx: &mut TestAppCo
     });
 
     let (_fs, project) = setup_context_server_test(cx, json!({ "code.rs": "" }), vec![]).await;
+    enable_mcp_for_test(cx);
     let store = project.read_with(cx, |project, _| project.context_server_store());
 
     set_http_context_server_configuration(&server_id, cx);
@@ -1650,6 +1662,7 @@ async fn test_multi_worktree_context_server_settings(cx: &mut TestAppContext) {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
+    enable_mcp_for_test(cx);
 
     // Create project with only project_a initially
     let project = Project::test(fs.clone(), [path!("/project_a").as_ref()], cx).await;
@@ -1748,6 +1761,7 @@ async fn test_multi_worktree_duplicate_server_first_wins(cx: &mut TestAppContext
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
     });
+    enable_mcp_for_test(cx);
 
     // Create project with both worktrees
     let project = Project::test(
@@ -1896,6 +1910,14 @@ fn assert_server_events(
             _subscription: subscription,
         }
     })
+}
+
+fn enable_mcp_for_test(cx: &mut TestAppContext) {
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.disable_ai = Some(false.into());
+        });
+    });
 }
 
 async fn setup_context_server_test(

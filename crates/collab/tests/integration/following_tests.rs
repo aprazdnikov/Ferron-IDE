@@ -2460,6 +2460,13 @@ async fn test_active_multi_workspace_determines_follower_view(
     let client_b = server.create_client(cx_b, "user_b").await;
     cx_a.update(editor::init);
     cx_b.update(editor::init);
+    cx_a.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
+    });
 
     client_a
         .fs()

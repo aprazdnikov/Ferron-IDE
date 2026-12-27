@@ -1299,6 +1299,7 @@ mod tests {
         cx.update(|cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| {
                 store.update_user_settings(cx, |s| {
+                    s.project.disable_ai = Some(false.into());
                     s.project
                         .all_languages
                         .edit_predictions

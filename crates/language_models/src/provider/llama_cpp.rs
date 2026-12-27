@@ -1883,6 +1883,11 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
         });
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
         let request_count = AtomicUsize::new(0);
         let http_client = FakeHttpClient::create(move |request| {
             let first_request = request_count.fetch_add(1, Ordering::SeqCst) == 0;
@@ -2036,6 +2041,11 @@ mod tests {
         cx.update(|cx| {
             let store = SettingsStore::test(cx);
             cx.set_global(store);
+        });
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
         });
 
         let model_event_request_count = Arc::new(AtomicUsize::new(0));
@@ -2192,6 +2202,11 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
         });
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
 
         let model_request_authorizations = Arc::new(Mutex::new(Vec::new()));
         let model_request_count = Arc::new(AtomicUsize::new(0));
@@ -2264,6 +2279,11 @@ mod tests {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
+        });
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
         });
 
         let http_client = FakeHttpClient::create(|_request| async move {

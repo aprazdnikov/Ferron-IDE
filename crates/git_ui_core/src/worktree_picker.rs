@@ -4117,6 +4117,11 @@ mod tests {
     #[gpui::test]
     async fn test_closed_delta_checkouts_of_the_source_are_listed(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
 
         let fs = FakeFs::new(cx.executor());
         cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));

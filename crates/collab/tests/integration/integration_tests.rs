@@ -7859,6 +7859,11 @@ async fn test_unshare_screen_wayland(
 async fn test_right_click_menu_behind_collab_panel(cx: &mut TestAppContext) {
     let mut server = TestServer::start(cx.executor().clone()).await;
     let client_a = server.create_client(cx, "user_a").await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.ui_language = Some(settings::UiLanguageContent::English);
+        });
+    });
     let (_workspace_a, cx) = client_a.build_test_workspace(cx).await;
 
     cx.simulate_resize(size(px(300.), px(300.)));
@@ -7879,7 +7884,7 @@ async fn test_right_click_menu_behind_collab_panel(cx: &mut TestAppContext) {
     // regression test that the right click menu for tabs does not open.
     assert!(cx.debug_bounds("MENU_ITEM-Close").is_none());
 
-    let tab_bounds = cx.debug_bounds("TAB-1").unwrap();
+    let tab_bounds = cx.debug_bounds("TAB-2").unwrap();
     cx.simulate_event(MouseDownEvent {
         button: MouseButton::Right,
         position: tab_bounds.center(),

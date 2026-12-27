@@ -2848,6 +2848,20 @@ mod tests {
     #[gpui::test]
     async fn test_e2e_prompt_user_picks_existing_window(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
+        app_state
+            .fs
+            .save(
+                paths::settings_file(),
+                &r#"{"disable_ai":false}"#.into(),
+                Default::default(),
+            )
+            .await
+            .expect("persist the test preference before the CLI updates it");
 
         app_state
             .fs

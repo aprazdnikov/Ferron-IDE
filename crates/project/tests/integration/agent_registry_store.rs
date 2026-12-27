@@ -11,6 +11,11 @@ use crate::init_test;
 #[gpui::test]
 async fn registry_refresh_times_out_when_fetch_never_completes(cx: &mut TestAppContext) {
     init_test(cx);
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.disable_ai = Some(false.into());
+        });
+    });
 
     let fs = FakeFs::new(cx.executor());
     let http_client =
@@ -41,6 +46,11 @@ async fn registry_refresh_does_not_block_sequentially_on_hung_icon_downloads(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.disable_ai = Some(false.into());
+        });
+    });
 
     let fs = FakeFs::new(cx.executor());
     let http_client = FakeHttpClient::create(|request| async move {
@@ -117,6 +127,11 @@ async fn registry_refresh_does_not_block_sequentially_on_hung_icon_downloads(
 #[gpui::test]
 async fn registry_refresh_preserves_optional_binary_checksums(cx: &mut TestAppContext) {
     init_test(cx);
+    cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.project.disable_ai = Some(false.into());
+        });
+    });
 
     let checksum = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let fs = FakeFs::new(cx.executor());

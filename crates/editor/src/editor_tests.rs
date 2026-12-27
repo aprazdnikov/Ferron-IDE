@@ -15907,9 +15907,19 @@ async fn test_undo_format_scrolls_to_last_edit_pos(cx: &mut TestAppContext) {
     "});
 }
 
+pub(crate) fn init_prediction_test(
+    cx: &mut TestAppContext,
+    configure: fn(&mut AllLanguageSettingsContent),
+) {
+    init_test(cx, configure);
+    update_test_project_settings(cx, &|project| {
+        project.disable_ai = Some(false.into());
+    });
+}
+
 #[gpui::test]
 async fn test_undo_edit_prediction_scrolls_to_edit_pos(cx: &mut TestAppContext) {
-    init_test(cx, |_| {});
+    init_prediction_test(cx, |_| {});
 
     let mut cx = EditorTestContext::new(cx).await;
 

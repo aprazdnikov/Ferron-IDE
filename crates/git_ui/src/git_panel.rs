@@ -16554,6 +16554,11 @@ mod tests {
     #[gpui::test]
     async fn test_model_picker_input_isolated_from_list_shortcuts(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
 
         for custom_binding in [false, true] {
             for empty_changes in [true, false] {
@@ -17025,7 +17030,6 @@ mod tests {
 
     #[gpui::test]
     async fn test_branch_search_embedded_isolated_from_list_shortcuts(cx: &mut TestAppContext) {
-        init_test(cx);
         // Verify Compare Against Base embedded branch search inside a rendered GitPanel
         // stays outside ChangesList even with a custom `i -> FocusEditor` binding,
         // while preserving Vim parent-menu navigation, submenu cancel focus, and

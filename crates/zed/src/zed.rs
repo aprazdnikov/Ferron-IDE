@@ -3236,6 +3236,7 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths_action(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         app_state
             .fs
             .as_fake()
@@ -3438,6 +3439,7 @@ mod tests {
     #[gpui::test]
     async fn test_open_file_in_many_spaces(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         app_state
             .fs
             .as_fake()
@@ -6186,14 +6188,21 @@ mod tests {
         // From the Atom keymap
         use workspace::ActivatePreviousPane;
         // From the JetBrains keymap
-        use diagnostics::Deploy;
+        use gpui::InteractiveElement as _;
+        let problems = cx.update(|cx| {
+            cx.build_action("ferron::ToggleProblems", None)
+                .expect("JetBrains Problems action must be registered")
+        });
+        let handler = problems.boxed_clone();
 
         window
             .update(cx, |_, _, cx| {
                 workspace.update(cx, |workspace, cx| {
                     workspace.register_action(|_, _: &ActionA, _window, _cx| {});
                     workspace.register_action(|_, _: &ActionB, _window, _cx| {});
-                    workspace.register_action(|_, _: &Deploy, _window, _cx| {});
+                    workspace.register_action_renderer(move |element, _, _, _| {
+                        element.on_boxed_action(handler.as_ref(), |_, _, _| {})
+                    });
                     cx.notify();
                 });
             })
@@ -6272,7 +6281,7 @@ mod tests {
 
         cx.background_executor.run_until_parked();
 
-        assert_key_bindings_for(window.into(), cx, vec![("6", &Deploy)], line!());
+        assert_key_bindings_for(window.into(), cx, vec![("6", problems.as_ref())], line!());
     }
 
     #[gpui::test]
@@ -6574,6 +6583,14 @@ mod tests {
     pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         init_test_with_state(cx, cx.update(AppState::test))
+    }
+
+    fn enable_ai_for_test(cx: &mut TestAppContext) {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.disable_ai = Some(false.into());
+            });
+        });
     }
 
     fn set_file_scan_depth(cx: &mut TestAppContext, depth: u32) {
@@ -6913,6 +6930,7 @@ mod tests {
     #[gpui::test]
     async fn test_disable_ai_filters_keybindings(cx: &mut gpui::TestAppContext) {
         let _app_state = init_keymap_test(cx);
+        enable_ai_for_test(cx);
 
         // With AI enabled, the default keymap should include the assistant
         // bindings that intercept e.g. ctrl-enter in the editor.
@@ -7039,6 +7057,7 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths_switches_to_best_workspace(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
 
         app_state
             .fs
@@ -7328,6 +7347,7 @@ mod tests {
     #[gpui::test]
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         cx.update(init);
 
         app_state
@@ -7631,6 +7651,7 @@ mod tests {
     #[gpui::test]
     async fn test_reload_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         cx.update(init);
 
         app_state
@@ -7771,6 +7792,7 @@ mod tests {
         use workspace::{OpenMode, ProjectGroupKey, Workspace, WorkspaceId};
 
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
 
         let dir1 = path!("/dir1");
         let dir2 = path!("/dir2");
@@ -7987,6 +8009,7 @@ mod tests {
         use workspace::{OpenMode, Workspace};
 
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         cx.update(init);
 
         let dir1 = path!("/dir1");
@@ -8257,6 +8280,7 @@ mod tests {
         use workspace::{OpenMode, ProjectGroupKey};
 
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
 
         let fs = app_state.fs.clone();
         let fake_fs = fs.as_fake();
@@ -8463,6 +8487,7 @@ mod tests {
         use workspace::OpenMode;
 
         let app_state = init_test(cx);
+        enable_ai_for_test(cx);
         app_state
             .fs
             .as_fake()
@@ -8599,6 +8624,7 @@ mod tests {
     #[gpui::test]
     fn test_reload_keymaps_rebuilds_menus(cx: &mut TestAppContext) {
         init_keymap_test(cx);
+        enable_ai_for_test(cx);
 
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
@@ -8657,6 +8683,7 @@ mod tests {
     async fn test_disable_ai_menu_update_with_malformed_keymap(cx: &mut TestAppContext) {
         let executor = cx.executor();
         let app_state = init_keymap_test(cx);
+        enable_ai_for_test(cx);
         cx.update(|cx| reload_keymaps(cx, Vec::new()));
         cx.update(|cx| {
             assert!(
@@ -8679,6 +8706,15 @@ mod tests {
             .await
             .expect("failed to save malformed keymap.json to the fake fs");
         executor.run_until_parked();
+        app_state
+            .fs
+            .save(
+                paths::settings_file(),
+                &r#"{"disable_ai": false}"#.into(),
+                Default::default(),
+            )
+            .await
+            .expect("failed to set the initial AI preference in the fake settings file");
 
         cx.update(|cx| {
             let (keymap_rx, keymap_watcher) = watch_config_file(
@@ -9586,6 +9622,7 @@ mod tests {
         use workspace::{OpenMode, ProjectGroupKey};
 
         let app_state = init_startup_test(cx).await;
+        enable_ai_for_test(cx);
         app_state
             .fs
             .as_fake()
@@ -10735,9 +10772,13 @@ mod tests {
 
     #[gpui::test]
     async fn test_startup_file_request_restores_the_window_it_opens_in_last(
-        cx: &mut TestAppContext,
+        other: &mut TestAppContext,
+        project: &mut TestAppContext,
     ) {
-        for file in [path!("/other/note.txt"), path!("/project/file.txt")] {
+        for (cx, file) in [
+            (other, path!("/other/note.txt")),
+            (project, path!("/project/file.txt")),
+        ] {
             let app_state = save_project_and_other_session(cx).await;
             let restored_roots = Rc::new(RefCell::new(Vec::new()));
             let _subscription = cx.update(|cx| {

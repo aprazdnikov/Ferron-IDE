@@ -24432,10 +24432,20 @@ mod disable_ai_settings_tests {
         cx.update(|cx| {
             settings::init(cx);
 
-            // Test 1: Default is false (AI enabled)
+            assert!(
+                DisableAiSettings::get_global(cx).disable_ai,
+                "Ferron must disable AI before the user opts in"
+            );
+        });
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{"disable_ai":false}"#, cx)
+                .expect("explicit user opt-in for the policy test");
+        });
+        cx.update(|cx| {
             assert!(
                 !DisableAiSettings::get_global(cx).disable_ai,
-                "Default should allow AI"
+                "Explicit user consent should allow AI before policy restrictions"
             );
         });
 
@@ -24480,10 +24490,20 @@ mod disable_ai_settings_tests {
         cx.update(|cx| {
             settings::init(cx);
 
-            // Default should allow AI
+            assert!(
+                DisableAiSettings::get_global(cx).disable_ai,
+                "Ferron must disable AI before the user opts in"
+            );
+        });
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{"disable_ai":false}"#, cx)
+                .expect("explicit user opt-in for the policy test");
+        });
+        cx.update(|cx| {
             assert!(
                 !DisableAiSettings::get_global(cx).disable_ai,
-                "Default should allow AI"
+                "Explicit user consent should allow AI before policy restrictions"
             );
         });
 
