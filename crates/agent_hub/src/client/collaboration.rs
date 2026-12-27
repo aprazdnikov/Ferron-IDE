@@ -323,19 +323,40 @@ impl Session {
         if let Some(saved) = &resume {
             ensure!(saved.matches(id, &self.root), "Wrong chat project");
         }
-        let action = if let Some(current) = current {
-            let saved = resume.as_ref().context("No active session")?;
+        ensure!(!self.endpoint.is_remote(), "Local chat required");
+        let store =
+            super::journal::Store::open(&self.endpoint, &self.root, self.connection.welcome())?
+                .chat_store();
+        let recovered = if let Some(store) = &store {
+            store.read_chat(id)?
+        } else {
+            None
+        };
+        let latest = detail
+            .attempts
+            .iter()
+            .map(|attempt| attempt.run.get())
+            .max();
+        if let Some((session, run)) = &recovered {
             ensure!(
-                saved.link.run_token.as_ref() == Some(&current.run_token.0)
-                    && current.run.map(|run| run.get()) == saved.link.run
-                    && saved.link.run.is_some(),
-                "Wrong active run"
+                *run == latest
+                    && current.is_none_or(
+                        |active| active.run.map(|value| value.get()) == *run && run.is_some()
+                    ),
+                "Chat attempt changed"
             );
+            if let Some(saved) = &resume {
+                ensure!(
+                    saved.session == *session && saved.link.run == *run,
+                    "Chat changed"
+                );
+            }
+        } else if store.is_some() {
+            ensure!(resume.is_none(), "Chat profile changed");
+        }
+        let action = if current.is_some() {
             "acp.resume"
         } else {
-            if let Some(saved) = &mut resume {
-                saved.mark_inactive();
-            }
             "acp"
         };
         ensure!(
@@ -368,6 +389,27 @@ impl Session {
         chat.profile = Some(crate::memory::Directory::capture(
             &Endpoint::working_profile().context("Profile unavailable")?,
         )?);
+        if resume.is_none()
+            && let Some((session, run)) = recovered
+        {
+            resume = Some(chat.restored(
+                session,
+                run,
+                current.map(|active| active.run_token.0.clone()),
+            ));
+        }
+        if let Some(active) = current {
+            let saved = resume.as_ref().context("No active session")?;
+            ensure!(
+                saved.link.run_token.as_ref() == Some(&active.run_token.0)
+                    && active.run.map(|run| run.get()) == saved.link.run
+                    && saved.link.run.is_some(),
+                "Wrong active run"
+            );
+        } else if let Some(saved) = &mut resume {
+            saved.mark_inactive();
+        }
+        chat.store = store;
         chat.resume = resume;
         chat.continuation = continuation;
         chat.opinion = detail.task.opinion_of.is_some();

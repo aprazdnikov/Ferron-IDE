@@ -69,12 +69,10 @@ impl Job {
         Ok(match self {
             Self::Load => {
                 if feature == Feature::Chat {
-                    let mut chat = session.chat(id, resume.clone())?;
+                    let mut chat = session.chat(id, resume)?;
                     chat.language = language;
-                    return Ok(Output::Chat(
-                        Arc::new(chat),
-                        resume.map(|saved| saved.session),
-                    ));
+                    let session_id = chat.resume_session();
+                    return Ok(Output::Chat(Arc::new(chat), session_id));
                 }
                 let mut data = Data {
                     rules: session.rules()?.rules_revision.0,

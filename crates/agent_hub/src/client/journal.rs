@@ -242,6 +242,83 @@ impl Store {
             verified: announced.is_some(),
         })
     }
+    pub(super) fn chat_store(&self) -> Option<Self> {
+        self.verified.then(|| Self {
+            path: self.path.with_file_name("ferron-hub-chat-v1"),
+            identity: self.identity.clone(),
+            verified: true,
+        })
+    }
+
+    fn chat_file(&self, task: &str) -> PathBuf {
+        self.path
+            .join(format!("{}-{}", self.identity, digest(task)))
+    }
+
+    fn chat_bytes(&self, task: &str, session: &str, run: Option<u32>) -> Result<Vec<u8>> {
+        ensure!(
+            self.verified
+                && !task.is_empty()
+                && run != Some(0)
+                && !session.is_empty()
+                && session.len() <= 1024
+                && !session.chars().any(char::is_control),
+            "Invalid chat identity"
+        );
+        let proof = digest(serde_json::to_vec(&(&self.identity, task, session, run))?);
+        Ok(serde_json::to_vec(&(session, run, proof))?)
+    }
+
+    pub(super) fn read_chat(&self, task: &str) -> Result<Option<(String, Option<u32>)>> {
+        ensure!(self.verified, "Unverified profile");
+        if !self.path.try_exists()? {
+            return Ok(None);
+        }
+        private_directory(&self.path)?;
+        let path = self.chat_file(task);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            metadata.is_file()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
+                && metadata.mode() & 0o077 == 0
+                && metadata.len() <= 8192,
+            "Unsafe chat bookmark"
+        );
+        let bytes = fs::read(path)?;
+        let (session, run, _): (String, Option<u32>, String) = serde_json::from_slice(&bytes)?;
+        ensure!(
+            self.chat_bytes(task, &session, run)? == bytes,
+            "Wrong chat identity"
+        );
+        Ok(Some((session, run)))
+    }
+
+    pub(super) fn save_chat(&self, task: &str, session: &str, run: Option<u32>) -> Result<()> {
+        let bytes = self.chat_bytes(task, session, run)?;
+        let directory = self.lock()?;
+        if let Some((previous, attempt)) = self.read_chat(task)? {
+            ensure!(attempt <= run, "Chat attempt changed");
+            if previous == session && attempt == run {
+                return Ok(());
+            }
+        }
+        let temp = self.path.join(format!(".{}", Uuid::new_v4()));
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(temp, self.chat_file(task))?;
+        directory.sync_all()?;
+        Ok(())
+    }
+
     fn file(&self, record: &Record) -> PathBuf {
         self.path
             .join(format!("{}-{}.json", self.identity, record.id))
@@ -957,4 +1034,31 @@ mod tests {
         assert!(store.entries().is_err());
         Ok(())
     }
+}
+
+#[test]
+fn private_chat_bookmark_is_scoped_and_survives_reopen() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = Store {
+        path: home.path().join("receipts"),
+        identity: "first".into(),
+        verified: true,
+    };
+    let chat = store.chat_store().context("missing verified store")?;
+    chat.save_chat("card", "session-a", Some(3))?;
+    let reopened = store.chat_store().context("missing reopened store")?;
+    assert_eq!(
+        reopened.read_chat("card")?,
+        Some(("session-a".into(), Some(3)))
+    );
+    assert!(reopened.read_chat("other")?.is_none());
+    assert!(chat.save_chat("card", "session-b", Some(2)).is_err());
+    let mut other = chat.clone();
+    other.identity = "other".into();
+    assert!(other.read_chat("card")?.is_none());
+    fs::copy(chat.chat_file("card"), other.chat_file("card"))?;
+    assert!(other.read_chat("card").is_err());
+    other.verified = false;
+    assert!(other.chat_store().is_none());
+    Ok(())
 }

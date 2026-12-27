@@ -91,6 +91,7 @@ pub struct Chat {
     #[cfg(feature = "ferron")]
     pub language: settings::UiLanguage,
     pub(super) resume: Option<Bookmark>,
+    pub(super) store: Option<super::journal::Store>,
     pub(super) profile: Option<Directory>,
     pub(super) continuation: bool,
     pub installation: Installation,
@@ -131,6 +132,7 @@ impl Chat {
             #[cfg(feature = "ferron")]
             language: settings::UiLanguage::English,
             resume: None,
+            store: None,
             profile: None,
             continuation: false,
             valid,
@@ -502,6 +504,16 @@ impl Chat {
             state.session = Some(session);
             state.opening = None;
         }
+        if let Some(store) = &self.store
+            && state.link.as_ref().map(|old| old.run) != Some(link.run)
+        {
+            self.check()?;
+            store.save_chat(
+                &self.task,
+                state.session.as_deref().context("No linked session")?,
+                link.run,
+            )?;
+        }
         state.link = Some(link);
         if prompted {
             state.prompt = None;
@@ -753,6 +765,30 @@ impl PartialEq for OpenChat {
     }
 }
 impl Chat {
+    pub fn resume_session(&self) -> Option<String> {
+        self.resume.as_ref().map(|saved| saved.session.clone())
+    }
+
+    pub(super) fn restored(
+        &self,
+        session: String,
+        run: Option<u32>,
+        run_token: Option<String>,
+    ) -> Bookmark {
+        Bookmark {
+            session,
+            link: Link {
+                project_id: self.project.clone(),
+                task_id: self.task.clone(),
+                run,
+                run_token,
+            },
+            operation: None,
+            directory: self.directory.clone(),
+            profile: self.profile.clone(),
+        }
+    }
+
     pub fn task_id(&self) -> &str {
         &self.task
     }
