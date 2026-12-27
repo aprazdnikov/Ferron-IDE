@@ -348,7 +348,9 @@ impl Render for Diagnostics {
                 )
                 .color(Color::Muted),
             );
-        if phase == Phase::Incompatible {
+        if phase == Phase::Incompatible
+            || matches!(&self.inspection,Some(Inspection::Checked(_, caps)) if allowed && !caps.service)
+        {
             body=body.child(Label::new(label("IPC 1.x is required. You can check the executable, update Agent Hub or select another program, then reconnect.")).color(Color::Warning));
         }
         let inspection = self.inspection.as_ref().filter(|_| allowed);

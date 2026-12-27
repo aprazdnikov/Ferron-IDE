@@ -208,7 +208,8 @@ impl Subscription {
                     this.profile_picker = None;
                     if this.settings.enabled != Some(true) {
                         this.clear_access();
-                        this.bookmarks.borrow_mut().clear();
+                        // Boards may save a bookmark when dropped after this observer runs.
+                        this.bookmarks = Default::default();
                         this.remote_starts = Default::default();
                         this.collaboration_receipts = Default::default();
                         cx.emit(DismissEvent);

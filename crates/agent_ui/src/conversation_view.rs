@@ -856,6 +856,16 @@ pub struct ConversationView {
 }
 
 impl ConversationView {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn revoke_hub_chat(&self) -> Option<ThreadId> {
+        let server = self
+            .agent
+            .clone()
+            .downcast::<agent_servers::HubAgentServer>()?;
+        server.chat.revoke();
+        Some(self.thread_id)
+    }
+
     pub(crate) fn hub_task_id(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         {

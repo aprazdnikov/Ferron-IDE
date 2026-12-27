@@ -1609,7 +1609,7 @@ impl AgentPanel {
         })
     }
 
-    pub(crate) fn new(workspace: &Workspace, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fs = workspace.app_state().fs.clone();
         let user_store = workspace.app_state().user_store.clone();
         let project = workspace.project();
@@ -1676,9 +1676,30 @@ impl AgentPanel {
             },
         );
 
-        let _settings_subscription = cx.observe_global::<SettingsStore>(|this, cx| {
-            this.cleanup_retained_threads(cx);
-        });
+        let _settings_subscription =
+            cx.observe_global_in::<SettingsStore>(window, |this, _window, cx| {
+                #[cfg(target_os = "linux")]
+                if cx
+                    .global::<SettingsStore>()
+                    .merged_settings()
+                    .agent_hub
+                    .as_ref()
+                    .and_then(|hub| hub.enabled)
+                    != Some(true)
+                {
+                    let chats = this
+                        .retained_threads
+                        .values()
+                        .chain(this.draft_thread.iter())
+                        .chain(this.active_conversation_view())
+                        .filter_map(|view| view.read(cx).revoke_hub_chat())
+                        .collect::<HashSet<_>>();
+                    for id in chats {
+                        this.remove_thread_without_activating_draft(id, _window, cx);
+                    }
+                }
+                this.cleanup_retained_threads(cx);
+            });
 
         cx.on_release(|this, cx| {
             this.dismiss_all_terminal_notifications(cx);
