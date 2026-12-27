@@ -1367,7 +1367,7 @@ impl Render for Tab {
                 if !step.depends_on.is_empty() {
                     body = body.child(Label::new(format!(
                         "{} · {}",
-                        tr("Depends on"),
+                        tr("Depends on steps"),
                         step.depends_on
                             .iter()
                             .map(usize::to_string)
@@ -1501,7 +1501,7 @@ impl Render for Tab {
 
 fn wait_label(language: UiLanguage, reason: &str) -> String {
     let label = match reason {
-        "approval" => "Approval",
+        "approval" => "Waiting for team approval",
         "parallel" => "Parallel steps",
         "team_busy" => "Team busy",
         _ => return reason.to_owned(),
