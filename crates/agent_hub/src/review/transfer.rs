@@ -538,6 +538,46 @@ pub struct CheckResult {
     pub truncated: bool,
 }
 
+pub fn trusted_runner(relative: &Path) -> Option<PathBuf> {
+    #[cfg(not(unix))]
+    {
+        let _extension = relative.extension();
+        None
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let program = match relative.extension()?.to_str()? {
+            "py" => "/usr/bin/python3",
+            "sh" => "/bin/sh",
+            _ => return None,
+        };
+        let path = Path::new(program);
+        let resolved = path.canonicalize().ok()?;
+        if !resolved.starts_with("/usr/bin") && !resolved.starts_with("/bin") {
+            return None;
+        }
+        for component in resolved
+            .ancestors()
+            .take_while(|path| path.parent().is_some())
+        {
+            let metadata = component.metadata().ok()?;
+            let trusted = metadata.uid() == 0;
+            // A user namespace can hide the owner of the read-only system mount.
+            #[cfg(target_os = "linux")]
+            let trusted = trusted
+                || rustix::fs::statvfs(component)
+                    .ok()?
+                    .f_flag
+                    .contains(rustix::fs::StatVfsMountFlags::RDONLY);
+            if !trusted || metadata.mode() & 0o022 != 0 || metadata.mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        resolved.is_file().then_some(resolved)
+    }
+}
+
 pub async fn run_check(
     root: &Path,
     relative: &Path,
@@ -546,15 +586,13 @@ pub async fn run_check(
 ) -> Result<CheckResult> {
     use smol::io::AsyncReadExt;
     use std::path::Component;
-    let mut runner = match relative.extension().and_then(|ext| ext.to_str()) {
-        Some("py") => {
-            let mut command = Command::new("/usr/bin/python3");
-            command.arg("-B");
-            command
-        }
-        Some("sh") => Command::new("/bin/sh"),
-        _ => anyhow::bail!("Unknown check type"),
-    };
+    let mut runner = Command::new(trusted_runner(relative).context("No trusted system runner")?);
+    if relative
+        .extension()
+        .is_some_and(|extension| extension == "py")
+    {
+        runner.arg("-B");
+    }
     ensure!(relative.components().all(|part|matches!(part,Component::Normal(name) if !name.as_encoded_bytes().starts_with(b"."))) && !relative.as_os_str().as_encoded_bytes().starts_with(b"-"),"Invalid check path");
     let script = crate::memory::ImportedFile::read(&root.join(relative), 1024 * 1024)?;
     ensure!(allowed() && script.current(), "Check changed");

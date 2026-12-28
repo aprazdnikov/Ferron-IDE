@@ -660,6 +660,12 @@ impl Command {
                     project_id: value.project_id.clone(),
                     task_id: value.task_id.clone(),
                 })?;
+                if detail.git_mode.as_deref() != Some("workspace")
+                    || detail.prepared.is_some()
+                    || detail.task.opinion_of.is_some()
+                {
+                    return Err(hub_client::Error::Protocol(Kind::Unsupported));
+                }
                 if !allowed(&detail.task)
                     || !client.view().is_some_and(|view| {
                         view.project_id == value.project_id && view.tasks.iter().any(allowed)

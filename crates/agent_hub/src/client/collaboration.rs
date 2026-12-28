@@ -494,6 +494,10 @@ impl Session {
             saved.mark_inactive();
         }
         chat.workspace = detail.git_mode.context("Missing workspace")?;
+        ensure!(
+            chat.workspace != "isolated",
+            super::git_preview::NO_SOURCE_PROTECTION
+        );
         chat.store = store;
         chat.resume = resume;
         chat.continuation = continuation;
@@ -834,6 +838,7 @@ impl Session {
             return Ok("temporary".into());
         }
         let mode = task.git_mode.context("Missing workspace")?;
+        ensure!(mode != "isolated", super::git_preview::NO_SOURCE_PROTECTION);
         ensure!(
             matches!(
                 (self.git, mode.as_str()),

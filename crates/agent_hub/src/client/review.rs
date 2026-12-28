@@ -174,7 +174,8 @@ impl ResultView {
     }
 
     pub fn allows(&self, method: &str) -> bool {
-        self.summary.attempt.state != hub_protocol::RunState::Unknown
+        !(self.summary.mode == "isolated" && matches!(method, "review.preview" | "tasks.rework"))
+            && self.summary.attempt.state != hub_protocol::RunState::Unknown
             && self
                 .summary
                 .allowed_actions
@@ -533,6 +534,10 @@ impl Session {
     }
     pub fn verify_repeat(&mut self, view: &ResultView) -> Result<()> {
         self.check()?;
+        ensure!(
+            view.summary.mode != "isolated",
+            super::git_preview::NO_SOURCE_PROTECTION
+        );
         let original = &view.summary;
         ensure!(
             self.connection
@@ -836,6 +841,10 @@ impl Session {
             result.delta.state == State::Complete && result.delta.scope == Scope::RunDelta,
             "Incomplete review"
         );
+        ensure!(
+            result.summary.mode != "isolated",
+            super::git_preview::NO_SOURCE_PROTECTION
+        );
         validate_comments(&result.delta.text, &comments)?;
         self.current(result, "review.preview")?;
         let summary = &result.summary;
@@ -862,6 +871,10 @@ impl Session {
         ensure!(!self.summary_only(), "Read-only summary");
         ensure!(pending.is_none(), "Check previous operation");
         let rework = confirmation.is_some();
+        ensure!(
+            !rework || result.summary.mode != "isolated",
+            super::git_preview::NO_SOURCE_PROTECTION
+        );
         self.current(
             result,
             if rework {

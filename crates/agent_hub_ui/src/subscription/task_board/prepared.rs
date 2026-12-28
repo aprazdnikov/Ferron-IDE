@@ -1,6 +1,7 @@
 use super::*;
 use crate::context::{ContextDraft, safe_text};
 use agent_hub::client::connection::Endpoint;
+use agent_hub::client::git_preview::NO_SOURCE_PROTECTION;
 use agent_hub::client::git_preview::{AccessRefused, CheckoutUnavailable, Review, Stand};
 use anyhow::{Result, ensure};
 
@@ -64,9 +65,21 @@ fn access_description(
         ("workspace", "shared", false) => "Workspace · source folder writable",
         ("prepared", "shared", true) => "Git · запись в общую копию",
         ("prepared", "shared", false) => "Git · shared checkout writable",
-        ("prepared", "isolated", true) => "Git · запись в отдельную копию, без записи в исходную",
+        ("prepared", "isolated", _)
+            if access["source_protection"] != "os_readonly"
+                || access["effective"]["source_writable"] != false =>
+        {
+            if ru {
+                "Git · отдельная копия, защита исходной папки не подтверждена"
+            } else {
+                "Git · separate checkout, source protection unverified"
+            }
+        }
+        ("prepared", "isolated", true) => {
+            "Git · отдельная копия. ОС запрещает исполнителю и его потомкам запись в исходную папку."
+        }
         ("prepared", "isolated", false) => {
-            "Git · isolated checkout writable, source checkout read-only"
+            "Git · separate checkout. The OS blocks writes to the source by the agent and its descendants."
         }
         _ => unknown,
     };
@@ -99,11 +112,11 @@ fn access_description(
 #[test]
 fn preview_displays_network_policy_and_execution_boundary() {
     for (ru, allowed, denied, isolated) in [
-        (true, "Разрешена", "Запрещена", "без записи в исходную"),
-        (false, "Allowed", "Blocked", "source checkout read-only"),
+        (true, "Разрешена", "Запрещена", "ОС запрещает"),
+        (false, "Allowed", "Blocked", "The OS blocks writes"),
     ] {
         for network in [true, false] {
-            let access = serde_json::json!({"cli":"test-cli","approval":"provider","profile":"configured","network":network});
+            let access = serde_json::json!({"source_protection":"os_readonly","effective":{"source_writable":false},"cli":"test-cli","approval":"provider","profile":"configured","network":network});
             let shown = access_description(&access, Some("model-a"), "prepared", "isolated", ru);
             for item in [
                 "test-cli",
@@ -321,6 +334,9 @@ impl Flow {
                     && !card.archived
             })
             .map(|card| card.task_id.clone())
+    }
+    pub(super) fn allows_check(&self) -> bool {
+        matches!(&self.stage, Stage::Ready(ready) if ready.git.as_ref().is_none_or(|target|target.mode!="isolated"))
     }
     fn sources_id(&self) -> Option<&str> {
         match &self.stage {
@@ -1442,7 +1458,13 @@ impl Board {
             }
         }
         if let Some(error) = &flow.error {
-            if let Some(path) = error.strip_prefix("Source changed: ") {
+            if error.contains(NO_SOURCE_PROTECTION) {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .child(UiLanguage::label(cx, NO_SOURCE_PROTECTION)),
+                );
+            } else if let Some(path) = error.strip_prefix("Source changed: ") {
                 body = body.child(
                     Label::new(format!(
                         "{} · {path}",
@@ -1893,7 +1915,8 @@ impl Board {
                         },
                     ));
                 }
-                if self.source.read(cx).project.read(cx).is_local()
+                if flow.allows_check()
+                    && self.source.read(cx).project.read(cx).is_local()
                     && let Some(stand) = flow.stand.as_ref().filter(|stand| stand.working())
                 {
                     let source = self.source.read(cx);
@@ -1913,21 +1936,33 @@ impl Board {
                         } else {
                             "Run and add output"
                         };
+                        if agent_hub::review::transfer::trusted_runner(Path::new(
+                            path.path.as_unix_str(),
+                        ))
+                        .is_none()
+                        {
+                            body = body.child(
+                                div()
+                                    .text_sm()
+                                    .child(UiLanguage::label(cx, "No trusted system runner")),
+                            );
+                            continue;
+                        }
                         body = body.child(
-                            Button::new(
-                                ("run-check", index),
-                                format!(
-                                    "{title} · {} {}",
-                                    crate::context::check_command(path.path.as_unix_str()).0,
-                                    path.path.as_unix_str()
-                                ),
-                            )
-                            .disabled(self.busy)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.check_script(path.clone(), window, cx)
-                                },
-                            )),
+                            route.button(
+                                Control::RunCheck(path.clone()),
+                                Button::new(
+                                    ("run-check", index),
+                                    format!(
+                                        "{title} · {} {}",
+                                        crate::context::check_command(path.path.as_unix_str()).0,
+                                        path.path.as_unix_str()
+                                    ),
+                                )
+                                .disabled(self.busy),
+                                window,
+                                cx,
+                            ),
                         );
                     }
                 }
@@ -1986,12 +2021,8 @@ impl Board {
                     "{details} · {sizes} UTF-8\n{}",
                     super::creation_rules_label(flow.rules.rules_revision.0, &flow.rules.text, ru)
                 )));
-                let control = |id: &'static str, text: &'static str, action: Action| {
-                    Button::new(id, text).on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(snapshot) = this.snapshot(cx) {
-                            this.git_action(action, &snapshot, window, cx);
-                        }
-                    }))
+                let mut control = |id: &'static str, text: &'static str, action: Action| {
+                    route.button(Control::Git(action), Button::new(id, text), window, cx)
                 };
                 body = body.child(
                     h_flex()
@@ -2033,7 +2064,15 @@ impl Board {
                     if self.contexts.edit_git
                         && let Some(field) = &self.contexts.primary
                     {
-                        body = body.child(h_flex().child(field.output.clone()));
+                        body = body.child(h_flex().child(route.editor(
+                            Control::Context(super::context_preview::ButtonAction::Field(
+                                usize::MAX,
+                                true,
+                            )),
+                            &field.output,
+                            window,
+                            cx,
+                        )));
                     } else {
                         body = body.child(div().text_sm().child(fragment.source.text));
                     }
@@ -2046,7 +2085,15 @@ impl Board {
                             .get(&ready.task_id)
                             .and_then(|entries| entries.get(fragment.index))
                     {
-                        body = body.child(h_flex().child(field.output.clone()));
+                        body = body.child(h_flex().child(route.editor(
+                            Control::Context(super::context_preview::ButtonAction::Field(
+                                fragment.index,
+                                true,
+                            )),
+                            &field.output,
+                            window,
+                            cx,
+                        )));
                     }
                     if let context::Origin::Command {
                         command,
@@ -2095,23 +2142,36 @@ impl Board {
                             cx,
                         ));
                 }
-                actions.push((
-                    Action::Preview(false),
-                    if ru {
-                        "Передать для просмотра запуска"
-                    } else {
-                        "Send for launch preview"
-                    },
-                ));
-                if flow.stand.as_ref().is_some_and(Stand::can_enqueue) {
+                if ready
+                    .git
+                    .as_ref()
+                    .is_some_and(|target| target.mode == "isolated")
+                    && !flow.stand.as_ref().is_some_and(Stand::source_protected)
+                {
+                    body = body.child(
+                        div()
+                            .text_sm()
+                            .child(UiLanguage::label(cx, NO_SOURCE_PROTECTION)),
+                    );
+                } else {
                     actions.push((
-                        Action::Preview(true),
+                        Action::Preview(false),
                         if ru {
-                            "Передать для просмотра очереди"
+                            "Передать для просмотра запуска"
                         } else {
-                            "Send for queue preview"
+                            "Send for launch preview"
                         },
                     ));
+                    if flow.stand.as_ref().is_some_and(Stand::can_enqueue) {
+                        actions.push((
+                            Action::Preview(true),
+                            if ru {
+                                "Передать для просмотра очереди"
+                            } else {
+                                "Send for queue preview"
+                            },
+                        ));
+                    }
                 }
             }
             Stage::Preview(query, plan, queue, ..) => {

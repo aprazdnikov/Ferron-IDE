@@ -1,4 +1,5 @@
 {
+  "ui-hub-source-protection-required": "An isolated checkout alone does not protect the source. Launch blocked because Hub has not verified OS write protection for the agent and its descendants.",
   "ui-hub-gitlab-changed": "The review changed. Copy local edits before checking again. Nothing was sent.",
   "ui-hub-gitlab-previous": "Local edit for the previous version",
   "ui-hub-gitlab-publishing": "Publishing comments",

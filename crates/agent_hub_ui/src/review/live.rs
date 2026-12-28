@@ -1062,7 +1062,8 @@ impl Render for Live {
                     ));
                 }
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                if self.endpoint.is_remote()
+                if summary.mode != "isolated"
+                    && self.endpoint.is_remote()
                     && let Some(checkout) = &summary.checkout
                 {
                     view = view
@@ -1083,7 +1084,12 @@ impl Render for Live {
                             ),
                         );
                 }
-                if self.session.is_some()
+                if summary.mode == "isolated" {
+                    view = view.child(div().text_sm().child(UiLanguage::label(
+                        cx,
+                        agent_hub::client::git_preview::NO_SOURCE_PROTECTION,
+                    )));
+                } else if self.session.is_some()
                     && self.copy_path().is_some()
                     && summary.checkout.is_some()
                 {
@@ -1092,6 +1098,14 @@ impl Render for Live {
                             .into_iter()
                             .enumerate()
                     {
+                        if agent_hub::review::transfer::trusted_runner(std::path::Path::new(
+                            path.path.as_unix_str(),
+                        ))
+                        .is_none()
+                        {
+                            view = view.child(Label::new(label("No trusted system runner")));
+                            continue;
+                        }
                         view = view.child(
                             Button::new(
                                 ("repeat-python", index),
@@ -1103,6 +1117,7 @@ impl Render for Live {
                                 ),
                             )
                             .disabled(self.busy)
+                            .tab_index(index as isize)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| this.repeat_check(path.clone(), cx),
                             )),
@@ -1357,7 +1372,13 @@ impl Live {
     }
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn open_remote_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.endpoint.is_remote() || self.busy || !self.permitted(cx) {
+        if self
+            .current()
+            .is_none_or(|view| view.summary.mode == "isolated")
+            || !self.endpoint.is_remote()
+            || self.busy
+            || !self.permitted(cx)
+        {
             return;
         }
         let Some(view) = self.current().cloned() else {

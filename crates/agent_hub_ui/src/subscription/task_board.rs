@@ -30,6 +30,7 @@ enum Control {
     CheckSaved(Uuid),
     FinishSaved(Uuid),
     Collaborate(collaboration::ButtonAction),
+    RunCheck(project::ProjectPath),
     Git(prepared::Action),
     Context(context_preview::ButtonAction),
     Decision(inbox::Action),
@@ -2115,6 +2116,10 @@ impl Form<Control> for Board {
             return;
         }
         self.message = None;
+        if let Control::RunCheck(path) = control {
+            self.check_script(path, window, cx);
+            return;
+        }
         if let Control::Git(action) = control {
             self.git_action(action, &snapshot, window, cx);
             return;

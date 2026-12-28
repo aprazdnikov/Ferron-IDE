@@ -12,6 +12,34 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const NO_SOURCE_PROTECTION: &str = "An isolated checkout alone does not protect the source. Launch blocked because Hub has not verified OS write protection for the agent and its descendants.";
+
+fn guarded_checkout(advertised: bool, access: &serde_json::Value) -> bool {
+    advertised
+        && access
+            .get("source_protection")
+            .and_then(serde_json::Value::as_str)
+            == Some("os_readonly")
+        && access
+            .get("effective")
+            .is_some_and(|value| value["source_writable"].as_bool() == Some(false))
+}
+
+#[test]
+fn isolated_requires_both_os_guarantees_and_consistent_access() {
+    let protected = serde_json::json!({"source_protection":"os_readonly","effective":{"source_writable":false}});
+    assert!(guarded_checkout(true, &protected));
+    assert!(!guarded_checkout(false, &protected));
+    for rejected in [
+        serde_json::json!({"source_writable":false}),
+        serde_json::json!({"source_protection":"os_readonly","effective":{"source_writable":true}}),
+        serde_json::json!({"source_protection":"other","effective":{"source_writable":false}}),
+        serde_json::json!({"source_protection":"os_readonly"}),
+    ] {
+        assert!(!guarded_checkout(true, &rejected));
+    }
+}
+
 #[derive(Debug)]
 pub struct CheckoutUnavailable;
 impl std::fmt::Display for CheckoutUnavailable {
@@ -291,6 +319,32 @@ impl Stand {
     pub fn selected(&self) -> Option<&hub_protocol::AgentInfo> {
         self.selected.as_ref()
     }
+    pub fn source_protected(&self) -> bool {
+        let welcome = self.connection.welcome();
+        welcome.version == "1.9"
+            && ["execution.isolated.source_readonly", "context.effective"]
+                .iter()
+                .all(|cap| welcome.capabilities.iter().any(|name| name == cap))
+    }
+
+    fn verify_boundary(&self, query: &ContextPreview, plan: &ContextPlan) -> Result<()> {
+        let target = &plan.context.target.target;
+        ensure!(
+            query.target.base == target.base
+                && query.target.mode == target.mode
+                && query.target.repository_id == target.repository_id,
+            "Target changed"
+        );
+        if target.mode == "isolated" {
+            ensure!(
+                target.base == "prepared"
+                    && guarded_checkout(self.source_protected(), &plan.context.access),
+                NO_SOURCE_PROTECTION
+            );
+        }
+        Ok(())
+    }
+
     pub fn supports_mode(&self, mode: Option<Mode>) -> bool {
         !restricted_execution(self.connection.welcome())
             || super::connection::NativeExecution::from_welcome(self.connection.welcome())
@@ -1318,6 +1372,7 @@ impl Stand {
         queue: bool,
     ) -> Result<()> {
         self.check()?;
+        self.verify_boundary(query, result)?;
         ensure!(
             git.is_some() == self.git_access && self.supports_prepared(),
             "Wrong execution mode"
@@ -1403,6 +1458,9 @@ impl Stand {
         profile: Option<&RuleProfile>,
         validate_sources: impl FnOnce() -> Result<()>,
     ) -> Result<(ContextPreview, ContextPlan)> {
+        if git.is_some_and(|copy| copy.mode == "isolated") {
+            ensure!(self.source_protected(), NO_SOURCE_PROTECTION);
+        }
         let rules = self.rules()?;
         ensure!(
             git.is_some() == self.git_access
@@ -1504,6 +1562,7 @@ impl Stand {
             },
             "Unexpected checkout"
         );
+        self.verify_boundary(&query, &result)?;
         Ok((query, result))
     }
 
@@ -1551,6 +1610,8 @@ impl Stand {
         operation: OperationId,
     ) -> Result<Receipt> {
         self.check().context(RefreshRequired)?;
+        self.verify_boundary(&query, plan)
+            .context(RefreshRequired)?;
         if query.project_id != self.project.project_id || !self.supports_prepared() {
             return Err(anyhow::anyhow!("Wrong project").context(RefreshRequired));
         }
@@ -1617,6 +1678,12 @@ impl Stand {
         } else {
             None
         };
+        if let Err(error) = self.check() {
+            if let Some(store) = &store {
+                store.finish(operation.0)?;
+            }
+            return Err(error.context(RefreshRequired));
+        }
         let client = &mut self.connection.client;
         let result = match dispatch {
             Dispatch::Start(command) => client.call(command),

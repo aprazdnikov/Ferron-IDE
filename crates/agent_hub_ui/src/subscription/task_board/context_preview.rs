@@ -2573,6 +2573,7 @@ impl Board {
             return;
         };
         if self.busy
+            || !self.git.as_ref().is_some_and(|flow| flow.allows_check())
             || !snapshot.configured_context
             || self.source_path(&snapshot, &path, cx).is_none()
         {
@@ -2594,6 +2595,7 @@ impl Board {
                     this.read_with(cx, |board, cx| {
                         board.snapshot(cx).is_some_and(|current| {
                             current.session_id == snapshot.session_id
+                                && board.git.as_ref().is_some_and(|flow| flow.allows_check())
                                 && board.source_path(&current, &path, cx).is_some()
                                 && crate::context::available_checks(
                                     board.source.read(cx).project.read(cx),
