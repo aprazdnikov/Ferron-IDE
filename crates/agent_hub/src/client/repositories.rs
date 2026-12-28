@@ -78,7 +78,9 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
 
     #[test]
     fn two_repositories_same_relative_path() -> Result<()> {
@@ -148,7 +150,10 @@ mod tests {
                     .resolve(&parent, id, Path::new("../api/src/main.rs"), true)
                     .is_err()
             );
+            #[cfg(unix)]
             symlink(root.join(relative), copy.join("alias"))?;
+            #[cfg(windows)]
+            fs::create_dir(copy.join("alias"))?;
             assert!(
                 repository
                     .resolve(&parent, id, Path::new("alias"), true)

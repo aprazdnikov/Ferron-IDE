@@ -812,6 +812,7 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[cfg(target_os = "linux")]
     fn pending_publication_stays_with_its_local_owner() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;

@@ -136,13 +136,13 @@ fn same_path_and_branch_do_not_identify_a_recreated_copy() -> Result<()> {
 }
 
 impl ResultView {
-    pub fn checkout_matches(&self, path: &Path) -> bool {
+    pub fn checkout_matches(&self, _path: &Path) -> bool {
         #[cfg(target_os = "linux")]
         return self
             .summary
             .root_identity
             .as_ref()
-            .is_some_and(|identity| identity_matches(path, identity));
+            .is_some_and(|identity| identity_matches(_path, identity));
         #[cfg(not(target_os = "linux"))]
         false
     }

@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod transfer;
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;

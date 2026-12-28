@@ -348,6 +348,18 @@ impl Render for Diagnostics {
                 )
                 .color(Color::Muted),
             );
+        if !cfg!(target_os = "linux") {
+            body = body.child(Label::new(label(
+                "Local tasks only. SSH, ACP, teams and GitLab are unavailable on this platform.",
+            )));
+            if let Some(hello) = welcome {
+                let capabilities = ["tasks.read", "tasks.write", "interactions", "agents.select"]
+                    .into_iter()
+                    .filter(|name| hello.capabilities.iter().any(|value| value == name))
+                    .collect::<Vec<_>>();
+                body = body.child(Label::new(capabilities.join(" · ")));
+            }
+        }
         if phase == Phase::Incompatible
             || matches!(&self.inspection,Some(Inspection::Checked(_, caps)) if allowed && !caps.service)
         {
@@ -466,7 +478,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "ferron-tests"))]
+#[cfg(all(test, feature = "ferron-tests", target_os = "linux"))]
 #[gpui::test]
 async fn approval_is_scoped_to_the_file_settings_and_trust(cx: &mut gpui::TestAppContext) {
     use gpui::UpdateGlobal as _;

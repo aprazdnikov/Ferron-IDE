@@ -380,6 +380,7 @@ dependencies = [
  "anyhow",
  "async-channel 2.5.0",
  "chrono",
+ "directories",
  "gpui",
  "hex",
  "hub-client",

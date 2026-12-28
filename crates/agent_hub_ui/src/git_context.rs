@@ -2,10 +2,8 @@ use crate::context::{LIMIT, safe_path, safe_text};
 use agent_hub::memory::Directory;
 use anyhow::{Context, Result, ensure};
 use futures::{AsyncReadExt, executor::block_on};
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-};
+use std::path::{Path, PathBuf};
+use util::command::Stdio;
 use workspace::ferron::GitRequest;
 
 pub(crate) struct Snapshot {

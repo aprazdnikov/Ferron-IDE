@@ -1281,6 +1281,7 @@ mod tests {
         anyhow::bail!("Missing example")
     }
     #[test]
+    #[cfg(target_os = "linux")]
     fn pending_receipt_survives_session_loss_only_for_the_original_directories() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;

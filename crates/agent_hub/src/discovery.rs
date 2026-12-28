@@ -23,6 +23,8 @@ pub struct Installation {
     length: u64,
     #[cfg(unix)]
     identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    identity: std::sync::Arc<same_file::Handle>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,16 +48,47 @@ struct Report {
     ipc_versions: Vec<String>,
 }
 
+pub fn outside_projects(path: &Path, roots: &[PathBuf]) -> bool {
+    #[cfg(windows)]
+    if hub_client::local::check_local_drive(path).is_err() {
+        return false;
+    }
+    roots.iter().all(|root| {
+        #[cfg(windows)]
+        if hub_client::local::check_local_drive(root).is_err() {
+            return false;
+        }
+        !path.starts_with(root)
+            && (cfg!(target_os = "linux")
+                || path
+                    .ancestors()
+                    .all(|ancestor| match ancestor.try_exists() {
+                        Ok(false) => true,
+                        Ok(true) => same_file::is_same_file(ancestor, root).is_ok_and(|same| !same),
+                        Err(_) => false,
+                    }))
+    })
+}
+
 pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Installation> {
     let roots = project_roots
         .iter()
-        .map(|root| root.canonicalize())
+        .map(|root| {
+            #[cfg(windows)]
+            hub_client::local::check_local_drive(root)?;
+            root.canonicalize()
+        })
         .collect::<std::io::Result<Vec<_>>>()?;
     let validate = |source: &Path| {
         let installation = Installation::inspect(source)?;
         for root in &roots {
             ensure!(
-                !installation.path.starts_with(root) && !source.starts_with(root),
+                !installation.path.starts_with(root)
+                    && !source.starts_with(root)
+                    && (cfg!(target_os = "linux")
+                        || !installation.path.ancestors().skip(1).any(|parent| {
+                            same_file::is_same_file(parent, root).unwrap_or(true)
+                        })),
                 "Project executable"
             );
         }
@@ -64,21 +97,40 @@ pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Insta
     if let Some(saved) = saved {
         return validate(saved);
     }
-    let candidates = [
-        "/usr/local/bin/agent-hub",
-        "/usr/bin/agent-hub",
-        "/opt/agent-hub/agent-hub",
-    ]
-    .map(PathBuf::from);
-    for candidate in candidates
-        .into_iter()
-        .chain(std::env::home_dir().map(|home| home.join(".local/bin/agent-hub")))
-    {
+    for candidate in candidates() {
         if let Ok(installation) = validate(&candidate) {
             return Ok(installation);
         }
     }
     bail!("Agent Hub not found")
+}
+
+#[cfg(target_os = "macos")]
+fn candidates() -> impl Iterator<Item = PathBuf> {
+    std::iter::once(PathBuf::from("/Applications"))
+        .chain(std::env::home_dir().map(|home| home.join("Applications")))
+        .map(|apps| apps.join("agent-hub.app"))
+}
+
+#[cfg(windows)]
+fn candidates() -> impl Iterator<Item = PathBuf> {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().to_owned())
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join("Programs/agent-hub/agent-hub.exe"))
+        .into_iter()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn candidates() -> impl Iterator<Item = PathBuf> {
+    [
+        "/usr/local/bin/agent-hub",
+        "/usr/bin/agent-hub",
+        "/opt/agent-hub/agent-hub",
+    ]
+    .map(PathBuf::from)
+    .into_iter()
+    .chain(std::env::home_dir().map(|home| home.join(".local/bin/agent-hub")))
 }
 
 pub(crate) fn configure_isolated(command: &mut Command, home: &Path) {
@@ -94,7 +146,40 @@ pub(crate) fn configure_isolated(command: &mut Command, home: &Path) {
 impl Installation {
     fn inspect(source: &Path) -> Result<Self> {
         ensure!(source.is_absolute(), "Relative executable");
+        #[cfg(windows)]
+        hub_client::local::check_local_drive(source)?;
+        #[cfg(windows)]
+        ensure!(
+            matches!(source.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_))),
+            "Expected a local drive"
+        );
+        #[cfg(target_os = "macos")]
+        let path = if source.extension().is_some_and(|ext| ext == "app") {
+            let bundle = source.canonicalize()?;
+            let executable = bundle.join("Contents/MacOS/agent-hub").canonicalize()?;
+            ensure!(
+                executable.starts_with(bundle),
+                "Executable outside application"
+            );
+            executable
+        } else {
+            source.canonicalize()?
+        };
+        #[cfg(not(target_os = "macos"))]
         let path = source.canonicalize()?;
+        #[cfg(windows)]
+        let identity = {
+            hub_client::local::check_local_drive(&path)?;
+            ensure!(
+                matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_) | std::path::Prefix::Disk(_)))
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+                "Expected a local executable"
+            );
+            std::sync::Arc::new(same_file::Handle::from_path(&path)?)
+        };
         let metadata = path.metadata()?;
         ensure!(metadata.is_file(), "Expected an executable file");
         #[cfg(unix)]
@@ -116,7 +201,7 @@ impl Installation {
             path,
             modified: metadata.modified()?,
             length: metadata.len(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             identity,
         })
     }
@@ -125,8 +210,13 @@ impl Installation {
         &self.path
     }
 
-    pub fn command(&self) -> Result<Command> {
+    pub(crate) fn verify(&self) -> Result<()> {
         ensure!(Self::inspect(&self.source)? == *self, "Agent Hub changed");
+        Ok(())
+    }
+
+    pub fn command(&self) -> Result<Command> {
+        self.verify()?;
         let mut command = Command::new(&self.path);
         command.env_clear();
         for name in [

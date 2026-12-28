@@ -25,6 +25,9 @@ enum Filter {
 impl Filter {
     const COUNTERS: [Self; 3] = [Self::Running, Self::Pending, Self::Ready];
 
+    #[cfg(not(target_os = "linux"))]
+    const ALL: [Self; 3] = Self::COUNTERS;
+    #[cfg(target_os = "linux")]
     const ALL: [Self; 5] = [
         Self::Running,
         Self::Pending,
@@ -282,12 +285,16 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 }
                 match key.key.as_str() {
                     "tab" => {
-                        let grants = [&this.grant, &this.message_grant, &this.decision_grant];
+                        let grants: &[&FocusHandle] = if cfg!(target_os = "linux") {
+                            &[&this.grant, &this.message_grant, &this.decision_grant]
+                        } else {
+                            &[&this.grant, &this.decision_grant]
+                        };
                         let current = grants.iter().position(|grant| grant.is_focused(window));
                         let next = if modifiers.shift {
-                            (current.unwrap_or(0) + 2) % 3
+                            (current.unwrap_or(0) + grants.len() - 1) % grants.len()
                         } else {
-                            current.map_or(0, |index| (index + 1) % 3)
+                            current.map_or(0, |index| (index + 1) % grants.len())
                         };
                         if let Some(grant) = grants.get(next) {
                             grant.focus(window, cx)
@@ -494,7 +501,7 @@ impl HubPanel {
         if self.source.read(cx).can_request_write(cx) {
             self.focus.focus(window, cx);
             self.source.update(cx, |source, cx| {
-                source.failed = source.connect(false, scope, cx).is_err();
+                source.failed = source.connect(false, None, scope, cx).is_err();
                 cx.notify();
             });
         }
@@ -618,6 +625,7 @@ impl Render for HubPanel {
                 this.filter = match this.filter {
                     Filter::Running => Filter::Pending,
                     Filter::Pending => Filter::Ready,
+                    Filter::Ready if !cfg!(target_os = "linux") => Filter::Running,
                     Filter::Ready => Filter::Teams,
                     Filter::Teams => Filter::Automation,
                     Filter::Automation => Filter::Running,
@@ -630,6 +638,7 @@ impl Render for HubPanel {
                     return;
                 }
                 this.filter = match this.filter {
+                    Filter::Running if !cfg!(target_os = "linux") => Filter::Ready,
                     Filter::Running => Filter::Automation,
                     Filter::Automation => Filter::Teams,
                     Filter::Teams => Filter::Ready,
@@ -658,6 +667,7 @@ impl Render for HubPanel {
                     .child(div().flex_1())
                     .when(
                         enabled(cx)
+                            && cfg!(target_os = "linux")
                             && source.project.read(cx).is_local()
                             && source.working_selection(cx).is_some(),
                         |header| {
@@ -804,23 +814,33 @@ impl Render for HubPanel {
                                     this.request_write(AccessScope::Write, window, cx)
                                 })),
                         )
-                        .child(
-                            Button::new(
-                                "request-messages",
-                                label("Request write access with messages"),
+                        .when(cfg!(target_os = "linux"), |row| {
+                            row.child(
+                                Button::new(
+                                    "request-messages",
+                                    label("Request write access with messages"),
+                                )
+                                .track_focus(&self.message_grant)
+                                .toggle_state(self.message_grant.is_focused(window))
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.request_write(
+                                            AccessScope::WriteWithMessages,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
                             )
-                            .track_focus(&self.message_grant)
-                            .toggle_state(self.message_grant.is_focused(window))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.request_write(AccessScope::WriteWithMessages, window, cx)
-                                },
-                            )),
-                        )
+                        })
                         .child(
                             Button::new(
                                 "request-decisions",
-                                label("Write, messages and decisions"),
+                                label(if cfg!(target_os = "linux") {
+                                    "Write, messages and decisions"
+                                } else {
+                                    "Read, write and decisions"
+                                }),
                             )
                             .track_focus(&self.decision_grant)
                             .toggle_state(self.decision_grant.is_focused(window))

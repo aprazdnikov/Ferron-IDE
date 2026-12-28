@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Control {
+    ChooseAgent(String, u64),
     ListSaved,
     CheckSaved(Uuid),
     FinishSaved(Uuid),
@@ -538,6 +539,7 @@ pub(super) struct Board {
     prompt: Entity<Editor>,
     archive: bool,
     editing: bool,
+    chosen_agent: Option<(Uuid, String, u64)>,
     selected: Option<(String, Counter)>,
     action: Action,
     known: HashMap<String, (Counter, Fields)>,
@@ -546,7 +548,7 @@ pub(super) struct Board {
     fields: [Entity<Editor>; 3],
     options_open: bool,
     recovery: Option<Recovery>,
-    #[cfg(feature = "context-queue-test")]
+    #[cfg(all(unix, feature = "context-queue-test"))]
     queued_selection: Option<Receipt>,
     manual_start: Option<(String, OperationId)>,
     filter: usize,
@@ -705,6 +707,7 @@ impl Board {
             prompt: field("Task instructions", 3, window, cx),
             archive: false,
             editing: false,
+            chosen_agent: None,
             selected: None,
             action: Action::Start,
             known: HashMap::new(),
@@ -716,7 +719,7 @@ impl Board {
             fields: FIELDS.map(|name| field(name, 1, window, cx)),
             options_open: false,
             recovery: None,
-            #[cfg(feature = "context-queue-test")]
+            #[cfg(all(unix, feature = "context-queue-test"))]
             queued_selection: None,
             manual_start: None,
             filter: 0,
@@ -1413,7 +1416,7 @@ impl Board {
 
     fn accept_enqueue(&mut self, _receipt: Receipt) {
         self.message = None;
-        #[cfg(feature = "context-queue-test")]
+        #[cfg(all(unix, feature = "context-queue-test"))]
         {
             self.queued_selection = Some(_receipt);
         }
@@ -1463,6 +1466,19 @@ impl Board {
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
+        let chosen = if (snapshot.creation.is_some() || !cfg!(target_os = "linux"))
+            && matches!(command, Command::Create(_))
+        {
+            let Some((id, backend, revision)) = &self.chosen_agent else {
+                return Err("Choose an agent");
+            };
+            if *id != snapshot.session_id {
+                return Err("Task changed. Reopen the task");
+            }
+            Some((backend.clone(), Counter(*revision)))
+        } else {
+            None
+        };
         let form = self.prompt.entity_id();
         if let Command::Create(created) = &command {
             if let Some(choice) = self.contexts.choice.clone() {
@@ -1515,7 +1531,7 @@ impl Board {
             .session
             .as_ref()
             .ok_or("No write access")?
-            .submit(
+            .submit_selected(
                 snapshot.clone(),
                 match &command {
                     Command::Create(create) if self.contexts.choice.is_some() => {
@@ -1523,6 +1539,7 @@ impl Board {
                     }
                     _ => command.clone(),
                 },
+                chosen,
             );
         self.confirmation = None;
         self.busy = true;
@@ -1902,6 +1919,7 @@ impl Board {
     }
 }
 
+#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
 fn confirmed_remote_copy(project: &Resolved, reply: &WorktreesReply, path: &str) -> bool {
     let mut matching = reply
         .worktrees
@@ -2152,9 +2170,13 @@ impl Form<Control> for Board {
                     self.project_filter = Some(filter);
                 }
             }
+            Control::ChooseAgent(backend, revision) => {
+                self.chosen_agent = Some((snapshot.session_id, backend, revision))
+            }
             Control::Archive => self.archive = !self.archive,
             Control::CancelTarget => self.contexts.choice = None,
             Control::New => {
+                self.chosen_agent = None;
                 let instruction = if let Some(choice) = &self.contexts.choice {
                     if !self.target_current(choice, &snapshot, cx) {
                         return self.notify_stale_choice(cx);
@@ -2256,7 +2278,7 @@ impl Form<Control> for Board {
                 if !self.source.read(cx).project.read(cx).is_local() {
                     const UNAVAILABLE: &str = "The remote working copy is no longer confirmed. Check SSH access and refresh Working copies.";
                     self.message = Some(UNAVAILABLE);
-                    #[cfg(target_arch = "x86_64")]
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     if self
                         .copies
                         .iter()
@@ -2694,7 +2716,7 @@ impl Render for Board {
                 cx,
             ));
         }
-        #[cfg(feature = "context-queue-test")]
+        #[cfg(all(unix, feature = "context-queue-test"))]
         if let Some(receipt) = &self.queued_selection
             && snapshot.enqueue_context
             && snapshot.writable
@@ -2817,12 +2839,17 @@ impl Render for Board {
                         window,
                         cx,
                     ))
-                    .child(route.button(
-                        Control::Copies,
-                        Button::new("copies", label("Working copies")),
-                        window,
-                        cx,
-                    )),
+                    .when(
+                        snapshot.creation.is_none() && cfg!(target_os = "linux"),
+                        |row| {
+                            row.child(route.button(
+                                Control::Copies,
+                                Button::new("copies", label("Working copies")),
+                                window,
+                                cx,
+                            ))
+                        },
+                    ),
             );
             body = body.child(
                 route.button(
@@ -3032,15 +3059,49 @@ impl Render for Board {
                         &self.prompt,
                         window,
                         cx,
-                    )))
-                    .when(!snapshot.configured_context, |body| {
-                        body.child(route.button(
-                            Control::Create,
-                            Button::new("create", label("Create task")).style(ButtonStyle::Filled),
-                            window,
-                            cx,
-                        ))
-                    });
+                    )));
+                let mut can_create = snapshot.creation.is_none() && cfg!(target_os = "linux");
+                if let Some(choice) = &snapshot.creation {
+                    if choice.rules.git.is_none()
+                        && !choice.rules.isolate_new_tasks
+                        && !choice.agents.is_empty()
+                    {
+                        let revision = choice.rules.rules_revision.0;
+                        body = body
+                            .child(Label::new(label("Choose an agent")))
+                            .child(Label::new(format!("#{} · {}", revision, choice.rules.text)));
+                        for (index, agent) in choice.agents.iter().enumerate() {
+                            let selected =
+                                self.chosen_agent
+                                    .as_ref()
+                                    .is_some_and(|(id, name, number)| {
+                                        *id == snapshot.session_id
+                                            && name == &agent.backend
+                                            && *number == revision
+                                    });
+                            can_create |= selected;
+                            body = body.child(
+                                route.button(
+                                    Control::ChooseAgent(agent.backend.clone(), revision),
+                                    Button::new(("native-agent", index), agent.backend.clone())
+                                        .toggle_state(selected),
+                                    window,
+                                    cx,
+                                ),
+                            );
+                        }
+                    } else {
+                        body = body.child(Label::new(label("Creation requires an available agent and project rules without Git or isolation.")));
+                    }
+                }
+                body = body.when(!snapshot.configured_context && can_create, |body| {
+                    body.child(route.button(
+                        Control::Create,
+                        Button::new("create", label("Create task")).style(ButtonStyle::Filled),
+                        window,
+                        cx,
+                    ))
+                });
                 if (self.contexts.choice.is_some() || snapshot.configured_context)
                     && self.git_home(cx).is_some()
                     && (snapshot.configured_context || cfg!(feature = "git-context-test"))
@@ -3085,7 +3146,8 @@ impl Render for Board {
                     .iter()
                     .filter(|attempt| attempt.task_id == card.task_id)
                     .collect::<Vec<_>>();
-                if allowed(card, "tasks.edit")
+                if snapshot.creation.is_none()
+                    && allowed(card, "tasks.edit")
                     && let Some((revision, base)) = self.known.get(&card.task_id)
                     && revision.0 == card.revision.0
                     && let Some(options) = &base.options
@@ -3537,6 +3599,7 @@ mod tests {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
                 configured_git: false,
+                creation: None,
                 configured_context: false,
                 context: false,
                 confirm_context: false,
@@ -3609,6 +3672,7 @@ fn decision_snapshot() -> anyhow::Result<Snapshot> {
     use serde_json::json;
     Ok(Snapshot {
         configured_git: false,
+        creation: None,
         configured_context: false,
         context: false,
         confirm_context: false,

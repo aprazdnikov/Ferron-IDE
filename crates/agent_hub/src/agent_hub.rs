@@ -1,4 +1,11 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 pub mod client;
 pub mod discovery;
 pub mod memory;

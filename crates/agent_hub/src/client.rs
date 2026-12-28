@@ -7,7 +7,7 @@ pub mod git_preview;
 pub mod journal;
 pub mod repositories;
 pub mod review;
-#[cfg(feature = "context-queue-test")]
+#[cfg(all(unix, feature = "context-queue-test"))]
 pub mod selection_queue;
 mod ssh;
 pub mod teams;

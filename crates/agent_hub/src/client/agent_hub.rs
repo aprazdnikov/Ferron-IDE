@@ -39,11 +39,18 @@ pub enum Phase {
 }
 
 #[derive(Clone)]
+pub struct NativeCreation {
+    pub rules: wire::context::Rules,
+    pub agents: Vec<AgentInfo>,
+}
+
+#[derive(Clone)]
 pub struct Snapshot {
     pub session_id: uuid::Uuid,
     pub writable: bool,
     pub context: bool,
     pub configured_context: bool,
+    pub creation: Option<Arc<NativeCreation>>,
     pub configured_git: bool,
     pub confirm_context: bool,
     pub enqueue_context: bool,
@@ -79,6 +86,21 @@ impl State {
     }
 }
 
+fn matches_root(reported: &str, requested: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let Ok(current) = crate::memory::physical_path(std::path::Path::new(requested)) else {
+            return false;
+        };
+        crate::memory::physical_path(std::path::Path::new(reported))
+            .is_ok_and(|path| path == current)
+    }
+    #[cfg(not(windows))]
+    {
+        reported == requested
+    }
+}
+
 pub fn select(
     profile: &str,
     roots: &[PathBuf],
@@ -111,10 +133,10 @@ struct Shared {
     generation: u64,
 }
 
-#[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+#[cfg(all(feature = "ferron", target_os = "linux", target_arch = "x86_64"))]
 pub use remote::{ConnectionState, HubSsh};
 
-#[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+#[cfg(all(feature = "ferron", target_os = "linux", target_arch = "x86_64"))]
 pub fn ssh_selection(ssh: &HubSsh, canonical_root: PathBuf) -> Selection {
     Selection {
         machine: format!(
@@ -138,6 +160,7 @@ impl std::error::Error for ProfileChanged {}
 #[derive(Clone)]
 enum Transport {
     Local(Endpoint, Directory),
+    #[cfg(target_os = "linux")]
     Ssh {
         root: PathBuf,
         profile: Arc<std::sync::OnceLock<String>>,
@@ -146,6 +169,13 @@ enum Transport {
 }
 
 impl Transport {
+    fn is_remote(&self) -> bool {
+        match self {
+            Self::Local(..) => false,
+            #[cfg(target_os = "linux")]
+            Self::Ssh { .. } => true,
+        }
+    }
     fn is_working(&self) -> bool {
         matches!(self, Self::Local(endpoint,_) if endpoint.is_working())
     }
@@ -153,6 +183,7 @@ impl Transport {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Local(endpoint, _) => endpoint.validate(),
+            #[cfg(target_os = "linux")]
             Self::Ssh { .. } => Ok(()),
         }
     }
@@ -160,6 +191,7 @@ impl Transport {
     fn matches(&self, path: &std::path::Path) -> bool {
         match self {
             Self::Local(_, root) => root.matches(path),
+            #[cfg(target_os = "linux")]
             Self::Ssh { root, .. } => path.is_absolute() && root == path,
         }
     }
@@ -176,6 +208,7 @@ impl Transport {
             Self::Local(endpoint, _) => {
                 endpoint.connect_mode(access, selection, launch, cancelled, write)
             }
+            #[cfg(target_os = "linux")]
             Self::Ssh {
                 profile, command, ..
             } => {
@@ -227,7 +260,7 @@ impl Session {
         Self::with_transport(Transport::Local(endpoint, root), selection)
     }
 
-    #[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+    #[cfg(all(feature = "ferron", target_os = "linux", target_arch = "x86_64"))]
     pub fn ssh(ssh: HubSsh, selection: Selection) -> Result<Self> {
         ensure!(
             selection == ssh_selection(&ssh, selection.canonical_root.clone()),
@@ -270,7 +303,7 @@ impl Session {
     pub fn selection(&self) -> &Selection {
         &self.selection
     }
-    #[cfg(all(feature = "ferron", target_arch = "x86_64"))]
+    #[cfg(all(feature = "ferron", target_os = "linux", target_arch = "x86_64"))]
     pub fn replace_ssh(&mut self, ssh: HubSsh) -> Result<()> {
         ensure!(
             self.selection == ssh_selection(&ssh, self.selection.canonical_root.clone()),
@@ -283,6 +316,11 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub fn remote_access(&self) -> Option<(String, Vec<String>)> {
+        None
+    }
+    #[cfg(target_os = "linux")]
     pub fn remote_access(&self) -> Option<(String, Vec<String>)> {
         let Transport::Ssh { profile, .. } = &self.endpoint else {
             return None;
@@ -293,8 +331,10 @@ impl Session {
     }
 
     pub fn local_endpoint(&self) -> Result<Endpoint> {
-        let Transport::Local(endpoint, _) = &self.endpoint else {
-            anyhow::bail!("Expected a local subscription");
+        let endpoint = match &self.endpoint {
+            Transport::Local(endpoint, _) => endpoint,
+            #[cfg(target_os = "linux")]
+            Transport::Ssh { .. } => anyhow::bail!("Expected a local subscription"),
         };
         let shared = self
             .shared
@@ -317,6 +357,11 @@ impl Session {
         endpoint.clone().pin_local(welcome)
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub fn remote_endpoint(&self) -> Option<Endpoint> {
+        None
+    }
+    #[cfg(target_os = "linux")]
     pub fn remote_endpoint(&self) -> Option<Endpoint> {
         let Transport::Ssh {
             command, profile, ..
@@ -468,6 +513,7 @@ impl Session {
     }
 
     pub fn request_messages(&mut self, access: Access) -> Result<()> {
+        ensure!(cfg!(target_os = "linux"), "Messages unavailable");
         ensure!(
             !self.has_binding(),
             "Forget the old grant before requesting message access"
@@ -506,10 +552,11 @@ impl Session {
         let write = scope != AccessScope::Read;
         if write || shared.binding.is_none() {
             shared.tasks.write = write;
-            shared.tasks.messages = matches!(
-                scope,
-                AccessScope::WriteWithMessages | AccessScope::WriteWithDecisions
-            );
+            shared.tasks.messages = cfg!(target_os = "linux")
+                && matches!(
+                    scope,
+                    AccessScope::WriteWithMessages | AccessScope::WriteWithDecisions
+                );
             shared.tasks.interactions = scope == AccessScope::WriteWithDecisions;
         }
         // A restored binding still has a new subscriber and must pick up any
@@ -797,7 +844,9 @@ impl Worker {
                 write,
             )
             .map_err(|error| {
-                if error.is::<ProfileChanged>() {
+                if error.is::<super::connection::ServiceAbsent>() {
+                    Phase::Disconnected
+                } else if error.is::<ProfileChanged>() {
                     Phase::ProfileChanged
                 } else if error.is::<super::connection::Incompatible>() {
                     Phase::Incompatible
@@ -812,6 +861,14 @@ impl Worker {
             })?;
         self.current()?.state.welcome = Some(Arc::new(connection.welcome().clone()));
         self.notify();
+        let cards = super::connection::cards_only(connection.welcome());
+        if cards {
+            let mut shared = self.current()?;
+            if shared.tasks.messages && !shared.tasks.interactions {
+                return Err(Phase::Incompatible);
+            }
+            shared.tasks.messages = false;
+        }
         let messages = self.current()?.tasks.messages;
         let interactions = self.current()?.tasks.interactions;
         if !connection.supports("events.subscribe")
@@ -851,9 +908,7 @@ impl Worker {
             {
                 let mut shared = self.current()?;
                 shared.state.phase = Phase::Pending;
-                if matches!(self.endpoint, Transport::Ssh { .. })
-                    && !super::ssh::valid_request(&grant.request_id)
-                {
+                if self.endpoint.is_remote() && !super::ssh::valid_request(&grant.request_id) {
                     return Err(Phase::Denied);
                 }
                 shared.state.requested_actions = actions.clone();
@@ -874,7 +929,7 @@ impl Worker {
         self.check()?;
         let project_id = grant.project_id.ok_or(Phase::Denied)?;
         let binding_id = grant.binding_id.ok_or(Phase::Denied)?;
-        if (matches!(self.endpoint, Transport::Ssh { .. })
+        if (self.endpoint.is_remote()
             && (grant.actions != actions
                 || previous.as_ref().is_some_and(|(id, _)| id != &binding_id)))
             || previous.is_some_and(|(_, old)| old != project_id)
@@ -889,20 +944,37 @@ impl Worker {
         self.current()?.bound_profile = owner_profile;
         self.current()?.profile_known = true;
         self.current()?.binding = Some((binding_id.clone(), project_id.clone()));
-        let project = connection
-            .client
-            .call(Resolve { root: root.clone() })
-            .map_err(failure)?;
-        if matches!(self.endpoint, Transport::Ssh { .. })
+        let resolved = connection.client.call(Resolve { root: root.clone() });
+        let project = match resolved {
+            Ok(project) => project,
+            Err(error) => {
+                if cards || !cfg!(target_os = "linux") {
+                    Self::revoke(&mut connection, project_id, binding_id)
+                        .map_err(|_| Phase::RevokeFailed)?;
+                }
+                return Err(failure(error));
+            }
+        };
+        if (cards || !cfg!(target_os = "linux") || self.endpoint.is_remote())
             && (!project.confirmed
                 || project.project_id != project_id
-                || project.canonical_root != root
-                || project.actual_root != root)
+                || !matches_root(&project.canonical_root, &root)
+                || !matches_root(&project.actual_root, &root))
         {
+            if cards || !cfg!(target_os = "linux") {
+                Self::revoke(&mut connection, project_id, binding_id)
+                    .map_err(|_| Phase::RevokeFailed)?;
+            }
             return Err(Phase::ProjectMismatch);
         }
         self.check()?;
-        let agents = match connection.client.call(hub_protocol::Agents {
+        if cards || !cfg!(target_os = "linux") {
+            connection
+                .client
+                .subscribe(project_id.clone())
+                .map_err(failure)?;
+        }
+        let agents: Option<Arc<[AgentInfo]>> = match connection.client.call(hub_protocol::Agents {
             project_id: project_id.clone(),
         }) {
             Ok(reply) if reply.project_id == project_id => Some(Arc::from(reply.agents)),
@@ -911,10 +983,37 @@ impl Worker {
             Err(error) => return Err(failure(error)),
         };
         self.check()?;
-        connection
-            .client
-            .subscribe(project_id.clone())
-            .map_err(failure)?;
+        if !cards && cfg!(target_os = "linux") {
+            connection
+                .client
+                .subscribe(project_id.clone())
+                .map_err(failure)?;
+        }
+        let creation = if cards
+            && write
+            && connection.supports("projects.rules")
+            && connection.supports("agents.list")
+            && connection.supports("tasks.create")
+        {
+            let rules = connection
+                .client
+                .call(wire::context::RulesQuery {
+                    project_id: project_id.clone(),
+                })
+                .map_err(failure)?;
+            if rules.project_id != project_id {
+                return Err(Phase::ProjectMismatch);
+            }
+            Some(Arc::new(NativeCreation {
+                rules,
+                agents: super::git_preview::selectable(
+                    agents.as_deref().unwrap_or_default().to_vec(),
+                ),
+            }))
+        } else {
+            None
+        };
+        self.current()?.tasks.creation = creation;
         self.current()?.state.agents = agents;
         self.publish(&connection, &project)?;
         let mut heartbeat = Instant::now();
@@ -924,7 +1023,7 @@ impl Worker {
                 Self::revoke(&mut connection, project_id, binding_id)?;
                 return Err(Phase::Revoked);
             }
-            if write && self.process_task(&mut connection, &project)? {
+            if write && self.process_task(&mut connection, &project, &grant.request_id)? {
                 self.publish(&connection, &project)?;
                 continue;
             }
@@ -970,6 +1069,7 @@ impl Worker {
         }
         shared.state.phase = Phase::Ready;
         shared.state.snapshot = Some(Arc::new(Snapshot {
+            creation: shared.tasks.creation.clone(),
             writable: shared.tasks.write,
             enqueue_context: cfg!(feature = "context-queue-test")
                 && connection
@@ -988,13 +1088,11 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
-            configured_git: (self.endpoint.is_working()
-                || matches!(self.endpoint, Transport::Ssh { .. }))
+            configured_git: (self.endpoint.is_working() || self.endpoint.is_remote())
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_git(),
-            configured_context: (self.endpoint.is_working()
-                || matches!(self.endpoint, Transport::Ssh { .. }))
+            configured_context: (self.endpoint.is_working() || self.endpoint.is_remote())
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_context(),
@@ -1028,7 +1126,7 @@ impl Worker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::policy::Consent;

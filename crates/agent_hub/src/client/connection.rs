@@ -1,32 +1,39 @@
 use super::ssh::{Link, Location as Directory, Notify};
 use crate::{
     Selection,
-    discovery::{Installation, configure_isolated},
+    discovery::Installation,
     policy::{Access, Channel},
     protocol,
 };
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(not(target_os = "linux"))]
+use hub_client::local::Stream;
 use hub_protocol::{Kind, Welcome};
+#[cfg(target_os = "linux")]
 use rustix::{
     net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType},
     process::geteuid,
 };
+#[cfg(target_os = "linux")]
+use std::os::unix::{
+    fs::{FileTypeExt, MetadataExt},
+    net::UnixStream as Stream,
+};
 use std::{
     collections::BTreeMap,
-    fs,
     io::{self, BufRead, BufReader, Read},
-    os::unix::{
-        fs::{FileTypeExt, MetadataExt},
-        net::UnixStream,
-    },
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         Arc, Mutex, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
+};
+#[cfg(target_os = "linux")]
+use {
+    crate::discovery::configure_isolated,
+    std::{fs, process::Stdio},
 };
 
 const POLL: Duration = Duration::from_millis(20);
@@ -48,6 +55,14 @@ enum LocalOwner {
 }
 
 impl LocalOwner {
+    #[cfg(any(test, not(target_os = "linux")))]
+    fn require_profile(welcome: &Welcome, expected: &str) -> Result<()> {
+        ensure!(
+            hub_protocol::g08::local_profile(welcome) == Some(expected),
+            Incompatible
+        );
+        Ok(())
+    }
     fn from_welcome(welcome: &Welcome) -> Result<Self> {
         if let Some(id) = hub_protocol::g08::local_profile(welcome) {
             return Ok(Self::Verified(id.to_owned()));
@@ -105,8 +120,17 @@ impl std::fmt::Display for Incompatible {
 }
 impl std::error::Error for Incompatible {}
 
+#[derive(Debug)]
+pub(super) struct ServiceAbsent;
+impl std::fmt::Display for ServiceAbsent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Hub is not running")
+    }
+}
+impl std::error::Error for ServiceAbsent {}
+
 pub struct Connection {
-    pub(super) client: hub_client::Client<Frames, UnixStream>,
+    pub(super) client: hub_client::Client<Frames, Stream>,
     buffered: Arc<AtomicBool>,
     welcome: Welcome,
     pub(super) followup: Option<
@@ -115,13 +139,14 @@ pub struct Connection {
             hub_protocol::context::FollowupPlan,
         )>,
     >,
-    events: UnixStream,
+    events: Stream,
     _bridge: Option<Bridge>,
     pub(super) notify: Option<Notify>,
 }
 
 #[derive(Clone, Copy)]
 enum Negotiation {
+    #[cfg(target_os = "linux")]
     Remote(bool),
     Current(bool),
     Read,
@@ -145,7 +170,19 @@ impl Drop for Bridge {
     }
 }
 
+pub fn cards_only(welcome: &Welcome) -> bool {
+    let has = |name: &str| welcome.capabilities.iter().any(|item| item == name);
+    hub_protocol::g08::local_profile(welcome).is_some()
+        && ["tasks.read", "tasks.write", "agents.select", "context"]
+            .into_iter()
+            .all(has)
+        && !["context.confirm", "context.snapshot", "git.prepare"]
+            .into_iter()
+            .any(has)
+}
+
 impl Connection {
+    #[cfg(target_os = "linux")]
     #[expect(
         clippy::disallowed_methods,
         reason = "The synchronous bridge owns both socket descriptors and reaps the std child on drop without converting to smol"
@@ -156,7 +193,7 @@ impl Connection {
         write: bool,
     ) -> Result<Self> {
         use std::os::fd::OwnedFd;
-        let (client, peer) = UnixStream::pair()?;
+        let (client, peer) = Stream::pair()?;
         let bridge = Bridge(
             command
                 .stdin(OwnedFd::from(peer.try_clone()?))
@@ -175,6 +212,20 @@ impl Connection {
         Ok(connection)
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn remote(_: std::process::Command, _: Arc<AtomicBool>, _: bool) -> Result<Self> {
+        bail!(Incompatible)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn readable(&self) -> io::Result<bool> {
+        if self.buffered.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        self.events.readable(Duration::from_millis(50))
+    }
+
+    #[cfg(target_os = "linux")]
     pub(super) fn readable(&self) -> io::Result<bool> {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         // The socket may be empty when subscribe and the first event arrived in one read.
@@ -239,17 +290,18 @@ impl Connection {
         protocol::supports(method, &self.welcome.capabilities)
     }
 
-    #[cfg(test)]
-    fn hello(stream: UnixStream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
+    #[cfg(all(test, target_os = "linux"))]
+    fn hello(stream: Stream, cancelled: Arc<AtomicBool>, deadline: Instant) -> Result<Self> {
         Self::negotiate(stream, cancelled, deadline, Negotiation::Read)
     }
 
     fn negotiate(
-        stream: UnixStream,
+        stream: Stream,
         cancelled: Arc<AtomicBool>,
         deadline: Instant,
         mode: Negotiation,
     ) -> Result<Self> {
+        #[cfg(target_os = "linux")]
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(POLL))?;
         stream.set_write_timeout(Some(POLL))?;
@@ -269,19 +321,24 @@ impl Connection {
         };
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
-        let write = !matches!(
+        let remote = match mode {
+            #[cfg(target_os = "linux")]
+            Negotiation::Remote(write) => Some(write),
+            _ => None,
+        };
+        let write = remote.unwrap_or(!matches!(
             mode,
             Negotiation::Read
-                | Negotiation::Remote(false)
                 | Negotiation::Current(false)
                 | Negotiation::Office(None)
                 | Negotiation::Automation
-        );
+        ));
         let confirm = matches!(mode, Negotiation::Write)
             && cfg!(feature = "context-confirm-test")
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
+            #[cfg(target_os = "linux")]
             Negotiation::Remote(_) => client.hello_remote(),
             Negotiation::Automation
             | Negotiation::Office(_)
@@ -314,11 +371,23 @@ impl Connection {
                 && welcome.limits.title_bytes > 0,
             "Invalid Hub limits"
         );
-        if !matches!(mode, Negotiation::Remote(_)) {
+        #[cfg(not(target_os = "linux"))]
+        LocalOwner::require_profile(
+            &welcome,
+            &hub_client::local::expected_profile(&hub_client::local::data_dir()?)?,
+        )?;
+        if remote.is_none() {
             LocalOwner::from_welcome(&welcome)?;
         }
         let compatible = match mode {
+            #[cfg(target_os = "linux")]
             Negotiation::Remote(_) => true,
+            Negotiation::Current(_) if cards_only(&welcome) => true,
+            Negotiation::Current(_) if !cfg!(target_os = "linux") => {
+                !write
+                    && welcome.version == "1.9"
+                    && welcome.capabilities.iter().any(|name| name == "tasks.read")
+            }
             Negotiation::Current(_) => {
                 !write
                     || (matches!(welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
@@ -433,7 +502,7 @@ impl BufRead for Frames {
 // A per-read socket timeout alone allows a slow peer to extend a frame indefinitely.
 struct Reader {
     negotiated: Arc<AtomicBool>,
-    stream: UnixStream,
+    stream: Stream,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
 }
@@ -477,6 +546,7 @@ impl Endpoint {
         Self::new(profile, home, None)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn remote(link: Link) -> Self {
         let profile = link.identity();
         let home = PathBuf::from(&profile);
@@ -520,6 +590,14 @@ impl Endpoint {
     pub fn is_working(&self) -> bool {
         self.is_remote() || self.installed.is_some()
     }
+    #[cfg(not(target_os = "linux"))]
+    pub fn working_profile() -> Option<PathBuf> {
+        hub_client::local::data_dir()
+            .ok()
+            .filter(|path| path.is_absolute())
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn working_profile() -> Option<PathBuf> {
         let data = std::env::var_os("XDG_DATA_HOME")
             .filter(|value| !value.is_empty())
@@ -528,8 +606,15 @@ impl Endpoint {
         data.is_absolute().then(|| data.join("agent-hub"))
     }
 
+    pub fn prepare_profile() -> Result<()> {
+        #[cfg(not(target_os = "linux"))]
+        hub_client::local::prepare_profile()?;
+        Ok(())
+    }
+
     pub fn working(installation: Installation) -> Result<Self> {
         let path = Self::working_profile().context("Hub profile unavailable")?;
+
         Self::new(
             path.to_str().context("Invalid profile")?,
             &path,
@@ -587,12 +672,7 @@ impl Endpoint {
                 _ => false,
             }
     }
-    fn separate(
-        &self,
-        stream: UnixStream,
-        deadline: Instant,
-        mode: Negotiation,
-    ) -> Result<Connection> {
+    fn separate(&self, stream: Stream, deadline: Instant, mode: Negotiation) -> Result<Connection> {
         let connection = Connection::negotiate(stream, Arc::default(), deadline, mode)?;
         if let Some(owner) = &self.owner {
             owner.check(connection.welcome())?;
@@ -605,21 +685,45 @@ impl Endpoint {
         if let Some(link) = &self.link {
             return link.validate();
         }
-        let metadata = fs::symlink_metadata(&self.home)?;
-        ensure!(
-            self.directory.matches(&self.home)
-                && metadata.is_dir()
-                && metadata.uid() == geteuid().as_raw()
-                && if self.installed.is_some() {
-                    self.home.canonicalize()? == self.home && metadata.mode() & 0o002 == 0
-                } else {
-                    metadata.mode() & 0o7777 == 0o700
-                },
-            "Unsafe Hub profile directory"
-        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            ensure!(
+                self.installed.is_some()
+                    && self.directory.matches(&self.home)
+                    && Self::working_profile().as_ref() == Some(&self.home),
+                "Hub profile changed"
+            );
+            hub_client::local::check_private_directory(&self.home)?;
+            if let Some(LocalOwner::Verified(profile)) = &self.owner {
+                ensure!(
+                    *profile == hub_client::local::expected_profile(&self.home)?,
+                    "Hub profile changed"
+                );
+            }
+            self.installed
+                .as_ref()
+                .context("Hub unavailable")?
+                .verify()?;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let metadata = fs::symlink_metadata(&self.home)?;
+            ensure!(
+                self.directory.matches(&self.home)
+                    && metadata.is_dir()
+                    && metadata.uid() == geteuid().as_raw()
+                    && if self.installed.is_some() {
+                        self.home.canonicalize()? == self.home && metadata.mode() & 0o002 == 0
+                    } else {
+                        metadata.mode() & 0o7777 == 0o700
+                    },
+                "Unsafe Hub profile directory"
+            );
+        }
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     fn socket(&self) -> PathBuf {
         if self.installed.is_some() {
             self.home.join("run/ferron.sock")
@@ -628,7 +732,23 @@ impl Endpoint {
         }
     }
 
-    fn attach(&self) -> Result<Option<UnixStream>> {
+    #[cfg(not(target_os = "linux"))]
+    fn attach(&self) -> Result<Option<Stream>> {
+        self.validate()?;
+        let program = self.installed.as_ref().context("Missing Hub executable")?;
+        program.verify()?;
+        let Some(stream) =
+            hub_client::local::connect_verified(&self.home, program.path(), TIMEOUT)?
+        else {
+            return Ok(None);
+        };
+        program.verify()?;
+        self.validate()?;
+        Ok(Some(stream))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn attach(&self) -> Result<Option<Stream>> {
         ensure!(!self.is_remote(), "Local sockets disabled");
         self.validate()?;
         let path = self.socket();
@@ -701,7 +821,7 @@ impl Endpoint {
                 && current.uid() == metadata.uid(),
             "Hub socket changed"
         );
-        Ok(Some(UnixStream::from(socket)))
+        Ok(Some(Stream::from(socket)))
     }
 
     fn owner_pid(program: &Installation, deadline: Instant, cancelled: &AtomicBool) -> Result<i32> {
@@ -750,6 +870,7 @@ impl Endpoint {
     }
 
     /// H02.2 supports owner bootstrap only. Its PID does not imply a successful IPC hello.
+    #[cfg(target_os = "linux")]
     pub fn start_isolated_owner(
         &self,
         access: &Access,
@@ -944,6 +1065,7 @@ impl Endpoint {
             return Connection::negotiate(stream, cancelled, deadline, mode);
         }
         let installation = match launch {
+            Launch::AttachOnly if !cfg!(target_os = "linux") => bail!(ServiceAbsent),
             Launch::AttachOnly => bail!("Hub is not running"),
             Launch::Explicit(installation) | Launch::SavedConsent(installation) => installation,
         };
@@ -976,11 +1098,25 @@ impl Endpoint {
             drop(guard);
             return Connection::negotiate(stream, cancelled, deadline, mode);
         }
+        #[cfg(target_os = "linux")]
         self.launch(installation, &cancelled, deadline)?;
+        #[cfg(not(target_os = "linux"))]
+        let expected = {
+            ensure!(
+                self.installed.as_ref() == Some(installation),
+                "Hub installation changed"
+            );
+            Self::owner_pid(installation, deadline, &cancelled)?
+        };
         // A losing launcher may exit before the other process publishes its socket.
         loop {
             check(&cancelled, deadline)?;
             if let Some(stream) = self.attach()? {
+                #[cfg(not(target_os = "linux"))]
+                ensure!(
+                    stream.peer_pid() == u32::try_from(expected)?,
+                    "Unexpected Hub service"
+                );
                 drop(guard);
                 return Connection::negotiate(stream, cancelled, deadline, mode);
             }
@@ -988,6 +1124,7 @@ impl Endpoint {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[expect(
         clippy::disallowed_methods,
         reason = "The background launcher reaps its child independently of the connection lifetime"
@@ -1021,7 +1158,7 @@ impl Endpoint {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::{discovery::discover, policy::Consent};
@@ -1092,6 +1229,34 @@ mod tests {
             }
             Ok(hello)
         };
+        let expected = format!("local.profile.{}", "a".repeat(64));
+        LocalOwner::require_profile(&welcome(Some('a'))?, &expected)?;
+        for profile in [None, Some('b')] {
+            assert!(LocalOwner::require_profile(&welcome(profile)?, &expected).is_err());
+        }
+        let mut restricted = welcome(Some('a'))?;
+        restricted
+            .capabilities
+            .retain(|name| name.starts_with("local.profile."));
+        restricted
+            .capabilities
+            .extend(["tasks.read", "tasks.write", "context", "agents.select"].map(String::from));
+        assert!(cards_only(&restricted));
+        for cap in [
+            "context.confirm",
+            "context.snapshot",
+            "git.prepare",
+            "remote",
+        ] {
+            let mut other = restricted.clone();
+            other.capabilities.push(cap.into());
+            assert!(!cards_only(&other));
+        }
+        restricted.version = "1.8".into();
+        assert!(!cards_only(&restricted));
+        let mut ambiguous = welcome(Some('a'))?;
+        ambiguous.capabilities.push(expected.clone());
+        assert!(LocalOwner::require_profile(&ambiguous, &expected).is_err());
         let first = endpoint.clone().pin_local(&welcome(Some('a'))?)?;
         let second = endpoint.clone().pin_local(&welcome(Some('b'))?)?;
         let legacy = endpoint.clone().pin_local(&welcome(None)?)?;
@@ -1105,7 +1270,7 @@ mod tests {
                      mode: Negotiation,
                      allowed: bool|
          -> Result<()> {
-            let (socket, mut peer) = UnixStream::pair()?;
+            let (socket, mut peer) = Stream::pair()?;
             let hello = welcome(announced)?;
             let server = thread::spawn(move || -> Result<()> {
                 peer.set_read_timeout(Some(TIMEOUT))?;
@@ -1308,7 +1473,7 @@ mod tests {
             ("1.6", "", true, true),
             ("1.6", "", false, true),
         ] {
-            let (stream, mut owner) = UnixStream::pair()?;
+            let (stream, mut owner) = Stream::pair()?;
             let mut response: serde_json::Value = serde_json::from_str(&reply()?)?;
             response["result"]["version"] = version.into();
             response["result"]["capabilities"] = serde_json::to_value(
@@ -1387,7 +1552,7 @@ mod tests {
                 "access.session",
             ),
         ] {
-            let (stream, mut owner) = UnixStream::pair()?;
+            let (stream, mut owner) = Stream::pair()?;
             let mut response: serde_json::Value = serde_json::from_str(&reply()?)?;
             response["result"]["version"] = version.into();
             let mut caps = vec![
@@ -1741,7 +1906,7 @@ mod tests {
 
     #[test]
     fn buffered_event_is_visible_without_another_socket_write() -> Result<()> {
-        let (stream, mut peer) = UnixStream::pair()?;
+        let (stream, mut peer) = Stream::pair()?;
         let data = format!("{}\n{}\n", reply()?, "{}");
         peer.write_all(data.as_bytes())?;
         let connection = Connection::hello(stream, Arc::default(), Instant::now() + TIMEOUT)?;
@@ -1751,7 +1916,7 @@ mod tests {
 
     #[test]
     fn cancelled_hello_cannot_install_a_late_welcome() -> Result<()> {
-        let (stream, mut peer) = UnixStream::pair()?;
+        let (stream, mut peer) = Stream::pair()?;
         // Cancellation may drop every client descriptor before the server writes.
         let keep_alive = stream.try_clone()?;
         let cancelled = Arc::new(AtomicBool::default());
@@ -1780,7 +1945,7 @@ mod tests {
 
     #[test]
     fn stalled_hello_is_bounded() -> Result<()> {
-        let (stream, _peer) = UnixStream::pair()?;
+        let (stream, _peer) = Stream::pair()?;
         assert!(Connection::hello(stream, Arc::default(), Instant::now() + POLL).is_err());
         Ok(())
     }

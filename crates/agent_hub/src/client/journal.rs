@@ -3,10 +3,11 @@ use anyhow::{Context, Result, bail, ensure};
 use hub_protocol::{OperationGet, OperationId, Receipt, Welcome, g06, g08};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File},
     io::Write,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         OnceLock,
@@ -163,15 +164,63 @@ pub struct Store {
     verified: bool,
 }
 
-fn private_directory(path: &Path) -> Result<()> {
-    let info = fs::symlink_metadata(path)?;
+#[derive(Debug)]
+struct Busy;
+impl std::fmt::Display for Busy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Check prior receipt or retry after the journal unlocks")
+    }
+}
+impl std::error::Error for Busy {}
+pub(super) fn busy(error: &anyhow::Error) -> bool {
+    error.is::<Busy>()
+}
+fn lock_bounded(file: &File) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(Busy.into()),
+        }
+    }
+}
+
+fn check_private(path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    #[cfg(unix)]
     ensure!(
-        info.is_dir()
-            && info.uid() == rustix::process::geteuid().as_raw()
-            && info.mode() & 0o077 == 0,
-        "Unsafe receipt directory"
+        metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o077 == 0,
+        "Unsafe receipt permissions"
+    );
+    #[cfg(windows)]
+    hub_client::local::check_private(path)?;
+    ensure!(
+        !metadata.file_type().is_symlink() && path.is_absolute(),
+        "Unsafe receipt path"
     );
     Ok(())
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    let info = fs::symlink_metadata(path)?;
+    ensure!(info.is_dir(), "Unsafe receipt directory");
+    #[cfg(windows)]
+    hub_client::local::check_private_directory(path)?;
+    #[cfg(unix)]
+    check_private(path, &info)?;
+    Ok(())
+}
+
+fn create_private(path: &Path) -> Result<File> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.write(true).create_new(true).open(path)?;
+    check_private(path, &file.metadata()?)?;
+    Ok(file)
 }
 
 impl Store {
@@ -187,6 +236,13 @@ impl Store {
     ) -> Result<Self> {
         let mut scope = Sha256::new();
         for path in [profile, root] {
+            let canonical;
+            let path = if remote {
+                path
+            } else {
+                canonical = crate::memory::physical_path(path)?;
+                canonical.as_path()
+            };
             scope.update(path.as_os_str().as_encoded_bytes());
             scope.update([0]);
             if !remote {
@@ -195,8 +251,12 @@ impl Store {
                     info.is_dir() && path.canonicalize()? == path,
                     "Project changed"
                 );
-                scope.update(info.dev().to_be_bytes());
-                scope.update(info.ino().to_be_bytes());
+                #[cfg(unix)]
+                let (device, inode) = (info.dev(), info.ino());
+                #[cfg(windows)]
+                let (device, inode) = hub_client::local::identity(path)?;
+                scope.update(device.to_be_bytes());
+                scope.update(inode.to_be_bytes());
             }
         }
         let announced = if remote {
@@ -230,6 +290,9 @@ impl Store {
             g08::local_profile(welcome)
         };
         scope.update(announced.unwrap_or("manual"));
+        #[cfg(not(target_os = "linux"))]
+        let base = hub_client::local::data_dir()?;
+        #[cfg(target_os = "linux")]
         let base = std::env::var_os("XDG_STATE_HOME")
             .filter(|p| !p.is_empty())
             .map(PathBuf::from)
@@ -281,11 +344,9 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
+        check_private(&path, &metadata)?;
         ensure!(
-            metadata.is_file()
-                && metadata.uid() == rustix::process::geteuid().as_raw()
-                && metadata.mode() & 0o077 == 0
-                && metadata.len() <= 8192,
+            metadata.is_file() && metadata.len() <= 8192,
             "Unsafe chat bookmark"
         );
         let bytes = fs::read(path)?;
@@ -307,11 +368,7 @@ impl Store {
             }
         }
         let temp = self.path.join(format!(".{}", Uuid::new_v4()));
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file = create_private(&temp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(temp, self.chat_file(task))?;
@@ -332,11 +389,9 @@ impl Store {
     }
     fn read(&self, path: &Path) -> Result<Record> {
         let meta = fs::symlink_metadata(path)?;
+        check_private(path, &meta)?;
         ensure!(
-            meta.is_file()
-                && meta.uid() == rustix::process::geteuid().as_raw()
-                && meta.mode() & 0o077 == 0
-                && meta.len() <= 1024 * 1024,
+            meta.is_file() && meta.len() <= 1024 * 1024,
             "Unsafe journal entry"
         );
         let bytes = fs::read(path)?;
@@ -373,6 +428,23 @@ impl Store {
             .filter(|r| r.instance != instance())
             .collect())
     }
+    #[cfg(windows)]
+    fn lock(&self) -> Result<File> {
+        hub_client::local::private_directory(&self.path)?;
+        private_directory(&self.path)?;
+        let path = self.path.join(".lock");
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        check_private(&path, &fs::symlink_metadata(&path)?)?;
+        lock_bounded(&file)?;
+        Ok(file)
+    }
+
+    #[cfg(unix)]
     fn lock(&self) -> Result<File> {
         fs::DirBuilder::new()
             .mode(0o700)
@@ -381,23 +453,35 @@ impl Store {
         private_directory(&self.path)?;
         File::open(self.path.parent().context("No state directory")?)?.sync_all()?;
         let directory = File::open(&self.path)?;
-        directory.lock()?;
+        lock_bounded(&directory)?;
         Ok(directory)
     }
 
+    #[cfg(windows)]
+    fn insert(&self, record: &Record) -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(&self.path)?;
+        check_private(file.path(), &file.as_file().metadata()?)?;
+        file.write_all(&self.encode(record)?)?;
+        file.as_file().sync_all()?;
+        // MoveFileEx without REPLACE_EXISTING commits a single name even across a crash.
+        let path = self.file(record);
+        let installed = file.persist_noclobber(&path).map_err(|error| error.error)?;
+        installed.sync_all()?;
+        check_private(&path, &installed.metadata()?)
+    }
+
+    #[cfg(unix)]
     fn insert(&self, record: &Record) -> Result<()> {
         let temp = self.path.join(format!(".{}", Uuid::new_v4()));
-        let mut file = File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file = create_private(&temp)?;
         let result = (|| -> Result<()> {
             file.write_all(&self.encode(record)?)?;
             file.sync_all()?;
             // Create without replacing a pending operation, even from a second IDE.
             fs::hard_link(&temp, self.file(record))?;
+            #[cfg(unix)]
             File::open(&self.path)?.sync_all()?;
+
             Ok(())
         })();
         fs::remove_file(temp)?;
@@ -408,6 +492,7 @@ impl Store {
         let path = self.file(record);
         ensure!(self.read(&path)? == *record, "Operation changed");
         fs::remove_file(path)?;
+        #[cfg(unix)]
         File::open(&self.path)?.sync_all()?;
         Ok(())
     }
@@ -426,7 +511,7 @@ impl Store {
             !self.entries()?.iter().any(|old| old.action == record.action
                 && old.target == record.target
                 && old.version == record.version),
-            "Check prior receipt"
+            Busy
         );
         self.insert(record)
     }
@@ -857,6 +942,27 @@ mod tests {
     }
 
     #[test]
+    fn journal_lock_is_bounded_and_never_replaces_an_existing_uuid() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store {
+            path: home.path().join("receipts"),
+            identity: digest("one"),
+            verified: true,
+        };
+        let record = Record::new(Uuid::new_v4(), Action::Create, "private", 0);
+        let lock = store.lock()?;
+        let start = std::time::Instant::now();
+        assert!(store.begin(&record).is_err_and(|error| busy(&error)));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        drop(lock);
+        store.begin(&record)?;
+        assert!(store.begin(&record).is_err_and(|error| busy(&error)));
+        assert!(store.insert(&record).is_err_and(|error| !busy(&error)));
+        assert_eq!(store.entries()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn rejected_git_write_unlocks_only_its_original_operation() -> Result<()> {
         use hub_protocol::Kind;
         let home = tempfile::tempdir()?;
@@ -1030,7 +1136,10 @@ mod tests {
         fs::write(&file, b"{}")?;
         assert!(store.entries().is_err());
         fs::remove_file(&file)?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/dev/null", file)?;
+        #[cfg(windows)]
+        fs::create_dir(file)?;
         assert!(store.entries().is_err());
         Ok(())
     }

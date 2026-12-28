@@ -90,6 +90,25 @@ pub struct Draft {
     pub sources: Vec<String>,
 }
 
+pub(crate) fn physical_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(path)?;
+    let canonical = path.canonicalize()?;
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(&canonical)?;
+    #[cfg(windows)]
+    if let Some(regular) = canonical
+        .to_str()
+        .and_then(|value| value.strip_prefix(r"\\?\"))
+        && matches!(Path::new(regular).components().next(),Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+        && Path::new(regular) == path
+    {
+        return Ok(canonical);
+    }
+    ensure!(canonical == path, "Physical path changed");
+    Ok(canonical)
+}
+
 #[derive(Clone, Debug)]
 pub struct Directory {
     path: PathBuf,
@@ -101,7 +120,7 @@ pub struct Directory {
 impl Directory {
     pub fn capture(path: &Path) -> Result<Self> {
         ensure!(
-            path.is_absolute() && path.is_dir() && path.canonicalize()? == path,
+            path.is_absolute() && physical_path(path).is_ok() && path.is_dir(),
             "Project directory changed"
         );
         let identity = Arc::new(same_file::Handle::from_path(path)?);
@@ -134,7 +153,7 @@ impl Directory {
 
     pub fn matches(&self, path: &Path) -> bool {
         if self.path != path
-            || !path.canonicalize().is_ok_and(|current| current == path)
+            || physical_path(path).is_err()
             || !same_file::Handle::from_path(path).is_ok_and(|current| current == *self.identity)
         {
             return false;
@@ -732,7 +751,7 @@ pub struct ImportedFile {
 impl ImportedFile {
     pub fn read(path: &Path, limit: usize) -> Result<Self> {
         ensure!(
-            path.canonicalize()? == path && path.is_file(),
+            physical_path(path).is_ok() && path.is_file(),
             "Invalid source"
         );
         let file = std::fs::File::open(path)?;
@@ -742,7 +761,7 @@ impl ImportedFile {
         file.take(limit as u64 + 1).read_to_string(&mut content)?;
         ensure!(content.len() <= limit, "Source too long");
         ensure!(
-            path.canonicalize()? == path && identity == same_file::Handle::from_path(path)?,
+            physical_path(path).is_ok() && identity == same_file::Handle::from_path(path)?,
             "Source replaced"
         );
         Ok(Self {

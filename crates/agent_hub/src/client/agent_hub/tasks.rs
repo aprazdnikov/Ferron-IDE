@@ -270,6 +270,20 @@ impl Command {
     }
 
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
+        if (snapshot.creation.is_some() || !cfg!(target_os = "linux"))
+            && !matches!(
+                self,
+                Self::Create(_)
+                    | Self::Edit(_)
+                    | Self::Get(_)
+                    | Self::Lookup(_)
+                    | Self::LookupCreation(_)
+                    | Self::Answer(_)
+                    | Self::Approve(_)
+            )
+        {
+            return false;
+        }
         if snapshot.configured_context
             && matches!(
                 self,
@@ -768,6 +782,7 @@ impl Command {
 
 type Reply = Result<Response, Kind>;
 struct Request {
+    selected: Option<(String, Counter)>,
     previous: Option<Record>,
     snapshot: Option<Arc<Snapshot>>,
     command: Command,
@@ -776,6 +791,7 @@ struct Request {
 
 #[derive(Default)]
 pub(super) struct Queue {
+    pub(super) creation: Option<Arc<super::NativeCreation>>,
     pub(super) write: bool,
     pub(super) messages: bool,
     pub(super) interactions: bool,
@@ -795,7 +811,7 @@ struct LostStart {
     operation: OperationId,
 }
 impl Queue {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn seed_manual_review(
         &mut self,
         root: String,
@@ -895,6 +911,15 @@ impl Session {
         snapshot: Arc<Snapshot>,
         command: Command,
     ) -> impl Future<Output = Reply> + use<> {
+        self.submit_selected(snapshot, command, None)
+    }
+
+    pub fn submit_selected(
+        &self,
+        snapshot: Arc<Snapshot>,
+        command: Command,
+        selected: Option<(String, Counter)>,
+    ) -> impl Future<Output = Reply> + use<> {
         let disconnected = if matches!(
             command,
             Command::Rules(_)
@@ -928,6 +953,7 @@ impl Session {
                 .is_some_and(|active| Arc::ptr_eq(active, &snapshot))
         {
             shared.tasks.pending = Some(Request {
+                selected,
                 previous: None,
                 snapshot: Some(snapshot),
                 command,
@@ -946,13 +972,121 @@ impl Session {
     }
 }
 
+#[test]
+fn card_creation_requires_the_same_rules_and_one_unchanged_executor() -> anyhow::Result<()> {
+    let project_id: ProjectId = serde_json::from_str(r#""project""#)?;
+    let agent: AgentInfo = serde_json::from_value(
+        serde_json::json!({"backend":"qwen","cli":"/opt/qwen","state":"available"}),
+    )?;
+    let create = Create {
+        project_id: project_id.clone(),
+        operation_id: OperationId(uuid::Uuid::new_v4()),
+        title: "Demo".into(),
+        prompt: "Local task".into(),
+    };
+    let rules = context::Rules {
+        project_id,
+        rules_revision: Counter(4),
+        text: String::new(),
+        enabled: false,
+        isolate_new_tasks: false,
+        git: None,
+        workflow: None,
+    };
+    let form = super::NativeCreation {
+        rules: rules.clone(),
+        agents: vec![agent.clone()],
+    };
+    let prepare = |rules: &context::Rules, agents: &[AgentInfo]| {
+        form.prepare(&create, "qwen", Counter(4), rules, agents)
+    };
+    let request =
+        prepare(&rules, &form.agents).ok_or_else(|| anyhow::anyhow!("valid creation rejected"))?;
+    assert_eq!(request.operation_id, create.operation_id);
+    assert!(request.git_mode.is_none() && request.options.model.is_none());
+    assert!(prepare(&rules, &[]).is_none());
+    assert!(prepare(&rules, &[agent.clone(), agent.clone()]).is_none());
+    let mut changed = agent;
+    changed.model = Some("different".into());
+    assert!(prepare(&rules, &[changed]).is_none());
+    for stale in [
+        context::Rules {
+            rules_revision: Counter(5),
+            ..rules.clone()
+        },
+        context::Rules {
+            isolate_new_tasks: true,
+            ..rules.clone()
+        },
+        context::Rules {
+            git: Some(serde_json::json!({})),
+            ..rules
+        },
+    ] {
+        assert!(prepare(&stale, &form.agents).is_none());
+    }
+    Ok(())
+}
+
+impl super::NativeCreation {
+    fn prepare(
+        &self,
+        create: &Create,
+        backend: &str,
+        revision: Counter,
+        current: &context::Rules,
+        available: &[AgentInfo],
+    ) -> Option<git::SelectedCreate> {
+        if self.rules.rules_revision.0 != revision.0
+            || current.rules_revision.0 != revision.0
+            || self.rules.project_id != create.project_id
+            || current.project_id != create.project_id
+            || current.git.is_some()
+            || current.isolate_new_tasks
+            || serde_json::to_value(current).ok()? != serde_json::to_value(&self.rules).ok()?
+        {
+            return None;
+        }
+        let mut prior = self.agents.iter().filter(|agent| agent.backend == backend);
+        let mut fresh = available.iter().filter(|agent| agent.backend == backend);
+        let agent = prior.next()?;
+        let verified = fresh.next()?;
+        if prior.next().is_some()
+            || fresh.next().is_some()
+            || agent.cli != verified.cli
+            || agent.mode != verified.mode
+            || agent.model != verified.model
+        {
+            return None;
+        }
+        let request = git::SelectedCreate {
+            agent: backend.to_owned(),
+            options: TaskOptions {
+                mode: None,
+                model: None,
+                effort: None,
+            },
+            project_id: create.project_id.clone(),
+            operation_id: create.operation_id.clone(),
+            title: create.title.clone(),
+            prompt: create.prompt.clone(),
+            git_mode: None,
+            rules_revision: revision,
+        };
+        request.validate().ok()?;
+        Some(request)
+    }
+}
+
 impl Worker {
     pub(super) fn process_task(
         &self,
         connection: &mut Connection,
         project: &Resolved,
+        grant_request: &str,
     ) -> Step<bool> {
         let Some(Request {
+            selected,
             previous,
             snapshot,
             command,
@@ -1039,6 +1173,30 @@ impl Worker {
             }
             _ => None,
         };
+        let cards = super::super::connection::cards_only(connection.welcome());
+        let creation = if cards && let Command::Create(create) = &command {
+            let Some((backend, revision)) = selected else {
+                return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
+            };
+            let Some(published) = self.current()?.tasks.creation.clone() else {
+                return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
+            };
+            let rules = connection
+                .client
+                .call(context::RulesQuery {
+                    project_id: project.project_id.clone(),
+                })
+                .map_err(super::failure)?;
+            let available = super::super::git_preview::available_agents(connection, project)
+                .map_err(|_| Phase::Failed)?;
+            let Some(request) = published.prepare(create, &backend, revision, &rules, &available)
+            else {
+                return Ok(reply.try_send(Err(Kind::StaleRules)).is_ok());
+            };
+            Some(request)
+        } else {
+            None
+        };
         let origin = command.record();
         let store = match &self.endpoint {
             super::Transport::Local(endpoint, _) if endpoint.is_working() => Some(Store::open(
@@ -1046,6 +1204,7 @@ impl Worker {
                 &self.selection.canonical_root,
                 connection.welcome(),
             )),
+            #[cfg(target_os = "linux")]
             super::Transport::Ssh { profile, .. } => profile.get().map(|announced| {
                 let key = format!(
                     "{} {} {}",
@@ -1062,9 +1221,14 @@ impl Worker {
         };
         let store = store.transpose().map_err(|_| Phase::Failed)?;
         if let (Some(store), Some(record)) = (&store, &origin)
-            && store.begin(record).is_err()
+            && let Err(error) = store.begin(record)
         {
-            return Ok(reply.try_send(Err(Kind::Busy)).is_ok());
+            let kind = if super::super::journal::busy(&error) {
+                Kind::Busy
+            } else {
+                Kind::Unavailable
+            };
+            return Ok(reply.try_send(Err(kind)).is_ok());
         }
         let editor_create = matches!(command, Command::CreateFromEditor(_));
         let verify_creation = matches!(command, Command::LookupCreation(_));
@@ -1082,7 +1246,46 @@ impl Worker {
                 operation: operation.clone().ok_or(Phase::Failed)?,
             });
         }
-        let response = command.execute(connection);
+        if origin.is_some() {
+            self.check()?;
+            if cards {
+                let grant = connection
+                    .client
+                    .call(AccessStatus {
+                        request_id: grant_request.to_owned(),
+                    })
+                    .map_err(super::failure)?;
+                let actions = self.current()?.tasks.actions();
+                if grant.state != AccessState::Granted
+                    || grant.project_id.as_ref() != Some(&project.project_id)
+                    || !actions.iter().all(|right| grant.actions.contains(right))
+                {
+                    return Err(Phase::Revoked);
+                }
+            }
+            self.check()?;
+            drop(self.current()?);
+            if self.forget.load(std::sync::atomic::Ordering::Acquire) || reply.is_closed() {
+                return Ok(false);
+            }
+        }
+        let response = if let Some(request) = creation {
+            let client = &mut connection.client;
+            client.call(request.clone()).and_then(|receipt| {
+                let found = client
+                    .recover_selected(&request)
+                    .map_err(|_| hub_client::Error::Protocol(Kind::OutcomeUnknown))?;
+                if !command.confirms(&found, &project.project_id)
+                    || receipt.task.task_id != found.task.task_id
+                    || !command.confirms(&receipt, &project.project_id)
+                {
+                    return Err(hub_client::Error::Protocol(Kind::OutcomeUnknown));
+                }
+                Ok(Response::Receipt(found))
+            })
+        } else {
+            command.execute(connection)
+        };
         let refused = response
             .as_ref()
             .is_err_and(super::super::journal::rejected);
@@ -1129,6 +1332,7 @@ impl Worker {
                         operation_id,
                     };
                     shared.tasks.pending = Some(Request {
+                        selected: None,
                         previous: origin,
                         snapshot: None,
                         command: if editor_create {
@@ -1314,6 +1518,7 @@ mod tests {
     fn context_needs_a_confirmed_writable_unstarted_draft() -> anyhow::Result<()> {
         let mut snapshot = Snapshot {
             configured_git: false,
+            creation: None,
             configured_context: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,
@@ -1373,6 +1578,7 @@ mod tests {
         let project_id = ProjectId("A".into());
         let mut snapshot = Snapshot {
             configured_git: false,
+            creation: None,
             configured_context: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,

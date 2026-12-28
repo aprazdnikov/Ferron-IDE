@@ -214,6 +214,9 @@ impl Board {
             (Feature::Chat, tr("ACP chat")),
             (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
+            if !cfg!(target_os = "linux") {
+                continue;
+            }
             if self.source.read(cx).project.read(cx).is_remote() {
                 let required = match feature {
                     Feature::Chat => continue,

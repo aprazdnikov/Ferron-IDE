@@ -33,6 +33,10 @@ project = { workspace = true, optional = true }
 settings = { workspace = true, optional = true }
 util = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+directories = "6"
+tempfile.workspace = true
+
 [features]
 git-ipc-test = []
 context-confirm-test = []

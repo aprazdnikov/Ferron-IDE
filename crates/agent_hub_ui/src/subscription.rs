@@ -20,12 +20,40 @@ use ui::prelude::*;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::ModalView;
 
+fn offer_start(phase: Phase, linux: bool) -> bool {
+    if linux {
+        phase != Phase::Incompatible
+    } else {
+        phase == Phase::Disconnected
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn native_start_is_not_a_recovery_for_failed_trust_or_desktop_consent() {
+    assert!(offer_start(Phase::Disconnected, false));
+    for phase in [
+        Phase::Failed,
+        Phase::Denied,
+        Phase::DesktopRequired,
+        Phase::ProfileChanged,
+        Phase::Incompatible,
+        Phase::TimedOut,
+        Phase::Stale,
+    ] {
+        assert!(!offer_start(phase, false));
+    }
+}
+
 fn phase_label(phase: Phase) -> &'static str {
     match phase {
         Phase::TimedOut => "Agent Hub did not respond in time.",
         Phase::ProfileChanged => "Profile directory changed. Reconnect to request fresh access.",
         Phase::Disconnected => "Disconnected",
         Phase::Connecting => "Connecting to Agent Hub…",
+        Phase::DesktopRequired if !cfg!(target_os = "linux") => {
+            "Open Agent Hub Desktop manually in your system account. Then select Connect to running Hub and approve the request in Desktop."
+        }
         Phase::DesktopRequired => "Open Agent Hub Desktop with this profile, then reconnect.",
         Phase::Pending => "Waiting for approval in Agent Hub Desktop…",
         Phase::Denied => "Project access denied",
@@ -149,6 +177,9 @@ impl Focusable for Subscription {
 fn configured_profile(settings: &AgentHubSettingsContent) -> Option<PathBuf> {
     if settings.profile.is_none() {
         return Endpoint::working_profile();
+    }
+    if !cfg!(target_os = "linux") {
+        return None;
     }
     settings
         .profile
@@ -278,7 +309,7 @@ impl Subscription {
             .collect()
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn ssh(&self, cx: &App) -> Option<agent_hub::client::agent_hub::HubSsh> {
         let project = self.project.read(cx);
         if !matches!(
@@ -364,7 +395,7 @@ impl Subscription {
             .abs_path();
         let selection = if project.is_local() {
             let profile = self.profile.as_ref()?;
-            if self.roots(cx).iter().any(|tree| profile.starts_with(tree)) {
+            if !agent_hub::discovery::outside_projects(profile, &self.roots(cx)) {
                 return None;
             }
             Selection {
@@ -373,11 +404,11 @@ impl Subscription {
                 canonical_root: root.to_path_buf(),
             }
         } else {
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             {
                 agent_hub::client::agent_hub::ssh_selection(&self.ssh(cx)?, root.to_path_buf())
             }
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
             {
                 return None;
             }
@@ -401,7 +432,7 @@ impl Subscription {
             .then_some((selection, access))
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(crate) fn visit_remote(
         source: &Entity<Self>,
         paths: Vec<PathBuf>,
@@ -493,11 +524,11 @@ impl Subscription {
         self.failed = false;
     }
 
-    fn invalidate_access(&mut self, cx: &App) {
-        #[cfg(target_arch = "x86_64")]
-        if self.project.read(cx).is_via_remote_server()
+    fn invalidate_access(&mut self, _cx: &App) {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if self.project.read(_cx).is_via_remote_server()
             && !matches!(
-                self.project.read(cx).remote_connection_state(cx),
+                self.project.read(_cx).remote_connection_state(_cx),
                 Some(agent_hub::client::agent_hub::ConnectionState::Connected)
             )
             && let Some(session) = self.session.as_mut()
@@ -578,6 +609,7 @@ impl Subscription {
     fn connect(
         &mut self,
         start: bool,
+        approved: Option<&agent_hub::discovery::Installation>,
         scope: AccessScope,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
@@ -602,6 +634,12 @@ impl Subscription {
         } else {
             None
         };
+        if start && !cfg!(target_os = "linux") {
+            anyhow::ensure!(
+                installation.as_ref() == approved && approved.is_some(),
+                "Program changed"
+            );
+        }
         if self
             .session
             .as_ref()
@@ -610,9 +648,14 @@ impl Subscription {
             self.pending_creation = None;
             self.context_drafts.clear();
             self.session = Some(if selection.machine == "local" {
+                if !cfg!(target_os = "linux") {
+                    anyhow::ensure!(access.session_permitted(&selection), "Permission required");
+                    discover(self.settings.binary.as_deref().map(Path::new), &roots)?;
+                    Endpoint::prepare_profile()?;
+                }
                 Session::new(self.initial_endpoint(&selection, cx)?, selection)?
             } else {
-                #[cfg(target_arch = "x86_64")]
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 {
                     Session::ssh(
                         self.ssh(cx)
@@ -620,13 +663,13 @@ impl Subscription {
                         selection,
                     )?
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
                 {
                     anyhow::bail!("SSH unavailable")
                 }
             });
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         if let Some(ssh) = self.ssh(cx)
             && let Some(session) = self.session.as_mut()
         {
@@ -707,7 +750,9 @@ impl Render for Subscription {
         } else {
             phase_label(phase)
         };
-        let instructions = label(if remote {
+        let instructions = label(if !cfg!(target_os = "linux") {
+            "Select a local project and approve access in Agent Hub Desktop. Only the current system profile is supported."
+        } else if remote {
             "SSH only. Start Agent Hub in a trusted remote terminal with agent-hub --start-service. CLI tools run on that host."
         } else {
             "Select a project root. Use the current Hub profile or choose an isolated profile. Request read access to tasks."
@@ -757,7 +802,25 @@ impl Render for Subscription {
                 ),
             );
         }
-        if remote {
+        if !cfg!(target_os = "linux") {
+            if remote {
+                body = body.child(
+                    Label::new(label(
+                        "Agent Hub requires a local project on this platform.",
+                    ))
+                    .color(Color::Warning),
+                );
+            } else if let Some(profile) = &self.profile {
+                body = body.child(Label::new(profile.display().to_string()));
+            } else {
+                body = body.child(
+                    Label::new(label(
+                        "Clear the custom profile in settings to use the current system profile.",
+                    ))
+                    .color(Color::Warning),
+                );
+            }
+        } else if remote {
             body = body.child(Label::new(label(
                 "ACP, MCP and Desktop are unavailable over SSH. There is no local fallback.",
             )));
@@ -867,12 +930,25 @@ impl Render for Subscription {
                     .track_focus(focus)
                     .toggle_state(focus.is_focused(window))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.failed = this.connect(false, AccessScope::Read, cx).is_err();
+                        this.failed = this.connect(false, None, AccessScope::Read, cx).is_err();
                         cx.notify();
                     })),
                 );
             }
         } else if phase != Phase::Forgetting {
+            let candidate = if !cfg!(target_os = "linux") && allowed && offer_start(phase, false) {
+                discover(
+                    self.settings.binary.as_deref().map(Path::new),
+                    &self.roots(cx),
+                )
+                .ok()
+            } else {
+                None
+            };
+            if let Some(program) = &candidate {
+                body = body
+                    .child(Label::new(program.path().display().to_string()).color(Color::Muted));
+            }
             for (start, text) in [
                 (
                     false,
@@ -886,13 +962,22 @@ impl Render for Subscription {
                 ),
                 (true, "Trust and start Hub"),
             ] {
-                if start && (self.settings.binary.is_none() || phase == Phase::Incompatible) {
+                if start
+                    && ((if cfg!(target_os = "linux") {
+                        self.settings.binary.is_none()
+                    } else {
+                        candidate.is_none()
+                    }) || !offer_start(phase, cfg!(target_os = "linux")))
+                {
                     continue;
                 }
+                let approved = candidate.clone();
                 actions =
                     actions.child(Button::new(text, label(text)).disabled(!allowed).on_click(
                         cx.listener(move |this, _, _, cx| {
-                            this.failed = this.connect(start, AccessScope::Read, cx).is_err();
+                            this.failed = this
+                                .connect(start, approved.as_ref(), AccessScope::Read, cx)
+                                .is_err();
                             cx.notify();
                         }),
                     ));
@@ -973,7 +1058,9 @@ impl Render for Subscription {
                 )
                 .child(Label::new(format!(
                     "{} · {}",
-                    label(if snapshot.interactions {
+                    label(if snapshot.interactions && !snapshot.messages {
+                        "Read, write and decisions"
+                    } else if snapshot.interactions {
                         "Read, write, messages and decisions"
                     } else if snapshot.messages {
                         "Read, write and messages"

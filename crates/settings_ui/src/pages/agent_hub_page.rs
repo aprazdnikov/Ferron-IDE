@@ -174,6 +174,9 @@ pub(super) fn restriction(settings_window: &SettingsWindow, cx: &App) -> Option<
     let project = settings_window.active_project(cx)?;
     let project = project.read(cx);
     if !project.is_local() {
+        if !cfg!(target_os = "linux") {
+            return Some("Agent Hub requires a local project on this platform.");
+        }
         return Some(
             "For SSH, open the Agent Hub panel and select the gear to connect. Local diagnostics, MCP and ACP are unavailable over SSH.",
         );
@@ -209,7 +212,14 @@ pub(crate) fn render_agent_hub_page(
         .unwrap_or_default();
     let original = settings_window.original_window;
     let blocked = restriction(settings_window, cx);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     let diagnostics = original
         .and_then(|handle| handle.read(cx).ok())
         .map(|multi| multi.workspace().clone())
@@ -246,7 +256,14 @@ pub(crate) fn render_agent_hub_page(
     let controls = controls
         .child(enabled)
         .child(installation(blocked.is_some(), cx));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     let controls = controls.when_some(diagnostics, |page, diagnostics| {
         page.child(diagnostics).child(
             Button::new("hub-connection", label("Agent Hub: Connect Project"))
@@ -323,6 +340,11 @@ pub(crate) fn render_agent_hub_page(
             )
             .tab_index(0),
         )
+        .when(!cfg!(target_os = "linux"), |body| {
+            body.child(Label::new(label(
+                "Only the current system profile is supported. Leave the profile field empty.",
+            )))
+        })
         .child(Label::new(label("Agent Hub profile")))
         .child(
             SettingsInputField::new("hub-profile")

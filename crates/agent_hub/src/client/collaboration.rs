@@ -927,6 +927,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
     fn example<T: serde::de::DeserializeOwned>(id: &str, field: &str) -> Result<T> {
         for line in
             include_str!("../../../../ferron/tests/fixtures/agent-hub/g06/examples.jsonl").lines()
@@ -942,6 +943,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn lost_collaboration_commands_require_same_profile_directory_and_target() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;

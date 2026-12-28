@@ -974,6 +974,7 @@ impl Render for Live {
                         cx,
                     ));
                 }
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 if self.endpoint.is_remote()
                     && let Some(checkout) = &summary.checkout
                 {
@@ -1267,6 +1268,7 @@ impl Live {
             .matches(&self.root, &copy)
             .then_some(copy)
     }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn open_remote_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.endpoint.is_remote() || self.busy || !self.permitted(cx) {
             return;

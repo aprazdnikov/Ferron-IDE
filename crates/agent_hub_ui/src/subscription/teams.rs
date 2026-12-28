@@ -355,7 +355,7 @@ impl Tab {
         }
         HubIndicators::replace(self.owner, Some(paths), cx);
     }
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn visit_remote(
         &mut self,
         id: String,
@@ -856,12 +856,12 @@ impl Render for Tab {
             index += 1;
             Button::new(("teams", index), title)
                 .tab_index(index as isize)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    #[cfg(target_arch = "x86_64")]
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                     if let Action::Open(id, copy, path) = &action
                         && !this.source.read(cx).project.read(cx).is_local()
                     {
-                        this.visit_remote(id.clone(), *copy, path.clone(), window, cx);
+                        this.visit_remote(id.clone(), *copy, path.clone(), _window, cx);
                         return;
                     }
                     this.act(action.clone(), cx)

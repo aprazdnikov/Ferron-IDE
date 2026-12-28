@@ -1,28 +1,101 @@
-#[cfg(target_os = "linux")]
-mod review;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 mod context;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 mod git_context;
 mod memory;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
+mod review;
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 mod subscription;
-#[cfg(all(target_os = "linux", any(test, feature = "test-client")))]
+#[cfg(all(
+    any(
+        target_os = "linux",
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "windows", target_arch = "x86_64")
+    ),
+    any(test, feature = "test-client")
+))]
 mod task;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 mod task_route;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 pub use subscription::hub_panel::register;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 pub use subscription::settings_panel;
-#[cfg(target_os = "linux")]
+#[cfg(any(
+    target_os = "linux",
+    all(
+        target_os = "macos",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "windows", target_arch = "x86_64")
+))]
 actions!(agent_hub, [ConnectProject, TogglePanel]);
 use gpui::{App, actions};
 use workspace::Workspace;
 actions!(agent_hub, [OpenMemory]);
 
 pub fn init(cx: &mut App) {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        all(
+            target_os = "macos",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ),
+        all(target_os = "windows", target_arch = "x86_64")
+    ))]
     review::init(cx);
     cx.bind_keys([gpui::KeyBinding::new(
         "escape",
@@ -30,13 +103,27 @@ pub fn init(cx: &mut App) {
         Some("AgentHubMemory"),
     )]);
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
         {
             let id = cx.entity_id();
             cx.on_release(move |_, cx| subscription::release(id, cx))
                 .detach();
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(
+            target_os = "linux",
+            all(
+                target_os = "macos",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ),
+            all(target_os = "windows", target_arch = "x86_64")
+        ))]
         workspace.register_action(move |workspace, _: &ConnectProject, window, cx| {
             let session = subscription::panel(cx.entity(), workspace, cx);
             workspace.toggle_modal(window, cx, move |_, cx| {
