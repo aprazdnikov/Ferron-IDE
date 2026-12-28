@@ -498,9 +498,7 @@ impl Session {
                     })
                     .map_err(read_failure)?;
                 ensure!(result.revision.0 == reply.task.revision.0, ChangedSnapshot);
-                if !stop {
-                    result.allowed_actions.retain(|name| name != "tasks.stop");
-                }
+                restrict_team_actions(&mut result, stop);
                 state.plan = Some(result);
             }
             if repositories {
@@ -758,6 +756,12 @@ fn verify_copies(
     }
     Ok(pins)
 }
+fn restrict_team_actions(plan: &mut Plan, stop: bool) {
+    // Protection of a single isolated checkout does not cover a multi-role assignment.
+    plan.allowed_actions
+        .retain(|name| stop && name == "tasks.stop");
+}
+
 pub fn known_plan(plan: &Plan) -> bool {
     matches!(
         plan.stage.as_str(),
@@ -1383,6 +1387,21 @@ mod tests {
             assert!(!read_failure(hub_client::Error::Protocol(kind)).is::<ChangedSnapshot>());
         }
     }
+    #[test]
+    fn legacy_team_permissions_do_not_authorize_multi_role_execution() -> Result<()> {
+        let mut plan: Plan = example("18", "result")?;
+        plan.allowed_actions = ["teams.start", "teams.resume", "teams.handoff", "tasks.stop"]
+            .map(String::from)
+            .to_vec();
+        restrict_team_actions(&mut plan, true);
+        assert_eq!(plan.allowed_actions, ["tasks.stop"]);
+        restrict_team_actions(&mut plan, false);
+        assert!(plan.allowed_actions.is_empty());
+        restrict_team_actions(&mut plan, true);
+        assert!(plan.allowed_actions.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn handoff_only_normalizes_own_busy_floor() -> Result<()> {
         let plan: Plan = example("18", "result")?;

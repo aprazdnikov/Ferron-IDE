@@ -1367,6 +1367,9 @@ impl Render for Tab {
                 tr("Plan steps"),
                 term(language, &plan.stage)
             )));
+            if plan.wait_reason.as_deref() != Some("team_isolation_unavailable") {
+                body = body.child(Label::new(tr(TEAM_ISOLATION)).color(Color::Warning));
+            }
             if let Some(reason) = &plan.wait_reason {
                 body = body.child(Label::new(format!(
                     "{} · {}",
@@ -1522,7 +1525,7 @@ impl Render for Tab {
                 )
             )));
             if let Some(reason) = &team.reason {
-                body = body.child(Label::new(reason.clone()));
+                body = body.child(Label::new(wait_label(language, reason)));
             }
             for role in &team.roles {
                 body = body.child(Label::new(format!(
@@ -1542,8 +1545,11 @@ impl Render for Tab {
     }
 }
 
+const TEAM_ISOLATION: &str = "Team start, resume and handoff are unavailable. The OS cannot guarantee write protection for all roles.";
+
 fn wait_label(language: UiLanguage, reason: &str) -> String {
     let label = match reason {
+        "team_isolation_unavailable" => return language.translate(TEAM_ISOLATION).to_owned(),
         "approval" => "Waiting for team approval",
         "parallel" => "Parallel steps",
         "team_busy" => "Team busy",

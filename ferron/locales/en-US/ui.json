@@ -490,6 +490,7 @@
   "ui-hub-g07-detail-root": "Repository root",
   "ui-hub-g07-detail-branch": "Git branch",
   "ui-hub-g07-wait-recover": "Recovering",
+  "ui-hub-g07-isolation": "Team start, resume and handoff are unavailable. The OS cannot guarantee write protection for all roles.",
   "ui-hub-g07-wait-busy": "Team busy",
   "ui-hub-g07-wait-parallel": "Parallel steps",
   "ui-hub-g07-wait-approval": "Waiting for team approval",
