@@ -12221,7 +12221,7 @@ impl ThreadView {
         #[cfg(target_os = "linux")]
         if context_ix == 0
             && let Some(language) = self.hub_language(cx)
-            && let ToolCallContent::Text { markdown, .. } = content
+            && let Some(markdown) = content.markdown()
             && let Some(server) = self.hub_server(cx)
             && let Some(description) = server.chat.localized_permission_content(
                 tool_call.id.0.as_ref(),
