@@ -174,11 +174,8 @@ fn plan_details(plan: &Plan, details: Option<&(g06::Execution, String)>, ru: boo
             plan.policy
         );
     };
-    let unknown = if ru {
-        "неизвестно"
-    } else {
-        "unknown"
-    };
+    let language = board_language(ru);
+    let unknown = language.translate("unknown");
     let model = plan
         .model
         .as_deref()
@@ -194,31 +191,24 @@ fn plan_details(plan: &Plan, details: Option<&(g06::Execution, String)>, ru: boo
         .as_ref()
         .map(|value| value.mode.as_str())
         .or(execution.mode.as_deref())
-        .unwrap_or(if ru {
-            "наследуется"
-        } else {
-            "inherited"
-        });
-    let network = match (ru, execution.network) {
-        (true, true) => "возможна",
-        (true, false) => "нет",
-        (false, true) => "possible",
-        (false, false) => "no",
-    };
+        .unwrap_or_else(|| language.translate("inherited"));
+    let network = language.translate(if execution.network { "possible" } else { "no" });
     let approval = execution
         .effective
         .as_ref()
         .map_or(execution.approval.as_str(), |value| value.approval.as_str());
     let effort = execution.effort.as_deref().unwrap_or("—");
-    let details = if ru {
-        format!(
-            "Модель: {model} · Провайдер: {provider}\nРежим доступа: {mode} · Сеть: {network} · Согласие: {approval} · Усилие: {effort}\nЗапись в рабочую папку разрешена"
-        )
-    } else {
-        format!(
-            "Model: {model} · Provider: {provider}\nAccess mode: {mode} · Network: {network} · Approval: {approval} · Effort: {effort}\nWorkspace writes allowed"
-        )
-    };
+    let tr = |text: &'static str| language.translate(text);
+    let details = format!(
+        "{} {model} · {} {provider}\n{} {mode} · {} {network} · {} {approval} · {} {effort}\n{}",
+        tr("Model:"),
+        tr("Provider:"),
+        tr("Access mode:"),
+        tr("Network:"),
+        tr("Approval:"),
+        tr("Effort:"),
+        tr("Workspace writes allowed")
+    );
     format!(
         "#{} · {} · {} · {} · {}\n{details}\nSHA256 {digest}",
         plan.last_run.map_or(0, NonZeroU32::get),
@@ -2699,18 +2689,11 @@ impl Render for Board {
             .enumerate()
             .filter(|(_, scope)| scope.retry)
         {
-            let ru = matches!(UiLanguage::current(cx), UiLanguage::Russian);
-            let reason = if ru {
-                "Связь с попыткой не подтверждена"
-            } else {
-                "Attempt not verified"
-            };
+            let reason = label("Attempt not verified");
             let action = if scope.origin.is_some() {
                 label("Check receipt")
-            } else if ru {
-                "Запросить доступ Git и сверить"
             } else {
-                "Request Git access and verify"
+                label("Request Git access and verify")
             };
             body = body
                 .child(Label::new(format!("#{} · {reason}", scope.task)))
@@ -3160,11 +3143,7 @@ impl Render for Board {
                             Control::Git(prepared::Action::WorkspaceAccess),
                             Button::new(
                                 "workspace-access",
-                                if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
-                                    "Без Git · tasks.read + tasks.write"
-                                } else {
-                                    "Workspace · tasks.read + tasks.write"
-                                },
+                                label("Workspace · tasks.read + tasks.write"),
                             ),
                             window,
                             cx,
@@ -3335,11 +3314,7 @@ impl Render for Board {
                                     Control::Git(prepared::Action::WorkspaceAccess),
                                     Button::new(
                                         "workspace-access",
-                                        if matches!(UiLanguage::current(cx), UiLanguage::Russian) {
-                                            "Без Git · tasks.read + tasks.write"
-                                        } else {
-                                            "Workspace · tasks.read + tasks.write"
-                                        },
+                                        label("Workspace · tasks.read + tasks.write"),
                                     ),
                                     window,
                                     cx,
@@ -3540,11 +3515,7 @@ impl Render for Board {
                 .and_then(|session| session.state().welcome)
                 .is_some_and(|welcome| !agent_hub::client::connection::summary_review(&welcome))
         {
-            body=body.child(div().text_sm().child(if matches!(UiLanguage::current(cx),UiLanguage::Russian){
-                "Hub не поддерживает чтение результата Workspace в IDE. Проверьте возможности просмотра и наличие Git и Python на стороне Hub."
-            }else{
-                "Hub cannot show Workspace results in the IDE. Check review support and the availability of Git and Python on the Hub host."
-            }));
+            body = body.child(div().text_sm().child(label(WORKSPACE_RESULTS_UNAVAILABLE)));
         }
         route.previous.clear();
         self.route = route;
@@ -3552,32 +3523,32 @@ impl Render for Board {
     }
 }
 
-fn creation_hint(git: bool, workspace: bool, russian: bool) -> Option<&'static str> {
-    match (git, workspace, russian) {
-        (true, true, true) => Some(
-            "Выберите подготовку Git или создание без Git. Исполнителя можно выбрать после выдачи доступа.",
-        ),
-        (true, true, false) => {
-            Some("Choose Git preparation or Workspace, then grant access and select an agent.")
-        }
-        (true, false, true) => {
-            Some("Для подготовки Git предоставьте доступ и выберите исполнителя.")
-        }
-        (true, false, false) => Some("Grant access to prepare a Git checkout and select an agent."),
-        (false, true, true) => {
-            Some("Для создания без Git предоставьте доступ и выберите исполнителя.")
-        }
-        (false, true, false) => Some("Grant Workspace access and select an agent."),
-        (false, false, _) => None,
+const WORKSPACE_RESULTS_UNAVAILABLE: &str = "Hub cannot show Workspace results in the IDE. Check review support and the availability of Git and Python on the Hub host.";
+
+fn board_language(russian: bool) -> UiLanguage {
+    if russian {
+        UiLanguage::Russian
+    } else {
+        UiLanguage::English
     }
 }
 
+fn creation_hint(git: bool, workspace: bool, russian: bool) -> Option<&'static str> {
+    Some(board_language(russian).translate(match (git, workspace) {
+        (true, true) => {
+            "Choose Git preparation or Workspace, then grant access and select an agent."
+        }
+        (true, false) => "Grant access to prepare a Git checkout and select an agent.",
+        (false, true) => "Grant Workspace access and select an agent.",
+        (false, false) => return None,
+    }))
+}
+
 fn creation_rules_label(revision: u64, text: &str, russian: bool) -> String {
-    let title = if russian {
-        format!("Правила проекта · редакция #{revision}")
-    } else {
-        format!("Project rules · revision #{revision}")
-    };
+    let title = format!(
+        "{} #{revision}",
+        board_language(russian).translate("Project rules · revision")
+    );
     if text.trim().is_empty() {
         title
     } else {
@@ -3589,6 +3560,18 @@ fn creation_rules_label(revision: u64, text: &str, russian: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn workspace_results_explanation_uses_both_catalogs() {
+        assert_eq!(
+            UiLanguage::English.translate(WORKSPACE_RESULTS_UNAVAILABLE),
+            WORKSPACE_RESULTS_UNAVAILABLE
+        );
+        assert_eq!(
+            UiLanguage::Russian.translate(WORKSPACE_RESULTS_UNAVAILABLE),
+            "Hub не поддерживает чтение результата Workspace в IDE. Проверьте возможности просмотра и наличие Git и Python на стороне Hub."
+        );
+    }
 
     #[test]
     fn creation_hint_tracks_visible_routes() {

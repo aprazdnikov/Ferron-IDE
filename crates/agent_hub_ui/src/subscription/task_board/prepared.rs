@@ -37,106 +37,76 @@ fn access_description(
     mode: &str,
     ru: bool,
 ) -> String {
-    let unknown = if ru {
-        "Неизвестно"
-    } else {
-        "Unknown"
-    };
+    let language = super::board_language(ru);
+    let tr = |text: &'static str| language.translate(text);
+    let unknown = tr("Unknown");
     let field = |key: &str| {
         access
             .get(key)
             .and_then(serde_json::Value::as_str)
             .unwrap_or(unknown)
     };
-    let model = model.unwrap_or(if ru {
-        "Модель неизвестна"
-    } else {
-        "Unknown model"
-    });
+    let model = model.unwrap_or_else(|| tr("Unknown model"));
     let policy = access
         .get("effective")
         .filter(|value| value.is_object())
         .unwrap_or(access);
-    let network = match (
-        policy["network"]
-            .as_bool()
-            .or_else(|| access["network"].as_bool()),
-        ru,
-    ) {
-        (Some(true), true) => "Разрешена",
-        (Some(true), false) => "Allowed",
-        (Some(false), true) => "Запрещена",
-        (Some(false), false) => "Blocked",
-        (None, _) => unknown,
+    let network = match policy["network"]
+        .as_bool()
+        .or_else(|| access["network"].as_bool())
+    {
+        Some(true) => tr("Network · Allowed").to_owned(),
+        Some(false) => tr("Network · Blocked").to_owned(),
+        None => format!("{} · {unknown}", tr("Network")),
     };
-    let boundary = match (base, mode, ru) {
-        ("workspace", "shared", true) => "Workspace · запись в исходную папку",
-        ("workspace", "shared", false) => "Workspace · source folder writable",
-        ("prepared", "shared", true) => "Git · запись в общую копию",
-        ("prepared", "shared", false) => "Git · shared checkout writable",
-        ("prepared", "isolated", _)
+    let boundary = match (base, mode) {
+        ("workspace", "shared") => tr("Workspace · source folder writable"),
+        ("prepared", "shared") => tr("Git · shared checkout writable"),
+        ("prepared", "isolated")
             if access["source_protection"] != "os_readonly"
                 || access["effective"]["source_writable"] != false =>
         {
-            if ru {
-                "Git · отдельная копия, защита исходной папки не подтверждена"
-            } else {
-                "Git · separate checkout, source protection unverified"
-            }
+            tr("Git · separate checkout, source protection unverified")
         }
-        ("prepared", "isolated", true) => {
-            "Git · отдельная копия. ОС запрещает исполнителю и его потомкам запись в исходную папку."
-        }
-        ("prepared", "isolated", false) => {
-            "Git · separate checkout. The OS blocks writes to the source by the agent and its descendants."
-        }
+        ("prepared", "isolated") => tr(
+            "Git · separate checkout. The OS blocks writes to the source by the agent and its descendants.",
+        ),
         _ => unknown,
     };
-    let profile = match (field("profile"), ru) {
-        ("configured", true) => "Настроенный",
-        ("configured", false) => "Configured",
-        ("offline", true) => "Автономный",
-        ("offline", false) => "Offline",
-        (other, _) => other,
+    let profile = match field("profile") {
+        "configured" => tr("Configured"),
+        "offline" => tr("Offline"),
+        other => other,
     };
     let cli = field("cli");
-    let approval = match (
-        policy["approval"]
-            .as_str()
-            .unwrap_or_else(|| field("approval")),
-        ru,
-    ) {
-        ("provider", true) => "У провайдера",
-        ("provider", false) => "Provider",
-        ("ask", true) => "По запросу",
-        ("ask", false) => "Ask",
-        (other, _) => other,
+    let approval = match policy["approval"]
+        .as_str()
+        .unwrap_or_else(|| field("approval"))
+    {
+        "provider" => tr("Approval · Provider").to_owned(),
+        "ask" => tr("Approval · Ask").to_owned(),
+        other => format!("{} · {other}", tr("Approval")),
     };
     let mut details = String::new();
     if let Some(mode) = policy["mode"].as_str() {
         let effort = policy["effort"].as_str().unwrap_or("—");
-        let writable = match (policy["source_writable"].as_bool(), ru) {
-            (Some(true), true) => "доступна",
-            (Some(true), false) => "allowed",
-            (Some(false), true) => "запрещена",
-            (Some(false), false) => "blocked",
-            _ => unknown,
+        let writable = match policy["source_writable"].as_bool() {
+            Some(true) => tr("allowed"),
+            Some(false) => tr("blocked"),
+            None => unknown,
         };
-        details = if ru {
-            format!("Режим · {mode}\nУсилие · {effort}\nЗапись в исходную папку · {writable}\n")
-        } else {
-            format!("Mode · {mode}\nEffort · {effort}\nSource writes · {writable}\n")
-        };
+        details = format!(
+            "{} · {mode}\n{} · {effort}\n{} · {writable}\n",
+            tr("Mode"),
+            tr("Effort"),
+            tr("Source writes")
+        );
     }
-    if ru {
-        format!(
-            "Модель · {model}\nПрофиль доступа · {profile}\nCLI · {cli}\nСеть · {network}\nСогласие · {approval}\n{details}{boundary}"
-        )
-    } else {
-        format!(
-            "Model · {model}\nAccess profile · {profile}\nCLI · {cli}\nNetwork · {network}\nApproval · {approval}\n{details}{boundary}"
-        )
-    }
+    format!(
+        "{} · {model}\n{} · {profile}\nCLI · {cli}\n{network}\n{approval}\n{details}{boundary}",
+        tr("Model"),
+        tr("Access profile")
+    )
 }
 
 #[test]
@@ -152,9 +122,9 @@ fn preview_displays_network_policy_and_execution_boundary() {
                 "test-cli",
                 "model-a",
                 if ru {
-                    "У провайдера"
+                    "Согласование · У провайдера"
                 } else {
-                    "Provider"
+                    "Approval · Provider"
                 },
                 if ru {
                     "Настроенный"
@@ -166,6 +136,15 @@ fn preview_displays_network_policy_and_execution_boundary() {
             ] {
                 assert!(shown.contains(item));
             }
+            let mut ask = access.clone();
+            ask["approval"] = serde_json::json!("ask");
+            assert!(
+                access_description(&ask, None, "prepared", "isolated", ru).contains(if ru {
+                    "Согласование · По запросу"
+                } else {
+                    "Approval · Ask"
+                })
+            );
             assert!(!shown.contains('{'));
             let unknown = access_description(
                 &serde_json::json!({"profile":"custom-policy", "approval":"custom-approval"}),
@@ -188,6 +167,12 @@ fn effective_pi_approval_is_independent_of_thinking() {
         for approval in ["default", "yolo"] {
             let access = serde_json::json!({"approval":"provider","network":false,"effective":{"mode":"high","approval":approval,"network":false,"source_writable":true,"effort":null}});
             let description = access_description(&access, None, "workspace", "shared", ru);
+            let label = if ru {
+                "Согласование"
+            } else {
+                "Approval"
+            };
+            assert!(description.contains(&format!("{label} · {approval}")));
             for value in [
                 "high",
                 approval,
@@ -2219,20 +2204,12 @@ impl Board {
                 } else {
                     actions.push((
                         Action::Preview(false),
-                        if ru {
-                            "Передать для просмотра запуска"
-                        } else {
-                            "Send for launch preview"
-                        },
+                        UiLanguage::label(cx, "Send for launch preview"),
                     ));
                     if flow.stand.as_ref().is_some_and(Stand::can_enqueue) {
                         actions.push((
                             Action::Preview(true),
-                            if ru {
-                                "Передать для просмотра очереди"
-                            } else {
-                                "Send for queue preview"
-                            },
+                            UiLanguage::label(cx, "Send for queue preview"),
                         ));
                     }
                 }
@@ -2262,7 +2239,7 @@ impl Board {
                     plan.context.prompt_bytes
                 )));
                 if flow.stand.as_ref().is_some_and(Stand::working) {
-                    let checks = if ru { "Проверки" } else { "Checks" };
+                    let checks = UiLanguage::label(cx, "Checks");
                     let commands = plan
                         .context
                         .verification
