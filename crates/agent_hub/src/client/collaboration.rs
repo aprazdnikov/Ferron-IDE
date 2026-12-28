@@ -2,7 +2,7 @@ use super::ssh::Location as Directory;
 use super::{
     acp::Chat,
     connection::{Connection, Endpoint},
-    git_preview::{agent_list, available_agents, failure, selectable},
+    git_preview::{agent_list, available_agents, execution_agents, failure},
     review::grant,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -179,6 +179,14 @@ impl Session {
         let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.extension(feature.name())?;
+        ensure!(
+            cfg!(target_os = "linux")
+                || (feature == Feature::Handoff
+                    && !git
+                    && super::connection::NativeExecution::from_welcome(connection.welcome())
+                        .second_opinion),
+            "Unsupported collaboration"
+        );
         let (project, binding) = grant(
             &mut connection,
             root,
@@ -334,10 +342,10 @@ impl Session {
             "Task changed"
         );
         let mut reply = reply;
-        reply
-            .task
-            .allowed_actions
-            .retain(|name| row.allowed_actions.contains(name));
+        reply.task.allowed_actions.retain(|name| {
+            row.allowed_actions.contains(name)
+                && (cfg!(target_os = "linux") || name != "tasks.assign")
+        });
         self.check(self.feature)?;
         Ok(reply)
     }
@@ -481,7 +489,10 @@ impl Session {
         self.check(Feature::Handoff)?;
         let agents = agent_list(&mut self.connection, &self.project)?;
         let exhausted = exhausted_backend(current, &agents);
-        Ok((selectable(agents), exhausted))
+        Ok((
+            execution_agents(agents, !cfg!(target_os = "linux")),
+            exhausted,
+        ))
     }
     pub fn agents(&mut self) -> Result<Vec<AgentInfo>> {
         self.refresh(self.feature)?;
@@ -512,7 +523,11 @@ impl Session {
         ensure!(
             execution.policy == "configured"
                 && execution.approval == "provider"
-                && execution.network
+                && (execution.network
+                    || (matches!(checks, Checks::Opinion)
+                        && execution.workspace == "temporary"
+                        && !execution.source_writable
+                        && execution.checks.is_empty()))
                 && self
                     .agents()?
                     .iter()
@@ -750,7 +765,9 @@ impl Session {
         self.check(Feature::Handoff)?;
         let task = self.task(&request.task_id)?;
         ensure!(
-            task.task.allowed_actions.contains(&request.action)
+            (cfg!(target_os = "linux")
+                || (request.action == "tasks.second_opinion" && task.task.opinion_of.is_none()))
+                && task.task.allowed_actions.contains(&request.action)
                 && task.task.revision.0 == request.expected_revision.0
                 && request
                     .runs

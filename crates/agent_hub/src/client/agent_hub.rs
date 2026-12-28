@@ -51,6 +51,7 @@ pub struct Snapshot {
     pub context: bool,
     pub configured_context: bool,
     pub creation: Option<Arc<NativeCreation>>,
+    pub native_execution: super::connection::NativeExecution,
     pub configured_git: bool,
     pub confirm_context: bool,
     pub enqueue_context: bool,
@@ -86,7 +87,7 @@ impl State {
     }
 }
 
-fn matches_root(reported: &str, requested: &str) -> bool {
+pub fn matches_root(reported: &str, requested: &str) -> bool {
     #[cfg(windows)]
     {
         let Ok(current) = crate::memory::physical_path(std::path::Path::new(requested)) else {
@@ -1008,7 +1009,7 @@ impl Worker {
                 .subscribe(project_id.clone())
                 .map_err(failure)?;
         }
-        let creation = if cards
+        let creation = if super::connection::uses_card_creation(connection.welcome())
             && write
             && connection.supports("projects.rules")
             && connection.supports("agents.list")
@@ -1109,6 +1110,9 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
+            native_execution: super::connection::NativeExecution::from_welcome(
+                connection.welcome(),
+            ),
             configured_git: (self.endpoint.is_working() || self.endpoint.is_remote())
                 && shared.tasks.write
                 && project.confirmed

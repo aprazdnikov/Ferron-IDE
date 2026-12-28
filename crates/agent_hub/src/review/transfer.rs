@@ -11,8 +11,24 @@ pub struct RegisteredCopy {
     metadata: Option<crate::memory::Directory>,
 }
 
+fn registration_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(path)?;
+    let canonical = path.canonicalize()?;
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(&canonical)?;
+    Ok(canonical)
+}
+
 fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    let (root, copy) = (
+        crate::memory::physical_path(root)?,
+        crate::memory::physical_path(copy)?,
+    );
     let common = root.join(".git");
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(&common)?;
     if root == copy {
         ensure!(
             common.is_dir() && common.canonicalize()? == common,
@@ -21,34 +37,34 @@ fn registration(root: &Path, copy: &Path) -> Result<PathBuf> {
         return Ok(common);
     }
     let link = copy.join(".git");
+    #[cfg(windows)]
+    hub_client::local::check_local_drive(&link)?;
     ensure!(
         common.canonicalize()? == common && link.canonicalize()? == link && link.is_file(),
         "Missing linked worktree"
     );
     let pointer = std::fs::read_to_string(&link)?;
-    let directory = copy
-        .join(
+    let directory = registration_path(
+        &copy.join(
             pointer
                 .trim_end_matches(['\n', '\r'])
                 .strip_prefix("gitdir: ")
                 .context("Not a Git worktree")?,
-        )
-        .canonicalize()?;
+        ),
+    )?;
     ensure!(
         directory.parent() == Some(common.join("worktrees").as_path()),
         "Unrelated worktree"
     );
-    let backlink = std::fs::read_to_string(directory.join("gitdir"))?;
-    let shared = std::fs::read_to_string(directory.join("commondir"))?;
+    let read = |file: &str| -> Result<PathBuf> {
+        let path = directory.join(file);
+        #[cfg(windows)]
+        hub_client::local::check_local_drive(&path)?;
+        let value = std::fs::read_to_string(path)?;
+        registration_path(&directory.join(value.trim_end_matches(['\n', '\r'])))
+    };
     ensure!(
-        directory
-            .join(backlink.trim_end_matches(['\n', '\r']))
-            .canonicalize()?
-            == link
-            && directory
-                .join(shared.trim_end_matches(['\n', '\r']))
-                .canonicalize()?
-                == common,
+        read("gitdir")? == link && read("commondir")? == common,
         "Registration changed"
     );
     Ok(directory)
@@ -485,14 +501,22 @@ pub async fn verify_checkout(root: &Path, copy: &Path, branch: &str, sha: &str) 
         Some(RegisteredCopy::capture(root, copy)?)
     };
     let entries = git(root, &["worktree", "list", "--porcelain", "-z"], None).await?;
-    let path = format!("worktree {}", copy.to_str().context("Unsupported path")?);
+    let matches_copy = |line: &str| {
+        let Some(path) = line.strip_prefix("worktree ") else {
+            return false;
+        };
+        #[cfg(windows)]
+        return crate::client::agent_hub::matches_root(path, copy.to_str().unwrap_or_default());
+        #[cfg(not(windows))]
+        return copy.to_str() == Some(path);
+    };
     let head = format!("HEAD {sha}");
     let reference = format!("branch refs/heads/{branch}");
     let matches = entries
         .split("\0\0")
         .filter(|entry| {
             let mut fields = entry.split('\0');
-            fields.next() == Some(path.as_str())
+            fields.next().is_some_and(matches_copy)
                 && fields.next() == Some(head.as_str())
                 && fields.next() == Some(reference.as_str())
         })

@@ -170,6 +170,56 @@ impl Drop for Bridge {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeExecution {
+    pub workspace: bool,
+    pub shared: bool,
+    pub isolated: bool,
+    pub second_opinion: bool,
+}
+
+impl NativeExecution {
+    pub fn from_welcome(welcome: &Welcome) -> Self {
+        let has = |name: &str| welcome.capabilities.iter().any(|item| item == name);
+        if !native_cards(welcome)
+            || !["access.session", "context.confirm", "context.snapshot"]
+                .into_iter()
+                .all(has)
+        {
+            return Self::default();
+        }
+        let git = ["git.prepare", "git.context", "review.checkout"]
+            .into_iter()
+            .all(has);
+        Self {
+            workspace: has("execution.workspace"),
+            shared: git && has("execution.shared"),
+            isolated: git && has("execution.isolated"),
+            second_opinion: has("handoff") && has("execution.second_opinion"),
+        }
+    }
+
+    pub fn allows(&self, mode: Option<hub_protocol::git::Mode>) -> bool {
+        match mode {
+            None => self.workspace,
+            Some(hub_protocol::git::Mode::Shared) => self.shared,
+            Some(hub_protocol::git::Mode::Isolated) => self.isolated,
+        }
+    }
+}
+
+fn native_cards(welcome: &Welcome) -> bool {
+    welcome.version == "1.9"
+        && hub_protocol::g08::local_profile(welcome).is_some()
+        && ["tasks.read", "tasks.write", "agents.select", "context"]
+            .iter()
+            .all(|required| welcome.capabilities.iter().any(|name| name == required))
+}
+
+pub(super) fn uses_card_creation(welcome: &Welcome) -> bool {
+    cards_only(welcome) || (!cfg!(target_os = "linux") && native_cards(welcome))
+}
+
 pub fn cards_only(welcome: &Welcome) -> bool {
     let has = |name: &str| welcome.capabilities.iter().any(|item| item == name);
     hub_protocol::g08::local_profile(welcome).is_some()
@@ -266,13 +316,19 @@ impl Connection {
     }
 
     pub fn configured_git(&self) -> bool {
-        self.configured_context()
+        let native = NativeExecution::from_welcome(self.welcome());
+        (cfg!(target_os = "linux") || native.shared || native.isolated)
+            && self.configured_context()
             && ["git.prepare", "git.context"]
                 .iter()
                 .all(|cap| self.welcome.capabilities.iter().any(|item| item == cap))
     }
 
     pub fn configured_context(&self) -> bool {
+        if !cfg!(target_os = "linux") {
+            let native = NativeExecution::from_welcome(self.welcome());
+            return native.workspace || native.shared || native.isolated;
+        }
         matches!(self.welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
             && [
                 "tasks.read",
@@ -382,7 +438,7 @@ impl Connection {
         let compatible = match mode {
             #[cfg(target_os = "linux")]
             Negotiation::Remote(_) => true,
-            Negotiation::Current(_) if cards_only(&welcome) => true,
+            Negotiation::Current(_) if uses_card_creation(&welcome) => true,
             Negotiation::Current(_) if !cfg!(target_os = "linux") => {
                 !write
                     && welcome.version == "1.9"
@@ -403,6 +459,9 @@ impl Connection {
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
             }
             Negotiation::Office(scope) => scope.is_none_or(|scope| scope.supported(&welcome)),
+            Negotiation::Extension(feature) if !cfg!(target_os = "linux") => {
+                feature == "handoff" && NativeExecution::from_welcome(&welcome).second_opinion
+            }
             Negotiation::Extension(feature) => {
                 let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
                 matches!(welcome.version.as_str(), "1.7" | "1.8" | "1.9")
@@ -1242,6 +1301,50 @@ mod tests {
             .capabilities
             .extend(["tasks.read", "tasks.write", "context", "agents.select"].map(String::from));
         assert!(cards_only(&restricted));
+        let mut launch = restricted.clone();
+        let all = [
+            "access.session",
+            "context.confirm",
+            "context.snapshot",
+            "git.prepare",
+            "git.context",
+            "review.checkout",
+            "handoff",
+            "execution.workspace",
+            "execution.shared",
+            "execution.isolated",
+            "execution.second_opinion",
+        ];
+        launch.capabilities.extend(all.map(String::from));
+        assert_eq!(
+            NativeExecution::from_welcome(&restricted),
+            NativeExecution::default()
+        );
+        for omitted in all {
+            let mut reduced = launch.clone();
+            reduced.capabilities.retain(|name| name != omitted);
+            let modes = NativeExecution::from_welcome(&reduced);
+            let common = !matches!(
+                omitted,
+                "access.session" | "context.confirm" | "context.snapshot"
+            );
+            let git =
+                common && !matches!(omitted, "git.prepare" | "git.context" | "review.checkout");
+            assert_eq!(modes.workspace, common && omitted != "execution.workspace");
+            assert_eq!(modes.shared, git && omitted != "execution.shared");
+            assert_eq!(modes.isolated, git && omitted != "execution.isolated");
+            assert_eq!(
+                modes.second_opinion,
+                common && !matches!(omitted, "handoff" | "execution.second_opinion")
+            );
+        }
+        launch
+            .capabilities
+            .retain(|name| !name.starts_with("local.profile."));
+        assert_eq!(
+            NativeExecution::from_welcome(&launch),
+            NativeExecution::default()
+        );
         for cap in [
             "context.confirm",
             "context.snapshot",

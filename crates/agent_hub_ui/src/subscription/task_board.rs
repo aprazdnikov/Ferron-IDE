@@ -1252,7 +1252,10 @@ impl Board {
                     }),
                 })
             }
-            Control::Create if self.selected.is_none() && !snapshot.configured_context => {
+            Control::Create
+                if self.selected.is_none()
+                    && (!snapshot.configured_context || snapshot.creation.is_some()) =>
+            {
                 if title.trim().is_empty() || title.len() > 256 {
                     return Err("Enter a title (up to 256 bytes)");
                 }
@@ -3098,14 +3101,17 @@ impl Render for Board {
                         body = body.child(Label::new(label("Creation requires an available agent and project rules without Git or isolation.")));
                     }
                 }
-                body = body.when(!snapshot.configured_context && can_create, |body| {
-                    body.child(route.button(
-                        Control::Create,
-                        Button::new("create", label("Create task")).style(ButtonStyle::Filled),
-                        window,
-                        cx,
-                    ))
-                });
+                body = body.when(
+                    (!snapshot.configured_context || snapshot.creation.is_some()) && can_create,
+                    |body| {
+                        body.child(route.button(
+                            Control::Create,
+                            Button::new("create", label("Create task")).style(ButtonStyle::Filled),
+                            window,
+                            cx,
+                        ))
+                    },
+                );
                 if (self.contexts.choice.is_some() || snapshot.configured_context)
                     && self.git_home(cx).is_some()
                     && (snapshot.configured_context || cfg!(feature = "git-context-test"))
@@ -3121,7 +3127,9 @@ impl Render for Board {
                             cx,
                         ));
                     }
-                    if snapshot.configured_context {
+                    if snapshot.configured_context
+                        && (cfg!(target_os = "linux") || snapshot.native_execution.workspace)
+                    {
                         body = body.child(route.button(
                             Control::Git(prepared::Action::WorkspaceAccess),
                             Button::new(
@@ -3277,7 +3285,10 @@ impl Render for Board {
                         );
                     } else if snapshot.configured_context && self.action == Action::Start {
                         if self.git_home(cx).is_some() {
-                            if can_request_git(&snapshot, card) {
+                            if card.opinion_of.is_none()
+                                && can_request_git(&snapshot, card)
+                                && (allowed(card, "git.preview") || allowed(card, "tasks.preview"))
+                            {
                                 body = body.child(route.button(
                                     Control::Git(prepared::Action::Access),
                                     Button::new(
@@ -3288,7 +3299,12 @@ impl Render for Board {
                                     cx,
                                 ));
                             }
-                            if self.show_prompt(&snapshot) && allowed(card, "tasks.preview") {
+                            if card.opinion_of.is_none()
+                                && (cfg!(target_os = "linux")
+                                    || snapshot.native_execution.workspace)
+                                && self.show_prompt(&snapshot)
+                                && allowed(card, "tasks.preview")
+                            {
                                 body = body.child(route.button(
                                     Control::Git(prepared::Action::WorkspaceAccess),
                                     Button::new(
@@ -3466,7 +3482,8 @@ impl Render for Board {
                 }
             }
         }
-        if snapshot.configured_context
+        if (snapshot.configured_context
+            || (snapshot.writable && snapshot.native_execution.second_opinion))
             && !self.contexts.open
             && self.inbox.is_none()
             && !self.queues.open
@@ -3634,6 +3651,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
+                native_execution: Default::default(),
                 configured_git: false,
                 creation: None,
                 configured_context: false,
@@ -3707,6 +3725,7 @@ mod tests {
 fn decision_snapshot() -> anyhow::Result<Snapshot> {
     use serde_json::json;
     Ok(Snapshot {
+        native_execution: Default::default(),
         configured_git: false,
         creation: None,
         configured_context: false,

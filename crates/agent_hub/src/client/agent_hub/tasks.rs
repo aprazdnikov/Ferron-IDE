@@ -271,6 +271,7 @@ impl Command {
 
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
         if snapshot.creation.is_some()
+            && !(snapshot.configured_context && matches!(self, Self::Stop(_)))
             && !matches!(
                 self,
                 Self::Create(_)
@@ -285,6 +286,7 @@ impl Command {
             return false;
         }
         if snapshot.configured_context
+            && !(snapshot.creation.is_some() && matches!(self, Self::Create(_)))
             && matches!(
                 self,
                 Self::Create(_)
@@ -1189,7 +1191,7 @@ impl Worker {
             }
             _ => None,
         };
-        let cards = super::super::connection::cards_only(connection.welcome());
+        let cards = super::super::connection::uses_card_creation(connection.welcome());
         let creation = if cards && let Command::Create(create) = &command {
             let Some((backend, revision)) = selected else {
                 return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
@@ -1203,8 +1205,10 @@ impl Worker {
                     project_id: project.project_id.clone(),
                 })
                 .map_err(super::failure)?;
-            let available = super::super::git_preview::available_agents(connection, project)
-                .map_err(|_| Phase::Failed)?;
+            let available = super::super::git_preview::selectable(
+                super::super::git_preview::agent_list(connection, project)
+                    .map_err(|_| Phase::Failed)?,
+            );
             let Some(request) = published.prepare(create, &backend, revision, &rules, &available)
             else {
                 return Ok(reply.try_send(Err(Kind::StaleRules)).is_ok());
@@ -1533,6 +1537,7 @@ mod tests {
     #[test]
     fn context_needs_a_confirmed_writable_unstarted_draft() -> anyhow::Result<()> {
         let mut snapshot = Snapshot {
+            native_execution: Default::default(),
             configured_git: false,
             creation: None,
             configured_context: false,
@@ -1616,6 +1621,7 @@ mod tests {
     fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {
         let project_id = ProjectId("A".into());
         let mut snapshot = Snapshot {
+            native_execution: Default::default(),
             configured_git: false,
             creation: None,
             configured_context: false,

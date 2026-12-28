@@ -214,7 +214,17 @@ impl Board {
             (Feature::Chat, tr("ACP chat")),
             (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
-            if !cfg!(target_os = "linux") {
+            if !cfg!(target_os = "linux")
+                && !(feature == Feature::Handoff
+                    && snapshot.native_execution.second_opinion
+                    && self.card(snapshot).is_some_and(|card| {
+                        card.opinion_of.is_none()
+                            && card
+                                .allowed_actions
+                                .iter()
+                                .any(|name| name == "tasks.second_opinion")
+                    }))
+            {
                 continue;
             }
             if self.source.read(cx).project.read(cx).is_remote() {
@@ -250,11 +260,18 @@ impl Board {
                 )
                 .child(route.button(
                     Control::Collaborate(Click::Access(feature)),
-                    Button::new(("collaboration", route.stops.len()), label),
+                    Button::new(
+                        ("collaboration", route.stops.len()),
+                        if cfg!(target_os = "linux") {
+                            label
+                        } else {
+                            tr("Second opinion · isolated folder, no project checks")
+                        },
+                    ),
                     window,
                     cx,
                 ));
-            if feature != Feature::Templates {
+            if cfg!(target_os = "linux") && feature != Feature::Templates {
                 body = body.child(route.button(
                     Control::Collaborate(Click::GitAccess(feature)),
                     Button::new(
@@ -339,7 +356,11 @@ impl Board {
             .context("No project")?
             .canonical_root;
         ensure!(
-            root == std::path::Path::new(&snapshot.project.canonical_root),
+            root.to_str()
+                .is_some_and(|path| agent_hub::client::agent_hub::matches_root(
+                    &snapshot.project.canonical_root,
+                    path
+                )),
             "Project changed"
         );
         let new_chat = matches!(action, Click::NewChat(_));
@@ -375,7 +396,7 @@ impl Board {
                 mode: "workspace".into(),
                 reviewer: String::new(),
                 verify: false,
-                opinion: false,
+                opinion: !cfg!(target_os = "linux"),
                 runs: Vec::new(),
                 fragment: None,
                 preview: None,

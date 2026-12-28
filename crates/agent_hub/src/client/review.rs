@@ -303,8 +303,8 @@ pub(super) fn grant(
         .map_err(failure)?;
     ensure!(
         resolved.confirmed
-            && resolved.canonical_root == path
-            && resolved.actual_root == path
+            && super::agent_hub::matches_root(&resolved.canonical_root, &path)
+            && super::agent_hub::matches_root(&resolved.actual_root, &path)
             && grant.project_id.as_ref() == Some(&resolved.project_id),
         "Wrong project"
     );

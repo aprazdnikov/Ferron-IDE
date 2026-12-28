@@ -7,6 +7,88 @@ use anyhow::{Result, ensure};
 const UNVERIFIED_TASK: &str =
     "Could not verify the task or working copy. Check Hub compatibility and reopen the task.";
 
+fn access_description(
+    access: &serde_json::Value,
+    model: Option<&str>,
+    base: &str,
+    mode: &str,
+    ru: bool,
+) -> String {
+    let unknown = if ru {
+        "Неизвестно"
+    } else {
+        "Unknown"
+    };
+    let field = |key: &str| {
+        access
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(unknown)
+    };
+    let model = model.unwrap_or(if ru {
+        "Модель неизвестна"
+    } else {
+        "Unknown model"
+    });
+    let network = match (access["network"].as_bool(), ru) {
+        (Some(true), true) => "Разрешена",
+        (Some(true), false) => "Allowed",
+        (Some(false), true) => "Запрещена",
+        (Some(false), false) => "Blocked",
+        (None, _) => unknown,
+    };
+    let boundary = match (base, mode, ru) {
+        ("workspace", "shared", true) => "Workspace · запись в исходную папку",
+        ("workspace", "shared", false) => "Workspace · source folder writable",
+        ("prepared", "shared", true) => "Git · запись в общую копию",
+        ("prepared", "shared", false) => "Git · shared checkout writable",
+        ("prepared", "isolated", true) => "Git · запись в отдельную копию, без записи в исходную",
+        ("prepared", "isolated", false) => {
+            "Git · isolated checkout writable, source checkout read-only"
+        }
+        _ => unknown,
+    };
+    let profile = field("profile");
+    let cli = field("cli");
+    let approval = field("approval");
+    if ru {
+        format!(
+            "Модель · {model}\nПрофиль доступа · {profile}\nCLI · {cli}\nСеть · {network}\nСогласие · {approval}\n{boundary}"
+        )
+    } else {
+        format!(
+            "Model · {model}\nAccess profile · {profile}\nCLI · {cli}\nNetwork · {network}\nApproval · {approval}\n{boundary}"
+        )
+    }
+}
+
+#[test]
+fn preview_displays_network_policy_and_execution_boundary() {
+    for (ru, allowed, denied, isolated) in [
+        (true, "Разрешена", "Запрещена", "без записи в исходную"),
+        (false, "Allowed", "Blocked", "source checkout read-only"),
+    ] {
+        for network in [true, false] {
+            let access = serde_json::json!({"cli":"test-cli","approval":"provider","profile":"configured","network":network});
+            let shown = access_description(&access, Some("model-a"), "prepared", "isolated", ru);
+            for item in [
+                "test-cli",
+                "model-a",
+                "provider",
+                "configured",
+                isolated,
+                if network { allowed } else { denied },
+            ] {
+                assert!(shown.contains(item));
+            }
+            assert!(!shown.contains('{'));
+            assert!(
+                !access_description(&access, None, "workspace", "shared", ru).contains(isolated)
+            );
+        }
+    }
+}
+
 fn execution_text(
     rules: &context::Rules,
     profile: Option<&context::RuleProfile>,
@@ -616,7 +698,9 @@ impl Board {
             .read(cx)
             .permission(cx)
             .is_none_or(|(selection, _)| {
-                selection.canonical_root != Path::new(&snapshot.project.actual_root)
+                !selection.canonical_root.to_str().is_some_and(|root| {
+                    agent_hub::client::agent_hub::matches_root(&snapshot.project.actual_root, root)
+                })
             })
             || !snapshot.project.confirmed
         {
@@ -1103,7 +1187,8 @@ impl Board {
             let Some(card) = self.card(snapshot) else {
                 return self.notify_stale_choice(cx);
             };
-            if self.action != super::Action::Start
+            if card.opinion_of.is_some()
+                || self.action != super::Action::Start
                 || (!read_original && !self.show_prompt(snapshot))
                 || self.unsaved_task(card, cx).is_some()
             {
@@ -1458,9 +1543,10 @@ impl Board {
                 }));
             }
             Stage::Choose => {
-                body = body.child(Label::new(format!(
-                    "{} · {}",
-                    flow.rules.rules_revision.0, flow.rules.text
+                body = body.child(Label::new(super::creation_rules_label(
+                    flow.rules.rules_revision.0,
+                    &flow.rules.text,
+                    ru,
                 )));
                 if let Some(stand) = &flow.stand
                     && stand.working()
@@ -1536,28 +1622,41 @@ impl Board {
                     .as_ref()
                     .is_some_and(|stand| !stand.working() || stand.selected().is_some())
                 {
-                    actions.push((
-                        Action::Isolated,
-                        if ru {
-                            "Создать · отдельная копия"
-                        } else {
-                            "Create · isolated copy"
-                        },
-                    ));
-                    actions.push((
-                        Action::Shared,
-                        if ru {
-                            "Создать · общая копия"
-                        } else {
-                            "Create · shared copy"
-                        },
-                    ));
+                    if flow
+                        .stand
+                        .as_ref()
+                        .is_some_and(|stand| stand.supports_mode(Some(git::Mode::Isolated)))
+                    {
+                        actions.push((
+                            Action::Isolated,
+                            if ru {
+                                "Создать · отдельная копия"
+                            } else {
+                                "Create · isolated copy"
+                            },
+                        ));
+                    }
+                    if flow
+                        .stand
+                        .as_ref()
+                        .is_some_and(|stand| stand.supports_mode(Some(git::Mode::Shared)))
+                    {
+                        actions.push((
+                            Action::Shared,
+                            if ru {
+                                "Создать · общая копия"
+                            } else {
+                                "Create · shared copy"
+                            },
+                        ));
+                    }
                 }
             }
             Stage::Accepted(receipt) => {
                 body = body.child(Label::new(format!(
                     "#{} · {}",
-                    receipt.task.task_id, flow.rules.text
+                    receipt.task.task_id,
+                    super::creation_rules_label(flow.rules.rules_revision.0, &flow.rules.text, ru)
                 )));
                 actions.push((
                     Action::Refresh,
@@ -1811,24 +1910,24 @@ impl Board {
                 };
                 let details = if ready.git.is_none() {
                     if ru {
-                        "Права · tasks.read, tasks.write · правила"
+                        "Права · tasks.read, tasks.write"
                     } else {
-                        "Access · tasks.read, tasks.write · rules"
+                        "Access · tasks.read, tasks.write"
                     }
                 } else if flow.stand.as_ref().is_some_and(Stand::working) {
                     if ru {
-                        "Права · tasks.read, tasks.write, git.prepare · правила"
+                        "Права · tasks.read, tasks.write, git.prepare"
                     } else {
-                        "Access · tasks.read, tasks.write, git.prepare · rules"
+                        "Access · tasks.read, tasks.write, git.prepare"
                     }
                 } else if ru {
-                    "Модель · scripted · права · tasks.read, tasks.write, git.prepare · правила"
+                    "Модель · scripted · права · tasks.read, tasks.write, git.prepare"
                 } else {
-                    "Model · scripted · access · tasks.read, tasks.write, git.prepare · rules"
+                    "Model · scripted · access · tasks.read, tasks.write, git.prepare"
                 };
                 body = body.child(div().text_sm().child(format!(
-                    "{details} #{} · {sizes} UTF-8\n{}",
-                    flow.rules.rules_revision.0, flow.rules.text
+                    "{details} · {sizes} UTF-8\n{}",
+                    super::creation_rules_label(flow.rules.rules_revision.0, &flow.rules.text, ru)
                 )));
                 let control = |id: &'static str, text: &'static str, action: Action| {
                     Button::new(id, text).on_click(cx.listener(move |this, _, window, cx| {
@@ -1966,22 +2065,21 @@ impl Board {
                     (false, true) => "Запуск",
                     (false, false) => "Launch",
                 };
-                let details = if ru {
-                    "Модель · права · правила"
-                } else {
-                    "Model · access · rules"
-                };
-                body = body.child(div().text_sm().child(format!(
-                    "{operation} · {} B UTF-8\n{details}\n{} · {} · #{}\n{}",
-                    plan.context.prompt_bytes,
-                    plan.plan.model.as_deref().unwrap_or(if ru {
-                        "Модель неизвестна"
-                    } else {
-                        "Unknown model"
-                    }),
-                    plan.context.access,
+                let details = access_description(
+                    &plan.context.access,
+                    plan.plan.model.as_deref(),
+                    &target.target.base,
+                    &target.target.mode,
+                    ru,
+                );
+                let rules = super::creation_rules_label(
                     plan.context.rules.rules_revision.0,
-                    plan.context.rules.text
+                    &plan.context.rules.text,
+                    ru,
+                );
+                body = body.child(div().text_sm().child(format!(
+                    "{operation} · {} B UTF-8\n{details}\n{rules}",
+                    plan.context.prompt_bytes
                 )));
                 if flow.stand.as_ref().is_some_and(Stand::working) {
                     let checks = if ru { "Проверки" } else { "Checks" };

@@ -192,6 +192,16 @@ impl Stand {
         } else {
             endpoint.connect_git_test()?
         };
+        let native = super::connection::NativeExecution::from_welcome(connection.welcome());
+        ensure!(
+            cfg!(target_os = "linux")
+                || if git_access {
+                    native.shared || native.isolated
+                } else {
+                    native.workspace
+                },
+            "Execution unavailable"
+        );
         let mut actions = vec!["tasks.read".into(), "tasks.write".into()];
         if git_access {
             ensure!(
@@ -241,8 +251,8 @@ impl Stand {
             .map_err(failure)?;
         ensure!(
             project.confirmed
-                && project.canonical_root == root
-                && project.actual_root == root
+                && super::agent_hub::matches_root(&project.canonical_root, &root)
+                && super::agent_hub::matches_root(&project.actual_root, &root)
                 && grant.project_id.as_ref() == Some(&project.project_id),
             "Wrong project"
         );
@@ -281,6 +291,12 @@ impl Stand {
     pub fn selected(&self) -> Option<&hub_protocol::AgentInfo> {
         self.selected.as_ref()
     }
+    pub fn supports_mode(&self, mode: Option<Mode>) -> bool {
+        cfg!(target_os = "linux")
+            || super::connection::NativeExecution::from_welcome(self.connection.welcome())
+                .allows(mode)
+    }
+
     pub fn git_access(&self) -> bool {
         self.git_access
     }
@@ -316,11 +332,13 @@ impl Stand {
         Ok(())
     }
     pub fn can_enqueue(&self) -> bool {
-        self.connection
-            .welcome()
-            .capabilities
-            .iter()
-            .any(|c| c == "context.enqueue")
+        cfg!(target_os = "linux")
+            && self
+                .connection
+                .welcome()
+                .capabilities
+                .iter()
+                .any(|c| c == "context.enqueue")
     }
     pub fn replace_remote(&mut self, endpoint: Endpoint) -> Result<()> {
         ensure!(
@@ -391,8 +409,9 @@ impl Stand {
         let issued = Instant::now();
         let plan = client.call(query.clone()).map_err(failure)?;
         ensure!(
-            plan.repository_id == self.project.repository_id
-                && plan.actual_root == self.project.actual_root,
+            self.supports_mode(Some(plan.mode))
+                && plan.repository_id == self.project.repository_id
+                && super::agent_hub::matches_root(&plan.actual_root, &self.project.actual_root),
             "Wrong Git repository"
         );
         Ok(Review {
@@ -405,11 +424,12 @@ impl Stand {
     pub fn confirm(&mut self, review: Review, operation_id: OperationId) -> Result<Prepare> {
         self.check()?;
         ensure!(
-            (review.can_prepare()
-                || (self.supports_prepared()
-                    && review.plan.mode == Mode::Shared
-                    && review.plan.allowed_actions == ["git.prepare"]
-                    && review.issued.elapsed() < Duration::from_secs(300)))
+            self.supports_mode(Some(review.plan.mode))
+                && (review.can_prepare()
+                    || (self.supports_prepared()
+                        && review.plan.mode == Mode::Shared
+                        && review.plan.allowed_actions == ["git.prepare"]
+                        && review.issued.elapsed() < Duration::from_secs(300)))
                 && review.plan.project_id == self.project.project_id,
             "New isolated review required"
         );
@@ -807,7 +827,10 @@ impl Stand {
             return Err(anyhow::anyhow!("Rules changed").context(RefreshRequired));
         }
         let project_id = current.project_id;
-        if mode.is_some() != self.git_access || mode.is_some() != rules.git.is_some() {
+        if !self.supports_mode(mode)
+            || mode.is_some() != self.git_access
+            || mode.is_some() != rules.git.is_some()
+        {
             return Err(anyhow::anyhow!("Incompatible rules").context(RefreshRequired));
         }
         let result = if self.working() {
@@ -1041,7 +1064,7 @@ impl Stand {
         if self.working() {
             ensure!(
                 ready.project_id == self.project.project_id
-                    && plan.actual_root == self.project.actual_root,
+                    && super::agent_hub::matches_root(&plan.actual_root, &self.project.actual_root),
                 "Wrong prepared task"
             );
             self.pin_target(&target)?;
@@ -1054,8 +1077,8 @@ impl Stand {
         let copy = Path::new(&target.actual_root);
         ensure!(
             target.repository_id == self.project.repository_id
-                && ((target.mode == "shared" && root == copy)
-                    || (target.mode == "isolated" && root != copy)),
+                && ((target.mode == "shared" && self.directory.matches(copy))
+                    || (target.mode == "isolated" && !self.directory.matches(copy))),
             "Wrong prepared root"
         );
         if self.endpoint.is_remote() {
@@ -1130,6 +1153,12 @@ impl Stand {
             })
             .map_err(failure)?;
         let mode = task_mode(&detail)?;
+        ensure!(
+            self.supports_mode(mode)
+                && detail.task.opinion_of.is_none()
+                && card.opinion_of.is_none(),
+            "Unsupported target"
+        );
         ensure!(
             detail.project_id == self.project.project_id,
             "Wrong project"
@@ -1233,7 +1262,8 @@ impl Stand {
                 && (!queue || actions.iter().any(|name| name == "queue.enqueue"))
         };
         let current = |card: &hub_protocol::Card| {
-            card.task_id == query.task_id
+            card.opinion_of.is_none()
+                && card.task_id == query.task_id
                 && card.revision.0 == query.expected_revision.0
                 && !card.archived
                 && allowed(&card.allowed_actions)
@@ -1293,6 +1323,10 @@ impl Stand {
             "Wrong execution mode"
         );
         if self.working() {
+            ensure!(
+                self.supports_mode(self.task_owner(&query.task_id)?.2),
+                "Execution unavailable"
+            );
             let (agent, options) = self.executor()?;
             ensure!(
                 agent == query.agent
@@ -1390,6 +1424,10 @@ impl Stand {
         }
         ensure!(!queue || self.can_enqueue(), "Queue unavailable");
         if self.working() {
+            ensure!(
+                self.supports_mode(self.task_owner(&query.task_id)?.2),
+                "Execution unavailable"
+            );
             let (agent, options) = self.executor()?;
             ensure!(
                 query.agent == agent
@@ -1460,7 +1498,7 @@ impl Stand {
                     && target.target.repository_id == self.project.repository_id
                     && target.target.base == "prepared"
             } else {
-                target.actual_root == self.project.actual_root
+                super::agent_hub::matches_root(&target.actual_root, &self.project.actual_root)
                     && target.branch.is_none()
                     && target.sha.is_none()
             },
@@ -1844,8 +1882,41 @@ pub(super) fn available_agents(
     connection: &mut Connection,
     project: &Resolved,
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
-    Ok(selectable(agent_list(connection, project)?))
+    Ok(execution_agents(
+        agent_list(connection, project)?,
+        !cfg!(target_os = "linux"),
+    ))
 }
+
+pub(super) fn execution_agents(
+    list: Vec<hub_protocol::AgentInfo>,
+    native: bool,
+) -> Vec<hub_protocol::AgentInfo> {
+    let mut agents = selectable(list);
+    if native {
+        agents.retain(|agent| agent.reason.is_none());
+    }
+    agents
+}
+
+#[test]
+fn card_agent_does_not_authorize_execution() -> Result<()> {
+    let cli = if cfg!(windows) {
+        "C:/local/test.exe"
+    } else {
+        "/local/test"
+    };
+    let agent: hub_protocol::AgentInfo = serde_json::from_value(
+        serde_json::json!({"backend":"claude","state":"available","cli":cli}),
+    )?;
+    assert_eq!(execution_agents(vec![agent.clone()], true).len(), 1);
+    let mut restricted = agent;
+    restricted.reason = Some("card_only".into());
+    assert_eq!(selectable(vec![restricted.clone()]).len(), 1);
+    assert!(execution_agents(vec![restricted], true).is_empty());
+    Ok(())
+}
+
 pub(super) fn agent_list(
     connection: &mut Connection,
     project: &Resolved,
@@ -1941,7 +2012,7 @@ fn configured_creation_binds_exact_revision_and_title() -> Result<()> {
 
 fn recovery_project(directory: &Directory, project: &Resolved) -> bool {
     project.confirmed
-        && project.canonical_root == project.actual_root
+        && super::agent_hub::matches_root(&project.canonical_root, &project.actual_root)
         && directory.matches(Path::new(&project.canonical_root))
 }
 
