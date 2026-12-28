@@ -189,25 +189,34 @@ fn plan_details(plan: &Plan, details: Option<&(g06::Execution, String)>, ru: boo
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(unknown);
-    let mode = execution.mode.as_deref().unwrap_or(if ru {
-        "наследуется"
-    } else {
-        "inherited"
-    });
+    let mode = execution
+        .effective
+        .as_ref()
+        .map(|value| value.mode.as_str())
+        .or(execution.mode.as_deref())
+        .unwrap_or(if ru {
+            "наследуется"
+        } else {
+            "inherited"
+        });
     let network = match (ru, execution.network) {
         (true, true) => "возможна",
         (true, false) => "нет",
         (false, true) => "possible",
         (false, false) => "no",
     };
-    let approval = &execution.approval;
+    let approval = execution
+        .effective
+        .as_ref()
+        .map_or(execution.approval.as_str(), |value| value.approval.as_str());
+    let effort = execution.effort.as_deref().unwrap_or("—");
     let details = if ru {
         format!(
-            "Модель: {model} · Провайдер: {provider}\nРежим доступа: {mode} · Сеть: {network} · Согласие: {approval}\nЗапись в рабочую папку разрешена"
+            "Модель: {model} · Провайдер: {provider}\nРежим доступа: {mode} · Сеть: {network} · Согласие: {approval} · Усилие: {effort}\nЗапись в рабочую папку разрешена"
         )
     } else {
         format!(
-            "Model: {model} · Provider: {provider}\nAccess mode: {mode} · Network: {network} · Approval: {approval}\nWorkspace writes allowed"
+            "Model: {model} · Provider: {provider}\nAccess mode: {mode} · Network: {network} · Approval: {approval} · Effort: {effort}\nWorkspace writes allowed"
         )
     };
     format!(

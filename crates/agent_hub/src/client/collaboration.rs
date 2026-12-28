@@ -498,6 +498,12 @@ impl Session {
             chat.workspace != "isolated",
             super::git_preview::NO_SOURCE_PROTECTION
         );
+        chat.requires_effective = self
+            .connection
+            .welcome()
+            .capabilities
+            .iter()
+            .any(|name| name == "context.effective");
         chat.store = store;
         chat.resume = resume;
         chat.continuation = continuation;

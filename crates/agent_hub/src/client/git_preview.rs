@@ -16,6 +16,8 @@ pub const NO_SOURCE_PROTECTION: &str = "An isolated checkout alone does not prot
 
 fn guarded_checkout(advertised: bool, access: &serde_json::Value) -> bool {
     advertised
+        && access["network"] == false
+        && access["effective"]["network"] == false
         && access
             .get("source_protection")
             .and_then(serde_json::Value::as_str)
@@ -27,7 +29,18 @@ fn guarded_checkout(advertised: bool, access: &serde_json::Value) -> bool {
 
 #[test]
 fn isolated_requires_both_os_guarantees_and_consistent_access() {
-    let protected = serde_json::json!({"source_protection":"os_readonly","effective":{"source_writable":false}});
+    let protected = serde_json::json!({"network":false,"source_protection":"os_readonly","effective":{"network":false,"source_writable":false}});
+    for field in [
+        "/network",
+        "/effective/network",
+        "/effective/source_writable",
+    ] {
+        let mut changed = protected.clone();
+        if let Some(value) = changed.pointer_mut(field) {
+            *value = serde_json::json!(true);
+        }
+        assert!(!guarded_checkout(true, &changed));
+    }
     assert!(guarded_checkout(true, &protected));
     assert!(!guarded_checkout(false, &protected));
     for rejected in [
@@ -321,7 +334,8 @@ impl Stand {
     }
     pub fn source_protected(&self) -> bool {
         let welcome = self.connection.welcome();
-        welcome.version == "1.9"
+        !self.endpoint.is_remote()
+            && welcome.version == "1.9"
             && ["execution.isolated.source_readonly", "context.effective"]
                 .iter()
                 .all(|cap| welcome.capabilities.iter().any(|name| name == cap))

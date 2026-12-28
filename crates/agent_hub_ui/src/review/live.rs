@@ -1040,7 +1040,18 @@ impl Render for Live {
                             } else {
                                 "Unknown provider"
                             };
-                            view=view.child(div().text_sm().child(format!("{} · {} · {model} · {}\n{unknown} · {network} · {approval} · {}\n{checks} · {}",execution.agent,execution.cli,execution.policy,execution.approval,execution.checks.join("\n"))));
+                            if let Some(policy) = &execution.effective {
+                                view = view.child(div().text_sm().child(format!(
+                                    "{} · {} · {} · {} · {} · {}",
+                                    label("Mode"),
+                                    policy.mode,
+                                    label("Effort"),
+                                    policy.effort.as_deref().unwrap_or("—"),
+                                    label("Source writable"),
+                                    label(if policy.source_writable { "Yes" } else { "No" })
+                                )));
+                            }
+                            view=view.child(div().text_sm().child(format!("{} · {} · {model} · {}\n{unknown} · {network} · {approval} · {}\n{checks} · {}",execution.agent,execution.cli,execution.policy,execution.effective.as_ref().map_or(execution.approval.as_str(),|value|value.approval.as_str()),execution.checks.join("\n"))));
                         }
                         view = view
                             .children(

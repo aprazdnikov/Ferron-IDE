@@ -68,13 +68,21 @@ pub fn describe_execution(
         tr("Model"),
         execution.model.as_deref().unwrap_or_else(|| tr("Unknown")),
         tr("Mode"),
-        execution.mode.as_deref().unwrap_or("—"),
+        execution
+            .effective
+            .as_ref()
+            .map(|value| value.mode.as_str())
+            .or(execution.mode.as_deref())
+            .unwrap_or("—"),
         tr("Effort"),
         execution.effort.as_deref().unwrap_or("—"),
         tr("Policy"),
         execution.policy,
         tr("Approval"),
-        execution.approval,
+        execution
+            .effective
+            .as_ref()
+            .map_or(execution.approval.as_str(), |value| value.approval.as_str()),
         tr("Network"),
         flag(execution.network),
         tr("Checkout"),
@@ -105,6 +113,7 @@ pub struct Chat {
     task: String,
     first_prompt: String,
     pub(super) opinion: bool,
+    pub(super) requires_effective: bool,
     pub(super) workspace: String,
     valid: Arc<AtomicBool>,
     state: Mutex<State>,
@@ -133,6 +142,7 @@ impl Chat {
             task,
             first_prompt,
             opinion: false,
+            requires_effective: false,
             workspace: "workspace".into(),
             #[cfg(feature = "ferron")]
             language: settings::UiLanguage::English,
@@ -352,6 +362,10 @@ impl Chat {
             && frame["params"]["_meta"]["hub"]["kind"] == "plan"
         {
             let metadata = &frame["params"]["_meta"]["hub"];
+            ensure!(
+                !self.requires_effective || hub_protocol::effective::matches_plan(metadata),
+                "Invalid execution policy"
+            );
             let execution: hub_protocol::g06::Execution =
                 serde_json::from_value(metadata["execution"].clone())?;
             ensure!(
@@ -408,6 +422,13 @@ impl Chat {
         let response = frame.get("method").is_none() && frame.get("id").is_some();
         if response && state.initializing.as_ref() == frame.get("id") {
             state.initializing = None;
+            if frame.get("error").is_none() {
+                ensure!(
+                    (frame["result"]["_meta"]["hub"]["effective"] == true)
+                        == self.requires_effective,
+                    "Execution policy changed"
+                );
+            }
             if self
                 .resume
                 .as_ref()
@@ -511,7 +532,9 @@ impl Chat {
                         && metadata["prompt"]
                             .as_str()
                             .is_some_and(|text| !text.is_empty())
-                        && metadata["execution"].is_object(),
+                        && metadata["execution"].is_object()
+                        && (!self.requires_effective
+                            || hub_protocol::effective::matches_plan(metadata)),
                     "Missing launch plan"
                 ),
                 _ => bail!("Unknown permission type"),
