@@ -170,11 +170,7 @@ impl Checkout {
     fn matches(&self, summary: &Summary) -> bool {
         summary.root_identity.is_some()
             && summary.repository_id.as_ref().is_some_and(|id| !id.is_empty())
-            && [&self.project_root, &self.worktree].iter().all(|p| {
-                p.starts_with('/')
-                    && !p.contains("//")
-                    && !p.split('/').any(|v| matches!(v, "." | ".."))
-            })
+            && [&self.project_root, &self.worktree].iter().all(|p| checkout_path(p))
             && !self.branch.trim().is_empty()
             && summary.actual_root.as_ref() == Some(&self.worktree)
             && summary.branch.as_ref() == Some(&self.branch)
@@ -182,5 +178,40 @@ impl Checkout {
             && self.base_sha == self.head_sha
             && matches!(self.base_sha.len(), 40 | 64)
             && self.base_sha.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+fn checkout_path(p: &str) -> bool {
+    if p.chars().any(char::is_control) {
+        return false;
+    }
+    if p.starts_with('/') {
+        return !p.contains("//") && !p.split('/').any(|v| matches!(v, "." | ".."));
+    }
+    let raw = p.strip_prefix(r"\\?\").unwrap_or(p);
+    let Some((drive, tail)) = raw.split_once(":\\") else { return false };
+    drive.len() == 1
+        && drive.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && tail.split('\\').all(|c| {
+            !c.is_empty()
+                && !c.ends_with(['.', ' '])
+                && !c.contains(['/', ':', '*', '?', '<', '>', '|', '"'])
+        })
+}
+
+#[test]
+fn checkout_requires_physical_local_path_syntax() {
+    for valid in [r"C:\project", r"\\?\D:\group\repo", "/Users/test/project"] {
+        assert!(checkout_path(valid));
+    }
+    for invalid in [
+        r"\\server\share",
+        r"C:\..\project",
+        r"C:repo",
+        r"C:\repo:stream",
+        r"C:\dir.\repo",
+        r"\\?\UNC\server\share",
+    ] {
+        assert!(!checkout_path(invalid));
     }
 }
