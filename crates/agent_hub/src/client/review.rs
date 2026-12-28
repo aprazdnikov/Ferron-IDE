@@ -326,6 +326,75 @@ pub enum ReadOnlyResult {
     },
 }
 
+fn subscribe_for_selection<R: std::io::BufRead, W: std::io::Write>(
+    client: &mut hub_client::Client<R, W>,
+    project: &ProjectId,
+    task: &str,
+    run: u32,
+) -> Result<()> {
+    client.subscribe(project.clone()).map_err(failure)?;
+    ensure!(
+        client.view().is_some_and(|view| view.project_id == *project
+            && view
+                .results
+                .iter()
+                .any(|attempt| attempt.task_id == task && attempt.run.get() == run)),
+        ReviewIssue::ReadAgain
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_reselection_resubscribes_after_stale_result_but_cannot_restore_revoked_access()
+-> Result<()> {
+    use hub_protocol::{GetTask, Kind};
+    use serde_json::json;
+    for kind in [Kind::StaleResult, Kind::AccessDenied] {
+        let project = ProjectId("p".into());
+        let hello = json!({"version":"1.0","app_version":"1.6","capabilities":["tasks.read"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}});
+        let grant = json!({"request_id":"r","state":"granted","actions":["tasks.read"],"project_id":"p","binding_id":"handle"});
+        let view = json!({"project_id":"p","tasks":[],"active":[],"pending":[],"results":[{"task_id":"task","run":1,"step":1,"state":"completed","retry_of":null,"rework_of":null}],"queue":[],"cursor":{"epoch":"test","seq":"1"}});
+        let mut input = Vec::new();
+        for (index, result) in [hello, grant, view.clone(), serde_json::Value::Null, view]
+            .into_iter()
+            .enumerate()
+        {
+            let frame = if result.is_null() {
+                json!({"jsonrpc":"2.0","id":"4","error":{"code":-32000,"message":"Request rejected","data":{"kind":kind}}})
+            } else {
+                json!({"jsonrpc":"2.0","id":(index+1).to_string(),"result":result})
+            };
+            hub_protocol::write(&mut input, &frame)?;
+        }
+        let mut output = Vec::new();
+        let mut client = hub_client::Client::new(input.as_slice(), &mut output);
+        client.hello().map_err(failure)?;
+        client
+            .call(AccessRequest {
+                root: "/project".into(),
+                actions: vec!["tasks.read".into()],
+                operation_id: OperationId(Uuid::new_v4()),
+            })
+            .map_err(failure)?;
+        subscribe_for_selection(&mut client, &project, "task", 1)?;
+        assert!(
+            matches!(client.call(GetTask{project_id:project.clone(),task_id:"task".into()}),Err(hub_client::Error::Remote(error)) if error.data.kind==kind)
+        );
+        assert!(client.view().is_none());
+        let retry = subscribe_for_selection(&mut client, &project, "task", 1);
+        assert_eq!(retry.is_ok(), kind == Kind::StaleResult);
+        assert_eq!(client.view().is_some(), kind == Kind::StaleResult);
+        drop(client);
+        let requests = String::from_utf8(output)?;
+        assert_eq!(
+            requests.matches("events.subscribe").count(),
+            if kind == Kind::StaleResult { 2 } else { 1 }
+        );
+        assert_eq!(requests.matches("access.request").count(), 1);
+    }
+    Ok(())
+}
+
 fn workspace_attempt(expected: &Attempt, attempts: &[Attempt]) -> Result<OperationId> {
     let last = attempts.last().context("Missing Workspace attempt")?;
     ensure!(
@@ -618,6 +687,9 @@ impl Session {
         Ok(())
     }
     pub fn load_summary(&mut self, task: &str, run: u32) -> Result<ReadOnlyResult> {
+        self.check()?;
+        ensure!(self.summary_only(), "Review unavailable");
+        subscribe_for_selection(&mut self.connection.client, &self.project, task, run)?;
         let result = self.checked_summary(task, run)?;
         let ReadOnlyResult::Git(summary) = &result else {
             self.recheck_summary(&result)?;
