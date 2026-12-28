@@ -3516,6 +3516,22 @@ impl Render for Board {
                 cx,
             ));
         }
+        if snapshot.restricted_execution
+            && snapshot.native_execution.workspace
+            && self
+                .source
+                .read(cx)
+                .session
+                .as_ref()
+                .and_then(|session| session.state().welcome)
+                .is_some_and(|welcome| !agent_hub::client::connection::summary_review(&welcome))
+        {
+            body=body.child(div().text_sm().child(if matches!(UiLanguage::current(cx),UiLanguage::Russian){
+                "Hub не поддерживает чтение результата Workspace в IDE. Проверьте возможности просмотра и наличие Git и Python на стороне Hub."
+            }else{
+                "Hub cannot show Workspace results in the IDE. Check review support and the availability of Git and Python on the Hub host."
+            }));
+        }
         route.previous.clear();
         self.route = route;
         body

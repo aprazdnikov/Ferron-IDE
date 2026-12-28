@@ -69,6 +69,7 @@ mod tests {
 
     #[test]
     fn denial_after_challenge_prevents_exec() -> io::Result<()> {
+        let _fork = crate::FORK_TEST.lock().unwrap();
         let root = tempfile::tempdir()?;
         let mut command = Command::new("/bin/sh");
         command.current_dir(root.path()).args(["-c", ": > executed"]);

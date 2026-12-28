@@ -219,9 +219,16 @@ pub fn restricted_execution(welcome: &Welcome) -> bool {
 
 pub fn summary_review(welcome: &Welcome) -> bool {
     native_cards(welcome)
-        && ["access.session", "git.prepare", "review", "review.checkout"]
-            .iter()
-            .all(|required| welcome.capabilities.iter().any(|name| name == required))
+        && [
+            "access.session",
+            "execution.workspace",
+            "git.prepare",
+            "git.context",
+            "review",
+            "review.checkout",
+        ]
+        .iter()
+        .all(|required| welcome.capabilities.iter().any(|name| name == required))
 }
 
 fn native_cards(welcome: &Welcome) -> bool {
@@ -1337,10 +1344,20 @@ mod tests {
         assert!(!summary_review(&reader));
         reader.capabilities.push("review".into());
         assert!(summary_review(&reader));
+        reader
+            .capabilities
+            .retain(|name| !matches!(name.as_str(), "execution.shared" | "execution.isolated"));
+        assert!(summary_review(&reader));
+        let mut no_tools = reader.clone();
+        no_tools.capabilities.retain(|name| name != "git.context");
+        assert!(!summary_review(&no_tools));
+        assert!(NativeExecution::from_welcome(&no_tools).workspace);
         for required in [
             "tasks.read",
             "tasks.write",
             "access.session",
+            "execution.workspace",
+            "git.context",
             "git.prepare",
             "review.checkout",
             "review",

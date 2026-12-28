@@ -360,6 +360,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
+        access::check_native_request(
+            &self.welcome.as_ref().ok_or(Kind::Unavailable)?.capabilities,
+            params.requested_actions(),
+        )?;
         if params.selected() {
             self.check_selection(params.project())?;
         }

@@ -158,6 +158,8 @@ mod tests {
 
     #[test]
     fn locked_is_not_absent_and_stale_is_not_live() -> io::Result<()> {
+        #[cfg(unix)]
+        let _fork = crate::FORK_TEST.lock().unwrap();
         let temp = tempfile::tempdir()?;
         let data = temp.path().canonicalize()?.join("profile");
         private_directory(&data)?;

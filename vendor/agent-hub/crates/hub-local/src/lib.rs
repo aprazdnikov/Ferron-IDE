@@ -3,6 +3,9 @@ mod chain;
 pub use chain::Chain;
 #[cfg(unix)]
 mod launch_gate;
+// A fork before exec inherits every open flock, including another test's.
+#[cfg(all(test, unix))]
+static FORK_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(unix)]
 pub use launch_gate::LaunchGate;
 mod lease;
