@@ -1074,6 +1074,24 @@ impl ThreadView {
             }
         }));
 
+        if let Some(task) = hub_task.clone() {
+            let mut language = settings::UiLanguage::current(cx);
+            subscriptions.push(cx.observe_global_in::<settings::SettingsStore>(
+                window,
+                move |this, window, cx| {
+                    let current = settings::UiLanguage::current(cx);
+                    if current != language {
+                        language = current;
+                        let commands = this.session_capabilities.read().has_slash_completions();
+                        let placeholder = placeholder_text("", commands, Some(&task), current);
+                        this.message_editor.update(cx, |editor, cx| {
+                            editor.set_placeholder_text(&placeholder, window, cx);
+                        });
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         let has_slash_completions = session_capabilities.read().has_slash_completions();
         let placeholder = placeholder_text(
             agent_display_name.as_ref(),
@@ -2038,18 +2056,14 @@ impl ThreadView {
     }
 
     fn render_recoverable_submissions(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let language = self.is_hub_chat.then(|| settings::UiLanguage::current(cx));
+        let connection_label =
+            move |text: &'static str| language.map_or(text, |language| language.translate(text));
         let submissions = {
             let thread = self.thread.read(cx);
             if !thread.uses_reported_activity() {
                 return None;
             }
-            let connection_label = |text: &'static str| {
-                if self.is_hub_chat {
-                    settings::UiLanguage::label(cx, text)
-                } else {
-                    text
-                }
-            };
             thread
                 .recoverable_submissions()
                 .filter(|(submission_id, record)| {
@@ -2061,10 +2075,10 @@ impl ThreadView {
                 .map(|(submission_id, record)| {
                     let (status, detail, settled): (SharedString, Option<SharedString>, bool) =
                         match &record.state {
-                            SubmissionState::Pending => ("Sending…".into(), None, false),
+                            SubmissionState::Pending => (connection_label("Sending…").into(), None, false),
                             SubmissionState::Accepted { echoed: false, .. } => (
-                                "Waiting…".into(),
-                                Some("The agent accepted this message but hasn't shown it yet.".into()),
+                                connection_label("Waiting…").into(),
+                                Some(connection_label("The agent accepted this message but hasn't shown it yet.").into()),
                                 false,
                             ),
                             SubmissionState::Disconnected { receipt: Some(_) } => (
@@ -2078,12 +2092,12 @@ impl ThreadView {
                                 true,
                             ),
                             SubmissionState::Failed(error) => (
-                                "Failed".into(),
+                                connection_label("Failed").into(),
                                 Some(util::truncate_and_trailoff(error, 500).into()),
                                 true,
                             ),
-                            SubmissionState::Cancelled => ("Cancelled".into(), None, true),
-                            _ => ("Message".into(), None, false),
+                            SubmissionState::Cancelled => (connection_label("Cancelled").into(), None, true),
+                            _ => (connection_label("Message").into(), None, false),
                         };
                     let preview: String =
                         Self::submission_text_parts(&record.content, " ")
@@ -2153,7 +2167,7 @@ impl ThreadView {
                                 div()
                                     .debug_selector(move || format!("copy-submission-{row_id}"))
                                     .child(
-                                        Button::new(("copy-submission", row_id), "Copy")
+                                        Button::new(("copy-submission", row_id), connection_label("Copy"))
                                             .label_size(LabelSize::Small)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(record) =
@@ -2178,9 +2192,9 @@ impl ThreadView {
                                             format!("restore-submission-{row_id}")
                                         })
                                         .child(
-                                            Button::new(("restore-submission", row_id), "Restore")
+                                            Button::new(("restore-submission", row_id), connection_label("Restore"))
                                                 .label_size(LabelSize::Small)
-                                                .tooltip(Tooltip::text("Copy into an empty composer. The saved submission is kept until discarded."))
+                                                .tooltip(Tooltip::text(connection_label("Copy into an empty composer. The saved submission is kept until discarded.")))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.restore_submission(
@@ -2195,7 +2209,7 @@ impl ThreadView {
                             })
                             .when(settled, |this| {
                                 this.child(
-                                    Button::new(("discard-submission", row_id), "Discard")
+                                    Button::new(("discard-submission", row_id), connection_label("Discard"))
                                         .label_size(LabelSize::Small)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.thread.update(cx, |thread, cx| {
