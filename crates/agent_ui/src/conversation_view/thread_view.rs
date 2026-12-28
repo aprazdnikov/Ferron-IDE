@@ -853,6 +853,24 @@ fn permission_label(
 }
 
 impl ThreadView {
+    fn hub_permission(&self, tool: &ToolCall, cx: &App) -> Option<(Option<String>, String)> {
+        #[cfg(target_os = "linux")]
+        {
+            let language = self.hub_language(cx)?;
+            let server = self
+                .conversation
+                .read(cx)
+                .agent
+                .clone()
+                .downcast::<agent_servers::HubAgentServer>()?;
+            server.chat.permission_text(tool.id.0.as_ref(), language)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (tool, cx);
+            None
+        }
+    }
     fn hub_language(&self, cx: &App) -> Option<settings::UiLanguage> {
         self.is_hub_chat.then(|| settings::UiLanguage::current(cx))
     }
@@ -10252,24 +10270,29 @@ impl ThreadView {
                 ToolCallStatus::WaitingForConfirmation => {
                     let confirmation_content = v_flex()
                         .w_full()
-                        .children(tool_call.content().iter().enumerate().map(
-                            |(content_ix, content)| {
-                                div()
-                                    .child(self.render_tool_call_content(
-                                        active_session_id,
-                                        entry_ix,
-                                        content,
-                                        content_ix,
-                                        tool_call,
-                                        use_card_layout,
-                                        failed_or_canceled,
-                                        focus_handle,
-                                        window,
-                                        cx,
-                                    ))
-                                    .into_any_element()
-                            },
-                        ))
+                        .map(|column| {
+                            if let Some((_, description)) = self.hub_permission(tool_call, cx) {
+                                return column.child(div().w_full().text_sm().child(description));
+                            }
+                            column.children(tool_call.content().iter().enumerate().map(
+                                |(content_ix, content)| {
+                                    div()
+                                        .child(self.render_tool_call_content(
+                                            active_session_id,
+                                            entry_ix,
+                                            content,
+                                            content_ix,
+                                            tool_call,
+                                            use_card_layout,
+                                            failed_or_canceled,
+                                            focus_handle,
+                                            window,
+                                            cx,
+                                        ))
+                                        .into_any_element()
+                                },
+                            ))
+                        })
                         .when_some(
                             tool_call.sandbox_authorization_details.as_ref(),
                             |this, details| {
@@ -12047,43 +12070,50 @@ impl ThreadView {
                     )
                     .child(tool_icon),
             )
-            .child(if has_location {
-                h_flex()
-                    .id(("open-tool-call-location", entry_ix))
-                    .w_full()
-                    .map(|this| {
-                        if use_card_layout {
-                            this.text_color(cx.theme().colors().text)
-                        } else {
-                            this.text_color(cx.theme().colors().text_muted)
-                        }
-                    })
-                    .child(
-                        self.render_markdown(
-                            tool_call.label.clone(),
-                            MarkdownStyle {
-                                prevent_mouse_interaction: true,
-                                ..MarkdownStyle::themed(MarkdownFont::Agent, window, cx)
-                                    .with_muted_text(cx)
-                            },
-                            cx,
-                        ),
-                    )
-                    .tooltip(Tooltip::text("Go to File"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_tool_call_location(entry_ix, 0, window, cx);
-                    }))
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .w_full()
-                    .child(self.render_markdown(
-                        tool_call.label.clone(),
-                        MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_muted_text(cx),
-                        cx,
-                    ))
-                    .into_any()
-            })
+            .child(
+                if let Some((Some(title), _)) = self.hub_permission(tool_call, cx) {
+                    Label::new(title).into_any_element()
+                } else if has_location {
+                    h_flex()
+                        .id(("open-tool-call-location", entry_ix))
+                        .w_full()
+                        .map(|this| {
+                            if use_card_layout {
+                                this.text_color(cx.theme().colors().text)
+                            } else {
+                                this.text_color(cx.theme().colors().text_muted)
+                            }
+                        })
+                        .child(
+                            self.render_markdown(
+                                tool_call.label.clone(),
+                                MarkdownStyle {
+                                    prevent_mouse_interaction: true,
+                                    ..MarkdownStyle::themed(MarkdownFont::Agent, window, cx)
+                                        .with_muted_text(cx)
+                                },
+                                cx,
+                            ),
+                        )
+                        .tooltip(Tooltip::text("Go to File"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_tool_call_location(entry_ix, 0, window, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .w_full()
+                        .child(
+                            self.render_markdown(
+                                tool_call.label.clone(),
+                                MarkdownStyle::themed(MarkdownFont::Agent, window, cx)
+                                    .with_muted_text(cx),
+                                cx,
+                            ),
+                        )
+                        .into_any()
+                },
+            )
             .when(!is_edit, |this| this.child(gradient_overlay))
     }
 

@@ -19,8 +19,16 @@ pub struct Link {
     pub run_token: Option<String>,
 }
 
+#[cfg(feature = "ferron")]
+enum PermissionDisplay {
+    Plan(Box<hub_protocol::g06::Execution>, String),
+    Command(String, String),
+}
+
 #[derive(Default)]
 struct State {
+    #[cfg(feature = "ferron")]
+    display: Option<PermissionDisplay>,
     permission: Option<(Value, String)>,
     stale_load: bool,
     owns_attempt: bool,
@@ -318,6 +326,10 @@ impl Chat {
                     "Invalid permission decision"
                 );
                 state.permission = None;
+                #[cfg(feature = "ferron")]
+                {
+                    state.display = None;
+                }
             }
             _ => bail!("Unsupported Hub chat method"),
         }
@@ -348,6 +360,39 @@ impl Chat {
 
     pub fn stale_load(&self) -> bool {
         self.state().is_ok_and(|state| state.stale_load)
+    }
+
+    #[cfg(feature = "ferron")]
+    pub fn permission_text(
+        &self,
+        tool: &str,
+        language: settings::UiLanguage,
+    ) -> Option<(Option<String>, String)> {
+        let state = self.state().ok()?;
+        if state.permission.as_ref()?.1 != tool || !self.valid.load(Ordering::Acquire) {
+            return None;
+        }
+        match state.display.as_ref()? {
+            PermissionDisplay::Plan(execution, prompt) => {
+                let policy = describe_execution(execution, |text| language.translate(text));
+                Some((
+                    Some(format!(
+                        "{} · {}",
+                        language.translate("Agent"),
+                        execution.agent
+                    )),
+                    format!("{policy}\n{prompt}"),
+                ))
+            }
+            PermissionDisplay::Command(cwd, command) => Some((
+                None,
+                format!(
+                    "{} · {cwd}\n{} · {command}",
+                    language.translate("Working directory"),
+                    language.translate("Command")
+                ),
+            )),
+        }
     }
 
     pub fn presented(&self, line: &str) -> Result<String> {
@@ -387,6 +432,16 @@ impl Chat {
                 describe_execution(&execution, |original| self.label(original)),
                 metadata["prompt"].as_str().context("Missing prompt")?
             );
+            #[cfg(feature = "ferron")]
+            {
+                self.state()?.display = Some(PermissionDisplay::Plan(
+                    Box::new(execution),
+                    metadata["prompt"]
+                        .as_str()
+                        .context("Missing prompt")?
+                        .to_owned(),
+                ));
+            }
             let tool = &mut frame["params"]["toolCall"];
             tool["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
@@ -409,6 +464,13 @@ impl Chat {
                 self.label("Working directory"),
                 self.label("Command")
             );
+            #[cfg(feature = "ferron")]
+            {
+                self.state()?.display = Some(PermissionDisplay::Command(
+                    cwd.to_owned(),
+                    command.to_owned(),
+                ));
+            }
             frame["params"]["toolCall"]["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
         }
@@ -561,6 +623,10 @@ impl Chat {
                     .is_some_and(|(_, tool)| update["toolCallId"] == *tool))
         {
             state.permission = None;
+            #[cfg(feature = "ferron")]
+            {
+                state.display = None;
+            }
         }
         if opening {
             state.session = Some(session);
@@ -727,6 +793,28 @@ mod tests {
                 "/usr/bin/codex"
             };
             let rendered: Value = serde_json::from_str(&chat.presented(&plan.to_string())?)?;
+            #[cfg(feature = "ferron")]
+            {
+                let tool = rendered["params"]["toolCall"]["toolCallId"]
+                    .as_str()
+                    .context("tool")?;
+                for language in [
+                    settings::UiLanguage::English,
+                    settings::UiLanguage::Russian,
+                    settings::UiLanguage::English,
+                ] {
+                    let (_, display) =
+                        chat.permission_text(tool, language).context("permission")?;
+                    assert!(
+                        display.contains(language.translate("Approval"))
+                            && display.ends_with("\nfix")
+                    );
+                }
+                assert!(
+                    chat.permission_text("another", settings::UiLanguage::English)
+                        .is_none()
+                );
+            }
             let title = rendered["params"]["toolCall"]["title"]
                 .as_str()
                 .context("missing title")?;
