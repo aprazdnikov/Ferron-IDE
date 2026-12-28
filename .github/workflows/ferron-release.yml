@@ -136,6 +136,7 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: |
+          export -n FERRON_HUB_PUBLIC_KEY_HEX
           host=$(rustc -vV | sed -n 's/^host: //p')
           binary=cargo-about
           case "$host" in
@@ -164,7 +165,7 @@ jobs:
           cargo about --version
           bash script/generate-licenses
           cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs > assets/updater-licenses.md
-          cargo build --locked --release -p zed -p cli --bin ferron --bin cli
+          FERRON_HUB_PUBLIC_KEY_HEX="${FERRON_HUB_PUBLIC_KEY_HEX:-}" cargo build --locked --release -p zed -p cli --bin ferron --bin cli
           cargo build --locked --release --manifest-path ferron/release/updater/Cargo.toml --target-dir target
       - name: Install, upgrade and remove Windows package
         if: runner.os == 'Windows'

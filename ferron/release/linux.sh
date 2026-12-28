@@ -39,8 +39,9 @@ if [[ ! -f $runtime ]]; then
 fi
 printf '%s  %s\n' "$runtime_hash" "$runtime" | sha256sum -c -
 if [[ -z ${3:-} ]]; then
+    export -n FERRON_HUB_PUBLIC_KEY_HEX
     script/generate-licenses
-    cargo build --locked --release -p zed -p cli -p remote_server --bin ferron --bin cli --bin remote-server
+    FERRON_HUB_PUBLIC_KEY_HEX="${FERRON_HUB_PUBLIC_KEY_HEX:-}" cargo build --locked --release -p zed -p cli -p remote_server --bin ferron --bin cli --bin remote-server
     cargo build --manifest-path ferron/release/updater/Cargo.toml --locked --release
 fi
 grep -q '### All license texts:' assets/licenses.md
