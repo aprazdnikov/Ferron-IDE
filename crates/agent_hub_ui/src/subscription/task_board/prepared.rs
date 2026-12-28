@@ -1436,7 +1436,7 @@ impl Board {
                 } else {
                     "Project default"
                 });
-                let mode = agent.mode.as_deref().unwrap_or("configured");
+                let mode = selected_mode(agent.mode.as_deref(), ru);
                 body=body.child(Label::new(format!("{} · {model} · {mode}",agent.backend)))
                     .child(Label::new(if ru{"Провайдер неизвестен. Возможна работа с сетью. Подтверждения определяет провайдер."}else{"Unknown provider. Network access is possible. The provider controls approvals."}).color(Color::Warning));
             }
@@ -2308,4 +2308,30 @@ fn supplement_counts_towards_exact_prompt_limit() -> Result<()> {
     assert_eq!(render(&prompt)?.len(), crate::context::LIMIT);
     assert_eq!(render(&(prompt + "x"))?.len(), crate::context::LIMIT + 1);
     Ok(())
+}
+
+fn selected_mode(mode: Option<&str>, ru: bool) -> &str {
+    mode.filter(|value| !value.trim().is_empty())
+        .unwrap_or(if ru {
+            "режим из настроек"
+        } else {
+            "Configured mode"
+        })
+}
+
+#[test]
+fn selection_preserves_explicit_mode() {
+    for ru in [true, false] {
+        assert_eq!(selected_mode(Some("read-only"), ru), "read-only");
+        for mode in [None, Some(" ")] {
+            assert_eq!(
+                selected_mode(mode, ru),
+                if ru {
+                    "режим из настроек"
+                } else {
+                    "Configured mode"
+                }
+            );
+        }
+    }
 }

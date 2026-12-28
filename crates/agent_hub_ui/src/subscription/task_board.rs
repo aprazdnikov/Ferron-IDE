@@ -3067,6 +3067,13 @@ impl Render for Board {
                         window,
                         cx,
                     )));
+                let preparation = (self.contexts.choice.is_some() || snapshot.configured_context)
+                    && self.git_home(cx).is_some()
+                    && (snapshot.configured_context || cfg!(feature = "git-context-test"));
+                let git = preparation && (!snapshot.configured_context || snapshot.configured_git);
+                let workspace = preparation
+                    && snapshot.configured_context
+                    && (!snapshot.restricted_execution || snapshot.native_execution.workspace);
                 let mut can_create = snapshot.creation.is_none() && !snapshot.restricted_execution;
                 if let Some(choice) = &snapshot.creation {
                     if choice.rules.git.is_none()
@@ -3101,6 +3108,12 @@ impl Render for Board {
                                 ),
                             );
                         }
+                    } else if let Some(hint) = creation_hint(
+                        git,
+                        workspace,
+                        matches!(UiLanguage::current(cx), UiLanguage::Russian),
+                    ) {
+                        body = body.child(div().text_sm().child(hint));
                     } else {
                         body = body.child(Label::new(label("Creation requires an available agent and project rules without Git or isolation.")));
                     }
@@ -3116,11 +3129,8 @@ impl Render for Board {
                         ))
                     },
                 );
-                if (self.contexts.choice.is_some() || snapshot.configured_context)
-                    && self.git_home(cx).is_some()
-                    && (snapshot.configured_context || cfg!(feature = "git-context-test"))
-                {
-                    if !snapshot.configured_context || snapshot.configured_git {
+                if preparation {
+                    if git {
                         body = body.child(route.button(
                             Control::Git(prepared::Action::Access),
                             Button::new(
@@ -3131,9 +3141,7 @@ impl Render for Board {
                             cx,
                         ));
                     }
-                    if snapshot.configured_context
-                        && (!snapshot.restricted_execution || snapshot.native_execution.workspace)
-                    {
+                    if workspace {
                         body = body.child(route.button(
                             Control::Git(prepared::Action::WorkspaceAccess),
                             Button::new(
@@ -3514,6 +3522,26 @@ impl Render for Board {
     }
 }
 
+fn creation_hint(git: bool, workspace: bool, russian: bool) -> Option<&'static str> {
+    match (git, workspace, russian) {
+        (true, true, true) => Some(
+            "Выберите подготовку Git или создание без Git. Исполнителя можно выбрать после выдачи доступа.",
+        ),
+        (true, true, false) => {
+            Some("Choose Git preparation or Workspace, then grant access and select an agent.")
+        }
+        (true, false, true) => {
+            Some("Для подготовки Git предоставьте доступ и выберите исполнителя.")
+        }
+        (true, false, false) => Some("Grant access to prepare a Git checkout and select an agent."),
+        (false, true, true) => {
+            Some("Для создания без Git предоставьте доступ и выберите исполнителя.")
+        }
+        (false, true, false) => Some("Grant Workspace access and select an agent."),
+        (false, false, _) => None,
+    }
+}
+
 fn creation_rules_label(revision: u64, text: &str, russian: bool) -> String {
     let title = if russian {
         format!("Правила проекта · редакция #{revision}")
@@ -3531,6 +3559,30 @@ fn creation_rules_label(revision: u64, text: &str, russian: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn creation_hint_tracks_visible_routes() {
+        for russian in [true, false] {
+            assert!(creation_hint(false, false, russian).is_none());
+            for git in [true, false] {
+                let hint = creation_hint(git, true, russian).expect("workspace");
+                assert!(hint.contains(if russian { "без Git" } else { "Workspace" }));
+                assert_eq!(
+                    hint.contains(if russian {
+                        "подготовку Git"
+                    } else {
+                        "Git preparation"
+                    }),
+                    git
+                );
+            }
+            assert!(
+                creation_hint(true, false, russian).is_some_and(|text| text.contains("Git")
+                    && !text.contains("Workspace")
+                    && !text.contains("без Git"))
+            );
+        }
+    }
 
     #[test]
     fn creation_rules_show_the_revision_even_without_text() {
