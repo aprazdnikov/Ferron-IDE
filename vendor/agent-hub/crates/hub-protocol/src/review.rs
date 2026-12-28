@@ -193,7 +193,21 @@ pub(crate) fn checkout_path(p: &str) -> bool {
     drive.len() == 1
         && drive.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && tail.split('\\').all(|c| {
-            !c.is_empty()
+            let stem = c.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+            let device = matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+            ) || stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|n| {
+                    n.chars().count() == 1
+                        && n.contains([
+                            '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '¹', '²', '³',
+                        ])
+                });
+            !device
+                && !c.is_empty()
                 && !c.ends_with(['.', ' '])
                 && !c.contains(['/', ':', '*', '?', '<', '>', '|', '"'])
         })
@@ -205,6 +219,10 @@ fn checkout_requires_physical_local_path_syntax() {
         assert!(checkout_path(valid));
     }
     for invalid in [
+        r"C:\nul.txt",
+        r"D:\COM1\tool.exe",
+        r"C:\Lpt².exe",
+        r"C:\aux .exe",
         r"\\server\share",
         r"C:\..\project",
         r"C:repo",

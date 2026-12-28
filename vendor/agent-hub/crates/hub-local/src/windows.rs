@@ -1,3 +1,4 @@
+pub mod opinion;
 use super::*;
 use std::{
     ffi::OsString,
@@ -32,7 +33,7 @@ impl Drop for Allocation {
 fn ok(value: i32) -> io::Result<()> {
     if value == 0 { Err(Error::last_os_error()) } else { Ok(()) }
 }
-fn wide(s: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(s: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
     let mut v = s.encode_wide().collect::<Vec<_>>();
     require(!v.contains(&0))?;
     v.push(0);
@@ -77,9 +78,17 @@ fn user() -> io::Result<String> {
     sid(unsafe { GetCurrentProcess() })
 }
 fn descriptor(directory: bool) -> io::Result<Allocation> {
+    private_descriptor(if directory { "OICI" } else { "" }, "FA")
+}
+pub(super) fn with_job_security<T>(
+    create: impl FnOnce(&SECURITY_ATTRIBUTES) -> T,
+) -> io::Result<T> {
+    let descriptor = private_descriptor("", "GA")?;
+    Ok(create(&attributes(&descriptor)))
+}
+fn private_descriptor(flags: &str, access: &str) -> io::Result<Allocation> {
     let id = user()?;
-    let flags = if directory { "OICI" } else { "" };
-    let text = wide(format!("O:{id}D:P(A;{flags};FA;;;{id})").as_ref())?;
+    let text = wide(format!("O:{id}D:P(A;{flags};{access};;;{id})").as_ref())?;
     let mut sd = null_mut();
     // SAFETY: text is terminated, output allocated with LocalAlloc.
     unsafe {
@@ -99,7 +108,7 @@ fn attributes(sd: &Allocation) -> SECURITY_ATTRIBUTES {
         bInheritHandle: 0,
     }
 }
-fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+pub(crate) fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     let mut meta = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: open handle, writable fixed-size metadata.
     unsafe {

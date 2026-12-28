@@ -1,4 +1,10 @@
 //! OS-backed local IPC. No requests are written until the caller sends system.hello.
+mod chain;
+pub use chain::Chain;
+#[cfg(unix)]
+mod launch_gate;
+#[cfg(unix)]
+pub use launch_gate::LaunchGate;
 mod lease;
 pub use lease::*;
 use std::{
@@ -11,6 +17,8 @@ use std::{
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+#[cfg(windows)]
+pub mod process_job;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

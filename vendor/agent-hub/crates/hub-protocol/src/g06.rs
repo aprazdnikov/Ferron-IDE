@@ -219,14 +219,14 @@ impl Method for OpinionPreview {
             || r.prompt.trim().is_empty()
             || r.limitations.is_empty()
             || r.limitations.iter().any(|s| s.trim().is_empty())
-            || !r
-                .preview_id
+            || r.preview_id
                 .strip_prefix("opinion.preview:")
-                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+                .is_none_or(|s| uuid::Uuid::parse_str(s).is_err())
             || r.backend != e.agent
             || r.prompt_sha256 != crate::context::text_hash(&r.prompt)
             || e.agent.trim().is_empty()
-            || e.cli.trim().is_empty()
+            || !super::review::checkout_path(&e.cli)
+            || e.cli.len() < 2
             || e.policy != "configured"
             || e.approval != "provider"
             || e.workspace != "temporary"
@@ -293,6 +293,11 @@ fn opinion_consent_binds_origin_and_forbids_source_writes_and_network()
     params["text"] = "other".into();
     assert!(serde_json::from_value::<OpinionStart>(params).is_err());
     let mut changed = p.clone();
+    for invalid in ["relative.exe", r"C:\nul.exe", r"\\?\C:\con\cli.exe"] {
+        changed.execution.cli = invalid.into();
+        assert!(q.check(&changed).is_err());
+    }
+    changed = p.clone();
     changed.execution.network = true;
     assert!(q.check(&changed).is_err());
     changed = p.clone();

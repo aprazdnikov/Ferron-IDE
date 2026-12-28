@@ -914,6 +914,9 @@ pub struct GetTaskReply {
     #[schemars(skip)]
     pub opinion_result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub workspace_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<PreparedCheckout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
@@ -935,6 +938,16 @@ impl GetTaskReply {
                 .opinion_result
                 .as_ref()
                 .is_none_or(|v| self.task.opinion_of.is_some() && !v.trim().is_empty())
+            && self.workspace_result.as_ref().is_none_or(|v| {
+                self.task.opinion_of.is_none()
+                    && self.prepared.is_none()
+                    && self.git_mode.as_deref() == Some("workspace")
+                    && !v.trim().is_empty()
+                    && self
+                        .attempts
+                        .last()
+                        .is_some_and(|a| a.state == RunState::Completed && a.operation_id.is_some())
+            })
             && self.attempts.iter().all(|a| a.task_id == id)
             && self.prepared.as_ref().is_none_or(|p| {
                 p.task_id == id
