@@ -1528,17 +1528,7 @@ impl Render for Tab {
                 body = body.child(Label::new(wait_label(language, reason)));
             }
             for role in &team.roles {
-                body = body.child(Label::new(format!(
-                    "{} · {} · {}",
-                    format_args!(
-                        "{} · {} · {}",
-                        term(language, &role.role),
-                        availability(language, role.available),
-                        tr("Provider unknown")
-                    ),
-                    role.backend,
-                    role.model.as_deref().unwrap_or("—")
-                )));
+                body = body.child(Label::new(role_description(language, role)));
             }
         }
         body
@@ -1546,6 +1536,73 @@ impl Render for Tab {
 }
 
 const TEAM_ISOLATION: &str = "Team start, resume and handoff are unavailable. The OS cannot guarantee write protection for all roles.";
+
+fn role_description(language: UiLanguage, role: &Role) -> String {
+    let tr = |text: &'static str| language.translate(text);
+    let flag = |value| if value { tr("Yes") } else { tr("No") };
+    let effective = role.effective.as_ref().filter(|_| role.available);
+    let mut text = format!(
+        "{} · {} · {} · {}\nCLI · {} · {} · {}\n{} · {} · {} · {}",
+        term(language, &role.role),
+        availability(language, role.available),
+        role.backend,
+        tr("Provider unknown"),
+        role.cli.as_deref().unwrap_or("—"),
+        tr("Model"),
+        role.model.as_deref().unwrap_or("—"),
+        tr("Mode"),
+        effective
+            .map(|value| value.mode.as_str())
+            .or(role.mode.as_deref())
+            .unwrap_or("—"),
+        tr("Effort"),
+        role.effort.as_deref().unwrap_or("—")
+    );
+    if let Some(policy) = effective {
+        text.push_str(&format!(
+            "\n{}\n{} · {} · {} · {}\n{} · {}",
+            tr("Role CLI settings only. Team execution is blocked."),
+            tr("Approval"),
+            policy.approval,
+            tr("Network"),
+            flag(policy.network),
+            tr("Source writable"),
+            flag(policy.source_writable)
+        ));
+    } else if role.available {
+        text.push('\n');
+        text.push_str(tr("Role approval and access are unknown."));
+    }
+    text
+}
+
+#[test]
+fn team_role_settings_distinguish_approval_and_absent_policy() -> anyhow::Result<()> {
+    let mut role: Role = serde_json::from_value(
+        serde_json::json!({"backend":"pi","role":"developer","mode":"max","available":true}),
+    )?;
+    for language in [UiLanguage::English, UiLanguage::Russian] {
+        role.effective = None;
+        let unknown = role_description(language, &role);
+        assert!(unknown.contains(language.translate("Role approval and access are unknown.")));
+        for approval in ["default", "yolo"] {
+            role.effective = Some(serde_json::from_value(
+                serde_json::json!({"mode":"max","approval":approval,"network":true,"source_writable":true,"effort":null}),
+            )?);
+            let text = role_description(language, &role);
+            for expected in [
+                language.translate("Role CLI settings only. Team execution is blocked."),
+                language.translate("Network"),
+                language.translate("Source writable"),
+                "max",
+                approval,
+            ] {
+                assert!(text.contains(expected));
+            }
+        }
+    }
+    Ok(())
+}
 
 fn wait_label(language: UiLanguage, reason: &str) -> String {
     let label = match reason {
@@ -1671,23 +1728,7 @@ fn preview_view(
             team.reason.as_deref().unwrap_or("—")
         )));
         for role in &team.roles {
-            body = body.child(Label::new(format!(
-                "{} {} · {} · CLI {} · {} {} · {} {} · {} {}",
-                availability(language, role.available),
-                format_args!(
-                    "{} · {}",
-                    term(language, &role.role),
-                    tr("Provider unknown")
-                ),
-                role.backend,
-                role.cli.as_deref().unwrap_or("—"),
-                tr("Model"),
-                role.model.as_deref().unwrap_or("—"),
-                tr("Mode"),
-                role.mode.as_deref().unwrap_or("—"),
-                tr("Effort"),
-                role.effort.as_deref().unwrap_or("—")
-            )));
+            body = body.child(Label::new(role_description(language, role)));
         }
     }
     for (index, step) in preview.steps.iter().enumerate() {

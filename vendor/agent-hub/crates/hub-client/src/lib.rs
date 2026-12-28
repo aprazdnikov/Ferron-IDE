@@ -506,13 +506,25 @@ impl<R: BufRead, W: Write> Client<R, W> {
             if (context
                 || matches!(
                     M::NAME,
-                    "handoff.preview" | "review.preview" | "templates.preview" | "opinion.preview"
+                    "handoff.preview"
+                        | "review.preview"
+                        | "templates.preview"
+                        | "opinion.preview"
+                        | "teams.preview"
+                        | "teams.list"
+                        | "teams.plan"
                 ))
                 && self
                     .welcome
                     .as_ref()
                     .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
-                && !msg.get("result").is_some_and(hub_protocol::effective::matches_plan)
+                && !msg.get("result").is_some_and(if M::NAME == "teams.preview" {
+                    hub_protocol::effective::matches_team_plan
+                } else if matches!(M::NAME, "teams.list" | "teams.plan") {
+                    hub_protocol::effective::matches_team_roster
+                } else {
+                    hub_protocol::effective::matches_plan
+                })
             {
                 return Err(Kind::StaleResult.into());
             }

@@ -437,6 +437,12 @@ impl Session {
     fn read_snapshot(&mut self, task: Option<&str>) -> Result<State> {
         self.refresh()?;
         let project_id = self.project_id.clone();
+        let effective = self
+            .connection
+            .welcome()
+            .capabilities
+            .iter()
+            .any(|name| name == "context.effective");
         let client = &mut self.connection.client;
         let mut state = State {
             sample: None,
@@ -449,13 +455,17 @@ impl Session {
             attached: None,
         };
         if self.scope != Scope::Repositories {
-            state.office = Some(
-                client
-                    .call(Teams {
-                        project_id: project_id.clone(),
-                    })
-                    .map_err(read_failure)?,
-            );
+            let mut office = client
+                .call(Teams {
+                    project_id: project_id.clone(),
+                })
+                .map_err(read_failure)?;
+            if !effective {
+                for role in office.teams.iter_mut().flat_map(|team| &mut team.roles) {
+                    role.effective = None;
+                }
+            }
+            state.office = Some(office);
         }
         if self.scope != Scope::Teams {
             state.catalog = Some(
@@ -498,6 +508,14 @@ impl Session {
                     })
                     .map_err(read_failure)?;
                 ensure!(result.revision.0 == reply.task.revision.0, ChangedSnapshot);
+                if effective {
+                    check_roles(
+                        &state.office.as_ref().context("Missing office")?.teams,
+                        &result.teams,
+                    )?;
+                } else {
+                    result.teams.clear();
+                }
                 restrict_team_actions(&mut result, stop);
                 state.plan = Some(result);
             }
@@ -756,6 +774,26 @@ fn verify_copies(
     }
     Ok(pins)
 }
+fn check_roles(listed: &[Team], planned: &[Team]) -> Result<()> {
+    ensure!(listed.len() == planned.len(), ChangedSnapshot);
+    for team in listed {
+        let current = planned
+            .iter()
+            .find(|item| item.group == team.group)
+            .ok_or(ChangedSnapshot)?;
+        ensure!(current.roles.len() == team.roles.len(), ChangedSnapshot);
+        for role in &team.roles {
+            let other = current
+                .roles
+                .iter()
+                .find(|item| item.role == role.role)
+                .ok_or(ChangedSnapshot)?;
+            ensure!(same(role, other)?, ChangedSnapshot);
+        }
+    }
+    Ok(())
+}
+
 fn restrict_team_actions(plan: &mut Plan, stop: bool) {
     // Protection of a single isolated checkout does not cover a multi-role assignment.
     plan.allowed_actions
@@ -1387,6 +1425,42 @@ mod tests {
             assert!(!read_failure(hub_client::Error::Protocol(kind)).is::<ChangedSnapshot>());
         }
     }
+    #[test]
+    fn pi_approval_change_invalidates_the_roster_even_at_same_thinking_level() -> Result<()> {
+        let mut preview: Preview = example("7", "result")?;
+        let role = preview
+            .teams
+            .first_mut()
+            .context("Team")?
+            .roles
+            .first_mut()
+            .context("Role")?;
+        role.backend = "pi".into();
+        role.mode = Some("high".into());
+        role.effective = Some(hub_protocol::effective::Effective {
+            mode: "high".into(),
+            approval: "default".into(),
+            effort: None,
+            network: true,
+            source_writable: true,
+        });
+        let mut planned = preview.teams.clone();
+        planned.reverse();
+        check_roles(&preview.teams, &planned)?;
+        planned
+            .last_mut()
+            .context("Team")?
+            .roles
+            .first_mut()
+            .context("Role")?
+            .effective
+            .as_mut()
+            .context("Policy")?
+            .approval = "yolo".into();
+        assert!(check_roles(&preview.teams, &planned).is_err());
+        Ok(())
+    }
+
     #[test]
     fn legacy_team_permissions_do_not_authorize_multi_role_execution() -> Result<()> {
         let mut plan: Plan = example("18", "result")?;

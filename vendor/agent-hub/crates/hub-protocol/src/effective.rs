@@ -93,3 +93,67 @@ fn strict_effective_policies() {
         assert!(!matches_plan(&plan));
     }
 }
+
+/// Check every advertised role before decoding a negotiated teams.preview.
+#[must_use]
+pub fn matches_team_plan(plan: &Value) -> bool {
+    plan.pointer("/teams/0/available") == Some(&Value::Bool(true)) && matches_team_roster(plan)
+}
+
+#[must_use]
+pub fn matches_team_roster(plan: &Value) -> bool {
+    let Some(teams) = plan.get("teams").and_then(Value::as_array) else {
+        return false;
+    };
+    let mut groups = std::collections::BTreeSet::new();
+    teams.len() == 3
+        && teams.iter().all(|team| {
+            let Some(group @ ("north" | "south" | "lobby")) =
+                team.get("group").and_then(Value::as_str)
+            else {
+                return false;
+            };
+            let Some(available) = team.get("available").and_then(Value::as_bool) else {
+                return false;
+            };
+            let Some(roles) = team.get("roles").and_then(Value::as_array) else {
+                return false;
+            };
+            let mut names = std::collections::BTreeSet::new();
+            groups.insert(group)
+                && (!available || roles.len() == 3)
+                && roles.iter().all(|role| {
+                    let Some(name @ ("planner" | "implementer" | "reviewer")) =
+                        role.get("role").and_then(Value::as_str)
+                    else {
+                        return false;
+                    };
+                    names.insert(name)
+                        && match role.get("available").and_then(Value::as_bool) {
+                            Some(true) => matches_role(role),
+                            Some(false) => !available && role.get("effective").is_none(),
+                            None => false,
+                        }
+                })
+        })
+}
+fn matches_role(role: &Value) -> bool {
+    let Some(raw) = role.get("effective") else {
+        return false;
+    };
+    let Ok(policy) = serde_json::from_value::<Effective>(raw.clone()) else {
+        return false;
+    };
+    let Some(backend) = role.get("backend").and_then(Value::as_str) else {
+        return false;
+    };
+    policy.valid(backend)
+        && policy.network
+        && policy.source_writable
+        && raw.get("effort").is_some()
+        && role.get("effort") == raw.get("effort")
+        && (role.get("mode") == raw.get("mode")
+            || (backend == "opencode"
+                && policy.mode == "default"
+                && role.get("mode") == Some(&Value::Null)))
+}

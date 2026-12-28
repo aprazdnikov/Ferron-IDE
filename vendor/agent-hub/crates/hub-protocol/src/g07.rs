@@ -9,7 +9,19 @@ macro_rules! record {
  };
 }
 record!(Teams { project_id: ProjectId });
-record!(Role {role:String,backend:String,model:Option<String>,cli:Option<String>,mode:Option<String>,effort:Option<String>,available:bool});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Role {
+    pub role: String,
+    pub backend: String,
+    pub model: Option<String>,
+    pub cli: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<String>,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub effective: Option<crate::effective::Effective>,
+}
 record!(Team {group:String,name:String,specialty:String,available:bool,reason:Option<String>,roles:Vec<Role>});
 record!(Office {project_id:ProjectId,enabled:bool,teams:Vec<Team>,allowed_actions:Vec<String>});
 record!(PlanQuery { project_id: ProjectId, task_id: String });
@@ -26,6 +38,9 @@ pub struct Progress {
 record!(Transfer {target:String,steps:Option<Vec<usize>>});
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub teams: Vec<Team>,
     pub project_id: ProjectId,
     pub task_id: String,
     pub revision: Counter,

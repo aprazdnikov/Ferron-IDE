@@ -22,3 +22,18 @@ context.isolated.source_readonly и соответствующая схема д
 
     cargo run --locked --offline -p hub-protocol --example h116 | diff - protocol/ferron/h116/schemas.json
     cargo test --locked --offline -p hub-protocol --test h116
+
+## Команды
+
+При context.effective проверяйте результат teams.list и teams.plan через
+effective::matches_team_roster, а teams.preview через effective::matches_team_plan.
+У каждой доступной роли teams[].roles[].effective соответствует схеме
+context.effective. Сравнивайте роль по имени внутри группы. У Pi approval
+независим от thinking. Недоступные роли не содержат effective.
+Старые владельцы могут не передавать teams в плане или effective в роли.
+
+Политика роли описывает настройки CLI. Она сама по себе не разрешает запуск.
+H11.6 возвращает team_isolation_unavailable, поскольку команды требуют
+изолированного дерева, а его защита для нескольких ролей не подтверждена.
+Новые preview, start, resume и handoff команд недоступны. Сохраняются
+чтение состава и плана, остановка действующей задачи и поиск прежней квитанции.

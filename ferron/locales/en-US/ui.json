@@ -490,6 +490,8 @@
   "ui-hub-g07-detail-root": "Repository root",
   "ui-hub-g07-detail-branch": "Git branch",
   "ui-hub-g07-wait-recover": "Recovering",
+  "ui-hub-g07-role-settings": "Role CLI settings only. Team execution is blocked.",
+  "ui-hub-g07-unknown-role-policy": "Role approval and access are unknown.",
   "ui-hub-g07-isolation": "Team start, resume and handoff are unavailable. The OS cannot guarantee write protection for all roles.",
   "ui-hub-g07-wait-busy": "Team busy",
   "ui-hub-g07-wait-parallel": "Parallel steps",
