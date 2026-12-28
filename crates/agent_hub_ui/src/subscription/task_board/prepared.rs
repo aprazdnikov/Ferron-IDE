@@ -2273,6 +2273,12 @@ impl Board {
                         .filter_map(|item| item.as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
+                    if !commands.is_empty() {
+                        body = body.child(div().text_sm().child(UiLanguage::label(
+                            cx,
+                            "One check command only. No automatic fixes or review.",
+                        )));
+                    }
                     body = body.child(div().text_sm().child(format!(
                         "{} · {checks} · {}",
                         plan.plan.agent,

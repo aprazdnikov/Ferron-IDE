@@ -8565,13 +8565,14 @@ impl ThreadView {
 
         // Not `Some(entry_ix)` for turn ends: a turn that only has thoughts would copy nothing
         // but still show the copied state. The search stops at `entry_ix` when it has text.
+        let language = self.hub_language(cx);
         let copy_response_button =
             Self::agent_message_copy_index(thread.read(cx).entries(), entry_ix, cx).map(
                 |response_index| {
                     let thread = thread.clone();
                     CopyButton::new(("copy_agent_response", entry_ix), "")
                         .icon_size(IconSize::Small)
-                        .tooltip_label("Copy This Agent Response")
+                        .tooltip_label(hub_label(language, "Copy This Agent Response"))
                         .custom_on_click(move |_, cx| {
                             let entries = thread.read(cx).entries();
                             if let Some(text) =
@@ -8589,7 +8590,7 @@ impl ThreadView {
         )
         .icon_size(IconSize::Small)
         .icon_color(Color::Muted)
-        .tooltip(Tooltip::text("Scroll to User Message"))
+        .tooltip(Tooltip::text(hub_label(language, "Scroll to User Message")))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.scroll_to_user_message_index(user_message_index, cx);
         }));
@@ -8598,7 +8599,7 @@ impl ThreadView {
             IconButton::new(("scroll_to_top", entry_ix), IconName::ArrowUp)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
-                .tooltip(Tooltip::text("Scroll to Top"))
+                .tooltip(Tooltip::text(hub_label(language, "Scroll to Top")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.scroll_to_top(cx);
                 }))
@@ -9388,6 +9389,7 @@ impl ThreadView {
 
                 ContextMenu::build(window, cx, move |menu, _, cx| {
                     let this = entity.read(cx);
+                    let language = this.hub_language(cx);
                     let is_at_top = this.list_state.logical_scroll_top().item_ix == 0;
                     let markdown = markdown.as_ref().map(|markdown| markdown.read(cx));
                     let context_menu_link =
@@ -9398,22 +9400,23 @@ impl ThreadView {
                         .and_then(|markdown| markdown.context_menu_selected_markdown().cloned());
 
                     let copy_this_agent_response =
-                        ContextMenuEntry::new("Copy This Agent Response").handler({
-                            let entity = entity.clone();
-                            move |_, cx| {
-                                entity.update(cx, |this, cx| {
-                                    let entries = this.thread.read(cx).entries();
-                                    if let Some(text) =
-                                        Self::get_agent_message_content(entries, entry_ix, cx)
-                                    {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                                    }
-                                });
-                            }
-                        });
+                        ContextMenuEntry::new(hub_label(language, "Copy This Agent Response"))
+                            .handler({
+                                let entity = entity.clone();
+                                move |_, cx| {
+                                    entity.update(cx, |this, cx| {
+                                        let entries = this.thread.read(cx).entries();
+                                        if let Some(text) =
+                                            Self::get_agent_message_content(entries, entry_ix, cx)
+                                        {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                                        }
+                                    });
+                                }
+                            });
 
                     let scroll_item = if is_at_top {
-                        ContextMenuEntry::new("Scroll to Bottom").handler({
+                        ContextMenuEntry::new(hub_label(language, "Scroll to Bottom")).handler({
                             let entity = entity.clone();
                             move |_, cx| {
                                 entity.update(cx, |this, cx| {
@@ -9422,7 +9425,7 @@ impl ThreadView {
                             }
                         })
                     } else {
-                        ContextMenuEntry::new("Scroll to Top").handler({
+                        ContextMenuEntry::new(hub_label(language, "Scroll to Top")).handler({
                             let entity = entity.clone();
                             move |_, cx| {
                                 entity.update(cx, |this, cx| {
@@ -9432,38 +9435,43 @@ impl ThreadView {
                         })
                     };
 
-                    let open_thread_as_markdown = ContextMenuEntry::new("Open Thread as Markdown")
-                        .handler({
-                            let entity = entity.clone();
-                            let workspace = workspace.clone();
-                            move |window, cx| {
-                                if let Some(workspace) = workspace.upgrade() {
-                                    entity
-                                        .update(cx, |this, cx| {
-                                            this.open_thread_as_markdown(workspace, window, cx)
-                                        })
-                                        .detach_and_log_err(cx);
+                    let open_thread_as_markdown =
+                        ContextMenuEntry::new(hub_label(language, "Open Thread as Markdown"))
+                            .handler({
+                                let entity = entity.clone();
+                                let workspace = workspace.clone();
+                                move |window, cx| {
+                                    if let Some(workspace) = workspace.upgrade() {
+                                        entity
+                                            .update(cx, |this, cx| {
+                                                this.open_thread_as_markdown(workspace, window, cx)
+                                            })
+                                            .detach_and_log_err(cx);
+                                    }
                                 }
-                            }
-                        });
+                            });
 
                     menu.when_some(focus, |menu, focus| menu.context(focus))
                         .when_some(context_menu_link, |menu, url| {
-                            menu.entry("Copy Link", None, move |_, cx| {
+                            menu.entry(hub_label(language, "Copy Link"), None, move |_, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
                             })
                             .separator()
                         })
                         .when_some(selected_text, |menu, selected_text| {
-                            menu.entry("Copy", Some(Box::new(markdown::Copy)), move |_, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    selected_text.to_string(),
-                                ));
-                            })
+                            menu.entry(
+                                hub_label(language, "Copy"),
+                                Some(Box::new(markdown::Copy)),
+                                move |_, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        selected_text.to_string(),
+                                    ));
+                                },
+                            )
                         })
                         .when_some(selected_markdown, |menu, selected_markdown| {
                             menu.entry(
-                                "Copy as Markdown",
+                                hub_label(language, "Copy as Markdown"),
                                 Some(Box::new(markdown::CopyAsMarkdown)),
                                 move |_, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -12075,6 +12083,16 @@ impl ThreadView {
             .child(
                 if let Some((Some(title), _)) = self.hub_permission(tool_call, cx) {
                     Label::new(title).into_any_element()
+                } else if let Some(language) = self.hub_language(cx)
+                    && !matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
+                    && let Some(agent) = tool_call
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("ferron/planAgent"))
+                        .and_then(|agent| agent.as_str())
+                {
+                    Label::new(format!("{} · {agent}", language.translate("Agent")))
+                        .into_any_element()
                 } else if has_location {
                     h_flex()
                         .id(("open-tool-call-location", entry_ix))
@@ -15276,6 +15294,14 @@ mod tests {
                 "/ for commands"
             }));
             for text in [
+                "Copy This Agent Response",
+                "Scroll to User Message",
+                "Scroll to Top",
+                "Scroll to Bottom",
+                "Open Thread as Markdown",
+                "Copy as Markdown",
+                "Copy Link",
+                "Copy",
                 "Sending…",
                 "Waiting…",
                 "Connection lost",

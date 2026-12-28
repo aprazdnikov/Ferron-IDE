@@ -432,6 +432,7 @@ impl Chat {
                 describe_execution(&execution, |original| self.label(original)),
                 metadata["prompt"].as_str().context("Missing prompt")?
             );
+            let agent = execution.agent.clone();
             #[cfg(feature = "ferron")]
             {
                 self.state()?.display = Some(PermissionDisplay::Plan(
@@ -446,6 +447,12 @@ impl Chat {
             tool["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
             tool["title"] = json!(description);
+            if tool["_meta"].is_null() {
+                tool["_meta"] = json!({});
+            }
+            if let Some(fields) = tool["_meta"].as_object_mut() {
+                fields.insert("ferron/planAgent".into(), json!(agent));
+            }
         }
         if frame["method"] == "session/request_permission"
             && frame["params"]["_meta"]["hub"]["kind"] == "tool"
@@ -815,6 +822,10 @@ mod tests {
                         .is_none()
                 );
             }
+            assert_eq!(
+                rendered["params"]["toolCall"]["_meta"]["ferron/planAgent"],
+                plan["params"]["_meta"]["hub"]["execution"]["agent"]
+            );
             let title = rendered["params"]["toolCall"]["title"]
                 .as_str()
                 .context("missing title")?;
