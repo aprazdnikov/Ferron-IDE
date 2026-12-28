@@ -211,10 +211,15 @@ impl NativeExecution {
 pub fn restricted_execution(welcome: &Welcome) -> bool {
     !cfg!(target_os = "linux")
         || (hub_protocol::g08::local_profile(welcome).is_some()
-            && welcome
-                .capabilities
-                .iter()
-                .any(|name| name.starts_with("execution.")))
+            && welcome.capabilities.iter().any(|name| {
+                matches!(
+                    name.as_str(),
+                    "execution.workspace"
+                        | "execution.shared"
+                        | "execution.isolated"
+                        | "execution.second_opinion"
+                )
+            }))
 }
 
 pub fn summary_review(welcome: &Welcome) -> bool {
@@ -1276,6 +1281,46 @@ mod tests {
             ..Access::default()
         };
         Ok((home, endpoint, access, selection))
+    }
+
+    #[test]
+    fn protected_linux_checkout_keeps_full_routes() -> Result<()> {
+        let frame: serde_json::Value = serde_json::from_str(&reply()?)?;
+        let mut hello: Welcome = serde_json::from_value(frame["result"].clone())?;
+        hello.version = "1.9".into();
+        hello.capabilities = vec![format!("local.profile.{}", "a".repeat(64))];
+        hello.capabilities.extend(
+            [
+                "tasks.read",
+                "tasks.write",
+                "interactions",
+                "acp",
+                "agents.select",
+                "git.prepare",
+                "git.context",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+                "context.effective",
+                "context.isolated.source_readonly",
+                "execution.isolated.source_readonly",
+                "execution.future",
+            ]
+            .map(String::from),
+        );
+        assert!(!restricted_execution(&hello));
+        assert!(!uses_card_creation(&hello));
+        for mode in [
+            "execution.workspace",
+            "execution.shared",
+            "execution.isolated",
+            "execution.second_opinion",
+        ] {
+            let mut native = hello.clone();
+            native.capabilities.push(mode.into());
+            assert!(restricted_execution(&native));
+        }
+        Ok(())
     }
 
     #[test]

@@ -336,7 +336,7 @@ impl Stand {
         let welcome = self.connection.welcome();
         !self.endpoint.is_remote()
             && welcome.version == "1.9"
-            && ["execution.isolated.source_readonly", "context.effective"]
+            && ["context.isolated.source_readonly", "context.effective"]
                 .iter()
                 .all(|cap| welcome.capabilities.iter().any(|name| name == cap))
     }
