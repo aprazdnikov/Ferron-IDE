@@ -499,7 +499,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 }) || msg
                     .pointer("/result/context/access/source_protection")
                     .is_none_or(|v| v != "os_readonly")
-                    || !hub_protocol::effective::matches_plan(&msg["result"]))
+                    || !msg.get("result").is_some_and(hub_protocol::effective::matches_plan))
             {
                 return Err(Kind::StaleResult.into());
             }
@@ -512,7 +512,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     .welcome
                     .as_ref()
                     .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
-                && !hub_protocol::effective::matches_plan(&msg["result"])
+                && !msg.get("result").is_some_and(hub_protocol::effective::matches_plan)
             {
                 return Err(Kind::StaleResult.into());
             }

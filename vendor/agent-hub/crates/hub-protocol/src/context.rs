@@ -255,9 +255,9 @@ impl Context {
             != Some(if offline { "offline" } else { "configured" })
             || access.get("network").and_then(Value::as_bool)
                 != Some(
-                    !offline
-                        && !(self.target.target.mode == "isolated"
-                            && access["source_protection"] == "os_readonly"),
+                    !(offline
+                        || (self.target.target.mode == "isolated"
+                            && access["source_protection"] == "os_readonly")),
                 )
             || access.get("approval").and_then(Value::as_str)
                 != Some(if offline { "ask" } else { "provider" })

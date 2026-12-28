@@ -27,6 +27,29 @@ def verify_manifest(directory, expected, extra=()):
         raise ValueError(f"Unexpected contents in {directory}")
 
 
+def verify_effective_pairs(package):
+    schemas = json.loads((package / "schemas.json").read_bytes())
+    if schemas["version"] != "1.9" or not {"context.effective", "context.isolated.source_readonly"}.issubset(schemas["extensions"]):
+        raise ValueError("Missing execution policy extensions")
+    frames = [json.loads(line) for line in (package / "examples.jsonl").read_bytes().splitlines()]
+    pairs = list(zip(frames[::2], frames[1::2], strict=True))
+    for request, reply in pairs:
+        method = schemas["methods"][request["method"]]
+        Draft202012Validator(method["request"]).validate(request)
+        Draft202012Validator(schemas["error"] if "error" in reply else method["response"]).validate(reply)
+        if request["id"] != reply["id"]:
+            raise ValueError("Unexpected response ID")
+    preview, start, opinion, workspace, stale, legacy = pairs
+    operation = start[0]["params"]["operation_id"]
+    if not (preview[1]["result"]["preview_id"] == start[0]["params"]["preview_id"]
+            and start[1]["result"]["operation_id"] == operation == opinion[1]["result"]["attempts"][-1]["operation_id"]
+            and opinion[1]["result"]["opinion_result"]
+            and workspace[1]["result"]["workspace_result"]
+            and stale[1]["error"]["data"]["kind"] == "stale_revision"
+            and not {"workspace_result", "opinion_result"}.intersection(legacy[1]["result"])):
+        raise ValueError("Inconsistent execution examples")
+
+
 def verify_package(package):
     source = json.loads((package / "SOURCE.json").read_bytes())
     version = package / "v1"
@@ -39,6 +62,8 @@ def verify_package(package):
     verify_manifest(package / "g07", source["g07_manifest_sha256"])
     verify_manifest(package / "g08", source["g08_manifest_sha256"])
     verify_manifest(package / "g096", source["g096_manifest_sha256"])
+    verify_manifest(package / "h116", source["h116_manifest_sha256"])
+    verify_effective_pairs(package / "h116")
     subprocess.run([sys.executable, "-I", "check.py"], cwd=prepared, check=True)
     subprocess.run([sys.executable, "-I", "check.py"], cwd=git, check=True)
     client = package.parents[3] / "vendor/agent-hub"

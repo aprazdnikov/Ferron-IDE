@@ -53,7 +53,7 @@ impl Effective {
 pub fn matches_plan(plan: &Value) -> bool {
     let context = &plan["context"];
     let (access, agent, writable) = if context.is_object() {
-        (&context["access"], &plan["agent"], Some(context["target"]["mode"] == "shared"))
+        (&context["access"], &plan["agent"], context.pointer("/target/mode").map(|m| m == "shared"))
     } else {
         let e = &plan["execution"];
         (e, &e["agent"], e["source_writable"].as_bool())
