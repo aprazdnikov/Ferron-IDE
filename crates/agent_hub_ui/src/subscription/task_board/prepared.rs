@@ -53,7 +53,16 @@ fn access_description(
     } else {
         "Unknown model"
     });
-    let network = match (access["network"].as_bool(), ru) {
+    let policy = access
+        .get("effective")
+        .filter(|value| value.is_object())
+        .unwrap_or(access);
+    let network = match (
+        policy["network"]
+            .as_bool()
+            .or_else(|| access["network"].as_bool()),
+        ru,
+    ) {
         (Some(true), true) => "Разрешена",
         (Some(true), false) => "Allowed",
         (Some(false), true) => "Запрещена",
@@ -91,20 +100,41 @@ fn access_description(
         (other, _) => other,
     };
     let cli = field("cli");
-    let approval = match (field("approval"), ru) {
+    let approval = match (
+        policy["approval"]
+            .as_str()
+            .unwrap_or_else(|| field("approval")),
+        ru,
+    ) {
         ("provider", true) => "У провайдера",
         ("provider", false) => "Provider",
         ("ask", true) => "По запросу",
         ("ask", false) => "Ask",
         (other, _) => other,
     };
+    let mut details = String::new();
+    if let Some(mode) = policy["mode"].as_str() {
+        let effort = policy["effort"].as_str().unwrap_or("—");
+        let writable = match (policy["source_writable"].as_bool(), ru) {
+            (Some(true), true) => "доступна",
+            (Some(true), false) => "allowed",
+            (Some(false), true) => "запрещена",
+            (Some(false), false) => "blocked",
+            _ => unknown,
+        };
+        details = if ru {
+            format!("Режим · {mode}\nУсилие · {effort}\nЗапись в исходную папку · {writable}\n")
+        } else {
+            format!("Mode · {mode}\nEffort · {effort}\nSource writes · {writable}\n")
+        };
+    }
     if ru {
         format!(
-            "Модель · {model}\nПрофиль доступа · {profile}\nCLI · {cli}\nСеть · {network}\nСогласие · {approval}\n{boundary}"
+            "Модель · {model}\nПрофиль доступа · {profile}\nCLI · {cli}\nСеть · {network}\nСогласие · {approval}\n{details}{boundary}"
         )
     } else {
         format!(
-            "Model · {model}\nAccess profile · {profile}\nCLI · {cli}\nNetwork · {network}\nApproval · {approval}\n{boundary}"
+            "Model · {model}\nAccess profile · {profile}\nCLI · {cli}\nNetwork · {network}\nApproval · {approval}\n{details}{boundary}"
         )
     }
 }
@@ -148,6 +178,24 @@ fn preview_displays_network_policy_and_execution_boundary() {
             assert!(
                 !access_description(&access, None, "workspace", "shared", ru).contains(isolated)
             );
+        }
+    }
+}
+
+#[test]
+fn effective_pi_approval_is_independent_of_thinking() {
+    for ru in [true, false] {
+        for approval in ["default", "yolo"] {
+            let access = serde_json::json!({"approval":"provider","network":true,"effective":{"mode":"high","approval":approval,"network":false,"source_writable":true,"effort":"medium"}});
+            let description = access_description(&access, None, "workspace", "shared", ru);
+            for value in [
+                "high",
+                approval,
+                "medium",
+                if ru { "Запрещена" } else { "Blocked" },
+            ] {
+                assert!(description.contains(value));
+            }
         }
     }
 }

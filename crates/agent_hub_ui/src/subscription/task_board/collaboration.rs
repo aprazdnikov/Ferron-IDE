@@ -215,6 +215,43 @@ impl Board {
             cx.notify();
         }
     }
+    fn can_start_fresh_chat(&self, snapshot: &Snapshot, git: bool, cx: &App) -> bool {
+        let Some(card) = self.card(snapshot) else {
+            return false;
+        };
+        self.editing
+            && snapshot.writable
+            && snapshot.interactions
+            && !snapshot.restricted_execution
+            && !self.source.read(cx).project.read(cx).is_remote()
+            && allowed(card, "acp")
+            && snapshot
+                .view
+                .results
+                .iter()
+                .any(|attempt| attempt.task_id == card.task_id)
+            && !snapshot
+                .view
+                .active
+                .iter()
+                .any(|active| active.task_id == card.task_id)
+            && self
+                .source
+                .read(cx)
+                .session
+                .as_ref()
+                .and_then(|session| session.state().welcome)
+                .is_some_and(|welcome| {
+                    let has =
+                        |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
+                    matches!(welcome.version.as_str(), "1.7" | "1.8" | "1.9")
+                        && ["tasks.read", "tasks.write", "interactions", "acp"]
+                            .into_iter()
+                            .all(has)
+                        && (!git || has("git.prepare"))
+                })
+    }
+
     pub(super) fn extension_buttons(
         &self,
         snapshot: &Snapshot,
@@ -309,21 +346,11 @@ impl Board {
                 ));
             }
         }
-        if self.editing
-            && !self.source.read(cx).project.read(cx).is_remote()
-            && let Some(card) = self.card(snapshot)
-            && snapshot
-                .view
-                .results
-                .iter()
-                .any(|attempt| attempt.task_id == card.task_id)
-            && !snapshot
-                .view
-                .active
-                .iter()
-                .any(|active| active.task_id == card.task_id)
         {
             for git in [false, true] {
+                if !self.can_start_fresh_chat(snapshot, git, cx) {
+                    continue;
+                }
                 let label = tr("New ACP chat without loading history");
                 let rights = if git {
                     "interactions + acp + git.prepare"
@@ -383,6 +410,12 @@ impl Board {
                 )),
             "Project changed"
         );
+        if let Click::NewChat(git) = action {
+            ensure!(
+                self.can_start_fresh_chat(snapshot, git, cx),
+                "ACP unavailable"
+            );
+        }
         let new_chat = matches!(action, Click::NewChat(_));
         let action = match action {
             Click::NewChat(true) => Click::GitAccess(Feature::Chat),
