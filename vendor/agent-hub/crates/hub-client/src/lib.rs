@@ -1,5 +1,7 @@
 //! One synchronous connection per project. Drop on transport failure.
 //! Connection establishment and access proof belong to the host.
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+pub use hub_local as local;
 mod access;
 use access::{Call, Session};
 use hub_protocol::{

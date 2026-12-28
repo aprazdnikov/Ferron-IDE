@@ -1,0 +1,260 @@
+use super::*;
+use std::{
+    ffi::OsString,
+    fs::File,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr::null_mut,
+};
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{Authorization::*, *},
+    Storage::FileSystem::*,
+    System::{Pipes::*, Threading::*},
+};
+pub type Client = NamedPipeClient;
+
+struct Allocation(*mut std::ffi::c_void);
+impl Drop for Allocation {
+    fn drop(&mut self) {
+        // SAFETY: this type exclusively owns LocalAlloc results from Win32.
+        unsafe {
+            LocalFree(self.0);
+        }
+    }
+}
+fn ok(value: i32) -> io::Result<()> {
+    if value == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+}
+fn wide(s: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+    let mut v = s.encode_wide().collect::<Vec<_>>();
+    require(!v.contains(&0))?;
+    v.push(0);
+    Ok(v)
+}
+fn sid(process: HANDLE) -> io::Result<String> {
+    // SAFETY: the token handle is closed by OwnedHandle. TOKEN_USER references
+    // storage inside the aligned, live buffer until the SID has been copied.
+    unsafe {
+        let mut h = null_mut();
+        ok(OpenProcessToken(process, TOKEN_QUERY, &mut h))?;
+        let token = OwnedHandle::from_raw_handle(h);
+        let mut buf = [0usize; 256];
+        let mut len = 0;
+        ok(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            size_of_val(&buf) as u32,
+            &mut len,
+        ))?;
+        sid_text((*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid)
+    }
+}
+fn sid_text(id: PSID) -> io::Result<String> {
+    require(!id.is_null())?;
+    // SAFETY: internal callers supply live SIDs from the OS. The returned
+    // null-terminated SID remains allocated throughout UTF-16 conversion.
+    unsafe {
+        let mut text = null_mut();
+        ok(ConvertSidToStringSidW(id, &mut text))?;
+        let _owned = Allocation(text.cast());
+        let mut n = 0;
+        while *text.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16(std::slice::from_raw_parts(text, n)).map_err(|_| deny())
+    }
+}
+fn user() -> io::Result<String> {
+    // SAFETY: the pseudo handle must not be closed.
+    sid(unsafe { GetCurrentProcess() })
+}
+fn descriptor(directory: bool) -> io::Result<Allocation> {
+    let id = user()?;
+    let flags = if directory { "OICI" } else { "" };
+    let text = wide(format!("O:{id}D:P(A;{flags};FA;;;{id})").as_ref())?;
+    let mut sd = null_mut();
+    // SAFETY: text is terminated, output allocated with LocalAlloc.
+    unsafe {
+        ok(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        ))?;
+    }
+    Ok(Allocation(sd))
+}
+fn attributes(sd: &Allocation) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    }
+}
+fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut meta = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: open handle, writable fixed-size metadata.
+    unsafe {
+        ok(GetFileInformationByHandle(file.as_raw_handle(), &mut meta))?;
+    }
+    require(meta.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)?;
+    Ok(meta)
+}
+pub fn open_path(path: &Path) -> io::Result<File> {
+    let f = File::options()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    info(&f)?;
+    Ok(f)
+}
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    let i = info(file)?;
+    let index = u64::from(i.nFileIndexHigh) << 32 | u64::from(i.nFileIndexLow);
+    require(index != 0)?;
+    Ok((i.dwVolumeSerialNumber.into(), index))
+}
+fn checked(path: &Path, directory: bool) -> io::Result<File> {
+    let file = open_path(path)?;
+    let i = info(&file)?;
+    require(
+        (i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) == directory
+            && (directory || i.nNumberOfLinks == 1),
+    )?;
+    let (mut owner, mut acl, mut sd) = (null_mut(), null_mut(), null_mut());
+    let current = user()?;
+    // SAFETY: descriptor owns the ACL, ACE and both SIDs. Only a single,
+    // validated ACCESS_ALLOWED_ACE is dereferenced while it is alive.
+    unsafe {
+        let rc = GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut sd,
+        );
+        if rc != 0 {
+            return Err(Error::from_raw_os_error(rc as i32));
+        }
+        let _owned = Allocation(sd);
+        require(
+            sid_text(owner)? == current
+                && !acl.is_null()
+                && IsValidAcl(acl) != 0
+                && (*acl).AceCount == 1,
+        )?;
+        let mut entry = null_mut();
+        ok(GetAce(acl, 0, &mut entry))?;
+        let header = &*entry.cast::<ACE_HEADER>();
+        require(
+            header.AceType == 0
+                && header.AceFlags & 8 == 0
+                && (!directory || header.AceFlags & 3 == 3),
+        )?;
+        let ace = entry.cast::<ACCESS_ALLOWED_ACE>();
+        require(
+            (*ace).Mask == FILE_ALL_ACCESS
+                && sid_text((&raw mut (*ace).SidStart).cast())? == current,
+        )?;
+    }
+    require(file_identity(&file)? == identity(path)?)?;
+    Ok(file)
+}
+pub fn pin_directory(path: &Path) -> io::Result<File> {
+    checked(path, true)
+}
+pub fn check_private(path: &Path) -> io::Result<()> {
+    checked(path, false).map(drop)
+}
+pub fn private_directory(path: &Path) -> io::Result<()> {
+    require(path.is_absolute())?;
+    if !present(path)? {
+        let sd = descriptor(true)?;
+        let path = wide(path.as_os_str())?;
+        // SAFETY: create with the private ACL atomically, never chmod an existing object.
+        unsafe {
+            ok(CreateDirectoryW(path.as_ptr(), &attributes(&sd)))?;
+        }
+    }
+    check_private_directory(path)
+}
+pub fn run_dir(data: &Path) -> io::Result<PathBuf> {
+    Ok(data.join("run"))
+}
+pub fn endpoint_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    let dir = path.parent().ok_or_else(deny)?;
+    let pin = pin_directory(dir)?;
+    file_identity(&pin).map(Some)
+}
+pub fn pipe_name(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let (volume, index) = endpoint_id(path)?.ok_or_else(deny)?;
+    let kind = match path.file_name().and_then(|n| n.to_str()) {
+        Some("owner.sock") => "control",
+        Some("ferron.sock") => "public",
+        _ => return Err(deny()),
+    };
+    let hash = Sha256::digest(format!("{}:{volume}:{index}", user()?));
+    Ok(format!(r"\\.\pipe\agent-hub-{}-{kind}", hex::encode(hash)))
+}
+pub fn server(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
+    let sd = descriptor(false)?;
+    let mut sa = attributes(&sd);
+    let name = pipe_name(path)?;
+    // SAFETY: the descriptor and attributes live through synchronous CreateNamedPipeW.
+    unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .create_with_security_attributes_raw(name, (&raw mut sa).cast())
+    }
+}
+pub async fn open_client(path: &Path) -> io::Result<Client> {
+    let name = pipe_name(path)?;
+    loop {
+        match ClientOptions::new().security_qos_flags(SECURITY_IDENTIFICATION).open(&name) {
+            Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                tokio::time::sleep(Duration::from_millis(5)).await
+            }
+            other => return other,
+        }
+    }
+}
+fn peer(socket: HANDLE, server: bool) -> io::Result<(u32, PathBuf)> {
+    let query = if server { GetNamedPipeClientProcessId } else { GetNamedPipeServerProcessId };
+    let mut pid = 0;
+    // SAFETY: pipe and process handles are live during both PID queries.
+    // OpenProcess pins the process object while token and image are compared.
+    unsafe {
+        ok(query(socket, &mut pid))?;
+        require(pid > 0)?;
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        require(!raw.is_null())?;
+        let process = OwnedHandle::from_raw_handle(raw);
+        require(sid(process.as_raw_handle())? == user()?)?;
+        let mut buf = vec![0u16; 32768];
+        let mut length = buf.len() as u32;
+        ok(QueryFullProcessImageNameW(raw, 0, buf.as_mut_ptr(), &mut length))?;
+        let mut after = 0;
+        ok(query(socket, &mut after))?;
+        require(after == pid && WaitForSingleObject(raw, 0) == WAIT_TIMEOUT && length > 0)?;
+        Ok((pid, OsString::from_wide(&buf[..length as usize]).into()))
+    }
+}
+pub fn server_peer(s: &NamedPipeServer) -> io::Result<(u32, PathBuf)> {
+    peer(s.as_raw_handle(), true)
+}
+pub fn client_peer(s: &Client) -> io::Result<(u32, PathBuf)> {
+    peer(s.as_raw_handle(), false)
+}

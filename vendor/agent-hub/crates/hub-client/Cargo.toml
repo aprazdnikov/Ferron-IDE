@@ -13,3 +13,6 @@ workspace = true
 serde_json.workspace = true
 hub-protocol = { path = "../hub-protocol" }
 jiff.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+hub-local = { path = "../hub-local" }
