@@ -179,6 +179,14 @@ def licenses(hashes):
 def compile_binaries(release):
     cwd = SOURCE if release else ROOT
     flags = ["--release"] if release else []
+    environment = {
+        name: value for name, value in os.environ.items()
+        if not name.upper().startswith("FERRON_HUB_") and name != "FERRON_UPDATE_KEY"
+    }
+    public_key = os.getenv("FERRON_HUB_PUBLIC_KEY_HEX", "")
+    editor_environment = environment.copy()
+    if re.fullmatch("[0-9a-f]{64}", public_key) and int(public_key, 16):
+        editor_environment["FERRON_HUB_PUBLIC_KEY_HEX"] = public_key
     run(
         "cargo",
         "build",
@@ -198,8 +206,9 @@ def compile_binaries(release):
             else []
         ),
         cwd=cwd,
+        env=editor_environment,
     )
-    run("cargo", "build", "--locked", *flags, "--manifest-path", UPDATER, cwd=cwd)
+    run("cargo", "build", "--locked", *flags, "--manifest-path", UPDATER, cwd=cwd, env=environment)
 
 
 def release():

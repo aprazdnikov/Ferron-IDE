@@ -29,6 +29,25 @@ class LocalBuildTests(unittest.TestCase):
         )
         self.enterContext(patch.dict(os.environ))
 
+    def test_only_public_hub_key_reaches_editor_build(self):
+        pin = "FERRON_HUB_PUBLIC_KEY_HEX"
+        os.environ["FERRON_HUB_PRIVATE_KEY"] = "unused-test-value"
+        os.environ["FERRON_UPDATE_KEY"] = "unused-updater-path"
+        for value in (None, "", "0" * 64, "A" * 64, "a" * 63, "a1" * 32):
+            if value is None:
+                os.environ.pop(pin, None)
+            else:
+                os.environ[pin] = value
+            for release in (False, True):
+                with patch.object(build, "run") as run:
+                    build.compile_binaries(release)
+                editor, updater = (call.kwargs["env"] for call in run.call_args_list)
+                self.assertEqual(editor.get(pin), value if value == "a1" * 32 else None)
+                self.assertNotIn(pin, updater)
+                for environment in (editor, updater):
+                    self.assertNotIn("FERRON_HUB_PRIVATE_KEY", environment)
+                    self.assertNotIn("FERRON_UPDATE_KEY", environment)
+
     def test_snapshot_uses_worktree_and_detects_backdated_changes(self):
         original = build.ROOT / "main.rs"
         original.write_text("before")

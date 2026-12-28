@@ -19,4 +19,4 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --cap-drop ALL \
     --security-opt no-new-privileges -v "$toolchain:/rust:ro" -v "$workspace:/work" \
     -v "$workspace/tools:/tools:ro" -v "$rtc:/rtc:ro" -v "$runtime:/runtime:ro" \
     -e APPIMAGE_RUNTIME=/runtime -e LK_CUSTOM_WEBRTC=/rtc -e CARGO_NET_OFFLINE=true \
-    ferron-f6-test:local /work/src/ferron/release/linux.sh "$version" /work/out
+    -e FERRON_HUB_PUBLIC_KEY_HEX ferron-f6-test:local /work/src/ferron/release/linux.sh "$version" /work/out

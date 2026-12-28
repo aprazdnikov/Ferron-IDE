@@ -102,6 +102,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python ferron/tests/check_localization.py; else python3 ferron/tests/check_localization.py; fi
           cargo test --locked --manifest-path ferron/release/updater/Cargo.toml
       - name: Package Linux from clean source
+        env:
+          FERRON_HUB_PUBLIC_KEY_HEX: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
         if: runner.os == 'Linux'
         run: |
           docker build -t ferron-build - < ferron/release/Dockerfile
@@ -121,7 +123,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/target/release:/work/out/build/release" \
             -v "$RUNNER_TEMP/tools:/tools:ro" -v "$RUNNER_TEMP/work:/work" \
             -v "$RUNNER_TEMP/rtc/linux-x64-release:/rtc:ro" -e LK_CUSTOM_WEBRTC=/rtc \
-            ferron-build /work/src/ferron/release/linux.sh "$RELEASE_VERSION" /work/out
+            -e FERRON_HUB_PUBLIC_KEY_HEX ferron-build /work/src/ferron/release/linux.sh "$RELEASE_VERSION" /work/out
           mv "$RUNNER_TEMP/work/out/ferron-$RELEASE_VERSION-linux-x86_64" dist
           cd dist
           sha256sum -c SHA256SUMS
@@ -129,6 +131,8 @@ jobs:
           tar -xzf ./*x86_64.tar.gz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/usr/bin/ferron" --version | grep -F "$RELEASE_VERSION"
       - name: Build native editor and updater
+        env:
+          FERRON_HUB_PUBLIC_KEY_HEX: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
         if: runner.os != 'Linux'
         shell: bash
         run: |
