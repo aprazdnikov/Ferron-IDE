@@ -186,12 +186,12 @@ fn preview_displays_network_policy_and_execution_boundary() {
 fn effective_pi_approval_is_independent_of_thinking() {
     for ru in [true, false] {
         for approval in ["default", "yolo"] {
-            let access = serde_json::json!({"approval":"provider","network":true,"effective":{"mode":"high","approval":approval,"network":false,"source_writable":true,"effort":"medium"}});
+            let access = serde_json::json!({"approval":"provider","network":false,"effective":{"mode":"high","approval":approval,"network":false,"source_writable":true,"effort":null}});
             let description = access_description(&access, None, "workspace", "shared", ru);
             for value in [
                 "high",
                 approval,
-                "medium",
+                "—",
                 if ru { "Запрещена" } else { "Blocked" },
             ] {
                 assert!(description.contains(value));
@@ -1494,15 +1494,30 @@ impl Board {
         if let Some(stand) = &flow.stand
             && stand.working()
         {
-            if let Some(agent) = stand.selected() {
+            if let Stage::Preview(_, plan, ..) = &flow.stage {
+                let provider = plan
+                    .plan
+                    .provider
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| UiLanguage::label(cx, "Provider unknown"));
+                body = body.child(Label::new(format!("{} · {provider}", plan.plan.agent)));
+            } else if let Some(agent) = stand.selected() {
                 let model = stand.selected_model().unwrap_or(if ru {
                     "из настроек проекта"
                 } else {
                     "Project default"
                 });
                 let mode = selected_mode(agent.mode.as_deref(), ru);
-                body=body.child(Label::new(format!("{} · {model} · {mode}",agent.backend)))
-                    .child(Label::new(if ru{"Провайдер неизвестен. Возможна работа с сетью. Подтверждения определяет провайдер."}else{"Unknown provider. Network access is possible. The provider controls approvals."}).color(Color::Warning));
+                body = body
+                    .child(Label::new(format!("{} · {model} · {mode}", agent.backend)))
+                    .child(
+                        Label::new(UiLanguage::label(
+                            cx,
+                            "Review the network and approval policy in the final preview.",
+                        ))
+                        .color(Color::Warning),
+                    );
             }
         }
         if let Some(error) = &flow.error {

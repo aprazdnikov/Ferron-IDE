@@ -221,10 +221,11 @@ impl Board {
         };
         self.editing
             && snapshot.writable
-            && snapshot.interactions
+            && cfg!(target_os = "linux")
             && !snapshot.restricted_execution
             && !self.source.read(cx).project.read(cx).is_remote()
-            && allowed(card, "acp")
+            && !card.archived
+            && !(git && card.opinion_of.is_some())
             && snapshot
                 .view
                 .results

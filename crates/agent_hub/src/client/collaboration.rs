@@ -552,6 +552,15 @@ impl Session {
             execution.policy == "configured"
                 && execution.approval == "provider"
                 && (execution.network
+                    || (matches!(checks, Checks::Template(_))
+                        && execution.workspace == "isolated"
+                        && !execution.source_writable
+                        && execution
+                            .effective
+                            .as_ref()
+                            .is_some_and(|policy| !policy.network
+                                && !policy.source_writable
+                                && policy.valid(&execution.agent)))
                     || (matches!(checks, Checks::Opinion)
                         && execution.workspace == "temporary"
                         && !execution.source_writable

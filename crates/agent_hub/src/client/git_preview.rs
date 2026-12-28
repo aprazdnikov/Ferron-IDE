@@ -349,6 +349,16 @@ impl Stand {
                 && query.target.repository_id == target.repository_id,
             "Target changed"
         );
+        if self.working() {
+            let mode = self.task_owner(&query.task_id)?.2;
+            ensure!(
+                match mode {
+                    Some(mode) => target.base == "prepared" && target.mode == mode_name(mode),
+                    None => target.base == "workspace" && target.mode == "shared",
+                },
+                "Task destination changed"
+            );
+        }
         if target.mode == "isolated" {
             ensure!(
                 target.base == "prepared"

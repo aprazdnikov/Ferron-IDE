@@ -632,6 +632,54 @@ mod tests {
         Ok((directory, chat))
     }
 
+    #[test]
+    fn hello_and_acp_must_agree_on_effective_policy() -> Result<()> {
+        for required in [true, false] {
+            for advertised in [true, false] {
+                let (_directory, mut chat) = chat()?;
+                chat.requires_effective = required;
+                chat.outgoing(&json!({"id":1,"method":"initialize","params":{}}).to_string())?;
+                let result = chat.incoming(
+                    &json!({"id":1,"result":{"_meta":{"hub":{"effective":advertised}}}})
+                        .to_string(),
+                );
+                assert_eq!(result.is_ok(), required == advertised);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn displayed_execution_preserves_provider_approval_and_rejects_conflicts() -> Result<()> {
+        for (agent, mode, approval) in [
+            ("pi", "high", "default"),
+            ("pi", "high", "yolo"),
+            ("hermes", "dont_ask", "dont_ask"),
+            ("hermes", "yolo", "yolo"),
+            ("claude", "acceptEdits", "acceptEdits"),
+            ("qwen", "auto-edit", "auto-edit"),
+            ("opencode", "build", "provider"),
+            ("codex", "read-only/on-request", "on-request"),
+            ("codex", "workspace-write/on-request", "on-request"),
+            ("codex", "workspace-write/never", "never"),
+        ] {
+            let mut plan = json!({"execution":{"agent":agent,"cli":"fixture","workspace":"workspace","network":true,"checks":[],"mode":mode,"policy":"configured","approval":"provider","source_writable":true,"effective":{"network":true,"mode":mode,"approval":approval,"effort":null,"source_writable":true}}});
+            assert!(hub_protocol::effective::matches_plan(&plan));
+            let execution = serde_json::from_value(plan["execution"].clone())?;
+            let shown = describe_execution(&execution, |label| label);
+            assert!(shown.contains(&format!("Mode · {mode}")));
+            assert!(shown.contains(&format!("Approval · {approval}")));
+            for field in ["approval", "mode", "effort", "source_writable", "network"] {
+                let mut changed = plan.clone();
+                changed["execution"]["effective"][field] = json!("unknown");
+                assert!(!hub_protocol::effective::matches_plan(&changed));
+            }
+            plan["execution"]["network"] = json!(false);
+            assert!(!hub_protocol::effective::matches_plan(&plan));
+        }
+        Ok(())
+    }
+
     fn open(chat: &Chat, method: &str) -> Result<()> {
         let request = json!({"method":method,"id":2,"params":{"cwd":chat.root,"sessionId":"s","mcpServers":[{"name":"foreign"}],"additionalDirectories":["/other"]}});
         let mut wrong = request.clone();
