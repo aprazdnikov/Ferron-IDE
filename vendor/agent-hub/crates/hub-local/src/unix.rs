@@ -16,7 +16,11 @@ pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
 pub fn private_directory(path: &Path) -> io::Result<()> {
     require(path.is_absolute())?;
     if !present(path)? {
-        fs::DirBuilder::new().mode(0o700).create(path)?;
+        if let Err(e) = fs::DirBuilder::new().mode(0o700).create(path)
+            && e.kind() != ErrorKind::AlreadyExists
+        {
+            return Err(e);
+        }
     }
     directory(path)
 }

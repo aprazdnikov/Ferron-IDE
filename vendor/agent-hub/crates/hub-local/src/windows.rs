@@ -109,6 +109,7 @@ fn info(file: &File) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(meta)
 }
 pub fn open_path(path: &Path) -> io::Result<File> {
+    check_local_drive(path)?;
     let f = File::options()
         .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -178,13 +179,21 @@ pub fn check_private(path: &Path) -> io::Result<()> {
     checked(path, false).map(drop)
 }
 pub fn private_directory(path: &Path) -> io::Result<()> {
+    check_local_drive(path)?;
+    if let Some(parent) = path.parent() {
+        open_path(parent)?;
+    }
     require(path.is_absolute())?;
     if !present(path)? {
         let sd = descriptor(true)?;
         let path = wide(path.as_os_str())?;
         // SAFETY: create with the private ACL atomically, never chmod an existing object.
         unsafe {
-            ok(CreateDirectoryW(path.as_ptr(), &attributes(&sd)))?;
+            if let Err(e) = ok(CreateDirectoryW(path.as_ptr(), &attributes(&sd)))
+                && e.kind() != ErrorKind::AlreadyExists
+            {
+                return Err(e);
+            }
         }
     }
     check_private_directory(path)
@@ -205,7 +214,9 @@ pub fn pipe_name(path: &Path) -> io::Result<String> {
         Some("ferron.sock") => "public",
         _ => return Err(deny()),
     };
-    let hash = Sha256::digest(format!("{}:{volume}:{index}", user()?));
+    let data = path.ancestors().nth(2).ok_or_else(deny)?;
+    let id = file_identity(&pin_directory(data)?)?;
+    let hash = Sha256::digest(format!("{}:{id:?}:{volume}:{index}", user()?));
     Ok(format!(r"\\.\pipe\agent-hub-{}-{kind}", hex::encode(hash)))
 }
 pub fn server(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
@@ -257,4 +268,67 @@ pub fn server_peer(s: &NamedPipeServer) -> io::Result<(u32, PathBuf)> {
 }
 pub fn client_peer(s: &Client) -> io::Result<(u32, PathBuf)> {
     peer(s.as_raw_handle(), false)
+}
+
+pub struct Process(OwnedHandle);
+impl Process {
+    pub fn pin(pid: u32) -> io::Result<Self> {
+        // SAFETY: OpenProcess returns a new owned handle on success.
+        unsafe {
+            let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            require(!raw.is_null())?;
+            Ok(Self(OwnedHandle::from_raw_handle(raw)))
+        }
+    }
+    pub fn exited(&self) -> io::Result<bool> {
+        // SAFETY: process is pinned until the caller drops the guard.
+        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(Error::last_os_error()),
+        }
+    }
+}
+
+/// Only local fixed disks. Check the drive type before inspecting any path component.
+/// Walk from the root, never through an existing junction, symlink or mount point.
+pub fn check_local_drive(path: &Path) -> io::Result<()> {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return Err(deny()) };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return Err(deny());
+    };
+    require(letter.is_ascii_alphabetic() && parts.next() == Some(Component::RootDir))?;
+    let root = [u16::from(letter), 58, 92, 0];
+    // SAFETY: NUL terminated drive root lives for the query. DRIVE_FIXED = 3.
+    require(unsafe { GetDriveTypeW(root.as_ptr()) } == 3)?;
+    let mut current = PathBuf::from(prefix.as_os_str());
+    current.push(r"\");
+    let mut missing = false;
+    for part in parts {
+        let Component::Normal(name) = part else { return Err(deny()) };
+        require(!name.as_encoded_bytes().contains(&b':'))?;
+        current.push(name);
+        if !missing {
+            use std::os::windows::fs::MetadataExt;
+            match std::fs::symlink_metadata(&current) {
+                Ok(m) => require(m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)?,
+                Err(e) if e.kind() == ErrorKind::NotFound => missing = true,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_remote_and_device_names() {
+        for path in [r"\\remote\share", r"\\?\UNC\remote\share", r"\\.\pipe\name", r"C:relative"] {
+            assert!(check_local_drive(Path::new(path)).is_err());
+        }
+    }
 }

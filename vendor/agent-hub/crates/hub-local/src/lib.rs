@@ -1,4 +1,6 @@
 //! OS-backed local IPC. No requests are written until the caller sends system.hello.
+mod lease;
+pub use lease::*;
 use std::{
     io::{self, Error, ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -21,9 +23,12 @@ fn require(ok: bool) -> io::Result<()> {
     if ok { Ok(()) } else { Err(deny()) }
 }
 pub fn data_dir() -> io::Result<PathBuf> {
-    directories::ProjectDirs::from("", "", "agent-hub")
+    let path = directories::ProjectDirs::from("", "", "agent-hub")
         .map(|d| d.data_dir().to_owned())
-        .ok_or_else(deny)
+        .ok_or_else(deny)?;
+    #[cfg(windows)]
+    check_local_drive(&path)?;
+    Ok(path)
 }
 pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     file_identity(&open_path(path)?)
@@ -62,18 +67,27 @@ pub fn connect_verified(
     timeout: Duration,
 ) -> io::Result<Option<Stream>> {
     require(data.is_absolute() && program.is_absolute() && !timeout.is_zero())?;
+    #[cfg(windows)]
+    {
+        check_local_drive(data)?;
+        check_local_drive(program)?;
+    }
     if !present(data)? {
         return Ok(None);
     }
     let profile = pin_directory(data)?;
+    let absent = || {
+        require(!owner_present(data)?)?;
+        Ok(None)
+    };
     let dir = run_dir(data)?;
     let path = dir.join("ferron.sock");
     if !present(&dir)? {
-        return Ok(None);
+        return absent();
     }
     let run = pin_directory(&dir)?;
     let stamp = endpoint_id(&path)?;
-    let Some(stamp) = stamp else { return Ok(None) };
+    let Some(stamp) = stamp else { return absent() };
     let executable = std::fs::File::open(program).map_err(|_| deny())?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let addr = path.clone();
@@ -85,10 +99,21 @@ pub fn connect_verified(
     });
     let socket = match rx.recv_timeout(timeout).map_err(|_| Error::from(ErrorKind::TimedOut))? {
         Ok(socket) => socket,
-        Err(e) if cfg!(windows) && e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e)
+            if (cfg!(windows) && e.kind() == ErrorKind::NotFound)
+                || (cfg!(unix) && e.kind() == ErrorKind::ConnectionRefused) =>
+        {
+            require(endpoint_id(&path)? == Some(stamp))?;
+            return absent();
+        }
         Err(e) => return Err(e),
     };
     let (pid, image) = client_peer(&socket)?;
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        verify_instance(data, pid, &executable)?;
+        require(owner_present(data)?)?;
+    }
     require(
         file_identity(&profile)? == file_identity(&pin_directory(data)?)?
             && file_identity(&run)? == file_identity(&pin_directory(&dir)?)?,
@@ -219,6 +244,9 @@ pub fn expected_profile(data: &Path) -> io::Result<String> {
     require(identity(dirs.data_dir())? == id)?;
     let mut hash = Sha256::new();
     for path in [data, dirs.config_dir()] {
+        let (volume, index) = file_identity(&pin_directory(path)?)?;
+        hash.update(volume.to_le_bytes());
+        hash.update(index.to_le_bytes());
         let path = path.canonicalize()?;
         hash.update(path.as_os_str().as_encoded_bytes());
         hash.update([0]);
@@ -252,6 +280,19 @@ mod tests {
         let listener = UnixListener::bind(&socket)?;
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
         let timeout = Duration::from_millis(450);
+        #[cfg(target_os = "macos")]
+        let mut stream = {
+            let socket = runtime()?.block_on(open_client(&socket))?;
+            let (pid, _) = client_peer(&socket)?;
+            Stream {
+                socket: Arc::new(socket),
+                pending: Arc::default(),
+                pid,
+                read: Mutex::new(Some(timeout)),
+                write: Mutex::new(Some(timeout)),
+            }
+        };
+        #[cfg(target_os = "linux")]
         let mut stream = connect_verified(&data, &std::env::current_exe()?, timeout)?.unwrap();
         assert_eq!(stream.peer_pid(), std::process::id());
         let (mut peer, _) = listener.accept()?;
@@ -268,6 +309,26 @@ mod tests {
         stream.read_exact(&mut bytes)?;
         assert_eq!(&bytes, b"abc");
         assert!(connect_verified(&data, Path::new("/bin/sh"), timeout).is_err());
+        drop(listener);
+        assert!(connect_verified(&data, &std::env::current_exe()?, timeout)?.is_none());
         Ok(())
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn config_dir() -> io::Result<PathBuf> {
+    let path = directories::ProjectDirs::from("", "", "agent-hub")
+        .map(|d| d.config_dir().to_owned())
+        .ok_or_else(deny)?;
+    #[cfg(windows)]
+    check_local_drive(&path)?;
+    Ok(path)
+}
+#[cfg(any(windows, target_os = "macos"))]
+pub fn prepare_profile() -> io::Result<()> {
+    for path in [data_dir()?, config_dir()?] {
+        std::fs::create_dir_all(path.parent().ok_or_else(deny)?)?;
+        private_directory(&path)?;
+    }
+    Ok(())
 }
