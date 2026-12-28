@@ -51,6 +51,7 @@ pub struct Snapshot {
     pub context: bool,
     pub configured_context: bool,
     pub creation: Option<Arc<NativeCreation>>,
+    pub restricted_execution: bool,
     pub native_execution: super::connection::NativeExecution,
     pub configured_git: bool,
     pub confirm_context: bool,
@@ -881,7 +882,7 @@ impl Worker {
             })?;
         self.current()?.state.welcome = Some(Arc::new(connection.welcome().clone()));
         self.notify();
-        let cards = super::connection::cards_only(connection.welcome());
+        let cards = super::connection::uses_card_creation(connection.welcome());
         if cards {
             let mut shared = self.current()?;
             if shared.tasks.messages && !shared.tasks.interactions {
@@ -1110,6 +1111,7 @@ impl Worker {
                             .iter()
                             .any(|name| name == required)
                     }),
+            restricted_execution: super::connection::restricted_execution(connection.welcome()),
             native_execution: super::connection::NativeExecution::from_welcome(
                 connection.welcome(),
             ),

@@ -208,6 +208,22 @@ impl NativeExecution {
     }
 }
 
+pub fn restricted_execution(welcome: &Welcome) -> bool {
+    !cfg!(target_os = "linux")
+        || (hub_protocol::g08::local_profile(welcome).is_some()
+            && welcome
+                .capabilities
+                .iter()
+                .any(|name| name.starts_with("execution.")))
+}
+
+pub fn summary_review(welcome: &Welcome) -> bool {
+    native_cards(welcome)
+        && ["access.session", "git.prepare", "review", "review.checkout"]
+            .iter()
+            .all(|required| welcome.capabilities.iter().any(|name| name == required))
+}
+
 fn native_cards(welcome: &Welcome) -> bool {
     welcome.version == "1.9"
         && hub_protocol::g08::local_profile(welcome).is_some()
@@ -217,7 +233,7 @@ fn native_cards(welcome: &Welcome) -> bool {
 }
 
 pub(super) fn uses_card_creation(welcome: &Welcome) -> bool {
-    cards_only(welcome) || (!cfg!(target_os = "linux") && native_cards(welcome))
+    cards_only(welcome) || (restricted_execution(welcome) && native_cards(welcome))
 }
 
 pub fn cards_only(welcome: &Welcome) -> bool {
@@ -317,7 +333,7 @@ impl Connection {
 
     pub fn configured_git(&self) -> bool {
         let native = NativeExecution::from_welcome(self.welcome());
-        (cfg!(target_os = "linux") || native.shared || native.isolated)
+        (!restricted_execution(self.welcome()) || native.shared || native.isolated)
             && self.configured_context()
             && ["git.prepare", "git.context"]
                 .iter()
@@ -325,7 +341,7 @@ impl Connection {
     }
 
     pub fn configured_context(&self) -> bool {
-        if !cfg!(target_os = "linux") {
+        if restricted_execution(self.welcome()) {
             let native = NativeExecution::from_welcome(self.welcome());
             return native.workspace || native.shared || native.isolated;
         }
@@ -459,7 +475,7 @@ impl Connection {
                         .all(|cap| welcome.capabilities.iter().any(|name| name == cap)))
             }
             Negotiation::Office(scope) => scope.is_none_or(|scope| scope.supported(&welcome)),
-            Negotiation::Extension(feature) if !cfg!(target_os = "linux") => {
+            Negotiation::Extension(feature) if restricted_execution(&welcome) => {
                 feature == "handoff" && NativeExecution::from_welcome(&welcome).second_opinion
             }
             Negotiation::Extension(feature) => {
@@ -473,6 +489,7 @@ impl Connection {
                 matches!(welcome.version.as_str(), "1.1" | "1.2")
                     || confirm && welcome.version == "1.3"
             }
+            Negotiation::Review(true) if restricted_execution(&welcome) => summary_review(&welcome),
             Negotiation::Review(true) => {
                 matches!(welcome.version.as_str(), "1.6" | "1.7" | "1.8" | "1.9")
                     && ["review", "agents.select", "tasks.read", "git.prepare"]

@@ -36,6 +36,8 @@ use ButtonAction as Click;
 
 #[derive(Default)]
 struct Data {
+    parent: Option<String>,
+    result: Option<String>,
     agents: Vec<String>,
     exhausted: Option<String>,
     catalog: Vec<Version>,
@@ -48,12 +50,15 @@ enum Output {
     Loaded(Data),
     Chat(Arc<Chat>, Option<String>),
     Plan(api::Plan),
+    Opinion(Box<api::OpinionPlan>),
     Template(TemplatePlan),
     Saved(String),
 }
 enum Job {
     Load(bool),
     Preview(Selection),
+    PreviewOpinion(u64),
+    StartOpinion(String),
     Template(api::Template, u64),
     Confirm(String),
     Save(TemplatePlan),
@@ -90,6 +95,13 @@ impl Job {
                     data.catalog = session.catalog()?;
                 } else {
                     let detail = session.task(id)?;
+                    if session.restricted_execution() && detail.task.opinion_of.is_some() {
+                        data.parent = detail.task.opinion_of;
+                        data.revision = detail.task.revision.0;
+                        data.actions = detail.task.allowed_actions;
+                        data.result = detail.opinion_result;
+                        return Ok(Output::Loaded(data));
+                    }
                     let (agents, exhausted) = session.alternatives(detail.backend.as_deref())?;
                     data.exhausted = exhausted;
                     data.agents = agents.into_iter().map(|agent| agent.backend).collect();
@@ -103,6 +115,10 @@ impl Job {
                 }
                 Output::Loaded(data)
             }
+            Self::PreviewOpinion(revision) => {
+                Output::Opinion(Box::new(session.preview_opinion(id, revision)?))
+            }
+            Self::StartOpinion(token) => Output::Saved(session.start_opinion(&token)?),
             Self::Preview(request) => Output::Plan(session.preview(request)?),
             Self::Template(template, revision) => {
                 Output::Template(session.template(template, revision)?)
@@ -214,12 +230,12 @@ impl Board {
             (Feature::Chat, tr("ACP chat")),
             (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
-            if !cfg!(target_os = "linux")
+            if snapshot.restricted_execution
                 && !(feature == Feature::Handoff
                     && snapshot.native_execution.second_opinion
                     && self.card(snapshot).is_some_and(|card| {
-                        card.opinion_of.is_none()
-                            && card
+                        card.opinion_of.is_some()
+                            || card
                                 .allowed_actions
                                 .iter()
                                 .any(|name| name == "tasks.second_opinion")
@@ -262,16 +278,20 @@ impl Board {
                     Control::Collaborate(Click::Access(feature)),
                     Button::new(
                         ("collaboration", route.stops.len()),
-                        if cfg!(target_os = "linux") {
+                        if !snapshot.restricted_execution {
                             label
                         } else {
-                            tr("Second opinion · isolated folder, no project checks")
+                            if matches!(language, UiLanguage::Russian) {
+                                "Второе мнение · доступ"
+                            } else {
+                                "Second opinion · access"
+                            }
                         },
                     ),
                     window,
                     cx,
                 ));
-            if cfg!(target_os = "linux") && feature != Feature::Templates {
+            if !snapshot.restricted_execution && feature != Feature::Templates {
                 body = body.child(route.button(
                     Control::Collaborate(Click::GitAccess(feature)),
                     Button::new(
@@ -396,7 +416,7 @@ impl Board {
                 mode: "workspace".into(),
                 reviewer: String::new(),
                 verify: false,
-                opinion: !cfg!(target_os = "linux"),
+                opinion: snapshot.restricted_execution,
                 runs: Vec::new(),
                 fragment: None,
                 preview: None,
@@ -565,6 +585,17 @@ impl Board {
                 return Ok(());
             }
             Click::Delete => Job::Delete(form.deleting.take().context("No deletion")?),
+            Click::Preview if form.data.parent.is_some() => {
+                form.values = form.texts(cx);
+                ensure!(
+                    form.data
+                        .actions
+                        .iter()
+                        .any(|action| action == "opinion.preview"),
+                    "Opinion unavailable"
+                );
+                Job::PreviewOpinion(form.data.revision)
+            }
             Click::Preview => {
                 form.values = form.texts(cx);
                 let [key, title, text, model] = form.values.clone();
@@ -612,6 +643,7 @@ impl Board {
             Click::Confirm => {
                 ensure!(form.values == form.texts(cx), "Draft changed");
                 match form.preview.take() {
+                    Some(Output::Opinion(plan)) => Job::StartOpinion(plan.preview_id),
                     Some(Output::Plan(plan)) => Job::Confirm(plan.preview_id),
                     Some(Output::Template(plan)) => Job::Save(plan),
                     _ => anyhow::bail!("No preview"),
@@ -699,7 +731,10 @@ impl Board {
                         form.data = data;
                     }
                     Ok(Output::Saved(target)) => {
-                        if form.feature == Feature::Handoff && target == form.id {
+                        if form.feature == Feature::Handoff
+                            && form.data.parent.is_none()
+                            && target == form.id
+                        {
                             if let Some(previous) = this.chats.remove(&target) {
                                 previous.revoke();
                             }
@@ -808,7 +843,9 @@ impl Board {
             return body;
         }
         button!(Click::Back, tr("Back to task"), false);
-        if let Some(Output::Saved(id)) = &form.preview {
+        if let Some(Output::Saved(id)) = &form.preview
+            && form.data.parent.is_none()
+        {
             return body.child(Label::new(format!("✓ {id}")));
         }
         if form.feature == Feature::Chat && form.changed_chat {
@@ -834,6 +871,87 @@ impl Board {
         }
         if form.needs_grant {
             button!(Click::Regrant, tr("Request access again"), false);
+            return body;
+        }
+        if let Some(parent) = &form.data.parent {
+            let ru = matches!(language, UiLanguage::Russian);
+            let name = if ru {
+                "Второе мнение для задачи"
+            } else {
+                "Second opinion for task"
+            };
+            body = body.child(Label::new(format!("#{} · {name} #{parent}", form.id)));
+            button!(
+                Click::Refresh,
+                if ru {
+                    "Обновить результат"
+                } else {
+                    "Refresh result"
+                },
+                false
+            );
+            if let Some(result) = &form.data.result {
+                body = body.child(div().text_sm().child(result.clone()));
+            } else if let Some(Output::Opinion(plan)) = &form.preview {
+                body = body
+                    .child(Label::new(super::creation_rules_label(
+                        plan.rules_revision.0,
+                        "",
+                        ru,
+                    )))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(agent_hub::client::acp::describe_execution(
+                                &plan.execution,
+                                tr,
+                            )),
+                    )
+                    .child(div().text_sm().child(if ru {
+                        "Только временная папка. Нет доступа к проекту, сети и проверкам проекта."
+                    } else {
+                        "Temporary folder only. No project access, network or project checks."
+                    }));
+                for limitation in &plan.limitations {
+                    body = body.child(div().text_sm().child(limitation.clone()));
+                }
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .child(format!("SHA-256 · {}\n{}", plan.prompt_sha256, plan.prompt)),
+                );
+                button!(
+                    Click::Confirm,
+                    if ru {
+                        "Подтвердить изолированный запуск"
+                    } else {
+                        "Confirm isolated run"
+                    },
+                    false
+                );
+            } else if !matches!(form.preview, Some(Output::Saved(_)))
+                && form
+                    .data
+                    .actions
+                    .iter()
+                    .any(|name| name == "opinion.preview")
+            {
+                button!(
+                    Click::Preview,
+                    if ru {
+                        "Просмотреть запуск второго мнения"
+                    } else {
+                        "Preview second opinion run"
+                    },
+                    false
+                );
+            } else {
+                body = body.child(Label::new(if ru {
+                    "Результат пока недоступен. Проверьте состояние задачи."
+                } else {
+                    "Result unavailable. Check task status."
+                }));
+            }
             return body;
         }
         button!(Click::Refresh, tr("Refresh without replacing draft"), false);

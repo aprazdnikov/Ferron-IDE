@@ -1537,6 +1537,7 @@ mod tests {
     #[test]
     fn context_needs_a_confirmed_writable_unstarted_draft() -> anyhow::Result<()> {
         let mut snapshot = Snapshot {
+            restricted_execution: false,
             native_execution: Default::default(),
             configured_git: false,
             creation: None,
@@ -1621,6 +1622,7 @@ mod tests {
     fn preflight_stop_and_messages_are_bound_to_live_grant() -> anyhow::Result<()> {
         let project_id = ProjectId("A".into());
         let mut snapshot = Snapshot {
+            restricted_execution: false,
             native_execution: Default::default(),
             configured_git: false,
             creation: None,

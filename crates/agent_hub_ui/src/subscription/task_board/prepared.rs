@@ -7,6 +7,28 @@ use anyhow::{Result, ensure};
 const UNVERIFIED_TASK: &str =
     "Could not verify the task or working copy. Check Hub compatibility and reopen the task.";
 
+fn target_description(root: &str, branch: Option<&str>, sha: Option<&str>) -> String {
+    let mut path = root.to_owned();
+    if let Some(branch) = branch.filter(|name| !name.is_empty()) {
+        path.push_str(" · ");
+        path.push_str(branch);
+    }
+    if let Some(sha) = sha.filter(|value| !value.is_empty()) {
+        path.push('\n');
+        path.push_str(sha);
+    }
+    path
+}
+
+#[test]
+fn workspace_has_no_empty_checkout_separator() {
+    assert_eq!(target_description("/work", None, None), "/work");
+    assert_eq!(
+        target_description("/work", Some("main"), Some("sha")),
+        "/work · main\nsha"
+    );
+}
+
 fn access_description(
     access: &serde_json::Value,
     model: Option<&str>,
@@ -48,9 +70,21 @@ fn access_description(
         }
         _ => unknown,
     };
-    let profile = field("profile");
+    let profile = match (field("profile"), ru) {
+        ("configured", true) => "Настроенный",
+        ("configured", false) => "Configured",
+        ("offline", true) => "Автономный",
+        ("offline", false) => "Offline",
+        (other, _) => other,
+    };
     let cli = field("cli");
-    let approval = field("approval");
+    let approval = match (field("approval"), ru) {
+        ("provider", true) => "У провайдера",
+        ("provider", false) => "Provider",
+        ("ask", true) => "По запросу",
+        ("ask", false) => "Ask",
+        (other, _) => other,
+    };
     if ru {
         format!(
             "Модель · {model}\nПрофиль доступа · {profile}\nCLI · {cli}\nСеть · {network}\nСогласие · {approval}\n{boundary}"
@@ -74,14 +108,30 @@ fn preview_displays_network_policy_and_execution_boundary() {
             for item in [
                 "test-cli",
                 "model-a",
-                "provider",
-                "configured",
+                if ru {
+                    "У провайдера"
+                } else {
+                    "Provider"
+                },
+                if ru {
+                    "Настроенный"
+                } else {
+                    "Configured"
+                },
                 isolated,
                 if network { allowed } else { denied },
             ] {
                 assert!(shown.contains(item));
             }
             assert!(!shown.contains('{'));
+            let unknown = access_description(
+                &serde_json::json!({"profile":"custom-policy", "approval":"custom-approval"}),
+                None,
+                "workspace",
+                "shared",
+                ru,
+            );
+            assert!(unknown.contains("custom-policy") && unknown.contains("custom-approval"));
             assert!(
                 !access_description(&access, None, "workspace", "shared", ru).contains(isolated)
             );
@@ -1812,8 +1862,15 @@ impl Board {
                 }
                 if let Some(target) = &ready.git {
                     body = body.child(Label::new(format!(
-                        "Ready · {}\n{}\n{}",
-                        target.actual_root, target.branch, target.sha
+                        "{} · {}\n{}\n{}",
+                        if ru {
+                            "Копия готова"
+                        } else {
+                            "Checkout ready"
+                        },
+                        target.actual_root,
+                        target.branch,
+                        target.sha
                     )));
                 } else if let Some(stand) = &flow.stand {
                     body = body.child(Label::new(format!(
@@ -2131,13 +2188,12 @@ impl Board {
                         source.text.len()
                     )));
                 }
-                body = body.child(Label::new(format!(
-                    "{} · {}\n{}\n{}",
-                    target.actual_root,
-                    target.branch.as_deref().unwrap_or_default(),
-                    target.sha.as_deref().unwrap_or_default(),
-                    plan.plan.prompt
-                )));
+                let path = target_description(
+                    &target.actual_root,
+                    target.branch.as_deref(),
+                    target.sha.as_deref(),
+                );
+                body = body.child(Label::new(format!("{path}\n{}", plan.plan.prompt)));
                 actions.push((
                     Action::Confirm(*queue),
                     match (*queue, ru) {

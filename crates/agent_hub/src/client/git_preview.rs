@@ -1,4 +1,4 @@
-use super::connection::{Connection, Endpoint};
+use super::connection::{Connection, Endpoint, restricted_execution};
 use super::ssh::Location as Directory;
 use anyhow::{Context, Result, bail, ensure};
 use hub_client::Error;
@@ -194,7 +194,7 @@ impl Stand {
         };
         let native = super::connection::NativeExecution::from_welcome(connection.welcome());
         ensure!(
-            cfg!(target_os = "linux")
+            !restricted_execution(connection.welcome())
                 || if git_access {
                     native.shared || native.isolated
                 } else {
@@ -292,7 +292,7 @@ impl Stand {
         self.selected.as_ref()
     }
     pub fn supports_mode(&self, mode: Option<Mode>) -> bool {
-        cfg!(target_os = "linux")
+        !restricted_execution(self.connection.welcome())
             || super::connection::NativeExecution::from_welcome(self.connection.welcome())
                 .allows(mode)
     }
@@ -332,7 +332,7 @@ impl Stand {
         Ok(())
     }
     pub fn can_enqueue(&self) -> bool {
-        cfg!(target_os = "linux")
+        !restricted_execution(self.connection.welcome())
             && self
                 .connection
                 .welcome()
@@ -1884,7 +1884,7 @@ pub(super) fn available_agents(
 ) -> Result<Vec<hub_protocol::AgentInfo>> {
     Ok(execution_agents(
         agent_list(connection, project)?,
-        !cfg!(target_os = "linux"),
+        restricted_execution(connection.welcome()),
     ))
 }
 

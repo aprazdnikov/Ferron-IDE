@@ -1,7 +1,7 @@
 use super::ssh::Location as Directory;
 use super::{
     acp::Chat,
-    connection::{Connection, Endpoint},
+    connection::{Connection, Endpoint, restricted_execution},
     git_preview::{agent_list, available_agents, execution_agents, failure},
     review::grant,
 };
@@ -96,6 +96,7 @@ pub struct Session {
     root: PathBuf,
     directory: Directory,
     valid: Arc<AtomicBool>,
+    opinion_launch: Option<(wire::OpinionPreview, wire::OpinionPlan)>,
     proposal: Option<(wire::Preview, wire::Plan)>,
     pending: Option<Write>,
     receipts: Receipts,
@@ -112,6 +113,7 @@ struct Outstanding {
 enum Write {
     Assign(wire::Assign),
     Opinion(wire::SecondOpinion),
+    Start(wire::OpinionStart),
     Save(wire::Save),
     Delete(wire::Delete),
 }
@@ -121,6 +123,7 @@ impl Write {
         match self {
             Self::Assign(request) => request.operation_id.0,
             Self::Opinion(request) => request.operation_id.0,
+            Self::Start(request) => request.operation_id.0,
             Self::Save(request) => request.operation_id.0,
             Self::Delete(request) => request.operation_id.0,
         }
@@ -129,6 +132,7 @@ impl Write {
         match self {
             Self::Assign(request) => (Feature::Handoff, &request.preview.task_id),
             Self::Opinion(request) => (Feature::Handoff, &request.preview.task_id),
+            Self::Start(request) => (Feature::Handoff, &request.preview.task_id),
             Self::Save(_) | Self::Delete(_) => (Feature::Templates, ""),
         }
     }
@@ -136,6 +140,7 @@ impl Write {
         match self {
             Self::Assign(request) => request.preview.project_id = project,
             Self::Opinion(request) => request.preview.project_id = project,
+            Self::Start(request) => request.preview.project_id = project,
             Self::Save(request) => request.project_id = project,
             Self::Delete(request) => request.project_id = project,
         }
@@ -180,7 +185,7 @@ impl Session {
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.extension(feature.name())?;
         ensure!(
-            cfg!(target_os = "linux")
+            !restricted_execution(connection.welcome())
                 || (feature == Feature::Handoff
                     && !git
                     && super::connection::NativeExecution::from_welcome(connection.welcome())
@@ -204,6 +209,7 @@ impl Session {
             root: root.into(),
             directory,
             valid,
+            opinion_launch: None,
             proposal: None,
             scope: Uuid::new_v4(),
             pending: None,
@@ -251,26 +257,34 @@ impl Session {
             "Reconcile first"
         );
         use super::journal::{Action, Record, Store};
-        let (action, target, revision) = match &command {
-            Write::Assign(r) => (
+        let record = match &command {
+            Write::Start(request) => Record::opinion_start(request),
+            Write::Assign(r) => Record::new(
+                command.id(),
                 Action::Assign,
                 &r.preview.task_id,
-                r.preview.expected_revision,
+                r.preview.expected_revision.0,
             ),
-            Write::Opinion(r) => (
+            Write::Opinion(r) => Record::new(
+                command.id(),
                 Action::Opinion,
                 &r.preview.task_id,
-                r.preview.expected_revision,
+                r.preview.expected_revision.0,
             ),
-            Write::Save(r) => (Action::Save, &r.template.template_id, r.expected_revision),
-            Write::Delete(r) => (Action::Delete, &r.template_id, r.expected_revision),
+            Write::Save(r) => Record::new(
+                command.id(),
+                Action::Save,
+                &r.template.template_id,
+                r.expected_revision.0,
+            ),
+            Write::Delete(r) => Record::new(
+                command.id(),
+                Action::Delete,
+                &r.template_id,
+                r.expected_revision.0,
+            ),
         };
-        Store::open(&self.endpoint, &self.root, self.connection.welcome())?.begin(&Record::new(
-            command.id(),
-            action,
-            target,
-            revision.0,
-        ))?;
+        Store::open(&self.endpoint, &self.root, self.connection.welcome())?.begin(&record)?;
         items.push(Outstanding {
             endpoint: self.endpoint.clone(),
             directory: self.directory.clone(),
@@ -313,6 +327,10 @@ impl Session {
             .subscribe(self.project.project_id.clone())
             .map_err(failure)
     }
+    pub fn restricted_execution(&self) -> bool {
+        restricted_execution(self.connection.welcome())
+    }
+
     pub fn task(&mut self, id: &str) -> Result<GetTaskReply> {
         ensure!(
             self.feature != Feature::Templates,
@@ -344,7 +362,7 @@ impl Session {
         let mut reply = reply;
         reply.task.allowed_actions.retain(|name| {
             row.allowed_actions.contains(name)
-                && (cfg!(target_os = "linux") || name != "tasks.assign")
+                && (!self.restricted_execution() || name != "tasks.assign")
         });
         self.check(self.feature)?;
         Ok(reply)
@@ -490,7 +508,7 @@ impl Session {
         let agents = agent_list(&mut self.connection, &self.project)?;
         let exhausted = exhausted_backend(current, &agents);
         Ok((
-            execution_agents(agents, !cfg!(target_os = "linux")),
+            execution_agents(agents, self.restricted_execution()),
             exhausted,
         ))
     }
@@ -680,6 +698,28 @@ enum Checks {
     Template(bool),
     Opinion,
 }
+fn verify_opinion(
+    request: &wire::OpinionPreview,
+    agent: &AgentInfo,
+    plan: &wire::OpinionPlan,
+) -> Result<()> {
+    use hub_protocol::Method;
+    request
+        .check(plan)
+        .map_err(|_| anyhow::anyhow!("Opinion preview changed"))?;
+    ensure!(
+        Path::new(&plan.execution.cli).is_absolute()
+            && !plan.execution.cli.contains(char::is_control)
+            && agent.backend == plan.backend
+            && agent.reason.is_none()
+            && agent.state == "available"
+            && agent.cli.as_ref() == Some(&plan.execution.cli)
+            && agent.model == plan.execution.model,
+        "Executor changed"
+    );
+    Ok(())
+}
+
 fn validate_template(rules: &Rules, required: bool) -> Result<()> {
     ensure!(
         !rules.isolate_new_tasks,
@@ -765,7 +805,7 @@ impl Session {
         self.check(Feature::Handoff)?;
         let task = self.task(&request.task_id)?;
         ensure!(
-            (cfg!(target_os = "linux")
+            (!self.restricted_execution()
                 || (request.action == "tasks.second_opinion" && task.task.opinion_of.is_none()))
                 && task.task.allowed_actions.contains(&request.action)
                 && task.task.revision.0 == request.expected_revision.0
@@ -804,6 +844,7 @@ impl Session {
         Ok(mode)
     }
     pub fn preview(&mut self, selection: Selection) -> Result<wire::Plan> {
+        self.opinion_launch = None;
         self.proposal = None;
         ensure!(self.pending.is_none(), "Unresolved write");
         let request = wire::Preview {
@@ -847,6 +888,83 @@ impl Session {
         self.proposal = Some((request, plan.clone()));
         Ok(plan)
     }
+    fn opinion_target(&mut self, id: &str) -> Result<(wire::OpinionPreview, AgentInfo)> {
+        self.check(Feature::Handoff)?;
+        ensure!(
+            !self.git
+                && !self.endpoint.is_remote()
+                && super::connection::NativeExecution::from_welcome(self.connection.welcome())
+                    .second_opinion,
+            "Temporary execution unavailable"
+        );
+        let detail = self.task(id)?;
+        ensure!(
+            detail.task.status == hub_protocol::TaskStatus::Planned
+                && detail.attempts.is_empty()
+                && detail.prepared.is_none()
+                && detail
+                    .task
+                    .allowed_actions
+                    .iter()
+                    .any(|name| name == "opinion.preview"),
+            "Opinion unavailable"
+        );
+        let parent = detail.task.opinion_of.context("Missing opinion parent")?;
+        let backend = detail.backend.context("Missing backend")?;
+        let mut agents = self
+            .agents()?
+            .into_iter()
+            .filter(|agent| agent.backend == backend && agent.reason.is_none());
+        let agent = agents.next().context("Executor unavailable")?;
+        ensure!(agents.next().is_none(), "Ambiguous executor");
+        Ok((
+            wire::OpinionPreview {
+                project_id: self.project.project_id.clone(),
+                task_id: id.into(),
+                opinion_of: parent,
+                expected_revision: detail.task.revision,
+                rules_revision: self.rules()?.rules_revision,
+            },
+            agent,
+        ))
+    }
+
+    pub fn preview_opinion(&mut self, id: &str, revision: u64) -> Result<wire::OpinionPlan> {
+        self.proposal = None;
+        self.opinion_launch = None;
+        ensure!(self.pending.is_none(), "Reconcile first");
+        let (request, agent) = self.opinion_target(id)?;
+        ensure!(request.expected_revision.0 == revision, "Task changed");
+        let plan = self
+            .connection
+            .client
+            .call(request.clone())
+            .map_err(failure)?;
+        verify_opinion(&request, &agent, &plan)?;
+        self.check(Feature::Handoff)?;
+        self.opinion_launch = Some((request, plan.clone()));
+        Ok(plan)
+    }
+
+    pub fn start_opinion(&mut self, preview_id: &str) -> Result<String> {
+        let (prior, plan) = self.opinion_launch.take().context("Preview required")?;
+        ensure!(
+            self.pending.is_none() && plan.preview_id == preview_id,
+            "Preview changed"
+        );
+        let (fresh, agent) = self.opinion_target(&prior.task_id)?;
+        verify_opinion(&fresh, &agent, &plan)?;
+        let command = wire::OpinionStart::new(prior, &plan, OperationId(Uuid::new_v4()))
+            .map_err(|_| anyhow::anyhow!("Opinion unavailable"))?;
+        self.register(Write::Start(command.clone()))?;
+        self.check(Feature::Handoff)?;
+        let result = self.connection.client.call(command);
+        if result.as_ref().is_err_and(rejected) {
+            self.finish()?;
+        }
+        self.verify_result(result.map_err(failure)?)
+    }
+
     pub fn unresolved(&self) -> Option<Uuid> {
         self.pending.as_ref().map(Write::id)
     }
@@ -892,7 +1010,7 @@ impl Session {
     fn verify_result(&mut self, receipt: Receipt) -> Result<String> {
         let card = self.task(&receipt.task.task_id)?;
         ensure!(
-            receipt.active.is_none()
+            (matches!(self.pending, Some(Write::Start(_))) == receipt.active.is_some())
                 && card.task.opinion_of == receipt.task.opinion_of
                 && card.task.revision.0 >= receipt.task.revision.0,
             "Receipt mismatch"
@@ -906,12 +1024,26 @@ impl Session {
         let receipt = match &self.pending {
             Some(Write::Assign(command)) => client.recover_assign(command),
             Some(Write::Opinion(command)) => client.recover_second_opinion(command),
+            Some(Write::Start(command)) => {
+                use hub_protocol::Method;
+                let receipt = client
+                    .call(hub_protocol::OperationGet {
+                        project_id: self.project.project_id.clone(),
+                        operation_id: command.operation_id.clone(),
+                    })
+                    .map_err(failure)?;
+                command
+                    .check(&receipt)
+                    .map_err(|_| anyhow::anyhow!("Opinion receipt mismatch"))?;
+                Ok(receipt)
+            }
             _ => bail!("Missing handoff operation"),
         }
         .map_err(failure)?;
         self.verify_result(receipt)
     }
     pub fn reconnect(&mut self, root: &std::path::Path, valid: Arc<AtomicBool>) -> Result<()> {
+        self.opinion_launch = None;
         self.proposal = None;
         self.endpoint.validate()?;
         ensure!(
@@ -1095,4 +1227,49 @@ mod tests {
             ["tasks.read", "tasks.write", "templates"]
         );
     }
+}
+
+#[test]
+fn opinion_requires_current_executor_and_unmodified_temporary_plan() -> Result<()> {
+    use serde_json::json;
+    let cli = if cfg!(windows) {
+        "C:/local/mock.exe"
+    } else {
+        "/local/mock"
+    };
+    let request: wire::OpinionPreview = serde_json::from_value(json!({
+        "project_id":"p","task_id":"2","opinion_of":"1","expected_revision":"1","rules_revision":"2"
+    }))?;
+    let mut agent: AgentInfo =
+        serde_json::from_value(json!({"backend":"claude","state":"available","cli":cli}))?;
+    let mut plan: wire::OpinionPlan = serde_json::from_value(json!({
+        "project_id":"p","task_id":"2","opinion_of":"1","revision":"1","rules_revision":"2",
+        "preview_id":format!("opinion.preview:{}",Uuid::new_v4()),"prompt":"review","backend":"claude",
+        "prompt_sha256":hub_protocol::context::text_hash("review"),
+        "execution":{"agent":"claude","cli":cli,"policy":"configured","approval":"provider","network":false,
+          "checks":[],"workspace":"temporary","source_writable":false},
+        "limitations":["offline"],"allowed_actions":["opinion.start"]
+    }))?;
+    verify_opinion(&request, &agent, &plan)?;
+    for (field, value) in [
+        ("network", json!(true)),
+        ("source_writable", json!(true)),
+        ("workspace", json!("shared")),
+        ("checks", json!(["test"])),
+        ("cli", json!("other")),
+    ] {
+        let mut changed = serde_json::to_value(&plan)?;
+        changed["execution"][field] = value;
+        assert!(verify_opinion(&request, &agent, &serde_json::from_value(changed)?).is_err());
+    }
+    agent.reason = Some("card_only".into());
+    assert!(verify_opinion(&request, &agent, &plan).is_err());
+    agent.reason = None;
+    plan.prompt.push('!');
+    assert!(verify_opinion(&request, &agent, &plan).is_err());
+    plan.prompt.pop();
+    plan.execution.cli = "relative".into();
+    agent.cli = Some("relative".into());
+    assert!(verify_opinion(&request, &agent, &plan).is_err());
+    Ok(())
 }

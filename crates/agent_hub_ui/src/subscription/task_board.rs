@@ -1469,7 +1469,7 @@ impl Board {
         preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
-        let chosen = if (snapshot.creation.is_some() || !cfg!(target_os = "linux"))
+        let chosen = if (snapshot.creation.is_some() || snapshot.restricted_execution)
             && matches!(command, Command::Create(_))
         {
             let Some((id, backend, revision)) = &self.chosen_agent else {
@@ -2203,8 +2203,10 @@ impl Form<Control> for Board {
             }
             Control::Search | Control::ProjectQuery | Control::Open(_) | Control::Step(_, _) => {
                 if let Some(card) = self.visible(&snapshot, cx).into_iter().find(|card| {
-                    (can_open_card(card, snapshot.configured_context)
-                        || can_request_git(&snapshot, card))
+                    (can_open_card(
+                        card,
+                        snapshot.configured_context || snapshot.native_execution.second_opinion,
+                    ) || can_request_git(&snapshot, card))
                         && match &control {
                             Control::Open(id) | Control::Step(id, _) => card.task_id == *id,
                             _ => true,
@@ -2843,7 +2845,7 @@ impl Render for Board {
                         cx,
                     ))
                     .when(
-                        snapshot.creation.is_none() && cfg!(target_os = "linux"),
+                        snapshot.creation.is_none() && !snapshot.restricted_execution,
                         |row| {
                             row.child(route.button(
                                 Control::Copies,
@@ -3027,8 +3029,10 @@ impl Render for Board {
                         .size(LabelSize::Small),
                     );
                 }
-                if can_open_card(card, snapshot.configured_context)
-                    || can_request_git(&snapshot, card)
+                if can_open_card(
+                    card,
+                    snapshot.configured_context || snapshot.native_execution.second_opinion,
+                ) || can_request_git(&snapshot, card)
                 {
                     row = row.child(route.button(
                         Control::Open(id.clone()),
@@ -3063,7 +3067,7 @@ impl Render for Board {
                         window,
                         cx,
                     )));
-                let mut can_create = snapshot.creation.is_none() && cfg!(target_os = "linux");
+                let mut can_create = snapshot.creation.is_none() && !snapshot.restricted_execution;
                 if let Some(choice) = &snapshot.creation {
                     if choice.rules.git.is_none()
                         && !choice.rules.isolate_new_tasks
@@ -3128,7 +3132,7 @@ impl Render for Board {
                         ));
                     }
                     if snapshot.configured_context
-                        && (cfg!(target_os = "linux") || snapshot.native_execution.workspace)
+                        && (!snapshot.restricted_execution || snapshot.native_execution.workspace)
                     {
                         body = body.child(route.button(
                             Control::Git(prepared::Action::WorkspaceAccess),
@@ -3300,7 +3304,7 @@ impl Render for Board {
                                 ));
                             }
                             if card.opinion_of.is_none()
-                                && (cfg!(target_os = "linux")
+                                && (!snapshot.restricted_execution
                                     || snapshot.native_execution.workspace)
                                 && self.show_prompt(&snapshot)
                                 && allowed(card, "tasks.preview")
@@ -3651,6 +3655,7 @@ mod tests {
     fn both_step_actions_require_the_exact_server_permission() -> anyhow::Result<()> {
         for state in ["completed", "failed"] {
             let snapshot = Arc::new(Snapshot {
+                restricted_execution: false,
                 native_execution: Default::default(),
                 configured_git: false,
                 creation: None,
@@ -3725,6 +3730,7 @@ mod tests {
 fn decision_snapshot() -> anyhow::Result<Snapshot> {
     use serde_json::json;
     Ok(Snapshot {
+        restricted_execution: false,
         native_execution: Default::default(),
         configured_git: false,
         creation: None,

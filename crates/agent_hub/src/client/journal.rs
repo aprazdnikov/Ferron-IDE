@@ -52,6 +52,7 @@ pub enum Action {
     Queue,
     Assign,
     Opinion,
+    OpinionStart,
     Save,
     Delete,
     TeamStart,
@@ -108,6 +109,16 @@ impl Record {
             );
         self
     }
+    pub(super) fn opinion_start(request: &g06::OpinionStart) -> Self {
+        Self::new(
+            request.operation_id.0,
+            Action::OpinionStart,
+            &request.preview.task_id,
+            request.preview.expected_revision.0,
+        )
+        .version(digest(&request.preview.opinion_of))
+    }
+
     pub(super) fn review(mut self, run: u32) -> Self {
         self.run_number = Some(run);
         self
@@ -550,6 +561,7 @@ impl Action {
             Self::Queue => "queue.enqueue",
             Self::Assign => "tasks.assign",
             Self::Opinion => "tasks.second_opinion",
+            Self::OpinionStart => "opinion.start",
             Self::Save => "templates.save",
             Self::Delete => "templates.delete",
             Self::TeamStart => "teams.start",
@@ -586,7 +598,7 @@ impl Action {
             Self::GitCreate | Self::Prepare | Self::Prepared | Self::Queue => {
                 actions.push("git.prepare")
             }
-            Self::Assign | Self::Opinion => actions.push("handoff"),
+            Self::Assign | Self::Opinion | Self::OpinionStart => actions.push("handoff"),
             Self::Save | Self::Delete => actions.push("templates"),
             Self::TeamStart | Self::TeamResume | Self::Handoff => {
                 actions.extend(["git.prepare", "teams"]);
@@ -658,6 +670,17 @@ impl Record {
                             == Some(if task.archived { "archive" } else { "restore" }),
                 QueueEnqueue | QueueDequeue | QueueResume | MessagesEnqueue | MessagesEdit
                 | MessagesRemove | MessagesMove | MessagesResume => revision >= self.revision,
+                OpinionStart =>
+                    revision > self.revision
+                        && task.status != hub_protocol::TaskStatus::Unknown
+                        && task
+                            .opinion_of
+                            .as_ref()
+                            .is_some_and(|parent| parent != &task.task_id
+                                && self.version.as_ref() == Some(&digest(parent)))
+                        && active.is_some_and(|run| run.role == "agent"
+                            && run.run.is_some_and(|number| number.get() == 1)
+                            && !run.run_token.0.is_empty()),
                 Start | Retry | Resume => revision > self.revision,
                 Prepared => self.revision.checked_add(1) == Some(revision) && active.is_some(),
                 Queue | Assign =>
@@ -801,6 +824,9 @@ impl Store {
         ensure!(
             actions.iter().all(|cap| has(cap))
                 && match record.action {
+                    Action::OpinionStart =>
+                        super::connection::NativeExecution::from_welcome(connection.welcome())
+                            .second_opinion,
                     Action::Save | Action::Delete => has("templates.receipt"),
                     Action::Publish | Action::Stop | Action::Draft => has("automation.receipt"),
                     _ => true,
@@ -1180,5 +1206,55 @@ fn private_chat_bookmark_is_scoped_and_survives_reopen() -> Result<()> {
     assert!(other.read_chat("card").is_err());
     other.verified = false;
     assert!(other.chat_store("first-agent").is_none());
+    Ok(())
+}
+
+#[test]
+fn opinion_launch_receipt_is_not_creation_or_another_run() -> Result<()> {
+    use serde_json::json;
+    let id = Uuid::new_v4();
+    let command = g06::OpinionStart {
+        preview: serde_json::from_value(
+            json!({"project_id":"p","task_id":"2","opinion_of":"1","expected_revision":"1","rules_revision":"1"}),
+        )?,
+        operation_id: OperationId(id),
+        preview_id: format!("opinion.preview:{}", Uuid::new_v4()),
+    };
+    let record = Record::opinion_start(&command);
+    assert_eq!(
+        record.action.actions(false),
+        ["tasks.read", "tasks.write", "handoff"]
+    );
+    let mut response = json!({"operation_id":id,"project_id":"p",
+        "task":{"task_id":"2","opinion_of":"1","title":"review","revision":"2","status":"planned","archived":false,"allowed_actions":[]},
+        "active":{"task_id":"2","role":"agent","run_token":"one","run":1}
+    });
+    let receipt: Receipt = serde_json::from_value(response.clone())?;
+    record.verify_task(&receipt)?;
+    assert!(
+        Record::new(id, Action::Opinion, "1", 1)
+            .verify_task(&receipt)
+            .is_err()
+    );
+    for (key, value) in [
+        ("run", json!(2)),
+        ("task_id", json!("3")),
+        ("role", json!("other")),
+        ("run_token", json!("")),
+    ] {
+        let mut changed = response.clone();
+        changed["active"][key] = value;
+        assert!(
+            record
+                .verify_task(&serde_json::from_value(changed)?)
+                .is_err()
+        );
+    }
+    response["task"]["opinion_of"] = json!("9");
+    assert!(
+        record
+            .verify_task(&serde_json::from_value(response)?)
+            .is_err()
+    );
     Ok(())
 }
