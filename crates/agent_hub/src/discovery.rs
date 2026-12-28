@@ -97,19 +97,50 @@ pub fn discover(saved: Option<&Path>, project_roots: &[PathBuf]) -> Result<Insta
     if let Some(saved) = saved {
         return validate(saved);
     }
-    for candidate in candidates() {
-        if let Ok(installation) = validate(&candidate) {
-            return Ok(installation);
+    #[cfg(target_os = "macos")]
+    return validate(&mac_bundle(
+        std::env::home_dir().as_deref(),
+        Path::new("/Applications"),
+    )?);
+    #[cfg(not(target_os = "macos"))]
+    {
+        for candidate in candidates() {
+            if let Ok(installation) = validate(&candidate) {
+                return Ok(installation);
+            }
         }
+        bail!("Agent Hub not found")
     }
-    bail!("Agent Hub not found")
 }
 
-#[cfg(target_os = "macos")]
-fn candidates() -> impl Iterator<Item = PathBuf> {
-    std::iter::once(PathBuf::from("/Applications"))
-        .chain(std::env::home_dir().map(|home| home.join("Applications")))
-        .map(|apps| apps.join("agent-hub.app"))
+#[cfg(any(test, target_os = "macos"))]
+fn mac_bundle(home: Option<&Path>, system: &Path) -> Result<PathBuf> {
+    if let Some(home) = home {
+        let bundle = home.join("Applications/agent-hub.app");
+        match bundle.symlink_metadata() {
+            Ok(_) => return Ok(bundle),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(system.join("agent-hub.app"))
+}
+
+#[test]
+fn mac_discovery_falls_back_only_for_absence() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let home = directory.path();
+    let system = home.join("system");
+    let global = system.join("agent-hub.app");
+    let preferred = home.join("Applications/agent-hub.app");
+    std::fs::create_dir_all(&global)?;
+    assert_eq!(mac_bundle(Some(home), &system)?, global);
+    std::fs::create_dir_all(&preferred)?;
+    assert_eq!(mac_bundle(Some(home), &system)?, preferred);
+    std::fs::remove_dir(&preferred)?;
+    std::fs::write(&preferred, b"invalid")?;
+    assert_eq!(mac_bundle(Some(home), &system)?, preferred);
+    Ok(())
 }
 
 #[cfg(windows)]
