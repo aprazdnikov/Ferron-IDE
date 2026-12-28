@@ -91,19 +91,23 @@ fn saved_summary(summary: &wire::Summary) -> Result<[u8; 32]> {
     ))?)
     .into())
 }
-#[cfg(target_os = "linux")]
 fn identity_matches(path: &Path, identity: &wire::RootIdentity) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| {
-        metadata.is_dir()
-            && metadata.dev() == identity.device.0
-            && metadata.ino() == identity.inode.0
-            && metadata
-                .created()
-                .ok()
-                .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
-                .is_some_and(|age| age.as_nanos() == u128::from(identity.birth_ns.0))
-    })
+    #[cfg(target_os = "linux")]
+    let physical = std::fs::symlink_metadata(path).map(|metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    });
+    #[cfg(not(target_os = "linux"))]
+    let physical = hub_client::local::identity(path);
+    physical.ok() == Some((identity.device.0, identity.inode.0))
+        && std::fs::symlink_metadata(path).is_ok_and(|metadata| {
+            metadata.is_dir()
+                && metadata
+                    .created()
+                    .ok()
+                    .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
+                    .is_some_and(|age| age.as_nanos() == u128::from(identity.birth_ns.0))
+        })
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -459,7 +463,89 @@ impl Session {
         Ok(())
     }
 
+    pub fn summary_only(&self) -> bool {
+        self.endpoint.is_working()
+            && !self.endpoint.is_remote()
+            && super::connection::restricted_execution(self.connection.welcome())
+    }
+    fn checked_summary(&mut self, task: &str, run: u32) -> Result<wire::Summary> {
+        ensure!(
+            self.summary_only() && super::connection::summary_review(self.connection.welcome()),
+            "Review unavailable"
+        );
+        self.check()?;
+        let expected = self
+            .connection
+            .client
+            .view()
+            .and_then(|view| {
+                view.results
+                    .iter()
+                    .find(|attempt| attempt.task_id == task && attempt.run.get() == run)
+            })
+            .context("Unknown attempt")?
+            .operation_id
+            .clone();
+        let summary = self
+            .connection
+            .client
+            .call(wire::Get {
+                project_id: self.project.clone(),
+                task_id: task.into(),
+                run: NonZeroU32::new(run).context("Missing run")?,
+            })
+            .map_err(review_error)?;
+        self.check()?;
+        let checkout = summary
+            .checkout
+            .as_ref()
+            .context("Missing verified checkout")?;
+        let copy = Path::new(&checkout.worktree);
+        ensure!(
+            summary.project_id == self.project
+                && summary.repository_id.as_ref() == Some(&self.repository)
+                && summary.allowed_actions.is_empty()
+                && summary.attempt.operation_id == expected
+                && super::agent_hub::matches_root(
+                    &checkout.project_root,
+                    self.root.to_str().context("Invalid root")?
+                )
+                && crate::memory::physical_path(copy).is_ok()
+                && matches!(summary.mode.as_str(), "shared" | "isolated")
+                && (summary.mode == "shared") == self.directory.matches(copy)
+                && summary
+                    .root_identity
+                    .as_ref()
+                    .is_some_and(|identity| identity_matches(copy, identity)),
+            ReviewIssue::ReadAgain
+        );
+        Ok(summary)
+    }
+    pub fn recheck_summary(&mut self, previous: &wire::Summary) -> Result<()> {
+        let fresh = self.checked_summary(&previous.task_id, previous.run.get())?;
+        ensure!(
+            serde_json::to_value(previous)? == serde_json::to_value(fresh)?,
+            ReviewIssue::ReadAgain
+        );
+        Ok(())
+    }
+    pub fn load_summary(&mut self, task: &str, run: u32) -> Result<wire::Summary> {
+        let summary = self.checked_summary(task, run)?;
+        let checkout = summary.checkout.as_ref().context("Missing checkout")?;
+        let copy = Path::new(&checkout.worktree);
+        let pin = crate::review::transfer::RegisteredCopy::capture(&self.root, copy)?;
+        smol::block_on(crate::review::transfer::verify_checkout(
+            &self.root,
+            copy,
+            &checkout.branch,
+            &checkout.head_sha,
+        ))?;
+        self.recheck_summary(&summary)?;
+        ensure!(pin.matches(&self.root, copy), ReviewIssue::ReadAgain);
+        Ok(summary)
+    }
     pub fn load(&mut self, task: &str, run: u32) -> Result<ResultView> {
+        ensure!(!self.summary_only(), "Read-only summary");
         self.refresh()?;
         ensure!(
             self.runs()?
@@ -514,6 +600,7 @@ impl Session {
         })
     }
     pub fn artifact(&mut self, result: &ResultView, index: usize) -> Result<Vec<u8>> {
+        ensure!(!self.summary_only(), "Read-only summary");
         let summary = &result.summary;
         let item = summary.attachments.get(index).context("Unknown artifact")?;
         ensure!(summary.project_id == self.project, "Wrong project");
@@ -549,6 +636,7 @@ impl Session {
         Ok(data)
     }
     fn current(&mut self, result: &ResultView, action: &str) -> Result<()> {
+        ensure!(!self.summary_only(), "Read-only summary");
         let summary = &result.summary;
         ensure!(
             summary.project_id == self.project && result.allows(action),
@@ -579,6 +667,7 @@ impl Session {
         result: &ResultView,
         comments: Vec<wire::Comment>,
     ) -> Result<Confirmation> {
+        ensure!(!self.summary_only(), "Read-only summary");
         ensure!(
             result.delta.state == State::Complete && result.delta.scope == Scope::RunDelta,
             "Incomplete review"
@@ -606,6 +695,7 @@ impl Session {
         confirmation: Option<Confirmation>,
         pending: &mut Option<Pending>,
     ) -> Result<()> {
+        ensure!(!self.summary_only(), "Read-only summary");
         ensure!(pending.is_none(), "Check previous operation");
         let rework = confirmation.is_some();
         self.current(
@@ -688,6 +778,7 @@ impl Session {
         Ok(())
     }
     pub fn reconcile(&mut self, pending: &Pending) -> Result<()> {
+        ensure!(!self.summary_only(), "Read-only summary");
         self.refresh()?;
         let receipt = if let Some(mut command) = pending.command.clone() {
             command.project_id = self.project.clone();

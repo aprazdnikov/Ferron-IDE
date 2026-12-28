@@ -671,7 +671,14 @@ impl Render for HubPanel {
                     .child(div().flex_1())
                     .when(
                         enabled(cx)
-                            && cfg!(target_os = "linux")
+                            && source
+                                .session
+                                .as_ref()
+                                .and_then(|session| session.state().welcome)
+                                .map_or(cfg!(target_os = "linux"), |welcome| {
+                                    !agent_hub::client::connection::restricted_execution(&welcome)
+                                        || agent_hub::client::connection::summary_review(&welcome)
+                                })
                             && source.project.read(cx).is_local()
                             && source.working_selection(cx).is_some(),
                         |header| {

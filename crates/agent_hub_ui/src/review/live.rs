@@ -122,6 +122,7 @@ fn open_review(
             valid: Arc::new(AtomicBool::new(true)),
             session: None,
             runs: Vec::new(),
+            summary: None,
             saved: BTreeMap::new(),
             selected: None,
             compare: None,
@@ -182,6 +183,7 @@ struct Live {
     valid: Arc<AtomicBool>,
     session: Option<Session>,
     runs: Vec<Run>,
+    summary: Option<Arc<wire::Summary>>,
     saved: BTreeMap<Run, Arc<ResultView>>,
     selected: Option<Run>,
     compare: Option<Run>,
@@ -231,6 +233,7 @@ enum Action {
     Stage(Stage),
     Grant,
     Load(Run),
+    Recheck(Arc<wire::Summary>),
     File(usize),
     Preview,
     Rework,
@@ -241,6 +244,7 @@ enum Response {
     #[cfg(feature = "git-context-test")]
     Stage(Option<Stage>, String),
     Connected,
+    Summary(Arc<wire::Summary>),
     Loaded(Arc<ResultView>, Option<RegisteredCopy>),
     File(String),
     Plan(Confirmation),
@@ -275,6 +279,7 @@ impl Live {
             self.stage = None;
             self.sample.clear();
         }
+        self.summary = None;
         self.detail.clear();
         self.session = None;
         self.selected = None;
@@ -383,6 +388,9 @@ impl Live {
         if matches!(action, Action::Preview) {
             self.sent = comments.clone()
         }
+        if !matches!(action, Action::Recheck(_)) {
+            self.summary = None;
+        }
         self.plan = None;
         let mut session = self.session.take();
         let mut pending = self.pending.clone();
@@ -425,7 +433,16 @@ impl Live {
                         client.stage(stage, sample, current.as_deref(), registration.as_ref())?;
                     return Ok(Response::Stage(next, details));
                 }
+                if let Action::Recheck(summary) = action {
+                    client.recheck_summary(&summary)?;
+                    return Ok(Response::Summary(summary));
+                }
                 if let Action::Load(run) = action {
+                    if client.summary_only() {
+                        return Ok(Response::Summary(Arc::new(
+                            client.load_summary(&run.0, run.1)?,
+                        )));
+                    }
                     let view = Arc::new(client.load(&run.0, run.1)?);
                     let registration = (|| {
                         if endpoint.is_remote() {
@@ -502,7 +519,7 @@ impl Live {
                     cx.notify();
                     return;
                 }
-                this.session = session;
+                if result.is_err(){this.summary=None;} this.session = session;
                 this.message = "";
                 match result {
                     #[cfg(feature="git-context-test")]
@@ -523,6 +540,18 @@ if this.runs.is_empty()
                         {
                             this.stage = Some(Stage::Inspect);
                         }
+                    }
+                    Ok(Response::Summary(summary))=>{
+                        this.summary=Some(summary.clone());
+                        cx.spawn(async move |this,cx|{
+                            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                            this.update(cx,|this,cx|{
+                                if this.summary.as_ref().is_some_and(|active|Arc::ptr_eq(active,&summary)){
+                                    if !this.permitted(cx)|| !this.directory_matches(){this.clear_projection();cx.notify();}
+                                    else {this.dispatch(Action::Recheck(summary),cx);}
+                                }
+                            }).log_err();
+                        }).detach();
                     }
                     Ok(Response::Loaded(view, registration)) => {
                         this.detail.clear();
@@ -711,6 +740,26 @@ impl Render for Live {
                     cx.listener(move |this, _, _, cx| this.dispatch(Action::Load(run.clone()), cx)),
                 ),
             );
+        }
+        if let Some(summary) = &self.summary
+            && let Some(checkout) = &summary.checkout
+        {
+            let (title, branch, base) = if matches!(language, UiLanguage::Russian) {
+                ("Сводка снимка · Только чтение", "Ветка", "База")
+            } else {
+                ("Snapshot summary · Read only", "Branch", "Base")
+            };
+            return view.child(div().text_sm().child(format!(
+                "{title}\n{} #{} · {}\n{}\n{branch} · {}\n{base} · {}\nHEAD · {}\n{}",
+                summary.task_id,
+                summary.run,
+                summary.snapshot_id,
+                checkout.worktree,
+                checkout.branch,
+                checkout.base_sha,
+                checkout.head_sha,
+                summary.summary
+            )));
         }
         let Some(current) = self.current().cloned() else {
             return view;

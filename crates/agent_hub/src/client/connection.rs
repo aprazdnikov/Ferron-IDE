@@ -1333,6 +1333,22 @@ mod tests {
             "execution.second_opinion",
         ];
         launch.capabilities.extend(all.map(String::from));
+        let mut reader = launch.clone();
+        assert!(!summary_review(&reader));
+        reader.capabilities.push("review".into());
+        assert!(summary_review(&reader));
+        for required in [
+            "tasks.read",
+            "tasks.write",
+            "access.session",
+            "git.prepare",
+            "review.checkout",
+            "review",
+        ] {
+            let mut denied = reader.clone();
+            denied.capabilities.retain(|name| name != required);
+            assert!(!summary_review(&denied));
+        }
         assert_eq!(
             NativeExecution::from_welcome(&restricted),
             NativeExecution::default()
