@@ -28,7 +28,7 @@ enum PermissionDisplay {
 #[derive(Default)]
 struct State {
     #[cfg(feature = "ferron")]
-    display: Option<PermissionDisplay>,
+    displays: std::collections::HashMap<String, PermissionDisplay>,
     permission: Option<(Value, String)>,
     stale_load: bool,
     owns_attempt: bool,
@@ -326,10 +326,6 @@ impl Chat {
                     "Invalid permission decision"
                 );
                 state.permission = None;
-                #[cfg(feature = "ferron")]
-                {
-                    state.display = None;
-                }
             }
             _ => bail!("Unsupported Hub chat method"),
         }
@@ -369,10 +365,10 @@ impl Chat {
         language: settings::UiLanguage,
     ) -> Option<(Option<String>, String)> {
         let state = self.state().ok()?;
-        if state.permission.as_ref()?.1 != tool || !self.valid.load(Ordering::Acquire) {
+        if !self.valid.load(Ordering::Acquire) {
             return None;
         }
-        match state.display.as_ref()? {
+        match state.displays.get(tool)? {
             PermissionDisplay::Plan(execution, prompt) => {
                 let policy = describe_execution(execution, |text| language.translate(text));
                 Some((
@@ -393,6 +389,21 @@ impl Chat {
                 ),
             )),
         }
+    }
+
+    #[cfg(feature = "ferron")]
+    pub fn localized_permission_content(
+        &self,
+        tool: &str,
+        original: &str,
+        language: settings::UiLanguage,
+    ) -> Option<String> {
+        // A subsequent tool update may replace the permission description with provider output.
+        let (_, description) = self.permission_text(tool, self.language)?;
+        let suffix = original.strip_prefix(&description)?;
+        let (_, mut translated) = self.permission_text(tool, language)?;
+        translated.push_str(suffix);
+        Some(translated)
     }
 
     pub fn presented(&self, line: &str) -> Result<String> {
@@ -432,27 +443,26 @@ impl Chat {
                 describe_execution(&execution, |original| self.label(original)),
                 metadata["prompt"].as_str().context("Missing prompt")?
             );
-            let agent = execution.agent.clone();
             #[cfg(feature = "ferron")]
             {
-                self.state()?.display = Some(PermissionDisplay::Plan(
-                    Box::new(execution),
-                    metadata["prompt"]
-                        .as_str()
-                        .context("Missing prompt")?
-                        .to_owned(),
-                ));
+                let id = frame["params"]["toolCall"]["toolCallId"]
+                    .as_str()
+                    .context("Missing tool ID")?;
+                self.state()?.displays.insert(
+                    id.to_owned(),
+                    PermissionDisplay::Plan(
+                        Box::new(execution),
+                        metadata["prompt"]
+                            .as_str()
+                            .context("Missing prompt")?
+                            .to_owned(),
+                    ),
+                );
             }
             let tool = &mut frame["params"]["toolCall"];
             tool["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
             tool["title"] = json!(description);
-            if tool["_meta"].is_null() {
-                tool["_meta"] = json!({});
-            }
-            if let Some(fields) = tool["_meta"].as_object_mut() {
-                fields.insert("ferron/planAgent".into(), json!(agent));
-            }
         }
         if frame["method"] == "session/request_permission"
             && frame["params"]["_meta"]["hub"]["kind"] == "tool"
@@ -473,10 +483,13 @@ impl Chat {
             );
             #[cfg(feature = "ferron")]
             {
-                self.state()?.display = Some(PermissionDisplay::Command(
-                    cwd.to_owned(),
-                    command.to_owned(),
-                ));
+                let id = frame["params"]["toolCall"]["toolCallId"]
+                    .as_str()
+                    .context("Missing tool ID")?;
+                self.state()?.displays.insert(
+                    id.to_owned(),
+                    PermissionDisplay::Command(cwd.to_owned(), command.to_owned()),
+                );
             }
             frame["params"]["toolCall"]["content"] =
                 json!([{"type":"content","content":{"type":"text","text":description}}]);
@@ -630,10 +643,6 @@ impl Chat {
                     .is_some_and(|(_, tool)| update["toolCallId"] == *tool))
         {
             state.permission = None;
-            #[cfg(feature = "ferron")]
-            {
-                state.display = None;
-            }
         }
         if opening {
             state.session = Some(session);
@@ -822,10 +831,6 @@ mod tests {
                         .is_none()
                 );
             }
-            assert_eq!(
-                rendered["params"]["toolCall"]["_meta"]["ferron/planAgent"],
-                plan["params"]["_meta"]["hub"]["execution"]["agent"]
-            );
             let title = rendered["params"]["toolCall"]["title"]
                 .as_str()
                 .context("missing title")?;
@@ -1005,6 +1010,30 @@ mod tests {
         );
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;
+        #[cfg(feature = "ferron")]
+        {
+            let original = shown["params"]["toolCall"]["content"][0]["content"]["text"]
+                .as_str()
+                .context("Description")?;
+            for language in [settings::UiLanguage::Russian, settings::UiLanguage::English] {
+                let translated = chat
+                    .localized_permission_content("r", &format!("{original}\nOUTPUT"), language)
+                    .context("Completed permission")?;
+                assert_eq!(
+                    translated,
+                    format!(
+                        "{} · {cwd}\n{} · {command}\nOUTPUT",
+                        language.translate("Working directory"),
+                        language.translate("Command")
+                    )
+                );
+                assert!(
+                    chat.localized_permission_content("r", "provider output", language)
+                        .is_none()
+                );
+            }
+        }
+
         assert!(chat.outgoing(&json!({"id":9,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}).to_string())?.is_empty());
         let mut next: Value = serde_json::from_str(&permission)?;
         next["id"] = 10.into();

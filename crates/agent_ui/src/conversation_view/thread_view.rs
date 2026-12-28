@@ -853,19 +853,24 @@ fn permission_label(
 }
 
 impl ThreadView {
+    #[cfg(target_os = "linux")]
+    fn hub_server(&self, cx: &App) -> Option<std::rc::Rc<agent_servers::HubAgentServer>> {
+        self.server_view
+            .read_with(cx, |view, _| {
+                view.agent
+                    .clone()
+                    .downcast::<agent_servers::HubAgentServer>()
+            })
+            .ok()?
+    }
+
     fn hub_permission(&self, tool: &ToolCall, cx: &App) -> Option<(Option<String>, String)> {
         #[cfg(target_os = "linux")]
         {
             let language = self.hub_language(cx)?;
-            let server = self
-                .server_view
-                .read_with(cx, |view, _| {
-                    view.agent
-                        .clone()
-                        .downcast::<agent_servers::HubAgentServer>()
-                })
-                .ok()??;
-            server.chat.permission_text(tool.id.0.as_ref(), language)
+            self.hub_server(cx)?
+                .chat
+                .permission_text(tool.id.0.as_ref(), language)
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -12083,16 +12088,6 @@ impl ThreadView {
             .child(
                 if let Some((Some(title), _)) = self.hub_permission(tool_call, cx) {
                     Label::new(title).into_any_element()
-                } else if let Some(language) = self.hub_language(cx)
-                    && !matches!(tool_call.status(), ToolCallStatus::WaitingForConfirmation)
-                    && let Some(agent) = tool_call
-                        .meta
-                        .as_ref()
-                        .and_then(|meta| meta.get("ferron/planAgent"))
-                        .and_then(|agent| agent.as_str())
-                {
-                    Label::new(format!("{} · {agent}", language.translate("Agent")))
-                        .into_any_element()
                 } else if has_location {
                     h_flex()
                         .id(("open-tool-call-location", entry_ix))
@@ -12223,6 +12218,23 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        #[cfg(target_os = "linux")]
+        if context_ix == 0
+            && let Some(language) = self.hub_language(cx)
+            && let ToolCallContent::Text { markdown, .. } = content
+            && let Some(server) = self.hub_server(cx)
+            && let Some(description) = server.chat.localized_permission_content(
+                tool_call.id.0.as_ref(),
+                markdown.read(cx).source(),
+                language,
+            )
+        {
+            return div()
+                .w_full()
+                .text_sm()
+                .child(description)
+                .into_any_element();
+        }
         match content {
             ToolCallContent::Text { markdown, .. } => self.render_markdown_output(
                 markdown.clone(),
