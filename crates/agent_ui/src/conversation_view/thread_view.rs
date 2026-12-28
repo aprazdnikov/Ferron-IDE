@@ -831,7 +831,32 @@ impl Focusable for ThreadView {
     }
 }
 
+fn hub_label(language: Option<settings::UiLanguage>, text: &'static str) -> &'static str {
+    language.map_or(text, |language| language.translate(text))
+}
+
+fn permission_label(
+    language: Option<settings::UiLanguage>,
+    id: &str,
+    kind: &acp_v2::PermissionOptionKind,
+    name: &str,
+) -> SharedString {
+    match (id, kind, name) {
+        ("allow_once", acp_v2::PermissionOptionKind::AllowOnce, "Allow") => {
+            hub_label(language, "Allow").into()
+        }
+        ("reject_once", acp_v2::PermissionOptionKind::RejectOnce, "Reject") => {
+            hub_label(language, "Reject").into()
+        }
+        _ => name.to_owned().into(),
+    }
+}
+
 impl ThreadView {
+    fn hub_language(&self, cx: &App) -> Option<settings::UiLanguage> {
+        self.is_hub_chat.then(|| settings::UiLanguage::current(cx))
+    }
+
     pub(crate) fn activation_focus_handle(&self, cx: &App) -> FocusHandle {
         if self.parent_session_id.is_some() {
             self.focus_handle.clone()
@@ -2056,9 +2081,8 @@ impl ThreadView {
     }
 
     fn render_recoverable_submissions(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let language = self.is_hub_chat.then(|| settings::UiLanguage::current(cx));
-        let connection_label =
-            move |text: &'static str| language.map_or(text, |language| language.translate(text));
+        let language = self.hub_language(cx);
+        let connection_label = move |text: &'static str| hub_label(language, text);
         let submissions = {
             let thread = self.thread.read(cx);
             if !thread.uses_reported_activity() {
@@ -5019,10 +5043,11 @@ impl ThreadView {
             cx,
         );
 
+        let waiting = hub_label(self.hub_language(cx), "Awaiting Confirmation");
         let label: SharedString = if pending_count > 1 {
-            format!("Awaiting Confirmation ({pending_count})").into()
+            format!("{waiting} ({pending_count})").into()
         } else {
-            "Awaiting Confirmation".into()
+            waiting.into()
         };
 
         let header = h_flex()
@@ -9106,10 +9131,13 @@ impl ThreadView {
                     )
                     .child(
                         div().min_w(rems(8.)).child(
-                            LoadingLabel::new("Awaiting Confirmation")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .single_line(),
+                            LoadingLabel::new(hub_label(
+                                self.hub_language(cx),
+                                "Awaiting Confirmation",
+                            ))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .single_line(),
                         ),
                     )
                 } else if is_blocked_on_terminal_command {
@@ -9267,7 +9295,7 @@ impl ThreadView {
                                 div()
                                     .text_size(self.tool_name_font_size())
                                     .text_color(cx.theme().colors().text_muted)
-                                    .child("Thinking"),
+                                    .child(hub_label(self.hub_language(cx), "Thinking")),
                             ),
                     )
                     .child(
@@ -10266,11 +10294,14 @@ impl ThreadView {
                             let is_raw_input_expanded =
                                 self.expanded_tool_call_raw_inputs.contains(&tool_call.id);
 
-                            let input_header = if is_raw_input_expanded {
-                                "Raw Input:"
-                            } else {
-                                "View Raw Input"
-                            };
+                            let input_header = hub_label(
+                                self.hub_language(cx),
+                                if is_raw_input_expanded {
+                                    "Raw Input:"
+                                } else {
+                                    "View Raw Input"
+                                },
+                            );
 
                             this.child(
                                 v_flex()
@@ -10355,7 +10386,9 @@ impl ThreadView {
                                 .gap_1()
                                 .border_l_1()
                                 .border_color(self.tool_card_border_color(cx))
-                                .child(input_output_header("Raw Input:".into()))
+                                .child(input_output_header(
+                                    hub_label(self.hub_language(cx), "Raw Input:").into(),
+                                ))
                                 .children(tool_call.raw_input_markdown.clone().map(|input| {
                                     div().id(("tool-call-raw-input-markdown", entry_ix)).child(
                                         self.render_markdown(
@@ -10365,7 +10398,9 @@ impl ThreadView {
                                         ),
                                     )
                                 }))
-                                .child(input_output_header("Output:".into())),
+                                .child(input_output_header(
+                                    hub_label(self.hub_language(cx), "Output:").into(),
+                                )),
                         )
                     })
                     .children(tool_call.content().iter().enumerate().map(
@@ -11736,100 +11771,105 @@ impl ThreadView {
             .gap_0p5()
             .children(options.iter().map(move |option| {
                 let option_id = SharedString::from(option.option_id.0.clone());
-                Button::new((option_id, entry_ix), option.name.clone())
-                    .map(|this| {
-                        // The sandbox-fallback prompt offers a "Retry" option
-                        // that re-attempts creating the sandbox; it isn't an
-                        // allow/deny choice, so give it its own icon and no
-                        // keybinding.
-                        let is_retry = option.option_id.0.as_ref()
-                            == acp_thread::SANDBOX_FALLBACK_RETRY_OPTION_ID;
-                        let (icon, action) = if is_retry {
-                            (
-                                Icon::new(IconName::RotateCcw)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                                None,
-                            )
-                        } else {
-                            match &option.kind {
-                                acp_v2::PermissionOptionKind::AllowOnce => (
-                                    Icon::new(IconName::Check)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Success),
-                                    Some(&AllowOnce as &dyn Action),
-                                ),
-                                acp_v2::PermissionOptionKind::AllowAlways => (
-                                    Icon::new(IconName::CheckDouble)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Success),
-                                    if option.option_id.0.as_ref()
-                                        == acp_thread::SandboxPermission::AllowThread.as_id()
-                                    {
-                                        None
-                                    } else {
-                                        Some(&AllowAlways as &dyn Action)
-                                    },
-                                ),
-                                acp_v2::PermissionOptionKind::RejectOnce => (
-                                    Icon::new(IconName::Close)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Error),
-                                    Some(&RejectOnce as &dyn Action),
-                                ),
-                                acp_v2::PermissionOptionKind::RejectAlways | _ => (
-                                    Icon::new(IconName::Close)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Error),
-                                    None,
-                                ),
-                            }
-                        };
-
-                        // An "allow" choice is disabled while a surprising-Unicode
-                        // warning is unacknowledged; "deny"/"retry" stay enabled.
-                        let is_allow = matches!(
-                            option.kind,
-                            acp_v2::PermissionOptionKind::AllowOnce
-                                | acp_v2::PermissionOptionKind::AllowAlways
-                        ) && !is_retry;
-                        let disabled = allow_disabled && is_allow;
-
-                        let this = this.start_icon(icon).disabled(disabled);
-
-                        let Some(action) = action else {
-                            return this;
-                        };
-
-                        if !is_first || disabled || seen_kinds.contains(&option.kind) {
-                            return this;
-                        }
-
-                        seen_kinds.push(option.kind.clone()).unwrap();
-
-                        this.key_binding(
-                            KeyBinding::for_action_in(action, focus_handle, cx)
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                Button::new(
+                    (option_id, entry_ix),
+                    permission_label(
+                        self.hub_language(cx),
+                        option.option_id.0.as_ref(),
+                        &option.kind,
+                        &option.name,
+                    ),
+                )
+                .map(|this| {
+                    // The sandbox-fallback prompt offers a "Retry" option
+                    // that re-attempts creating the sandbox; it isn't an
+                    // allow/deny choice, so give it its own icon and no
+                    // keybinding.
+                    let is_retry =
+                        option.option_id.0.as_ref() == acp_thread::SANDBOX_FALLBACK_RETRY_OPTION_ID;
+                    let (icon, action) = if is_retry {
+                        (
+                            Icon::new(IconName::RotateCcw)
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                            None,
                         )
-                    })
-                    .label_size(LabelSize::Small)
-                    .on_click(cx.listener({
-                        let option_id = option.option_id.clone();
-                        let option_kind = option.kind.clone();
-                        let session_id = session_id.clone();
-                        move |this, _, window, cx| {
-                            this.authorize_permission_request(
-                                session_id.clone(),
-                                request_id,
-                                SelectedPermissionOutcome::new(
-                                    option_id.clone(),
-                                    option_kind.clone(),
-                                ),
-                                window,
-                                cx,
-                            );
+                    } else {
+                        match &option.kind {
+                            acp_v2::PermissionOptionKind::AllowOnce => (
+                                Icon::new(IconName::Check)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Success),
+                                Some(&AllowOnce as &dyn Action),
+                            ),
+                            acp_v2::PermissionOptionKind::AllowAlways => (
+                                Icon::new(IconName::CheckDouble)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Success),
+                                if option.option_id.0.as_ref()
+                                    == acp_thread::SandboxPermission::AllowThread.as_id()
+                                {
+                                    None
+                                } else {
+                                    Some(&AllowAlways as &dyn Action)
+                                },
+                            ),
+                            acp_v2::PermissionOptionKind::RejectOnce => (
+                                Icon::new(IconName::Close)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Error),
+                                Some(&RejectOnce as &dyn Action),
+                            ),
+                            acp_v2::PermissionOptionKind::RejectAlways | _ => (
+                                Icon::new(IconName::Close)
+                                    .size(IconSize::XSmall)
+                                    .color(Color::Error),
+                                None,
+                            ),
                         }
-                    }))
+                    };
+
+                    // An "allow" choice is disabled while a surprising-Unicode
+                    // warning is unacknowledged; "deny"/"retry" stay enabled.
+                    let is_allow = matches!(
+                        option.kind,
+                        acp_v2::PermissionOptionKind::AllowOnce
+                            | acp_v2::PermissionOptionKind::AllowAlways
+                    ) && !is_retry;
+                    let disabled = allow_disabled && is_allow;
+
+                    let this = this.start_icon(icon).disabled(disabled);
+
+                    let Some(action) = action else {
+                        return this;
+                    };
+
+                    if !is_first || disabled || seen_kinds.contains(&option.kind) {
+                        return this;
+                    }
+
+                    seen_kinds.push(option.kind.clone()).unwrap();
+
+                    this.key_binding(
+                        KeyBinding::for_action_in(action, focus_handle, cx)
+                            .map(|kb| kb.size(rems_from_px(12_f32))),
+                    )
+                })
+                .label_size(LabelSize::Small)
+                .on_click(cx.listener({
+                    let option_id = option.option_id.clone();
+                    let option_kind = option.kind.clone();
+                    let session_id = session_id.clone();
+                    move |this, _, window, cx| {
+                        this.authorize_permission_request(
+                            session_id.clone(),
+                            request_id,
+                            SelectedPermissionOutcome::new(option_id.clone(), option_kind.clone()),
+                            window,
+                            cx,
+                        );
+                    }
+                }))
             }))
     }
 
@@ -15192,6 +15232,47 @@ fn strip_leading_command(text: &str, command_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hub_commands_delivery_and_permissions_follow_the_open_locale() {
+        use acp_v2::PermissionOptionKind::{AllowOnce, RejectOnce};
+        use settings::UiLanguage::{English, Russian};
+        for language in [English, Russian, English] {
+            let placeholder = placeholder_text("hub", true, Some("17"), language);
+            assert!(placeholder.contains(if language == Russian {
+                "/ для команд"
+            } else {
+                "/ for commands"
+            }));
+            for text in [
+                "Sending…",
+                "Waiting…",
+                "Connection lost",
+                "The agent accepted this message but hasn't shown it yet.",
+                "The agent accepted this message, then the connection was lost.",
+                "The agent may already have acted on this message. Sending it again could run the same work twice.",
+                "Restore",
+                "Discard",
+                "View Raw Input",
+                "Thinking",
+                "Awaiting Confirmation",
+            ] {
+                assert_eq!(hub_label(None, text), text);
+                assert_eq!(hub_label(Some(language), text) == text, language == English);
+            }
+        }
+        for (id, kind, name, expected) in [
+            ("allow_once", AllowOnce, "Allow", "Разрешить"),
+            ("reject_once", RejectOnce, "Reject", "Отклонить"),
+            ("reject_once", AllowOnce, "Allow", "Allow"),
+            ("allow_once", AllowOnce, "Special", "Special"),
+        ] {
+            assert_eq!(
+                permission_label(Some(Russian), id, &kind, name).as_ref(),
+                expected
+            );
+            assert_eq!(permission_label(None, id, &kind, name).as_ref(), name);
+        }
+    }
     use super::*;
     use acp_thread::MessageContent;
     use gpui::UpdateGlobal;
