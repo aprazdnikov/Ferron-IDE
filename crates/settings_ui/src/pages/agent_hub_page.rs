@@ -20,12 +20,12 @@ const SOURCE: &str = "https://github.com/aprazdnikov/agent-hub-rs";
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
     let label = |text| UiLanguage::label(cx, text);
-    let cancel = label("Cancel");
+    let cancel = gpui::PromptButton::cancel(label("Cancel"));
     let details = format!(
         "{SOURCE}/releases/download/v{VERSION}/\nLinux x86_64 · agent-hub-x86_64-unknown-linux-gnu.deb"
     );
     let title = label("Install the verified package using dpkg with administrator privileges?");
-    let open = label("Install package");
+    let open = gpui::PromptButton::new(label("Install package"));
     let failed = label(
         "Download or verification failed. Nothing was opened. Choose a trusted executable manually.",
     );
@@ -40,7 +40,10 @@ fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
         gpui::PromptLevel::Info,
         label("Download and verify the Agent Hub package?"),
         Some(&details),
-        &[cancel, label("Download package")],
+        &[
+            cancel.clone(),
+            gpui::PromptButton::new(label("Download package")),
+        ],
         cx,
     );
     window
