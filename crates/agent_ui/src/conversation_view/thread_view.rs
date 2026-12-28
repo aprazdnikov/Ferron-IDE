@@ -858,11 +858,13 @@ impl ThreadView {
         {
             let language = self.hub_language(cx)?;
             let server = self
-                .conversation
-                .read(cx)
-                .agent
-                .clone()
-                .downcast::<agent_servers::HubAgentServer>()?;
+                .server_view
+                .read_with(cx, |view, _| {
+                    view.agent
+                        .clone()
+                        .downcast::<agent_servers::HubAgentServer>()
+                })
+                .ok()??;
             server.chat.permission_text(tool.id.0.as_ref(), language)
         }
         #[cfg(not(target_os = "linux"))]
