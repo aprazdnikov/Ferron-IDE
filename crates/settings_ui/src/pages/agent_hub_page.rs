@@ -29,6 +29,9 @@ fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
     let failed = label(
         "Download or verification failed. Nothing was opened. Choose a trusted executable manually.",
     );
+    let missing_installer = label(
+        "pkexec is missing. Install Agent Hub manually and choose a trusted executable below.",
+    );
     let unavailable = label(
         "Installation was cancelled or failed. Check the package and its dependencies manually.",
     );
@@ -62,9 +65,16 @@ fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
             {
                 return Ok(());
             }
-            cx.background_spawn(verified.open())
-                .await
-                .map_err(|_| anyhow::anyhow!(unavailable))
+            cx.background_spawn(verified.open()).await.map_err(|error| {
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                {
+                    anyhow::anyhow!(missing_installer)
+                } else {
+                    anyhow::anyhow!(unavailable)
+                }
+            })
         })
         .detach_and_prompt_err(error, window, cx, |error, _, _| Some(error.to_string()));
 }

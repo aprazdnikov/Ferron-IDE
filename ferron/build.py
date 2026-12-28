@@ -176,6 +176,11 @@ def licenses(hashes):
         shutil.copy2(folder / name, SOURCE / "assets" / name)
 
 
+def hub_public_key():
+    value = os.getenv("FERRON_HUB_PUBLIC_KEY_HEX", "")
+    return value if re.fullmatch("[0-9a-f]{64}", value) and int(value, 16) else None
+
+
 def compile_binaries(release):
     cwd = SOURCE if release else ROOT
     flags = ["--release"] if release else []
@@ -183,9 +188,9 @@ def compile_binaries(release):
         name: value for name, value in os.environ.items()
         if not name.upper().startswith("FERRON_HUB_") and name != "FERRON_UPDATE_KEY"
     }
-    public_key = os.getenv("FERRON_HUB_PUBLIC_KEY_HEX", "")
+    public_key = hub_public_key()
     editor_environment = environment.copy()
-    if re.fullmatch("[0-9a-f]{64}", public_key) and int(public_key, 16):
+    if public_key:
         editor_environment["FERRON_HUB_PUBLIC_KEY_HEX"] = public_key
     run(
         "cargo",
@@ -357,6 +362,7 @@ def package(force):
     packages()
     hashes = release()
     inputs = {path.as_posix(): value for path, value in hashes.items()}
+    inputs["FERRON_HUB_PUBLIC_KEY_HEX"] = hub_public_key()
     for name in BINARIES:
         inputs[name] = digest(BUILD / "release" / (name + EXE))
     for name in ("licenses.md", "updater-licenses.md"):

@@ -305,6 +305,7 @@
   "ui-hub-release-install": "Установить проверенный пакет через dpkg с правами администратора?",
   "ui-hub-release-install-action": "Установить пакет",
   "ui-hub-release-verification-error": "Не удалось скачать или проверить пакет. Установщик не запущен. Выберите доверенный исполняемый файл вручную.",
+  "ui-hub-release-missing-installer": "Не найден pkexec. Установите Agent Hub вручную и выберите ниже доверенный исполняемый файл.",
   "ui-hub-release-install-error": "Установка отменена или завершилась с ошибкой. Проверьте пакет и его зависимости вручную.",
   "ui-hub-release-installation": "Установка Agent Hub",
   "ui-hub-release-update": "Установка и обновление Agent Hub",

@@ -150,6 +150,39 @@ class LocalBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     build.check_candidate("rev")
 
+    def test_linux_prebuilt_package_tracks_effective_hub_key(self):
+        for folder, names in [
+            (build.BUILD / "release", [name + build.EXE for name in build.BINARIES]),
+            (build.SOURCE / "assets", ["licenses.md", "updater-licenses.md"]),
+        ]:
+            folder.mkdir(parents=True)
+            for name in names:
+                (folder / name).write_bytes(b"input")
+
+        def stage(*args, cwd):
+            self.assertEqual(args[:2], ("bash", "ferron/release/linux.sh"))
+            self.assertEqual(cwd, build.SOURCE)
+            self.assertEqual(args[4], build.BUILD)
+            output = args[3] / f"ferron-{build.VERSION}-linux-x86_64"
+            output.mkdir()
+            (output / "installer").write_bytes(b"binary")
+
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(build.sys, "platform", "linux"),
+            patch.object(build, "packages", return_value=["installer"]),
+            patch.object(build, "release", return_value={}),
+            patch.object(build, "verify"),
+            patch.object(build, "run", side_effect=stage) as package,
+        ):
+            for key, builds in [
+                ("", 1), ("0" * 64, 1), ("A" * 64, 1),
+                ("ab" * 32, 2), ("ab" * 32, 2), ("cd" * 32, 3), ("", 4),
+            ]:
+                os.environ["FERRON_HUB_PUBLIC_KEY_HEX"] = key
+                build.package(False)
+                self.assertEqual(package.call_count, builds)
+
     def test_package_cache_and_tamper_detection(self):
         def stage(destination):
             destination.mkdir()

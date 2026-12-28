@@ -305,6 +305,7 @@
   "ui-hub-release-install": "Install the verified package using dpkg with administrator privileges?",
   "ui-hub-release-install-action": "Install package",
   "ui-hub-release-verification-error": "Download or verification failed. Nothing was opened. Choose a trusted executable manually.",
+  "ui-hub-release-missing-installer": "pkexec is missing. Install Agent Hub manually and choose a trusted executable below.",
   "ui-hub-release-install-error": "Installation was cancelled or failed. Check the package and its dependencies manually.",
   "ui-hub-release-installation": "Agent Hub installation",
   "ui-hub-release-update": "Install or update Agent Hub",
