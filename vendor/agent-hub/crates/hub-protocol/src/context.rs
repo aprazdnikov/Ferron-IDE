@@ -253,7 +253,12 @@ impl Context {
         let verification = &self.verification;
         if access.get("profile").and_then(Value::as_str)
             != Some(if offline { "offline" } else { "configured" })
-            || access.get("network").and_then(Value::as_bool) != Some(!offline)
+            || access.get("network").and_then(Value::as_bool)
+                != Some(
+                    !offline
+                        && !(self.target.target.mode == "isolated"
+                            && access["source_protection"] == "os_readonly"),
+                )
             || access.get("approval").and_then(Value::as_str)
                 != Some(if offline { "ask" } else { "provider" })
             || verification.get("reviewer") != Some(&Value::Null)

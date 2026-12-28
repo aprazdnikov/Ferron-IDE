@@ -42,6 +42,9 @@ impl FollowupPreview {
     }
     pub fn snapshot(&self, r: &FollowupPlan) -> Result<String, Kind> {
         let mut data = serde_json::json!(["followup.v1", self, r.plan, r.execution]);
+        // v1 clients discard extensions. The owner separately binds the entire
+        // selection, including approval, to the single-use preview ticket.
+        data[3].as_object_mut().ok_or(Kind::Unsupported)?.remove("effective");
         data.sort_all_objects();
         Ok(text_hash(&serde_json::to_string(&data).map_err(|_| Kind::Unsupported)?))
     }

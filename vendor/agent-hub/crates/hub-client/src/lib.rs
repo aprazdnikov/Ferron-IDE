@@ -488,17 +488,28 @@ impl<R: BufRead, W: Write> Client<R, W> {
             if msg.get("error").is_some() {
                 return Err(Error::Remote(serde_json::from_value::<Failure>(msg)?.error));
             }
-            if matches!(
-                M::NAME,
-                "tasks.preview"
-                    | "handoff.preview"
-                    | "review.preview"
-                    | "templates.preview"
-                    | "opinion.preview"
-            ) && self
-                .welcome
-                .as_ref()
-                .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
+            let context = M::NAME == "tasks.preview"
+                && (M::CAPABILITY == "context" || M::CAPABILITY.starts_with("context."));
+            if context
+                && msg.pointer("/result/context/target/mode").is_some_and(|v| v == "isolated")
+                && (!self.welcome.as_ref().is_some_and(|h| {
+                    h.capabilities.iter().any(|c| c == "execution.isolated.source_readonly")
+                }) || msg
+                    .pointer("/result/context/access/source_protection")
+                    .is_none_or(|v| v != "os_readonly")
+                    || !hub_protocol::effective::matches_plan(&msg["result"]))
+            {
+                return Err(Kind::Unavailable.into());
+            }
+            if (context
+                || matches!(
+                    M::NAME,
+                    "handoff.preview" | "review.preview" | "templates.preview" | "opinion.preview"
+                ))
+                && self
+                    .welcome
+                    .as_ref()
+                    .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
                 && !hub_protocol::effective::matches_plan(&msg["result"])
             {
                 return Err(Kind::StaleResult.into());
