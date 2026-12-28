@@ -1319,8 +1319,15 @@ mod tests {
     }
     #[test]
     fn ssh_indicators_require_matching_catalog_and_task() -> Result<()> {
+        let absolute = |path: &str| {
+            if cfg!(windows) {
+                format!("C:{path}")
+            } else {
+                path.to_owned()
+            }
+        };
         let mut catalog: Catalog = serde_json::from_value(
-            serde_json::json!({"project_id":"A","task_id":null,"revision":null,"rules_revision":"1","mode":null,"allowed_actions":[],"repositories":[{"repository_id":"one","root":"/work/a","worktree":null,"branch":null,"base_sha":null,"read_only":false,"complete":true,"checks":[],"changes":[]}]}),
+            serde_json::json!({"project_id":"A","task_id":null,"revision":null,"rules_revision":"1","mode":null,"allowed_actions":[],"repositories":[{"repository_id":"one","root":absolute("/work/a"),"worktree":null,"branch":null,"base_sha":null,"read_only":false,"complete":true,"checks":[],"changes":[]}]}),
         )?;
         let mut attached = catalog.clone();
         attached.task_id = Some("7".into());
@@ -1328,7 +1335,7 @@ mod tests {
             .repositories
             .first_mut()
             .context("missing repository")?;
-        repo.worktree = Some("/copies/a".into());
+        repo.worktree = Some(absolute("/copies/a"));
         let repo = repo.clone();
         let mut state = State {
             sample: None,
@@ -1340,15 +1347,16 @@ mod tests {
             catalog: Some(catalog.clone()),
             attached: Some(attached),
         };
-        let parent = Path::new("/work");
+        let work = absolute("/work");
+        let parent = Path::new(&work);
         assert!(state.ssh_copy_confirmed(parent, "7", &repo));
         assert!(!state.ssh_copy_confirmed(parent, "8", &repo));
-        assert!(!state.ssh_copy_confirmed(Path::new("/other"), "7", &repo));
+        assert!(!state.ssh_copy_confirmed(Path::new(&absolute("/other")), "7", &repo));
         catalog
             .repositories
             .first_mut()
             .context("missing repository")?
-            .root = "/work/b".into();
+            .root = absolute("/work/b");
         state.catalog = Some(catalog);
         assert!(!state.ssh_copy_confirmed(parent, "7", &repo));
         Ok(())

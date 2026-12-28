@@ -3069,7 +3069,11 @@ impl Render for Board {
                         let revision = choice.rules.rules_revision.0;
                         body = body
                             .child(Label::new(label("Choose an agent")))
-                            .child(Label::new(format!("#{} · {}", revision, choice.rules.text)));
+                            .child(Label::new(creation_rules_label(
+                                revision,
+                                &choice.rules.text,
+                                matches!(UiLanguage::current(cx), UiLanguage::Russian),
+                            )));
                         for (index, agent) in choice.agents.iter().enumerate() {
                             let selected =
                                 self.chosen_agent
@@ -3489,10 +3493,42 @@ impl Render for Board {
     }
 }
 
+fn creation_rules_label(revision: u64, text: &str, russian: bool) -> String {
+    let title = if russian {
+        format!("Правила проекта · редакция #{revision}")
+    } else {
+        format!("Project rules · revision #{revision}")
+    };
+    if text.trim().is_empty() {
+        title
+    } else {
+        format!("{title} · {text}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn creation_rules_show_the_revision_even_without_text() {
+        for (russian, title) in [
+            (true, "Правила проекта · редакция"),
+            (false, "Project rules · revision"),
+        ] {
+            for empty in ["", "  "] {
+                assert_eq!(
+                    creation_rules_label(0, empty, russian),
+                    format!("{title} #0")
+                );
+            }
+            assert_eq!(
+                creation_rules_label(17, "First\nВторое", russian),
+                format!("{title} #17 · First\nВторое")
+            );
+        }
+    }
 
     #[test]
     fn wait_reason_never_discloses_hidden_or_unrelated_tasks() -> anyhow::Result<()> {

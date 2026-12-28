@@ -611,10 +611,9 @@ mod tests {
 
     fn open(chat: &Chat, method: &str) -> Result<()> {
         let request = json!({"method":method,"id":2,"params":{"cwd":chat.root,"sessionId":"s","mcpServers":[{"name":"foreign"}],"additionalDirectories":["/other"]}});
-        let wrong = request
-            .to_string()
-            .replace(chat.root.to_str().context("root")?, "/other");
-        assert!(chat.outgoing(&wrong).is_err());
+        let mut wrong = request.clone();
+        wrong["params"]["cwd"] = json!(chat.root.join("other"));
+        assert!(chat.outgoing(&wrong.to_string()).is_err());
         let sent: Value = serde_json::from_str(&chat.outgoing(&request.to_string())?)?;
         assert_eq!(sent["params"]["mcpServers"], json!([]));
         assert!(sent["params"].get("additionalDirectories").is_none());
@@ -650,11 +649,17 @@ mod tests {
             plan["params"]["sessionId"] = "s".into();
             plan["params"]["_meta"]["hub"]["run"] = json!(run);
             plan["params"]["_meta"]["hub"]["prompt"] = "fix".into();
+            let cli = if cfg!(windows) {
+                plan["params"]["_meta"]["hub"]["execution"]["cli"] = json!("C:/usr/bin/codex.exe");
+                "C:/usr/bin/codex.exe"
+            } else {
+                "/usr/bin/codex"
+            };
             let rendered: Value = serde_json::from_str(&chat.presented(&plan.to_string())?)?;
             let title = rendered["params"]["toolCall"]["title"]
                 .as_str()
                 .context("missing title")?;
-            for expected in ["fix", "/usr/bin/codex", "provider", "Network · Yes"] {
+            for expected in ["fix", cli, "provider", "Network · Yes"] {
                 assert!(title.contains(expected));
             }
             assert!(chat.can_cancel());
@@ -817,11 +822,16 @@ mod tests {
         let mut request: Value = serde_json::from_str(&permission)?;
         let command = format!("echo {}\nend", "текст ".repeat(600));
         request["params"]["_meta"]["hub"]["command"] = json!(command);
-        request["params"]["_meta"]["hub"]["cwd"] = json!("/tmp/корень проекта");
+        let cwd = if cfg!(windows) {
+            "C:/tmp/корень проекта"
+        } else {
+            "/tmp/корень проекта"
+        };
+        request["params"]["_meta"]["hub"]["cwd"] = json!(cwd);
         let shown: Value = serde_json::from_str(&chat.presented(&request.to_string())?)?;
         assert_eq!(
             shown["params"]["toolCall"]["content"][0]["content"]["text"],
-            format!("Working directory · /tmp/корень проекта\nCommand · {command}")
+            format!("Working directory · {cwd}\nCommand · {command}")
         );
         let completed = json!({"method":"session/update","params":{"sessionId":"s","_meta":meta,"update":{"sessionUpdate":"tool_call_update","toolCallId":"r","status":"completed"}}});
         chat.incoming(&completed.to_string())?;
