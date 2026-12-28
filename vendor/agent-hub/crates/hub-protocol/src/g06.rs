@@ -14,7 +14,25 @@ macro_rules! record {
  pub struct $name {$(pub $field:$ty),*}
  };
 }
-record!(Execution {mode:Option<String>,effort:Option<String>,agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>,workspace:String,source_writable:bool});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Execution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Published schemas are immutable. IPC 1.9 extensions have a separate schema.
+    #[schemars(skip)]
+    pub effective: Option<crate::effective::Effective>,
+    pub mode: Option<String>,
+    pub effort: Option<String>,
+    pub agent: String,
+    pub cli: String,
+    pub model: Option<String>,
+    pub policy: String,
+    pub approval: String,
+    pub network: bool,
+    pub checks: Vec<String>,
+    pub workspace: String,
+    pub source_writable: bool,
+}
+
 record!(Template {template_id:String,title:String,backend:String,options:TaskOptions,instruction:String,git_mode:String,verification:bool,reviewer:Option<String>});
 record!(Version {template_id:String,revision:Counter,template:Option<Template>,builtin:bool});
 record!(List { project_id: ProjectId });

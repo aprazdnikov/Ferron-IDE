@@ -44,15 +44,31 @@ pub fn data_dir() -> io::Result<PathBuf> {
 pub fn identity(path: &Path) -> io::Result<(u64, u64)> {
     file_identity(&open_path(path)?)
 }
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_program(home: &Path) -> io::Result<PathBuf> {
+    let relative = "Applications/agent-hub.app";
+    let executable = "Contents/MacOS/agent-hub";
+    let applications = home.join("Applications");
+    let bundle = home.join(relative);
+    if present(&applications)? {
+        require(applications.symlink_metadata()?.is_dir())?;
+        if present(&bundle)? {
+            for dir in [&bundle, &bundle.join("Contents"), &bundle.join("Contents/MacOS")] {
+                require(dir.symlink_metadata().map_err(|_| deny())?.is_dir())?;
+            }
+            let program = bundle.join(executable);
+            require(program.symlink_metadata().map_err(|_| deny())?.is_file())?;
+            return Ok(program);
+        }
+    }
+    Ok(Path::new("/").join(relative).join(executable))
+}
+
 pub fn connect(data: &Path, timeout: Duration) -> io::Result<Option<Stream>> {
     #[cfg(target_os = "linux")]
     let path = PathBuf::from("/usr/bin/agent-hub");
     #[cfg(target_os = "macos")]
-    let path = {
-        let relative = "Applications/agent-hub.app/Contents/MacOS/agent-hub";
-        let user = directories::BaseDirs::new().ok_or_else(deny)?.home_dir().join(relative);
-        if user.try_exists()? { user } else { Path::new("/").join(relative) }
-    };
+    let path = mac_program(directories::BaseDirs::new().ok_or_else(deny)?.home_dir())?;
     #[cfg(windows)]
     let path = directories::BaseDirs::new()
         .ok_or_else(deny)?
@@ -274,6 +290,24 @@ mod tests {
         fs::{PermissionsExt, symlink},
         net::UnixListener,
     };
+    #[test]
+    fn mac_user_bundle_blocks_fallback_even_if_incomplete() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let relative = "Applications/agent-hub.app/Contents/MacOS/agent-hub";
+        let bundle = home.path().join("Applications/agent-hub.app");
+        assert_eq!(mac_program(home.path())?, Path::new("/").join(relative));
+        std::fs::create_dir_all(&bundle)?;
+        assert!(mac_program(home.path()).is_err());
+        let program = home.path().join(relative);
+        std::fs::create_dir_all(bundle.join("Contents/MacOS"))?;
+        symlink("missing", &program)?;
+        assert!(mac_program(home.path()).is_err());
+        std::fs::remove_file(&program)?;
+        std::fs::write(&program, [])?;
+        assert_eq!(mac_program(home.path())?, program);
+        Ok(())
+    }
+
     #[test]
     fn permissions_and_clone_deadlines() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

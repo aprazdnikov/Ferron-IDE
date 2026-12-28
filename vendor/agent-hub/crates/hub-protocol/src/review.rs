@@ -96,7 +96,21 @@ scoped!(Report {checks:Vec<Check>,review:String});
 scoped!(File { artifact_id: String, offset: u32, limit: NonZeroU32 });
 scoped!(Chunk { artifact_id: String, offset: u32, total: u32, hex: String });
 scoped!(Preview {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>});
-record!(Execution {agent:String,cli:String,model:Option<String>,policy:String,approval:String,network:bool,checks:Vec<String>});
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Execution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Published schemas are immutable. IPC 1.9 extensions have a separate schema.
+    #[schemars(skip)]
+    pub effective: Option<crate::effective::Effective>,
+    pub agent: String,
+    pub cli: String,
+    pub model: Option<String>,
+    pub policy: String,
+    pub approval: String,
+    pub network: bool,
+    pub checks: Vec<String>,
+}
+
 scoped!(Plan {execution:Option<Execution>,expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,prompt:String,allowed_actions:Vec<String>});
 scoped!(Rework {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,operation_id:OperationId});
 scoped!(Accept { expected_revision: Counter, rules_revision: Counter, operation_id: OperationId });

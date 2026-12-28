@@ -488,6 +488,21 @@ impl<R: BufRead, W: Write> Client<R, W> {
             if msg.get("error").is_some() {
                 return Err(Error::Remote(serde_json::from_value::<Failure>(msg)?.error));
             }
+            if matches!(
+                M::NAME,
+                "tasks.preview"
+                    | "handoff.preview"
+                    | "review.preview"
+                    | "templates.preview"
+                    | "opinion.preview"
+            ) && self
+                .welcome
+                .as_ref()
+                .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
+                && !hub_protocol::effective::matches_plan(&msg["result"])
+            {
+                return Err(Kind::StaleResult.into());
+            }
             let mut reply: Reply<M::Output> = serde_json::from_value(msg)?;
             request.params.check(&reply.result)?;
             if reply.result.invalidates_view() {

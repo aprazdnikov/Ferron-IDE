@@ -110,7 +110,19 @@ impl Job {
     }
 
     pub async fn drain(&self) -> io::Result<()> {
+        self.drain_for(Duration::from_secs(3)).await
+    }
+
+    async fn drain_for(&self, limit: Duration) -> io::Result<()> {
+        let deadline = tokio::time::Instant::now() + limit;
         while self.active()? != 0 {
+            if tokio::time::Instant::now() >= deadline {
+                self.cancel()?;
+                return Err(Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Job still active after termination",
+                ));
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         Ok(())

@@ -219,10 +219,30 @@ mod tests {
                     Err(Error::other("Test owner survived deadline"))
                 })?;
             }
+            Ok("sleep") => std::thread::sleep(Duration::from_secs(30)),
             Ok("target") => fs::write("executed", [])?,
             _ => {}
         }
         Ok(())
+    }
+
+    #[test]
+    fn drain_timeout_cancels_only_its_job() -> io::Result<()> {
+        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+            let profile = Job::anonymous()?;
+            let (a, mut first) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
+            let (b, mut other) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
+            let result = a.drain_for(Duration::from_millis(50)).await;
+            assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+            a.drain().await?;
+            assert!(first.try_wait()?.is_some());
+            assert!(other.try_wait()?.is_none());
+            assert_eq!(profile.active()?, 1);
+            b.cancel()?;
+            b.drain().await?;
+            assert_eq!(profile.active()?, 0);
+            Ok(())
+        })
     }
 
     #[test]
