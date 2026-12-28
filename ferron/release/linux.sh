@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 cd "$(dirname "$0")/../.."
 [[ $(uname -m) == x86_64 && $(uname -s) == Linux ]]
@@ -83,10 +84,14 @@ cp ferron/release/updater/public.der "$doc/update-key.der"
 cp assets/fonts/ibm-plex-sans/license.txt "$doc/IBM-Plex.txt"
 cp assets/fonts/lilex/OFL.txt "$doc/Lilex.txt"
 printf 'Ferron IDE %s\n%s\nopt-level=%s\n' "$version" "$(rustc --version)" "$CARGO_PROFILE_RELEASE_OPT_LEVEL" >"$doc/build.txt"
+# strip and cp may preserve source permissions even with a restrictive umask.
+find "$app" -type d -exec chmod 0755 {} +
+find "$prefix" -type f -exec chmod 0644 {} +
+chmod 0755 "$prefix/bin/ferron" "$prefix/bin/ferron-update" "$prefix/libexec/ferron-editor"
 cp -r "$doc" "$dist/notices"
 tarball "$app" usr "$dist/$name.tar.gz"
-touch "$doc/installed-by-dpkg"
-mkdir "$app/DEBIAN"
+install -m0644 /dev/null "$doc/installed-by-dpkg"
+mkdir -m0755 "$app/DEBIAN"
 cat >"$app/DEBIAN/control" <<EOF
 Package: ferron
 Version: $version
@@ -98,11 +103,12 @@ Depends: curl, ca-certificates, libc6, libgcc-s1, libstdc++6, libasound2t64, lib
 Recommends: mesa-vulkan-drivers, git
 Description: Ferron IDE based on Zed
 EOF
+chmod 0644 "$app/DEBIAN/control"
 dpkg-deb --root-owner-group -Zgzip -z1 --build "$app" "$dist/ferron_${version}_amd64.deb"
 rm -r "$app/DEBIAN"
 rm "$doc/installed-by-dpkg"
-cp "ferron/$id.desktop" "$app/"
-cp ferron/ferron.png "$app/$id.png"
+install -m0644 "ferron/$id.desktop" "$app/$id.desktop"
+install -m0644 ferron/ferron.png "$app/$id.png"
 cat >"$app/AppRun" <<'EOF'
 #!/bin/sh
 set -eu
@@ -114,7 +120,7 @@ EOF
 chmod 755 "$app/AppRun"
 image="$dist/$name.AppImage"
 cp "$runtime" "$image"
-mksquashfs "$app" "$stage/image" -noappend -all-root -comp zstd -no-progress
+mksquashfs "$app" "$stage/image" -noappend -all-root -processors 2 -comp zstd -no-progress
 cat "$stage/image" >>"$image"
 chmod 755 "$image"
 (cd "$dist" && sha256sum ./*.tar.gz ./*.deb ./*.AppImage notices/* >SHA256SUMS && sha256sum -c SHA256SUMS)
