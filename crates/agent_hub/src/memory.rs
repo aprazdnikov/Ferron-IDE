@@ -138,7 +138,7 @@ impl Directory {
             Arc::new(events)
         };
         let directory = Self {
-            path: path.to_owned(),
+            path: physical_path(path)?,
             identity,
             #[cfg(target_os = "linux")]
             changes,
@@ -152,8 +152,7 @@ impl Directory {
     }
 
     pub fn matches(&self, path: &Path) -> bool {
-        if self.path != path
-            || physical_path(path).is_err()
+        if !physical_path(path).is_ok_and(|resolved| resolved == self.path)
             || !same_file::Handle::from_path(path).is_ok_and(|current| current == *self.identity)
         {
             return false;

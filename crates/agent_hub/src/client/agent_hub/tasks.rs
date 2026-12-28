@@ -270,7 +270,7 @@ impl Command {
     }
 
     fn valid_for(&self, snapshot: &Snapshot) -> bool {
-        if (snapshot.creation.is_some() || !cfg!(target_os = "linux"))
+        if snapshot.creation.is_some()
             && !matches!(
                 self,
                 Self::Create(_)
@@ -335,6 +335,22 @@ impl Command {
                 });
         }
         let (id, revision, method, project) = match self {
+            Self::Create(value) | Self::CreateFromEditor(value) => {
+                return value.project_id == snapshot.view.project_id
+                    && snapshot.project.confirmed
+                    && snapshot.writable;
+            }
+            Self::Edit(value) => {
+                if snapshot.creation.is_some() && value.options.is_some() {
+                    return false;
+                }
+                (
+                    &value.task_id,
+                    value.expected_revision,
+                    "tasks.edit",
+                    &value.project_id,
+                )
+            }
             Self::Lookup(query) | Self::LookupCreation(query) => {
                 return query.project_id == snapshot.view.project_id;
             }
@@ -1537,6 +1553,29 @@ mod tests {
                 "active":[],"queue":[],"pending":[],"results":[]
             }))?,
         };
+        let edit = Command::Edit(Edit {
+            project_id: snapshot.view.project_id.clone(),
+            operation_id: OperationId(uuid::Uuid::new_v4()),
+            task_id: "6".into(),
+            expected_revision: Counter(2),
+            prompt: Some("updated".into()),
+            options: None,
+        });
+        assert!(!edit.valid_for(&snapshot));
+        let card = snapshot
+            .view
+            .tasks
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("card missing"))?;
+        card.allowed_actions.push("tasks.edit".into());
+        assert!(edit.valid_for(&snapshot));
+        snapshot
+            .view
+            .tasks
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("card missing"))?
+            .allowed_actions
+            .retain(|name| name != "tasks.edit");
         let lookup = Command::Lookup(OperationGet {
             project_id: ProjectId("old".into()),
             operation_id: OperationId(uuid::Uuid::new_v4()),

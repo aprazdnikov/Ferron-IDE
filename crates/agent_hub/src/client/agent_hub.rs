@@ -169,6 +169,13 @@ enum Transport {
 }
 
 impl Transport {
+    #[cfg(not(target_os = "linux"))]
+    fn current_profile(&self, shared: &Shared) -> bool {
+        let Self::Local(endpoint, _) = self;
+        !shared.profile_known
+            || hub_client::local::expected_profile(endpoint.profile_path())
+                .is_ok_and(|id| shared.bound_profile.as_ref() == Some(&id))
+    }
     fn is_remote(&self) -> bool {
         match self {
             Self::Local(..) => false,
@@ -411,6 +418,14 @@ impl Session {
     }
 
     pub fn profile_valid(&self) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        if !self
+            .shared
+            .lock()
+            .is_ok_and(|shared| self.endpoint.current_profile(&shared))
+        {
+            return false;
+        }
         self.endpoint.validate().is_ok()
     }
 
@@ -669,6 +684,10 @@ impl Worker {
     fn check(&self) -> Step<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(Phase::Disconnected);
+        }
+        #[cfg(not(target_os = "linux"))]
+        if !self.endpoint.current_profile(&*self.current()?) {
+            return Err(Phase::ProfileChanged);
         }
         if self.endpoint.validate().is_err() {
             return Err(Phase::ProfileChanged);
@@ -1002,6 +1021,8 @@ impl Worker {
                 })
                 .map_err(failure)?;
             if rules.project_id != project_id {
+                Self::revoke(&mut connection, project_id, binding_id)
+                    .map_err(|_| Phase::RevokeFailed)?;
                 return Err(Phase::ProjectMismatch);
             }
             Some(Arc::new(NativeCreation {

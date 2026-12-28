@@ -408,6 +408,74 @@ impl Capabilities {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn profile_must_be_outside_every_project_before_creation() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let parent = directory.path().canonicalize()?;
+    let root = parent.join("Project");
+    std::fs::create_dir(&root)?;
+    let roots = std::slice::from_ref(&root);
+    assert!(!outside_projects(&root.join("missing/profile"), roots));
+    assert!(outside_projects(&parent.join("profile"), roots));
+    assert!(!parent.join("profile").try_exists()?);
+    Ok(())
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn local_aliases_preserve_identity_and_never_grant_project_trust() -> Result<()> {
+    for unsafe_path in [
+        r"\\server\share\agent-hub.exe",
+        r"\\?\UNC\server\share\agent-hub.exe",
+        r"\\.\pipe\agent-hub",
+    ] {
+        assert!(discover(Some(Path::new(unsafe_path)), &[]).is_err());
+    }
+    let directory = tempfile::tempdir()?;
+    let canonical = directory.path().canonicalize()?;
+    let plain = PathBuf::from(
+        canonical
+            .to_str()
+            .and_then(|path| path.strip_prefix(r"\\?\"))
+            .context("Expected a verbatim drive path")?,
+    );
+    let pin = crate::memory::Directory::capture(&plain)?;
+    assert!(pin.matches(&canonical));
+    assert!(!outside_projects(&plain.join("profile"), &[canonical]));
+    let program = plain.join("agent-hub.exe");
+    std::fs::write(&program, b"not executed")?;
+    let selected = discover(Some(&program), &[])?;
+    std::fs::rename(&program, plain.join("old.exe"))?;
+    std::fs::write(&program, b"not executed")?;
+    assert!(selected.verify().is_err());
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", test))]
+#[test]
+fn mac_bundle_must_resolve_inside_its_own_tree() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let directory = tempfile::tempdir()?;
+    let base = directory
+        .path()
+        .canonicalize()?
+        .join("long application path ".repeat(6));
+    let bundle = base.join("agent-hub.app");
+    let program = bundle.join("Contents/MacOS/agent-hub");
+    std::fs::create_dir_all(program.parent().context("Missing bundle")?)?;
+    std::fs::write(&program, b"not executed")?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+    let selected = discover(Some(&bundle), &[])?;
+    assert_eq!(selected.path(), program);
+    let outside = base.join("outside");
+    std::fs::rename(&program, &outside)?;
+    symlink(outside, &program)?;
+    assert!(selected.verify().is_err());
+    assert!(discover(Some(&bundle), &[]).is_err());
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

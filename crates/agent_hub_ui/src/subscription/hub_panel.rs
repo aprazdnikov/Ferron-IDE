@@ -303,7 +303,9 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                     "enter" if this.decision_grant.is_focused(window) => {
                         this.request_write(AccessScope::WriteWithDecisions, window, cx)
                     }
-                    "enter" if this.message_grant.is_focused(window) => {
+                    "enter"
+                        if cfg!(target_os = "linux") && this.message_grant.is_focused(window) =>
+                    {
                         this.request_write(AccessScope::WriteWithMessages, window, cx)
                     }
                     "enter" if this.grant.is_focused(window) => {
@@ -372,80 +374,82 @@ pub fn register(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     })
     .detach();
 
-    workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
-        attach_selection(workspace, SelectionAction::Add, window, cx);
-    });
-    workspace.register_action(
-        |workspace, sources: &workspace::ferron::HubSources, window, cx| {
-            if enabled(cx)
-                && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
-            {
-                let sources = sources.clone();
-                window.defer(cx, move |window, cx| {
-                    panel.update(cx, |panel, cx| {
-                        panel.overview = false;
-                        panel.local_context_unavailable = panel.live.is_none()
-                            && panel.source.read(cx).project.read(cx).is_remote();
-                        if let Some((_, board)) = &panel.live {
-                            board.update(cx, |board, cx| {
-                                board.attach_sources(sources, window, cx);
-                                cx.notify();
-                            });
-                        }
-                        cx.notify();
-                    })
-                });
-            }
-        },
-    );
-    workspace.register_action(|workspace, _: &editor::ExplainCurrentLine, window, cx| {
-        if enabled(cx)
-            && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
-            && editor.update(cx, |editor, cx| editor.select_hub_source(false, window, cx))
-        {
-            attach_selection(workspace, SelectionAction::Explain, window, cx);
-        }
-    });
-    workspace.register_action(|workspace, _: &editor::ExplainCurrentSymbol, window, cx| {
-        if enabled(cx)
-            && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
-            && editor.update(cx, |editor, cx| editor.select_hub_source(true, window, cx))
-        {
-            attach_selection(workspace, SelectionAction::Explain, window, cx);
-        }
-    });
-    workspace.register_action(|workspace, _: &editor::ExplainSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::Explain, window, cx);
-    });
-    workspace.register_action(|workspace, _: &editor::FindErrorsInSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::FindErrors, window, cx);
-    });
-    workspace.register_action(|workspace, _: &editor::RefactorSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::Refactor, window, cx);
-    });
-    workspace.register_action(|workspace, _: &editor::TestSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::Test, window, cx);
-    });
-    workspace.register_action(|workspace, _: &editor::DocumentSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::Document, window, cx);
-    });
-    workspace.register_action(|workspace, _: &editor::ReviewSelection, window, cx| {
-        attach_selection(workspace, SelectionAction::Review, window, cx);
-    });
-    workspace.register_action(
-        |workspace, action: &agent_hub::client::acp::ShowTask, window, cx| {
-            if let Some(panel) = workspace.panel::<HubPanel>(cx)
-                && action.0.chat.check().is_ok()
-            {
-                workspace.focus_panel::<HubPanel>(window, cx);
-                if let Some((_, board)) = &panel.read(cx).live.clone() {
-                    board.update(cx, |board, cx| {
-                        board.show_chat_task(&action.0.chat, window, cx)
+    if cfg!(target_os = "linux") {
+        workspace.register_action(|workspace, _: &editor::AddSelectionToTask, window, cx| {
+            attach_selection(workspace, SelectionAction::Add, window, cx);
+        });
+        workspace.register_action(
+            |workspace, sources: &workspace::ferron::HubSources, window, cx| {
+                if enabled(cx)
+                    && let Some(panel) = workspace.focus_panel::<HubPanel>(window, cx)
+                {
+                    let sources = sources.clone();
+                    window.defer(cx, move |window, cx| {
+                        panel.update(cx, |panel, cx| {
+                            panel.overview = false;
+                            panel.local_context_unavailable = panel.live.is_none()
+                                && panel.source.read(cx).project.read(cx).is_remote();
+                            if let Some((_, board)) = &panel.live {
+                                board.update(cx, |board, cx| {
+                                    board.attach_sources(sources, window, cx);
+                                    cx.notify();
+                                });
+                            }
+                            cx.notify();
+                        })
                     });
                 }
+            },
+        );
+        workspace.register_action(|workspace, _: &editor::ExplainCurrentLine, window, cx| {
+            if enabled(cx)
+                && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
+                && editor.update(cx, |editor, cx| editor.select_hub_source(false, window, cx))
+            {
+                attach_selection(workspace, SelectionAction::Explain, window, cx);
             }
-        },
-    );
+        });
+        workspace.register_action(|workspace, _: &editor::ExplainCurrentSymbol, window, cx| {
+            if enabled(cx)
+                && let Some(editor) = workspace.active_item_as::<editor::Editor>(cx)
+                && editor.update(cx, |editor, cx| editor.select_hub_source(true, window, cx))
+            {
+                attach_selection(workspace, SelectionAction::Explain, window, cx);
+            }
+        });
+        workspace.register_action(|workspace, _: &editor::ExplainSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::Explain, window, cx);
+        });
+        workspace.register_action(|workspace, _: &editor::FindErrorsInSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::FindErrors, window, cx);
+        });
+        workspace.register_action(|workspace, _: &editor::RefactorSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::Refactor, window, cx);
+        });
+        workspace.register_action(|workspace, _: &editor::TestSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::Test, window, cx);
+        });
+        workspace.register_action(|workspace, _: &editor::DocumentSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::Document, window, cx);
+        });
+        workspace.register_action(|workspace, _: &editor::ReviewSelection, window, cx| {
+            attach_selection(workspace, SelectionAction::Review, window, cx);
+        });
+        workspace.register_action(
+            |workspace, action: &agent_hub::client::acp::ShowTask, window, cx| {
+                if let Some(panel) = workspace.panel::<HubPanel>(cx)
+                    && action.0.chat.check().is_ok()
+                {
+                    workspace.focus_panel::<HubPanel>(window, cx);
+                    if let Some((_, board)) = &panel.read(cx).live.clone() {
+                        board.update(cx, |board, cx| {
+                            board.show_chat_task(&action.0.chat, window, cx)
+                        });
+                    }
+                }
+            },
+        );
+    }
     workspace.register_action(|workspace, _: &TogglePanel, window, cx| {
         workspace.toggle_panel_focus::<HubPanel>(window, cx);
     });

@@ -423,7 +423,7 @@ impl Render for Diagnostics {
                         .color(Color::Warning),
                 );
             }
-            if caps.desktop_open {
+            if caps.desktop_open && (cfg!(target_os = "linux") || phase != Phase::DesktopRequired) {
                 actions = actions.child(
                     Button::new("open-hub-settings", label("Open Hub settings in Desktop"))
                         .tab_index(0isize)
