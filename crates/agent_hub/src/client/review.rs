@@ -315,6 +315,58 @@ pub(super) fn grant(
     Ok((resolved, grant.binding_id.context("Missing Hub binding")?))
 }
 
+#[derive(serde::Serialize)]
+pub enum ReadOnlyResult {
+    Git(Box<wire::Summary>),
+    Workspace {
+        task: String,
+        run: u32,
+        operation: OperationId,
+        text: String,
+    },
+}
+
+fn workspace_attempt(expected: &Attempt, attempts: &[Attempt]) -> Result<OperationId> {
+    let last = attempts.last().context("Missing Workspace attempt")?;
+    ensure!(
+        matches!(expected.state, RunState::Completed)
+            && matches!(last.state, RunState::Completed)
+            && last.task_id == expected.task_id
+            && last.run == expected.run
+            && last.operation_id == expected.operation_id,
+        ReviewIssue::ReadAgain
+    );
+    last.operation_id
+        .clone()
+        .context("Unconfirmed Workspace attempt")
+}
+
+#[test]
+fn workspace_requires_the_last_completed_confirmed_attempt() -> Result<()> {
+    let mut attempt = Attempt {
+        operation_id: Some(OperationId(Uuid::new_v4())),
+        task_id: "task".into(),
+        run: NonZeroU32::MIN,
+        step: NonZeroU32::MIN,
+        state: RunState::Completed,
+        retry_of: None,
+        rework_of: None,
+    };
+    let selected = attempt.clone();
+    assert!(workspace_attempt(&selected, std::slice::from_ref(&attempt)).is_ok());
+    attempt.run = NonZeroU32::new(2).context("run")?;
+    assert!(workspace_attempt(&selected, &[selected.clone(), attempt.clone()]).is_err());
+    attempt.run = selected.run;
+    attempt.state = RunState::Failed;
+    assert!(workspace_attempt(&selected, std::slice::from_ref(&attempt)).is_err());
+    attempt.state = RunState::Completed;
+    attempt.operation_id = Some(OperationId(Uuid::new_v4()));
+    assert!(workspace_attempt(&selected, std::slice::from_ref(&attempt)).is_err());
+    attempt.operation_id = None;
+    assert!(workspace_attempt(&attempt, std::slice::from_ref(&attempt)).is_err());
+    Ok(())
+}
+
 impl Session {
     #[cfg(feature = "git-ipc-test")]
     pub fn connect(home: &Path, root: &Path, valid: Arc<AtomicBool>) -> Result<Self> {
@@ -468,7 +520,7 @@ impl Session {
             && !self.endpoint.is_remote()
             && super::connection::restricted_execution(self.connection.welcome())
     }
-    fn checked_summary(&mut self, task: &str, run: u32) -> Result<wire::Summary> {
+    fn checked_summary(&mut self, task: &str, run: u32) -> Result<ReadOnlyResult> {
         ensure!(
             self.summary_only() && super::connection::summary_review(self.connection.welcome()),
             "Review unavailable"
@@ -484,8 +536,39 @@ impl Session {
                     .find(|attempt| attempt.task_id == task && attempt.run.get() == run)
             })
             .context("Unknown attempt")?
-            .operation_id
             .clone();
+        let detail = self
+            .connection
+            .client
+            .call(hub_protocol::GetTask {
+                project_id: self.project.clone(),
+                task_id: task.into(),
+            })
+            .map_err(review_error)?;
+        self.check()?;
+        ensure!(
+            detail.project_id == self.project && detail.task.opinion_of.is_none(),
+            ReviewIssue::ReadAgain
+        );
+        if detail.git_mode.as_deref() == Some("workspace") {
+            ensure!(detail.prepared.is_none(), ReviewIssue::ReadAgain);
+            let operation = workspace_attempt(&expected, &detail.attempts)?;
+            let text = detail
+                .workspace_result
+                .filter(|text| !text.trim().is_empty())
+                .context("Workspace result unavailable")?;
+            return Ok(ReadOnlyResult::Workspace {
+                task: task.into(),
+                run,
+                operation,
+                text,
+            });
+        }
+        ensure!(
+            matches!(detail.git_mode.as_deref(), Some("shared" | "isolated"))
+                && detail.workspace_result.is_none(),
+            ReviewIssue::ReadAgain
+        );
         let summary = self
             .connection
             .client
@@ -505,7 +588,8 @@ impl Session {
             summary.project_id == self.project
                 && summary.repository_id.as_ref() == Some(&self.repository)
                 && summary.allowed_actions.is_empty()
-                && summary.attempt.operation_id == expected
+                && summary.attempt.operation_id == expected.operation_id
+                && detail.git_mode.as_ref() == Some(&summary.mode)
                 && super::agent_hub::matches_root(
                     &checkout.project_root,
                     self.root.to_str().context("Invalid root")?
@@ -519,18 +603,26 @@ impl Session {
                     .is_some_and(|identity| identity_matches(copy, identity)),
             ReviewIssue::ReadAgain
         );
-        Ok(summary)
+        Ok(ReadOnlyResult::Git(Box::new(summary)))
     }
-    pub fn recheck_summary(&mut self, previous: &wire::Summary) -> Result<()> {
-        let fresh = self.checked_summary(&previous.task_id, previous.run.get())?;
+    pub fn recheck_summary(&mut self, previous: &ReadOnlyResult) -> Result<()> {
+        let (task, run) = match previous {
+            ReadOnlyResult::Git(summary) => (&summary.task_id, summary.run.get()),
+            ReadOnlyResult::Workspace { task, run, .. } => (task, *run),
+        };
+        let fresh = self.checked_summary(task, run)?;
         ensure!(
             serde_json::to_value(previous)? == serde_json::to_value(fresh)?,
             ReviewIssue::ReadAgain
         );
         Ok(())
     }
-    pub fn load_summary(&mut self, task: &str, run: u32) -> Result<wire::Summary> {
-        let summary = self.checked_summary(task, run)?;
+    pub fn load_summary(&mut self, task: &str, run: u32) -> Result<ReadOnlyResult> {
+        let result = self.checked_summary(task, run)?;
+        let ReadOnlyResult::Git(summary) = &result else {
+            self.recheck_summary(&result)?;
+            return Ok(result);
+        };
         let checkout = summary.checkout.as_ref().context("Missing checkout")?;
         let copy = Path::new(&checkout.worktree);
         let pin = crate::review::transfer::RegisteredCopy::capture(&self.root, copy)?;
@@ -540,9 +632,9 @@ impl Session {
             &checkout.branch,
             &checkout.head_sha,
         ))?;
-        self.recheck_summary(&summary)?;
+        self.recheck_summary(&result)?;
         ensure!(pin.matches(&self.root, copy), ReviewIssue::ReadAgain);
-        Ok(summary)
+        Ok(result)
     }
     pub fn load(&mut self, task: &str, run: u32) -> Result<ResultView> {
         ensure!(!self.summary_only(), "Read-only summary");

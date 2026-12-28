@@ -2,7 +2,7 @@ use super::*;
 use agent_hub::client::connection::Endpoint;
 #[cfg(feature = "git-context-test")]
 use agent_hub::client::review::Stage;
-use agent_hub::client::review::{ReviewIssue, RunState, readable};
+use agent_hub::client::review::{ReadOnlyResult, ReviewIssue, RunState, readable};
 use agent_hub::review::transfer::{RegisteredCopy, Transfer, supported_modes};
 use agent_hub::{
     client::review::{Confirmation, Pending, ResultView, Session, State, changed_lines, wire},
@@ -183,7 +183,7 @@ struct Live {
     valid: Arc<AtomicBool>,
     session: Option<Session>,
     runs: Vec<Run>,
-    summary: Option<Arc<wire::Summary>>,
+    summary: Option<Arc<ReadOnlyResult>>,
     saved: BTreeMap<Run, Arc<ResultView>>,
     selected: Option<Run>,
     compare: Option<Run>,
@@ -233,7 +233,7 @@ enum Action {
     Stage(Stage),
     Grant,
     Load(Run),
-    Recheck(Arc<wire::Summary>),
+    Recheck(Arc<ReadOnlyResult>),
     File(usize),
     Preview,
     Rework,
@@ -244,7 +244,7 @@ enum Response {
     #[cfg(feature = "git-context-test")]
     Stage(Option<Stage>, String),
     Connected,
-    Summary(Arc<wire::Summary>),
+    Summary(Arc<ReadOnlyResult>),
     Loaded(Arc<ResultView>, Option<RegisteredCopy>),
     File(String),
     Plan(Confirmation),
@@ -311,6 +311,34 @@ impl Live {
             })
             .collect()
     }
+    fn show_summary(&mut self, summary: Arc<ReadOnlyResult>, cx: &mut Context<Self>) {
+        let displayed = Arc::downgrade(&summary);
+        self.summary = Some(summary);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(3))
+                .await;
+            if let Some(summary) = displayed.upgrade() {
+                this.update(cx, |this, cx| {
+                    if this
+                        .summary
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &summary))
+                    {
+                        if !this.permitted(cx) || !this.directory_matches() {
+                            this.clear_projection();
+                            cx.notify();
+                        } else {
+                            this.dispatch(Action::Recheck(summary), cx);
+                        }
+                    }
+                })
+                .log_err();
+            }
+        })
+        .detach();
+    }
+
     fn dispatch(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.busy || !self.directory_matches() || !self.permitted(cx) {
             return;
@@ -519,7 +547,10 @@ impl Live {
                     cx.notify();
                     return;
                 }
-                if result.is_err(){this.summary=None;} this.session = session;
+                if result.is_err() {
+                    this.summary = None;
+                }
+                this.session = session;
                 this.message = "";
                 match result {
                     #[cfg(feature="git-context-test")]
@@ -541,18 +572,7 @@ if this.runs.is_empty()
                             this.stage = Some(Stage::Inspect);
                         }
                     }
-                    Ok(Response::Summary(summary))=>{
-                        this.summary=Some(summary.clone());
-                        cx.spawn(async move |this,cx|{
-                            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
-                            this.update(cx,|this,cx|{
-                                if this.summary.as_ref().is_some_and(|active|Arc::ptr_eq(active,&summary)){
-                                    if !this.permitted(cx)|| !this.directory_matches(){this.clear_projection();cx.notify();}
-                                    else {this.dispatch(Action::Recheck(summary),cx);}
-                                }
-                            }).log_err();
-                        }).detach();
-                    }
+                    Ok(Response::Summary(summary)) => this.show_summary(summary, cx),
                     Ok(Response::Loaded(view, registration)) => {
                         this.detail.clear();
                         #[cfg(feature="git-context-test")]
@@ -741,7 +761,25 @@ impl Render for Live {
                 ),
             );
         }
-        if let Some(summary) = &self.summary
+        if let Some(ReadOnlyResult::Workspace {
+            task,
+            run,
+            operation,
+            text,
+        }) = self.summary.as_deref()
+        {
+            let title = if matches!(language, UiLanguage::Russian) {
+                "Результат Workspace · Только чтение"
+            } else {
+                "Workspace result · Read only"
+            };
+            return view.child(
+                div()
+                    .text_sm()
+                    .child(format!("{title}\n{task} #{run} · {}\n{text}", operation.0)),
+            );
+        }
+        if let Some(ReadOnlyResult::Git(summary)) = self.summary.as_deref()
             && let Some(checkout) = &summary.checkout
         {
             let (title, branch, base) = if matches!(language, UiLanguage::Russian) {
