@@ -911,6 +911,9 @@ pub struct PreparedCheckout {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GetTaskReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub opinion_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<PreparedCheckout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
@@ -928,12 +931,16 @@ pub struct GetTaskReply {
 impl GetTaskReply {
     fn matches_task(&self, id: &str) -> bool {
         self.task.task_id == id
+            && self
+                .opinion_result
+                .as_ref()
+                .is_none_or(|v| self.task.opinion_of.is_some() && !v.trim().is_empty())
             && self.attempts.iter().all(|a| a.task_id == id)
             && self.prepared.as_ref().is_none_or(|p| {
                 p.task_id == id
                     && p.revision.0 == self.task.revision.0
                     && !p.repository_id.is_empty()
-                    && p.actual_root.starts_with('/')
+                    && review::checkout_path(&p.actual_root)
                     && !p.branch.trim().is_empty()
                     && git::sha(&p.sha)
                     && matches!(p.mode.as_str(), "shared" | "isolated")

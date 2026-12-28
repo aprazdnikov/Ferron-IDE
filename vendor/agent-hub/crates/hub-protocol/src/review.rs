@@ -181,7 +181,7 @@ impl Checkout {
     }
 }
 
-fn checkout_path(p: &str) -> bool {
+pub(crate) fn checkout_path(p: &str) -> bool {
     if p.chars().any(char::is_control) {
         return false;
     }

@@ -248,6 +248,14 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn supports<M: Method>(&self) -> Result<()> {
         let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::CAPABILITY == "execution.second_opinion"
+            && (hello.version != "1.9"
+                || !hello.capabilities.iter().any(|c| c == "handoff")
+                || !hello.capabilities.iter().any(|c| c == M::CAPABILITY)
+                || hello.capabilities.iter().any(|c| c == "remote"))
+        {
+            return Err(Kind::Unsupported.into());
+        }
         if matches!(M::NAME, "access.session" | "templates.receipt" | "automation.receipt")
             && (hello.version != "1.9" || !hello.capabilities.iter().any(|c| c == M::NAME))
         {

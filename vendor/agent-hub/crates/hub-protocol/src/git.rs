@@ -108,7 +108,8 @@ method!(
         && q.expected_revision.0 == r.expected_revision.0
         && q.rules_revision.0 == r.rules_revision.0
         && !r.preview_id.is_empty()
-        && !r.actual_root.is_empty()
+        && super::review::checkout_path(&r.actual_root)
+        && super::review::checkout_path(&r.execution_dir)
         && !r.repository_id.is_empty()
         && !r.base.remote.is_empty()
         && !r.base.branch.is_empty()
@@ -127,7 +128,11 @@ method!(
             Mode::Isolated =>
                 !r.may_switch_shared_branch
                     && r.execution_dir
-                        == format!("{}/.agent-hub-worktrees/{}", r.actual_root, q.task_id),
+                        == if r.actual_root.starts_with('/') {
+                            format!("{}/.agent-hub-worktrees/{}", r.actual_root, q.task_id)
+                        } else {
+                            format!(r"{}\.agent-hub-worktrees\{}", r.actual_root, q.task_id)
+                        },
         }
 );
 fn accepted(id: &OperationId, r: &Accepted) -> bool {

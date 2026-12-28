@@ -90,6 +90,11 @@ pub trait Call: Method {
     fn authorize(&self, session: Option<&Session>) -> Result<(), Kind> {
         let id = self.project().ok_or(Kind::WrongProject)?;
         let grant = session.ok_or(Kind::AccessDenied)?;
+        if Self::CAPABILITY == "execution.second_opinion" {
+            grant.require(id, "tasks.read")?;
+            grant.require(id, "tasks.write")?;
+            return grant.require(id, "handoff");
+        }
         if Self::NAME.starts_with("automation.") {
             grant.require(id, "tasks.read")?;
             grant.require(id, "automation.read")?;
@@ -460,6 +465,8 @@ impl Call for hub_protocol::g06::TemplatePreview {}
 impl Call for hub_protocol::g06::Preview {}
 impl Call for hub_protocol::g06::Assign {}
 impl Call for hub_protocol::g06::SecondOpinion {}
+impl Call for hub_protocol::g06::OpinionPreview {}
+impl Call for hub_protocol::g06::OpinionStart {}
 impl Call for hub_protocol::g07::Teams {}
 impl Call for hub_protocol::g07::PlanQuery {}
 impl Call for hub_protocol::g07::TeamPreview {}

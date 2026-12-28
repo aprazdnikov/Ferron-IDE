@@ -149,3 +149,160 @@ impl Method for TemplateReceipt {
         Ok(())
     }
 }
+
+/// Optional IPC 1.9. Creating an opinion card does not authorize running it.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpinionPreview {
+    pub project_id: ProjectId,
+    pub task_id: String,
+    pub opinion_of: String,
+    pub expected_revision: Counter,
+    pub rules_revision: Counter,
+}
+
+record!(OpinionPlan {
+    project_id: ProjectId,
+    task_id: String,
+    opinion_of: String,
+    backend: String,
+    prompt_sha256: String,
+    revision: Counter,
+    rules_revision: Counter,
+    preview_id: String,
+    prompt: String,
+    execution: Execution,
+    limitations: Vec<String>,
+    allowed_actions: Vec<String>
+});
+impl Response for OpinionPlan {}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpinionStart {
+    #[serde(flatten)]
+    pub preview: OpinionPreview,
+    pub preview_id: String,
+    pub operation_id: OperationId,
+}
+
+impl OpinionStart {
+    pub fn new(
+        preview: OpinionPreview,
+        plan: &OpinionPlan,
+        operation_id: OperationId,
+    ) -> Result<Self, Kind> {
+        preview.check(plan)?;
+        Ok(Self { preview, preview_id: plan.preview_id.clone(), operation_id })
+    }
+}
+
+impl Method for OpinionPreview {
+    type Output = OpinionPlan;
+    const NAME: &'static str = "opinion.preview";
+    const CAPABILITY: &'static str = "execution.second_opinion";
+    fn project(&self) -> Option<&ProjectId> {
+        Some(&self.project_id)
+    }
+    fn check(&self, r: &OpinionPlan) -> Result<(), Kind> {
+        self.project_id.check(&r.project_id)?;
+        let task_id = |id: &str| id.parse::<u64>().is_ok_and(|v| v > 0 && v.to_string() == id);
+        let e = &r.execution;
+        if r.task_id != self.task_id
+            || r.opinion_of != self.opinion_of
+            || r.task_id == r.opinion_of
+            || !task_id(&r.task_id)
+            || !task_id(&r.opinion_of)
+            || r.revision.0 != self.expected_revision.0
+            || r.rules_revision.0 != self.rules_revision.0
+            || r.allowed_actions != [OpinionStart::NAME]
+            || r.prompt.trim().is_empty()
+            || r.limitations.is_empty()
+            || r.limitations.iter().any(|s| s.trim().is_empty())
+            || !r
+                .preview_id
+                .strip_prefix("opinion.preview:")
+                .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+            || r.backend != e.agent
+            || r.prompt_sha256 != crate::context::text_hash(&r.prompt)
+            || e.agent.trim().is_empty()
+            || e.cli.trim().is_empty()
+            || e.policy != "configured"
+            || e.approval != "provider"
+            || e.workspace != "temporary"
+            || e.network
+            || e.source_writable
+            || !e.checks.is_empty()
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
+impl Method for OpinionStart {
+    type Output = Receipt;
+    const NAME: &'static str = "opinion.start";
+    const CAPABILITY: &'static str = OpinionPreview::CAPABILITY;
+    fn project(&self) -> Option<&ProjectId> {
+        self.preview.project()
+    }
+    fn check(&self, r: &Receipt) -> Result<(), Kind> {
+        self.preview.project_id.check(&r.project_id)?;
+        r.verify(&self.operation_id, Some(&self.preview.task_id), None)?;
+        if r.task.archived
+            || r.task.revision.0 <= self.preview.expected_revision.0
+            || r.task.opinion_of.as_ref() != Some(&self.preview.opinion_of)
+            || r.task.status == crate::TaskStatus::Unknown
+            || !r.active.as_ref().is_some_and(|a| {
+                a.role == "agent"
+                    && a.run.is_some_and(|v| v.get() == 1)
+                    && !a.run_token.0.is_empty()
+            })
+        {
+            return Err(Kind::StaleResult);
+        }
+        Ok(())
+    }
+}
+
+#[must_use]
+pub fn opinion_schemas() -> serde_json::Value {
+    serde_json::json!({"version":"1.9","methods":{"opinion.preview":schema::<OpinionPreview>(),"opinion.start":schema::<OpinionStart>()}})
+}
+
+#[test]
+fn opinion_consent_binds_origin_and_forbids_source_writes_and_network()
+-> Result<(), Box<dyn std::error::Error>> {
+    let q = OpinionPreview {
+        project_id: ProjectId("p".into()),
+        task_id: "2".into(),
+        opinion_of: "1".into(),
+        expected_revision: Counter(1),
+        rules_revision: Counter(0),
+    };
+    let p: OpinionPlan = serde_json::from_value(
+        serde_json::json!({"project_id":"p","task_id":"2","opinion_of":"1","revision":"1","rules_revision":"0","preview_id":"opinion.preview:7e2bb87e-503b-4c0b-ae28-4c208ad691b5","prompt":"text","backend":"codex","prompt_sha256":crate::context::text_hash("text"),"execution":{"agent":"codex","cli":"/cli","policy":"configured","approval":"provider","network":false,"checks":[],"workspace":"temporary","source_writable":false},"limitations":["offline"],"allowed_actions":["opinion.start"]}),
+    )?;
+    assert_eq!(q.check(&p), Ok(()));
+    let op = OperationId(uuid::Uuid::nil());
+    let Ok(start) = OpinionStart::new(q.clone(), &p, op) else {
+        return Err("valid plan rejected".into());
+    };
+    let mut params = serde_json::to_value(start)?;
+    let _: OpinionStart = serde_json::from_value(params.clone())?;
+    params["text"] = "other".into();
+    assert!(serde_json::from_value::<OpinionStart>(params).is_err());
+    let mut changed = p.clone();
+    changed.execution.network = true;
+    assert!(q.check(&changed).is_err());
+    changed = p.clone();
+    changed.execution.source_writable = true;
+    assert!(q.check(&changed).is_err());
+    changed = p.clone();
+    changed.opinion_of = "3".into();
+    assert!(q.check(&changed).is_err());
+    changed = p;
+    changed.allowed_actions.clear();
+    assert!(q.check(&changed).is_err());
+    Ok(())
+}

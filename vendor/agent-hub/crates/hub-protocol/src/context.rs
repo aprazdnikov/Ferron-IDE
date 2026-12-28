@@ -320,9 +320,10 @@ impl ContextPreview {
         } else {
             configured(&self.agent, &self.options)
                 && p.policy == "configured"
-                && c.access.get("cli").and_then(serde_json::Value::as_str).is_some_and(|s| {
-                    s.starts_with('/') && s.len() > 1 && !s.contains(char::is_control)
-                })
+                && c.access
+                    .get("cli")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| s.len() > 1 && super::review::checkout_path(s))
                 && (self.options.model.is_none() || p.model == self.options.model)
                 && configured(&self.agent, &c.options)
                 && c.options.mode.is_none()
@@ -366,7 +367,7 @@ impl ContextPreview {
             && c.options.model == p.model
             && c.options.effort.is_none()
             && c.matches_policy(offline)
-            && !t.actual_root.is_empty()
+            && super::review::checkout_path(&t.actual_root)
             && t.includes.is_none()
             && t.excludes == ["unsaved_buffers"]
             && p.last_run.is_none()
