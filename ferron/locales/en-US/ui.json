@@ -102,7 +102,6 @@
   "ui-hub-review-step": "Step",
   "ui-hub-review-compare": "Compare attempts",
   "ui-hub-review-rights": "Review requires task write access. Reading a snapshot does not approve any changes.",
-  "ui-hub-review-pass": "Check passed",
   "ui-hub-review-delta": "Run delta",
   "ui-hub-review-all": "All changes",
   "ui-hub-review-missing": "Snapshot data unavailable",
