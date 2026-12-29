@@ -4200,7 +4200,6 @@ mod tests {
     }
 
     #[gpui::test]
-    #[ignore]
     async fn test_joining_added_line_with_unmodified_line(cx: &mut gpui::TestAppContext) {
         use rope::Point;
         use unindent::Unindent as _;
@@ -4268,18 +4267,18 @@ mod tests {
 
         cx.run_until_parked();
 
-        assert_split_content(
-            &editor,
-            "
+        // The joined row starts in the replacement hunk, so recalculating the diff
+        // must not move it across the spacers for the remaining deleted lines.
+        let joined = "
             § <no file>
             § -----
             aaa
+            NEWeee
             § spacer
             § spacer
-            § spacer
-            NEWeee"
-                .unindent(),
-            "
+            § spacer"
+            .unindent();
+        let original = "
             § <no file>
             § -----
             aaa
@@ -4287,9 +4286,8 @@ mod tests {
             ccc
             ddd
             eee"
-            .unindent(),
-            &mut cx,
-        );
+        .unindent();
+        assert_split_content(&editor, joined.clone(), original.clone(), &mut cx);
 
         let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
         diff.update(cx, |diff, cx| {
@@ -4298,28 +4296,7 @@ mod tests {
 
         cx.run_until_parked();
 
-        assert_split_content(
-            &editor,
-            "
-            § <no file>
-            § -----
-            aaa
-            NEWeee
-            § spacer
-            § spacer
-            § spacer"
-                .unindent(),
-            "
-            § <no file>
-            § -----
-            aaa
-            bbb
-            ccc
-            ddd
-            eee"
-            .unindent(),
-            &mut cx,
-        );
+        assert_split_content(&editor, joined, original, &mut cx);
     }
 
     #[gpui::test]

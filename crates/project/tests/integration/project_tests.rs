@@ -20394,7 +20394,6 @@ async fn test_git_events_after_project_excludes_dot_git(cx: &mut gpui::TestAppCo
 }
 
 #[gpui::test]
-#[ignore]
 async fn test_git_status_postprocessing(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -20447,7 +20446,10 @@ async fn test_git_status_postprocessing(cx: &mut gpui::TestAppContext) {
                     worktree_status: StatusCode::Added
                 }
                 .into(),
-                diff_stat: None,
+                diff_stat: Some(DiffStat {
+                    added: 0,
+                    deleted: 0,
+                }),
                 staged_diff_stat: Some(DiffStat {
                     added: 0,
                     deleted: 0,
@@ -22300,7 +22302,6 @@ async fn test_bare_dot_git_changed_event_refreshes_git_state(cx: &mut gpui::Test
 }
 
 #[gpui::test]
-#[ignore]
 async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -22330,7 +22331,7 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
     git_add(".gitignore", &repo);
     git_commit("Initial commit", &repo);
 
-    let project = Project::test(RealFs::new(None, cx.executor()), [root_path], cx).await;
+    let project = Project::test(RealFs::new(None, cx.executor()), [], cx).await;
     let repository_updates = Arc::new(Mutex::new(Vec::new()));
     let project_events = Arc::new(Mutex::new(Vec::new()));
     project.update(cx, |project, cx| {
@@ -22341,6 +22342,29 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
             }
         })
         .detach();
+    });
+
+    // Project::test with a root can finish the initial scan before we subscribe.
+    let (tree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(root_path, true, cx)
+        })
+        .await
+        .expect("failed to open test worktree");
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
+    assert_eq!(
+        repository_updates.lock().drain(..).collect::<Vec<_>>(),
+        vec![
+            RepositoryEvent::HeadChanged,
+            RepositoryEvent::BranchListChanged
+        ],
+        "Initial scan of a clean repository"
+    );
+
+    project.update(cx, |_, cx| {
         let project_events = project_events.clone();
         cx.subscribe_self(move |_, e, _| {
             if let Event::WorktreeUpdatedEntries(_, updates) = e {
@@ -22355,13 +22379,15 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
         .detach();
     });
 
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
     tree.update(cx, |tree, cx| {
         tree.load_file(rel_path("project/target/debug/important_text.txt"), cx)
     })
     .await
     .unwrap();
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
     tree.update(cx, |tree, _| {
         assert_eq!(
             tree.entries(true, 0)
@@ -22369,7 +22395,7 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
                 .collect::<Vec<_>>(),
             vec![
                 (rel_path(""), false),
-                (rel_path("project/"), false),
+                (rel_path("project"), false),
                 (rel_path("project/.gitignore"), false),
                 (rel_path("project/src"), false),
                 (rel_path("project/src/main.rs"), false),
@@ -22380,10 +22406,9 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
         );
     });
 
-    assert_eq!(
-        repository_updates.lock().drain(..).collect::<Vec<_>>(),
-        vec![RepositoryEvent::StatusesChanged,],
-        "Initial worktree scan should produce a repo update event"
+    assert!(
+        repository_updates.lock().is_empty(),
+        "Opening an ignored file should leave the repository unchanged"
     );
     assert_eq!(
         project_events.lock().drain(..).collect::<Vec<_>>(),
@@ -22395,7 +22420,7 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
                 PathChange::Loaded
             ),
         ],
-        "Initial project changes should show that all not-ignored and all opened files are loaded"
+        "Opening an ignored file should load its previously unscanned subtree",
     );
 
     let deps_dir = work_dir.join("target").join("debug").join("deps");
@@ -22425,7 +22450,7 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
                 .collect::<Vec<_>>(),
             vec![
                 (rel_path(""), false),
-                (rel_path("project/"), false),
+                (rel_path("project"), false),
                 (rel_path("project/.gitignore"), false),
                 (rel_path("project/src"), false),
                 (rel_path("project/src/main.rs"), false),
@@ -22457,21 +22482,20 @@ async fn test_ignored_dirs_events(cx: &mut gpui::TestAppContext) {
     );
 }
 
-// todo(jk): turning this test off until we rework it in such a way so that it is not so susceptible
-// to different timings/ordering of events.
-#[ignore]
 #[gpui::test]
 async fn test_odd_events_for_ignored_dirs(
     executor: BackgroundExecutor,
     cx: &mut gpui::TestAppContext,
 ) {
     init_test(cx);
+    // The flush sentinel lives inside this repository and must not change its Git status.
+    const IGNORE_RULES: &str = "**/target/\n/fs-event-sentinel";
     let fs = FakeFs::new(executor);
     fs.insert_tree(
         path!("/root"),
         json!({
             ".git": {},
-            ".gitignore": "**/target/",
+            ".gitignore": IGNORE_RULES,
             "src": {
                 "main.rs": "fn main() {}",
             },
@@ -22487,12 +22511,12 @@ async fn test_odd_events_for_ignored_dirs(
     fs.set_head_and_index_for_repo(
         path!("/root/.git").as_ref(),
         &[
-            (".gitignore", "**/target/".into()),
+            (".gitignore", IGNORE_RULES.into()),
             ("src/main.rs", "fn main() {}".into()),
         ],
     );
 
-    let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
+    let project = Project::test(fs.clone(), [], cx).await;
     let repository_updates = Arc::new(Mutex::new(Vec::new()));
     let project_events = Arc::new(Mutex::new(Vec::new()));
     project.update(cx, |project, cx| {
@@ -22503,6 +22527,26 @@ async fn test_odd_events_for_ignored_dirs(
             }
         })
         .detach();
+    });
+
+    // Project::test with a root can finish the initial scan before we subscribe.
+    let (tree, _) = project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(path!("/root"), true, cx)
+        })
+        .await
+        .expect("failed to open test worktree");
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.run_until_parked();
+    assert_eq!(
+        repository_updates.lock().drain(..).collect::<Vec<_>>(),
+        vec![RepositoryEvent::HeadChanged],
+        "Initial scan of a clean repository"
+    );
+
+    project.update(cx, |_, cx| {
         let project_events = project_events.clone();
         cx.subscribe_self(move |_, e, _| {
             if let Event::WorktreeUpdatedEntries(_, updates) = e {
@@ -22517,7 +22561,6 @@ async fn test_odd_events_for_ignored_dirs(
         .detach();
     });
 
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
     tree.update(cx, |tree, cx| {
         tree.load_file(rel_path("target/debug/foo.txt"), cx)
     })
@@ -22546,14 +22589,9 @@ async fn test_odd_events_for_ignored_dirs(
         );
     });
 
-    assert_eq!(
-        repository_updates.lock().drain(..).collect::<Vec<_>>(),
-        vec![
-            RepositoryEvent::HeadChanged,
-            RepositoryEvent::StatusesChanged,
-            RepositoryEvent::StatusesChanged,
-        ],
-        "Initial worktree scan should produce a repo update event"
+    assert!(
+        repository_updates.lock().is_empty(),
+        "Opening an ignored file should leave the repository unchanged"
     );
     assert_eq!(
         project_events.lock().drain(..).collect::<Vec<_>>(),
@@ -22563,12 +22601,12 @@ async fn test_odd_events_for_ignored_dirs(
             ("target/debug/deps".to_string(), PathChange::Loaded),
             ("target/debug/foo.txt".to_string(), PathChange::Loaded),
         ],
-        "All non-ignored entries and all opened firs should be getting a project event",
+        "Opening an ignored file should load its previously unscanned subtree",
     );
 
     // Emulate a flycheck spawn: it emits a `INODE_META_MOD`-flagged FS event on target/debug/deps, then creates and removes temp files inside.
     // This may happen multiple times during a single flycheck, but once is enough for testing.
-    fs.emit_fs_event("/root/target/debug/deps", None);
+    fs.emit_fs_event(path!("/root/target/debug/deps"), None);
     tree.flush_fs_events(cx).await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
