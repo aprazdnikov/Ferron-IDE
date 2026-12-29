@@ -184,6 +184,13 @@ impl Session {
         let directory = endpoint.guard(root)?;
         ensure!(valid.load(Ordering::Acquire), "Access revoked");
         let mut connection = endpoint.extension(feature.name())?;
+        if feature == Feature::Chat {
+            ensure!(
+                !endpoint.is_remote()
+                    && super::connection::local_chat_supported(connection.welcome(), git),
+                "ACP unavailable"
+            );
+        }
         ensure!(
             !restricted_execution(connection.welcome())
                 || (feature == Feature::Handoff
@@ -393,7 +400,10 @@ impl Session {
         let current = active.next();
         ensure!(active.next().is_none(), "Ambiguous run");
         if let Some(saved) = &resume {
-            ensure!(saved.matches(id, &self.root), "Wrong chat project");
+            ensure!(
+                saved.matches(id, &self.root) && saved.link.project_id == self.project.project_id.0,
+                "Wrong chat project"
+            );
         }
         ensure!(!self.endpoint.is_remote(), "Local chat required");
         let store =
@@ -479,9 +489,11 @@ impl Session {
             prompt,
             self.valid.clone(),
         )?;
-        chat.profile = Some(crate::memory::Directory::capture(
-            &Endpoint::working_profile().context("Profile unavailable")?,
-        )?);
+        let profile = Endpoint::working_profile().context("Profile unavailable")?;
+        ensure!(profile == self.endpoint.profile_path(), "Profile changed");
+        chat.profile = Some(crate::memory::Directory::capture(&profile)?);
+        self.check(Feature::Chat)?;
+        chat.check()?;
         if resume.is_none()
             && let Some((session, run)) = recovered
         {

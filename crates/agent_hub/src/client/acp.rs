@@ -172,6 +172,13 @@ impl Chat {
             self.valid.load(Ordering::Acquire) && self.directory.matches(&self.root),
             "Chat access expired"
         );
+        if let Some(profile) = &self.profile {
+            ensure!(
+                super::connection::Endpoint::working_profile()
+                    .is_some_and(|path| profile.matches(&path)),
+                "Chat profile changed"
+            );
+        }
         Ok(())
     }
 
@@ -712,6 +719,18 @@ mod tests {
             Arc::new(AtomicBool::new(true)),
         )?;
         Ok((directory, chat))
+    }
+
+    #[test]
+    fn replaced_profile_denies_resume_and_frames() -> Result<()> {
+        let (_directory, mut chat) = chat()?;
+        let other = tempfile::tempdir()?;
+        chat.profile = Some(Directory::capture(&other.path().canonicalize()?)?);
+        let saved = chat.restored("s".into(), Some(1), None);
+        assert!(!saved.matches("7", &chat.root));
+        assert!(chat.outgoing(r#"{"method":"initialize","id":1}"#).is_err());
+        assert!(chat.incoming(r#"{"id":1,"result":{}}"#).is_err());
+        Ok(())
     }
 
     #[test]

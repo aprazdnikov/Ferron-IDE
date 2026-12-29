@@ -253,6 +253,10 @@ impl RootGuard for super::ssh::Location {
         self.matches(path)
     }
 }
+fn exact_grant(grant: &hub_protocol::Access, actions: &[String]) -> bool {
+    grant.state == AccessState::Granted && grant.actions == actions
+}
+
 pub(super) fn grant(
     connection: &mut Connection,
     root: &Path,
@@ -299,10 +303,7 @@ pub(super) fn grant(
         }
         std::thread::sleep(Duration::from_millis(150));
     };
-    ensure!(
-        grant.state == AccessState::Granted && grant.actions == actions,
-        "Access denied"
-    );
+    ensure!(exact_grant(&grant, &actions), "Access denied");
     let resolved = client
         .call(Resolve { root: path.clone() })
         .map_err(failure)?;
@@ -318,13 +319,63 @@ pub(super) fn grant(
 
 #[derive(serde::Serialize)]
 pub enum ReadOnlyResult {
-    Git(Box<wire::Summary>),
+    Git(Box<wire::Summary>, Option<Box<SnapshotDetails>>),
     Workspace {
         task: String,
         run: u32,
         operation: OperationId,
         text: String,
     },
+}
+
+#[derive(serde::Serialize)]
+pub struct SnapshotDetails {
+    pub delta: wire::Patch,
+    pub all: wire::Patch,
+    pub report: wire::Report,
+}
+
+fn snapshot_supported(hello: &hub_protocol::Welcome, mode: &str) -> bool {
+    mode == "shared"
+        && super::connection::summary_review(hello)
+        && ["review.snapshot.read", "execution.shared"]
+            .iter()
+            .all(|required| hello.capabilities.iter().any(|name| name == required))
+}
+
+fn read_snapshot<R: std::io::BufRead, W: std::io::Write>(
+    client: &mut hub_client::Client<R, W>,
+    summary: &wire::Summary,
+    check: impl Fn() -> Result<()>,
+) -> Result<SnapshotDetails> {
+    check()?;
+    let delta = client
+        .call(address!(Diff,summary,scope:Scope::RunDelta))
+        .map_err(review_error)?;
+    ensure!(
+        delta.state == summary.run_delta
+            && delta.files.len() == summary.files.len()
+            && delta
+                .files
+                .iter()
+                .zip(&summary.files)
+                .all(|(actual, expected)| actual.path == expected.path
+                    && actual.old_path == expected.old_path
+                    && actual.binary == expected.binary
+                    && actual.status == expected.status),
+        ReviewIssue::ReadAgain
+    );
+    check()?;
+    let all = client
+        .call(address!(Diff,summary,scope:Scope::AllChanges))
+        .map_err(review_error)?;
+    ensure!(all.state == summary.all_changes, ReviewIssue::ReadAgain);
+    check()?;
+    let report = client
+        .call(address!(Checks, summary))
+        .map_err(review_error)?;
+    check()?;
+    Ok(SnapshotDetails { delta, all, report })
 }
 
 fn subscribe_for_selection<R: std::io::BufRead, W: std::io::Write>(
@@ -677,11 +728,31 @@ impl Session {
                     .is_some_and(|identity| identity_matches(copy, identity)),
             ReviewIssue::ReadAgain
         );
-        Ok(ReadOnlyResult::Git(Box::new(summary)))
+        let details = if snapshot_supported(self.connection.welcome(), &summary.mode) {
+            ensure!(expected.operation_id.is_some(), ReviewIssue::ReadAgain);
+            let identity = summary
+                .root_identity
+                .as_ref()
+                .context("Missing checkout identity")?;
+            let details = read_snapshot(&mut self.connection.client, &summary, || {
+                self.endpoint.validate()?;
+                ensure!(
+                    self.valid.load(Ordering::Acquire)
+                        && self.directory.matches(copy)
+                        && identity_matches(copy, identity),
+                    ReviewIssue::ReadAgain
+                );
+                Ok(())
+            })?;
+            Some(Box::new(details))
+        } else {
+            None
+        };
+        Ok(ReadOnlyResult::Git(Box::new(summary), details))
     }
     pub fn recheck_summary(&mut self, previous: &ReadOnlyResult) -> Result<()> {
         let (task, run) = match previous {
-            ReadOnlyResult::Git(summary) => (&summary.task_id, summary.run.get()),
+            ReadOnlyResult::Git(summary, _) => (&summary.task_id, summary.run.get()),
             ReadOnlyResult::Workspace { task, run, .. } => (task, *run),
         };
         let fresh = self.checked_summary(task, run)?;
@@ -696,7 +767,7 @@ impl Session {
         ensure!(self.summary_only(), "Review unavailable");
         subscribe_for_selection(&mut self.connection.client, &self.project, task, run)?;
         let result = self.checked_summary(task, run)?;
-        let ReadOnlyResult::Git(summary) = &result else {
+        let ReadOnlyResult::Git(summary, _) = &result else {
             self.recheck_summary(&result)?;
             return Ok(result);
         };
@@ -739,28 +810,15 @@ impl Session {
                 .is_none_or(|id| id == &self.repository),
             "Wrong result repository"
         );
-        let delta = self
-            .connection
-            .client
-            .call(address!(Diff,summary,scope:Scope::RunDelta))
-            .map_err(review_error)?;
-        self.check()?;
-        let all = self
-            .connection
-            .client
-            .call(address!(Diff,summary,scope:Scope::AllChanges))
-            .map_err(review_error)?;
-        ensure!(
-            delta.state == summary.run_delta && all.state == summary.all_changes,
-            "Changed snapshot"
-        );
-        self.check()?;
-        let report = self
-            .connection
-            .client
-            .call(address!(Checks, summary))
-            .map_err(review_error)?;
-        self.check()?;
+        let SnapshotDetails { delta, all, report } =
+            read_snapshot(&mut self.connection.client, &summary, || {
+                self.endpoint.validate()?;
+                ensure!(
+                    self.valid.load(Ordering::Acquire) && self.directory.matches(&self.root),
+                    "Review access changed"
+                );
+                Ok(())
+            })?;
         Ok(ResultView {
             summary,
             delta,
@@ -1553,4 +1611,153 @@ mod tests {
         assert!(!pending.matches(&receipt));
         Ok(())
     }
+}
+#[test]
+fn shared_snapshot_requires_each_capability_and_exact_rights() -> Result<()> {
+    use serde_json::json;
+    let mut hello = super::git_preview::working_hello();
+    hello.capabilities.extend(
+        [
+            "execution.workspace",
+            "execution.shared",
+            "review.snapshot.read",
+        ]
+        .map(String::from),
+    );
+    assert!(snapshot_supported(&hello, "shared"));
+    assert!(!snapshot_supported(&hello, "isolated"));
+    for missing in [
+        "review.snapshot.read",
+        "execution.shared",
+        "execution.workspace",
+        "review.checkout",
+        "git.context",
+        "access.session",
+        "tasks.read",
+        "tasks.write",
+        "git.prepare",
+        "review",
+    ] {
+        let mut old = hello.clone();
+        old.capabilities.retain(|name| name != missing);
+        assert!(!snapshot_supported(&old, "shared"), "{missing}");
+        if missing == "review.snapshot.read" {
+            assert!(super::connection::summary_review(&old));
+        }
+    }
+    let frames = include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/review.jsonl")
+        .lines()
+        .map(serde_json::from_str::<serde_json::Value>)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let answer = |id: &str| {
+        frames
+            .iter()
+            .find(|f| f["id"] == id && f.get("result").is_some())
+            .map(|f| f["result"].clone())
+            .context("Missing SDK fixture")
+    };
+    let mut summary = answer("501")?;
+    summary["mode"] = json!("shared");
+    summary["allowed_actions"] = json!([]);
+    let delta = answer("503")?;
+    let mut all = delta.clone();
+    all["scope"] = json!("all_changes");
+    all["state"] = summary["all_changes"].clone();
+    let actions = ["tasks.read", "tasks.write", "git.prepare", "review"]
+        .map(String::from)
+        .to_vec();
+    for case in [
+        "tasks.read",
+        "tasks.write",
+        "git.prepare",
+        "review",
+        "snapshot",
+        "attempt",
+        "scope",
+        "files",
+        "revoked",
+        "ok",
+    ] {
+        let mut rights = actions.clone();
+        rights.retain(|name| name != case);
+        let grant = json!({"request_id":"r","state":"granted","actions":rights,"project_id":"p1","binding_id":"b"});
+        let view = json!({"project_id":"p1","tasks":[],"active":[],"pending":[],"results":[summary["attempt"]],"queue":[],"cursor":{"epoch":"test","seq":"1"}});
+        let mut first = delta.clone();
+        let mut second = all.clone();
+        match case {
+            "files" => first["files"][0]["path"] = json!("replaced.py"),
+            "snapshot" => second["snapshot_id"] = json!("a".repeat(64)),
+            "attempt" => second["run"] = json!(2),
+            "scope" => second["scope"] = json!("run_delta"),
+            _ => {}
+        }
+        let mut input = Vec::new();
+        for (index, result) in [
+            json!(hello),
+            grant,
+            view,
+            summary.clone(),
+            first,
+            second,
+            answer("505")?,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            hub_protocol::write(
+                &mut input,
+                &json!({"jsonrpc":"2.0","id":(index+1).to_string(),"result":result}),
+            )?;
+        }
+        let mut output = Vec::new();
+        let mut client = hub_client::Client::new(input.as_slice(), &mut output);
+        client.hello_g08().map_err(failure)?;
+        let grant = client.request_session(AccessRequest {
+            root: "/project".into(),
+            actions: actions.clone(),
+            operation_id: OperationId(Uuid::new_v4()),
+        });
+        if rights != actions {
+            assert!(
+                !grant.is_ok_and(|reply| exact_grant(&reply, &actions)),
+                "{case}"
+            );
+            drop(client);
+            assert!(!String::from_utf8(output)?.contains("results."));
+            continue;
+        }
+        assert!(exact_grant(&grant.map_err(failure)?, &actions));
+        let project = ProjectId("p1".into());
+        client.subscribe(project.clone()).map_err(failure)?;
+        let saved = client
+            .call(wire::Get {
+                project_id: project,
+                task_id: "3".into(),
+                run: NonZeroU32::MIN,
+            })
+            .map_err(failure)?;
+        let checkpoint = std::cell::Cell::new(0);
+        let details = read_snapshot(&mut client, &saved, || {
+            checkpoint.set(checkpoint.get() + 1);
+            ensure!(case != "revoked" || checkpoint.get() < 2, "Access revoked");
+            Ok(())
+        });
+        assert_eq!(details.is_ok(), case == "ok", "{case}: {:?}", details.err());
+        drop(client);
+        let calls = String::from_utf8(output)?;
+        assert_eq!(
+            calls.matches("results.diff").count(),
+            if matches!(case, "revoked" | "files") {
+                1
+            } else {
+                2
+            }
+        );
+        assert_eq!(
+            calls.matches("results.checks").count(),
+            usize::from(case == "ok")
+        );
+        assert!(!calls.contains("review.accept") && !calls.contains("review.rework"));
+    }
+    Ok(())
 }

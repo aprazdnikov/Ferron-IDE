@@ -1308,7 +1308,7 @@ impl Worker {
                 &self.selection.canonical_root,
                 connection.welcome(),
             )),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             super::Transport::Ssh { profile, .. } => profile.get().map(|announced| {
                 let key = format!(
                     "{} {} {}",

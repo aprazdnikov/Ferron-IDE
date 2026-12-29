@@ -26,5 +26,5 @@ pub use transport::mock::{
     MockDelegate,
 };
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 pub use transport::ssh::ferron::HubSsh;

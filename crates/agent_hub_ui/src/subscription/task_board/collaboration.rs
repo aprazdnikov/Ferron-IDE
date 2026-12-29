@@ -215,6 +215,17 @@ impl Board {
             cx.notify();
         }
     }
+    fn chat_supported(&self, git: bool, cx: &App) -> bool {
+        let source = self.source.read(cx);
+        source.project.read(cx).is_local()
+            && source
+                .session
+                .as_ref()
+                .and_then(|session| session.state().welcome)
+                .is_some_and(|welcome| {
+                    agent_hub::client::connection::local_chat_supported(&welcome, git)
+                })
+    }
     fn can_start_fresh_chat(&self, snapshot: &Snapshot, git: bool, cx: &App) -> bool {
         let Some(card) = self.card(snapshot) else {
             return false;
@@ -237,21 +248,7 @@ impl Board {
                 .active
                 .iter()
                 .any(|active| active.task_id == card.task_id)
-            && self
-                .source
-                .read(cx)
-                .session
-                .as_ref()
-                .and_then(|session| session.state().welcome)
-                .is_some_and(|welcome| {
-                    let has =
-                        |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
-                    matches!(welcome.version.as_str(), "1.7" | "1.8" | "1.9")
-                        && ["tasks.read", "tasks.write", "interactions", "acp"]
-                            .into_iter()
-                            .all(has)
-                        && (!git || has("git.prepare"))
-                })
+            && self.chat_supported(git, cx)
     }
 
     pub(super) fn extension_buttons(
@@ -269,6 +266,9 @@ impl Board {
             (Feature::Chat, tr("ACP chat")),
             (Feature::Handoff, tr("Switch agent or get a second opinion")),
         ] {
+            if feature == Feature::Chat && !self.chat_supported(false, cx) {
+                continue;
+            }
             if snapshot.restricted_execution
                 && !(feature == Feature::Handoff
                     && snapshot.native_execution.second_opinion
@@ -330,7 +330,10 @@ impl Board {
                     window,
                     cx,
                 ));
-            if !snapshot.restricted_execution && feature != Feature::Templates {
+            if !snapshot.restricted_execution
+                && feature != Feature::Templates
+                && (feature != Feature::Chat || self.chat_supported(true, cx))
+            {
                 body = body.child(route.button(
                     Control::Collaborate(Click::GitAccess(feature)),
                     Button::new(
@@ -425,6 +428,11 @@ impl Board {
             other => other,
         };
         if let Click::Access(feature) | Click::GitAccess(feature) = action {
+            ensure!(
+                feature != Feature::Chat
+                    || self.chat_supported(matches!(action, Click::GitAccess(_)), cx),
+                "ACP unavailable"
+            );
             let language = UiLanguage::current(cx);
             let tr = |original: &'static str| language.translate(original);
             let id = if feature == Feature::Templates {

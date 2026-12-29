@@ -40,7 +40,7 @@ pub(super) type Notify = Arc<dyn Fn(&str, &[String]) + Send + Sync>;
 pub(super) struct Link {
     pub selection: Selection,
     pub profile: String,
-    pub command: Arc<dyn Fn() -> std::process::Command + Send + Sync>,
+    pub command: Arc<dyn Fn() -> Result<std::process::Command> + Send + Sync>,
     pub cancelled: Arc<AtomicBool>,
     pub notify: Notify,
 }
@@ -61,7 +61,7 @@ impl Link {
     }
     pub fn open(&self, write: bool) -> Result<Connection> {
         self.validate()?;
-        let mut connection = Connection::remote((self.command)(), self.cancelled.clone(), write)?;
+        let mut connection = Connection::remote((self.command)()?, self.cancelled.clone(), write)?;
         ensure!(
             connection.welcome().capabilities.contains(&self.profile),
             "SSH profile changed"
@@ -110,4 +110,104 @@ pub(super) fn checked_path(path: &Path) -> Result<&str> {
         "Invalid SSH path"
     );
     Ok(value)
+}
+
+pub(super) fn remote_profile(welcome: &hub_protocol::Welcome) -> Result<&str> {
+    let caps = &welcome.capabilities;
+    let mut profiles = caps
+        .iter()
+        .filter(|name| name.starts_with("remote.profile."));
+    let id = profiles.next().context("Missing SSH identity")?;
+    ensure!(
+        welcome.version == "1.9"
+            && caps.iter().any(|name| name == "remote")
+            && !caps.iter().any(|name| name.starts_with("local.profile.")
+                || matches!(name.as_str(), "acp" | "mcp" | "desktop.open"))
+            && profiles.next().is_none()
+            && id.strip_prefix("remote.profile.").is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            }),
+        "Invalid SSH identity"
+    );
+    Ok(id)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) enum Stream {
+    Local(hub_client::local::Stream),
+    Bridge(std::os::unix::net::UnixStream),
+}
+
+#[cfg(target_os = "macos")]
+impl Stream {
+    pub fn peer_pid(&self) -> u32 {
+        match self {
+            Self::Local(stream) => stream.peer_pid(),
+            Self::Bridge(_) => 0,
+        }
+    }
+
+    pub fn try_clone(&self) -> std::io::Result<Self> {
+        match self {
+            Self::Local(stream) => stream.try_clone().map(Self::Local),
+            Self::Bridge(stream) => stream.try_clone().map(Self::Bridge),
+        }
+    }
+
+    pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.set_read_timeout(timeout),
+            Self::Bridge(stream) => stream.set_read_timeout(timeout),
+        }
+    }
+
+    pub fn set_write_timeout(&self, timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.set_write_timeout(timeout),
+            Self::Bridge(stream) => stream.set_write_timeout(timeout),
+        }
+    }
+
+    pub fn readable(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
+        match self {
+            Self::Local(stream) => stream.readable(timeout),
+            Self::Bridge(stream) => {
+                use rustix::event::{PollFd, PollFlags, poll};
+                let mut sockets = [PollFd::new(stream, PollFlags::IN)];
+                let timeout = timeout
+                    .try_into()
+                    .map_err(|_| std::io::ErrorKind::InvalidInput)?;
+                Ok(poll(&mut sockets, Some(&timeout))? != 0)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::io::Read for Stream {
+    fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Local(stream) => stream.read(data),
+            Self::Bridge(stream) => stream.read(data),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::io::Write for Stream {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Local(stream) => stream.write(data),
+            Self::Bridge(stream) => stream.write(data),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Local(stream) => stream.flush(),
+            Self::Bridge(stream) => stream.flush(),
+        }
+    }
 }

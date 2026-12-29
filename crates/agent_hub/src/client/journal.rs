@@ -271,32 +271,12 @@ impl Store {
             }
         }
         let announced = if remote {
+            let id = super::ssh::remote_profile(welcome)?;
             ensure!(
-                welcome.version == "1.9"
-                    && welcome.capabilities.iter().any(|name| name == "remote")
-                    && !welcome
-                        .capabilities
-                        .iter()
-                        .any(|name| name.starts_with("local.profile.")),
-                "Wrong SSH peer"
-            );
-            let mut ids = welcome
-                .capabilities
-                .iter()
-                .filter(|value| value.starts_with("remote.profile."));
-            let id = ids.next().context("Missing SSH identity")?;
-            ensure!(
-                ids.next().is_none()
-                    && id.strip_prefix("remote.profile.").is_some_and(|value| {
-                        value.len() == 64
-                            && value
-                                .bytes()
-                                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-                    })
-                    && profile.to_str().is_some_and(|key| key.ends_with(id)),
+                profile.to_str().is_some_and(|key| key.ends_with(id)),
                 "SSH profile changed"
             );
-            Some(id.as_str())
+            Some(id)
         } else {
             g08::local_profile(welcome)
         };

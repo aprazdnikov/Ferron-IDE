@@ -1925,7 +1925,10 @@ impl Board {
     }
 }
 
-#[cfg(any(test, all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(
+    test,
+    any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")
+))]
 fn confirmed_remote_copy(project: &Resolved, reply: &WorktreesReply, path: &str) -> bool {
     let mut matching = reply
         .worktrees
@@ -2290,7 +2293,10 @@ impl Form<Control> for Board {
                 if !self.source.read(cx).project.read(cx).is_local() {
                     const UNAVAILABLE: &str = "The remote working copy is no longer confirmed. Check SSH access and refresh Working copies.";
                     self.message = Some(UNAVAILABLE);
-                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    #[cfg(any(
+                        all(target_os = "linux", target_arch = "x86_64"),
+                        target_os = "macos"
+                    ))]
                     if self
                         .copies
                         .iter()

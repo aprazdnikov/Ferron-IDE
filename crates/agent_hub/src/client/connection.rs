@@ -6,7 +6,7 @@ use crate::{
     protocol,
 };
 use anyhow::{Context, Result, bail, ensure};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use hub_client::local::Stream;
 use hub_protocol::{Kind, Welcome};
 #[cfg(target_os = "linux")]
@@ -35,6 +35,9 @@ use {
     crate::discovery::configure_isolated,
     std::{fs, process::Stdio},
 };
+
+#[cfg(target_os = "macos")]
+use super::ssh::Stream;
 
 const POLL: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -146,7 +149,7 @@ pub struct Connection {
 
 #[derive(Clone, Copy)]
 enum Negotiation {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Remote(bool),
     Current(bool),
     Read,
@@ -209,7 +212,7 @@ impl NativeExecution {
 }
 
 pub fn restricted_execution(welcome: &Welcome) -> bool {
-    !cfg!(target_os = "linux")
+    (!cfg!(target_os = "linux") && super::ssh::remote_profile(welcome).is_err())
         || (hub_protocol::g08::local_profile(welcome).is_some()
             && welcome.capabilities.iter().any(|name| {
                 matches!(
@@ -220,6 +223,22 @@ pub fn restricted_execution(welcome: &Welcome) -> bool {
                         | "execution.second_opinion"
                 )
             }))
+}
+
+pub fn local_chat_supported(welcome: &Welcome, git: bool) -> bool {
+    let has = |feature: &str| welcome.capabilities.iter().any(|name| name == feature);
+    cfg!(target_os = "linux")
+        && !restricted_execution(welcome)
+        && hub_protocol::g08::local_profile(welcome).is_some()
+        && !welcome
+            .capabilities
+            .iter()
+            .any(|name| name == "remote" || name.starts_with("remote.profile."))
+        && super::git_preview::effective_context(welcome)
+        && ["tasks.read", "tasks.write", "interactions", "acp"]
+            .into_iter()
+            .all(has)
+        && (!git || has("git.prepare"))
 }
 
 pub fn summary_review(welcome: &Welcome) -> bool {
@@ -260,7 +279,7 @@ pub fn cards_only(welcome: &Welcome) -> bool {
 }
 
 impl Connection {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[expect(
         clippy::disallowed_methods,
         reason = "The synchronous bridge owns both socket descriptors and reaps the std child on drop without converting to smol"
@@ -271,7 +290,10 @@ impl Connection {
         write: bool,
     ) -> Result<Self> {
         use std::os::fd::OwnedFd;
-        let (client, peer) = Stream::pair()?;
+        let (client, peer) = std::os::unix::net::UnixStream::pair()?;
+        #[cfg(target_os = "macos")]
+        let client = Stream::Bridge(client);
+        use std::process::Stdio;
         let bridge = Bridge(
             command
                 .stdin(OwnedFd::from(peer.try_clone()?))
@@ -290,7 +312,7 @@ impl Connection {
         Ok(connection)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     pub(super) fn remote(_: std::process::Command, _: Arc<AtomicBool>, _: bool) -> Result<Self> {
         bail!(Incompatible)
     }
@@ -406,7 +428,7 @@ impl Connection {
         let mut client = hub_client::Client::new(frames, stream);
         check(&cancelled, deadline)?;
         let remote = match mode {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Negotiation::Remote(write) => Some(write),
             _ => None,
         };
@@ -422,7 +444,7 @@ impl Connection {
             && std::env::var_os("FERRON_TEST_CONTEXT_CONFIRM").as_deref()
                 == Some(std::ffi::OsStr::new("1"));
         let welcome = match mode {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Negotiation::Remote(_) => client.hello_remote(),
             Negotiation::Automation
             | Negotiation::Office(_)
@@ -455,16 +477,18 @@ impl Connection {
                 && welcome.limits.title_bytes > 0,
             "Invalid Hub limits"
         );
-        #[cfg(not(target_os = "linux"))]
-        LocalOwner::require_profile(
-            &welcome,
-            &hub_client::local::expected_profile(&hub_client::local::data_dir()?)?,
-        )?;
-        if remote.is_none() {
+        if remote.is_some() {
+            super::ssh::remote_profile(&welcome)?;
+        } else {
+            #[cfg(not(target_os = "linux"))]
+            LocalOwner::require_profile(
+                &welcome,
+                &hub_client::local::expected_profile(&hub_client::local::data_dir()?)?,
+            )?;
             LocalOwner::from_welcome(&welcome)?;
         }
         let compatible = match mode {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Negotiation::Remote(_) => true,
             Negotiation::Current(_) if uses_card_creation(&welcome) => true,
             Negotiation::Current(_) if !cfg!(target_os = "linux") => {
@@ -634,7 +658,7 @@ impl Endpoint {
         Self::new(profile, home, None)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn remote(link: Link) -> Self {
         let profile = link.identity();
         let home = PathBuf::from(&profile);
@@ -832,6 +856,8 @@ impl Endpoint {
         };
         program.verify()?;
         self.validate()?;
+        #[cfg(target_os = "macos")]
+        let stream = Stream::Local(stream);
         Ok(Some(stream))
     }
 
@@ -1281,6 +1307,74 @@ mod tests {
             ..Access::default()
         };
         Ok((home, endpoint, access, selection))
+    }
+
+    #[test]
+    fn ssh_rejects_mixed_uppercase_and_ambiguous_profiles_before_binding() -> Result<()> {
+        for additional in ["mixed", "uppercase", "duplicate", "acp", "valid"] {
+            let (socket, mut peer) = Stream::pair()?;
+            let mut hello = super::super::git_preview::working_hello();
+            hello.capabilities.retain(|name| {
+                !name.starts_with("acp")
+                    && !name.starts_with("local.profile.")
+                    && name != "messages"
+            });
+            hello.capabilities.push("remote".into());
+            hello.capabilities.push(format!(
+                "remote.profile.{}",
+                if additional == "uppercase" { "A" } else { "a" }.repeat(64)
+            ));
+            match additional {
+                "mixed" => hello
+                    .capabilities
+                    .push(format!("local.profile.{}", "b".repeat(64))),
+                "duplicate" => hello
+                    .capabilities
+                    .push(format!("remote.profile.{}", "b".repeat(64))),
+                "acp" => hello.capabilities.push("acp".into()),
+                _ => {}
+            }
+            let response = serde_json::json!({"jsonrpc":"2.0","id":"1","result":hello});
+            writeln!(peer, "{response}")?;
+            let result = Connection::negotiate(
+                socket,
+                Arc::default(),
+                Instant::now() + TIMEOUT,
+                Negotiation::Remote(true),
+            );
+            assert_eq!(result.is_ok(), additional == "valid", "{additional}");
+            drop(result);
+            let mut requests = String::new();
+            peer.read_to_string(&mut requests)?;
+            let single: serde_json::Value = serde_json::from_str(&requests)?;
+            assert_eq!(single["method"], "system.hello");
+            assert_eq!(single["params"]["client"], "ferron-remote");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn acp_requires_a_local_effective_owner_and_exact_capabilities() {
+        let hello = super::super::git_preview::working_hello();
+        assert!(local_chat_supported(&hello, true));
+        for absent in [
+            "tasks.read",
+            "tasks.write",
+            "acp",
+            "interactions",
+            "context.effective",
+            "git.prepare",
+        ] {
+            let mut other = hello.clone();
+            other.capabilities.retain(|name| name != absent);
+            assert!(!local_chat_supported(&other, true));
+            assert_eq!(local_chat_supported(&other, false), absent == "git.prepare");
+        }
+        for conflict in ["remote", "remote.profile.fake", "execution.workspace"] {
+            let mut other = hello.clone();
+            other.capabilities.push(conflict.into());
+            assert!(!local_chat_supported(&other, false));
+        }
     }
 
     #[test]

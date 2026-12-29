@@ -689,7 +689,7 @@ impl Render for Live {
                 .child(Label::new(self.root.display().to_string()))
                 .child(Label::new(
                     "tasks.read · tasks.write · git.prepare · review",
-                ));
+                )).child(Label::new(label("Review requires task write access. Reading a snapshot does not approve any changes.")));
         }
         view = view.child(
             h_flex()
@@ -779,7 +779,7 @@ impl Render for Live {
                     .child(format!("{title}\n{task} #{run} · {}\n{text}", operation.0)),
             );
         }
-        if let Some(ReadOnlyResult::Git(summary)) = self.summary.as_deref()
+        if let Some(ReadOnlyResult::Git(summary, details)) = self.summary.as_deref()
             && let Some(checkout) = &summary.checkout
         {
             let (title, branch, base) = if matches!(language, UiLanguage::Russian) {
@@ -787,7 +787,7 @@ impl Render for Live {
             } else {
                 ("Snapshot summary · Read only", "Branch", "Base")
             };
-            return view.child(div().text_sm().child(format!(
+            view = view.child(div().text_sm().child(format!(
                 "{title}\n{} #{} · {}\n{}\n{branch} · {}\n{base} · {}\nHEAD · {}\n{}",
                 summary.task_id,
                 summary.run,
@@ -798,6 +798,33 @@ impl Render for Live {
                 checkout.head_sha,
                 summary.summary
             )));
+            if let Some(details) = details {
+                for (title, patch) in [("Run delta", &details.delta), ("All changes", &details.all)]
+                {
+                    view = view
+                        .child(Label::new(format!(
+                            "{} · {}",
+                            label(title),
+                            label(snapshot_status(patch.state))
+                        )))
+                        .child(div().text_sm().child(patch.text.clone()));
+                }
+                view = view.child(Label::new(label("Checks")));
+                for check in &details.report.checks {
+                    view = view.child(div().text_sm().child(format!(
+                        "{} · {}\n{}",
+                        label(if check.passed {
+                            "Check passed"
+                        } else {
+                            "Failed"
+                        }),
+                        check.command.as_deref().unwrap_or("—"),
+                        check.output
+                    )));
+                }
+                view = view.child(div().text_sm().child(details.report.review.clone()));
+            }
+            return view;
         }
         let Some(current) = self.current().cloned() else {
             return view;
@@ -922,13 +949,7 @@ impl Render for Live {
                     .chain(self.compare.as_ref().and_then(|run| self.saved.get(run)))
                 {
                     let diff = if self.all { &result.all } else { &result.delta };
-                    let status = match diff.state {
-                        State::Complete => "Saved result",
-                        State::Unavailable => "Snapshot data unavailable",
-                        State::Empty => "No changes",
-                        State::Legacy => "Legacy snapshot",
-                        State::Truncated => "Incomplete snapshot",
-                    };
+                    let status = snapshot_status(diff.state);
                     view = view
                         .child(Label::new(format!(
                             "{} {} · {}",
@@ -1870,5 +1891,15 @@ impl Live {
             Ok(())
         })
         .detach_and_log_err(cx);
+    }
+}
+
+fn snapshot_status(state: State) -> &'static str {
+    match state {
+        State::Complete => "Saved result",
+        State::Unavailable => "Snapshot data unavailable",
+        State::Empty => "No changes",
+        State::Legacy => "Legacy snapshot",
+        State::Truncated => "Incomplete snapshot",
     }
 }

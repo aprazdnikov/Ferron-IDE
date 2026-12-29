@@ -15661,6 +15661,7 @@ dependencies = [
  "paths",
  "release_channel",
  "rpc",
+ "rustix",
  "schemars 1.2.1",
  "semver",
  "serde",

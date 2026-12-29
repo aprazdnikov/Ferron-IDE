@@ -1,4 +1,4 @@
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
 pub(crate) mod ferron;
 
 use crate::{
@@ -46,7 +46,7 @@ use util::{
 const SSH_CONNECTION_PROMPT_TIMEOUT: Duration = Duration::from_secs(17);
 
 pub(crate) struct SshRemoteConnection {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
     hub_ssh: Option<ferron::HubSsh>,
     socket: SshSocket,
     master_process: Mutex<Option<MasterProcess>>,
@@ -327,7 +327,7 @@ impl MasterProcess {
         ];
 
         let mut master_process = util::command::new_command("ssh");
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
         master_process.arg(concat!(
             "-oLogVerbose=sshconnect.c:verify_host_key():*,",
             "sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*"
@@ -435,12 +435,15 @@ impl AsMut<Child> for MasterProcess {
 
 #[async_trait(?Send)]
 impl RemoteConnection for SshRemoteConnection {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
     fn hub_ssh(&self) -> Option<crate::HubSsh> {
         if self.has_been_killed() {
             return None;
         }
-        self.hub_ssh.clone()
+        self.hub_ssh
+            .as_ref()
+            .filter(|ssh| ssh.is_current())
+            .cloned()
     }
     async fn kill(&self) -> Result<()> {
         self.killed.store(true, Ordering::Release);
@@ -829,6 +832,11 @@ impl SshRemoteConnection {
         let temp_dir = tempfile::Builder::new()
             .prefix("zed-ssh-session")
             .tempdir()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(temp_dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        }
 
         // On non-Windows, check if the user already has an active ControlMaster
         // session for this host. If so, reuse it instead of prompting for auth.
@@ -1007,17 +1015,20 @@ impl SshRemoteConnection {
             _ => (PathStyle::Unix, String::from("/bin/sh")),
         };
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
         let mut master_process_option = master_process_option;
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
         let hub_ssh = match master_process_option.as_mut() {
-            Some(master) if matches!(ssh_platform.os, RemoteOs::Linux) => {
+            Some(master)
+                if matches!(ssh_platform.os, RemoteOs::Linux)
+                    && matches!(ssh_platform.arch, RemoteArch::X86_64) =>
+            {
                 ferron::HubSsh::verified(&socket, master).await
             }
             _ => None,
         };
         let mut this = Self {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
             hub_ssh,
             socket,
             master_process: Mutex::new(master_process_option),
