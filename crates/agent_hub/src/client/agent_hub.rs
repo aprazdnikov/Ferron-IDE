@@ -1680,7 +1680,7 @@ while True:
         let preview = session.submit(
             snapshot.clone(),
             tasks::Command::Preview(wire::Preview {
-                project_id: project_id.clone(),
+                project_id,
                 task_id: "task".into(),
                 expected_revision: wire::Counter(1),
                 action: Some("queue.resume".into()),
