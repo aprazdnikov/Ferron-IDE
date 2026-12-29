@@ -17,6 +17,7 @@ impl VimTestContext {
             return;
         }
         env_logger::try_init().ok();
+        cx.set_asset_source(assets::Assets);
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -298,4 +299,13 @@ impl DerefMut for VimTestContext {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.cx
     }
+}
+
+#[gpui::test]
+fn welcome_image_loads_from_vim_test_assets(cx: &mut gpui::TestAppContext) {
+    VimTestContext::init(cx);
+    cx.update(|cx| {
+        let image = cx.asset_source().load("images/ferron.png");
+        assert!(matches!(image, Ok(Some(bytes)) if bytes.starts_with(b"\x89PNG\r\n\x1a\n")));
+    });
 }

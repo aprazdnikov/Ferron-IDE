@@ -53,6 +53,7 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+assets.workspace = true
 command_palette = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 env_logger.workspace = true

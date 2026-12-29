@@ -20287,6 +20287,7 @@ name = "vim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "assets",
  "async-compat",
  "async-trait",
  "collections",

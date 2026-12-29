@@ -206,6 +206,15 @@ impl TestAppContext {
         }
     }
 
+    /// Install application assets before creating test windows so images and SVGs
+    /// resolve through the same source.
+    pub fn set_asset_source(&mut self, asset_source: impl crate::AssetSource) {
+        let asset_source: Arc<dyn crate::AssetSource> = Arc::new(asset_source);
+        let mut app = self.app.borrow_mut();
+        app.svg_renderer = crate::SvgRenderer::new(asset_source.clone());
+        app.asset_source = asset_source;
+    }
+
     /// Disables accessibility for subsequently created test windows.
     pub fn disable_accessibility(&mut self) {
         self.update(|cx| cx.accessibility_force_disabled = true);
