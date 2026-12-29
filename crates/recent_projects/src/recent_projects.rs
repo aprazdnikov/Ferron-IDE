@@ -2423,6 +2423,18 @@ impl RecentProjectsDelegate {
 }
 
 #[cfg(test)]
+fn init_test(cx: &mut gpui::TestAppContext) -> Arc<workspace::AppState> {
+    cx.update(|cx| {
+        // The fallback database shares SQLite table locks across concurrent test apps.
+        cx.set_global(db::AppDatabase::test_new());
+        let state = workspace::AppState::test(cx);
+        init(cx);
+        editor::init(cx);
+        state
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use chrono::Utc;
     use gpui::{TestAppContext, UpdateGlobal, VisualTestContext};
@@ -2430,7 +2442,7 @@ mod tests {
     use serde_json::json;
     use settings::SettingsStore;
     use util::path;
-    use workspace::{AppState, OpenPathPromptResult, PathList, open_paths};
+    use workspace::{OpenPathPromptResult, PathList, open_paths};
 
     use super::*;
 
@@ -3028,15 +3040,6 @@ mod tests {
             initial_window_count + 1,
             "open_local_project with create_new_window=true should open a new window"
         );
-    }
-
-    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
-        cx.update(|cx| {
-            let state = AppState::test(cx);
-            crate::init(cx);
-            editor::init(cx);
-            state
-        })
     }
 
     #[gpui::test]

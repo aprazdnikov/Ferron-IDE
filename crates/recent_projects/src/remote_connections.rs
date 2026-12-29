@@ -545,6 +545,7 @@ async fn wait_while_reconnecting(remote_client: &Entity<RemoteClient>, cx: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::init_test;
     use extension::ExtensionHostProxy;
     use fs::FakeFs;
     use gpui::{AppContext, Entity, TestAppContext};
@@ -640,6 +641,44 @@ mod tests {
         );
 
         assert_eq!(found.map(|target| target.window), Some(window));
+    }
+
+    #[gpui::test]
+    async fn concurrent_remote_lookup_is_isolated_from_other_test_apps(
+        cx: &mut TestAppContext,
+        other: &mut TestAppContext,
+    ) {
+        let _app = init_test(cx);
+        let _other_app = init_test(other);
+        let database = other.update(|cx| db::AppDatabase::global(cx).clone());
+        let (ready, reading) = std::sync::mpsc::channel();
+        let (release, finished) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || -> Result<()> {
+            // Keep a read cursor open on another connection until the lookup inserts its row.
+            db::sqlez::statement::Statement::prepare(
+                &database,
+                "SELECT COUNT(*) FROM remote_connections",
+            )?
+            .single(|_| {
+                ready.send(())?;
+                finished.recv()?;
+                Ok(())
+            })
+        });
+        reading.recv().expect("reader must hold a table lock");
+        let options = RemoteConnectionOptions::Ssh(SshConnectionOptions {
+            host: "isolated.example.invalid".into(),
+            ..Default::default()
+        });
+        let result = cx
+            .update(|cx| workspace::remote_workspace_position_from_db(options, &[], cx))
+            .await;
+        release.send(()).expect("reader should still be waiting");
+        reader
+            .join()
+            .expect("reader panicked")
+            .expect("read failed");
+        result.expect("another test app must not lock this workspace");
     }
 
     // A retained workspace on a Windows host matches the requested host, which now answers with a
@@ -1440,15 +1479,6 @@ mod tests {
                 .read_with(cx, |client, _| client.connection_state()),
             ConnectionState::Connected
         );
-    }
-
-    fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
-        cx.update(|cx| {
-            let state = AppState::test(cx);
-            crate::init(cx);
-            editor::init(cx);
-            state
-        })
     }
 
     async fn open_connected_remote_project(
