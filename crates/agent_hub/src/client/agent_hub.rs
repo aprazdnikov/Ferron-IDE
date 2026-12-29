@@ -1237,6 +1237,25 @@ impl Worker {
     }
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[test]
+fn ssh_transport_requires_exact_remote_root() {
+    let transport = Transport::Ssh {
+        root: "/work/project".into(),
+        profile: Default::default(),
+        command: Arc::new(|| anyhow::bail!("Unexpected SSH connection")),
+    };
+    assert!(transport.matches(std::path::Path::new("/work/project")));
+    for path in [
+        "/work/project/",
+        "/work/./project",
+        "/work/project/subdir",
+        r"/work\project",
+    ] {
+        assert!(!transport.matches(std::path::Path::new(path)), "{path}");
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
