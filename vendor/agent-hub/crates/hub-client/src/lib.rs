@@ -369,12 +369,74 @@ impl<R: BufRead, W: Write> Client<R, W> {
         command.check(&receipt)?;
         Ok(receipt)
     }
+    /// Read only a saved old/new version. Never expose a partial or mixed file.
+    pub fn snapshot_file(
+        &mut self,
+        summary: &hub_protocol::review::Summary,
+        id: &str,
+    ) -> Result<Vec<u8>> {
+        let mut matches = summary.attachments.iter().filter(|a| a.id == id);
+        let item = matches.next().ok_or(Kind::StaleResult)?;
+        if matches.next().is_some()
+            || !matches!(item.kind.as_str(), "old" | "new")
+            || item.size > 98304
+        {
+            return Err(Kind::StaleResult.into());
+        }
+        let mut data = Vec::new();
+        loop {
+            let request = hub_protocol::review::File {
+                project_id: summary.project_id.clone(),
+                task_id: summary.task_id.clone(),
+                run: summary.run,
+                snapshot_id: summary.snapshot_id.clone(),
+                artifact_id: id.into(),
+                offset: u32::try_from(data.len()).map_err(|_| Kind::LimitExceeded)?,
+                limit: std::num::NonZeroU32::new(32768).ok_or(Kind::Unsupported)?,
+            };
+            let reply = self.call(request.clone())?;
+            data.extend(reply.bytes_for(&request, item.size)?);
+            if data.len() == item.size as usize {
+                break;
+            }
+        }
+        item.verify_snapshot(&data)?;
+        Ok(data)
+    }
     pub fn call<M: Call>(&mut self, params: M) -> Result<M::Output> {
         self.supports::<M>()?;
         access::check_native_request(
             &self.welcome.as_ref().ok_or(Kind::Unavailable)?.capabilities,
             params.requested_actions(),
         )?;
+        let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
+        if M::REVIEW_V1_6
+            && hello
+                .capabilities
+                .iter()
+                .any(|c| c == "execution.workspace")
+        {
+            let has = |name: &str| hello.capabilities.iter().any(|c| c == name);
+            if hello.version != "1.9"
+                || has("remote")
+                || !has("review.checkout")
+                || !has("git.context")
+                || !(M::NAME == "results.get"
+                    || (matches!(M::NAME, "results.diff" | "results.checks")
+                        || M::NAME == "results.file" && has("review.snapshot.file"))
+                        && has("review.snapshot.read")
+                        && has("execution.shared"))
+            {
+                return Err(Kind::Unsupported.into());
+            }
+            let grant = self.access.as_ref().ok_or(Kind::AccessDenied)?;
+            for right in ["tasks.read", "tasks.write", "git.prepare", "review"] {
+                grant.require(params.project().ok_or(Kind::WrongProject)?, right)?;
+            }
+            if self.view.is_none() {
+                return Err(Kind::AccessDenied.into());
+            }
+        }
         if params.selected() {
             self.check_selection(params.project())?;
         }

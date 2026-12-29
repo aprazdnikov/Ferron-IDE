@@ -296,3 +296,102 @@ fn checkout_requires_physical_local_path_syntax() {
         assert!(!checkout_path(invalid));
     }
 }
+
+impl Artifact {
+    /// Validate a snapshot version including the path and side in its identifier.
+    pub fn verify_snapshot(&self, bytes: &[u8]) -> Result<(), Kind> {
+        use sha2::{Digest, Sha256};
+        let hex = |hash: &[u8]| {
+            use std::fmt::Write;
+            hash.iter()
+                .try_fold(String::with_capacity(64), |mut out, b| {
+                    write!(out, "{b:02x}").map_err(|_| Kind::Unavailable)?;
+                    Ok::<_, Kind>(out)
+                })
+        };
+        let identity = Sha256::new()
+            .chain_update(self.kind.as_bytes())
+            .chain_update([0])
+            .chain_update(self.path.as_bytes())
+            .chain_update([0])
+            .chain_update(bytes)
+            .finalize();
+        correlate(
+            matches!(self.kind.as_str(), "old" | "new")
+                && !self.path.is_empty()
+                && !self.path.contains('\0')
+                && bytes.len() == self.size as usize
+                && self.size <= 98304
+                && self.sha256 == hex(&Sha256::digest(bytes))?
+                && self.id == hex(&identity)?,
+            Kind::StaleResult,
+        )
+    }
+}
+
+impl Chunk {
+    /// Return a complete bounded range only after correlation with the request.
+    pub fn bytes_for(&self, request: &File, size: u32) -> Result<Vec<u8>, Kind> {
+        request.check(self)?;
+        correlate(self.total == size, Kind::StaleResult)?;
+        (0..self.hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&self.hex[i..i + 2], 16).map_err(|_| Kind::StaleResult))
+            .collect()
+    }
+}
+
+#[test]
+fn snapshot_ranges_require_exact_metadata_and_bytes() -> Result<(), Kind> {
+    let mut a = Artifact {
+        kind: "new".into(),
+        path: "x".into(),
+        size: 3,
+        sha256: super::context::text_hash("abc"),
+        id: super::context::text_hash("new\0x\0abc"),
+    };
+    a.verify_snapshot(b"abc")?;
+    let empty = Artifact {
+        kind: "old".into(),
+        path: "x".into(),
+        size: 0,
+        sha256: super::context::text_hash(""),
+        id: super::context::text_hash("old\0x\0"),
+    };
+    empty.verify_snapshot(b"")?;
+    assert!(empty.verify_snapshot(b"x").is_err());
+    assert!(a.verify_snapshot(b"abd").is_err());
+    a.kind = "output".into();
+    assert!(a.verify_snapshot(b"abc").is_err());
+    let q = File {
+        project_id: ProjectId("p".into()),
+        task_id: "1".into(),
+        run: NonZeroU32::MIN,
+        snapshot_id: "0".repeat(64),
+        artifact_id: a.id.clone(),
+        offset: 1,
+        limit: NonZeroU32::new(2).ok_or(Kind::Unsupported)?,
+    };
+    let mut r = Chunk {
+        project_id: q.project_id.clone(),
+        task_id: q.task_id.clone(),
+        run: q.run,
+        snapshot_id: q.snapshot_id.clone(),
+        artifact_id: q.artifact_id.clone(),
+        offset: 1,
+        total: 3,
+        hex: "6263".into(),
+    };
+    assert_eq!(r.bytes_for(&q, 3)?, b"bc");
+    assert!(r.bytes_for(&q, 4).is_err());
+    r.offset = 0;
+    assert!(r.bytes_for(&q, 3).is_err());
+    r.offset = 1;
+    r.hex = "zzzz".into();
+    assert!(r.bytes_for(&q, 3).is_err());
+    r.hex = "éé".into();
+    assert!(r.bytes_for(&q, 3).is_err());
+    r.hex = "62".into();
+    assert!(r.bytes_for(&q, 3).is_err());
+    Ok(())
+}
