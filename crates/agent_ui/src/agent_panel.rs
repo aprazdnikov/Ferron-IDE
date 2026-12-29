@@ -471,7 +471,7 @@ struct SerializedActiveThread {
 pub fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             workspace.register_action(|workspace, action: &agent_servers::OpenChat, window, cx| {
                 if let Some(panel) = workspace.panel::<AgentPanel>(cx)
                     && action.chat.check().is_ok()
@@ -1678,7 +1678,7 @@ impl AgentPanel {
 
         let _settings_subscription =
             cx.observe_global_in::<SettingsStore>(window, |this, _window, cx| {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if cx
                     .global::<SettingsStore>()
                     .merged_settings()
@@ -4795,14 +4795,14 @@ impl AgentPanel {
         let workspace = self.workspace.clone();
         let project = self.project.clone();
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let temporary = server_override.as_ref().is_some_and(|server| {
             server
                 .clone()
                 .downcast::<agent_servers::HubAgentServer>()
                 .is_some()
         });
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let temporary = false;
         if !temporary {
             self.set_selected_agent_and_persist(agent.clone(), cx);
@@ -6828,7 +6828,7 @@ impl Render for AgentPanel {
             }))
             .child(self.render_toolbar(window, cx))
             .map(|parent| {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if let Some(thread) = self.active_agent_thread(cx)
                     && let Some(connection) = thread
                         .read(cx)

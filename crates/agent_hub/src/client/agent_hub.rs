@@ -138,17 +138,28 @@ struct Shared {
 
 #[cfg(all(
     feature = "ferron",
-    any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")
+    any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    )
 ))]
 pub use remote::{ConnectionState, HubSsh};
 
 #[cfg(all(
     feature = "ferron",
-    any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")
+    any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    )
 ))]
 pub fn ssh_selection(ssh: &HubSsh, canonical_root: PathBuf) -> Selection {
     Selection {
         machine: ssh.machine(),
+        #[cfg(windows)]
+        profile: format!("{} {}", ssh.fingerprint(), ssh.profile()),
+        #[cfg(unix)]
         profile: ssh.fingerprint().to_owned(),
         canonical_root,
     }
@@ -166,7 +177,7 @@ impl std::error::Error for ProfileChanged {}
 #[derive(Clone)]
 enum Transport {
     Local(Endpoint, Directory),
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Ssh {
         root: PathBuf,
         profile: Arc<std::sync::OnceLock<String>>,
@@ -187,7 +198,7 @@ impl Transport {
     fn current_profile(&self, shared: &Shared) -> bool {
         let endpoint = match self {
             Self::Local(endpoint, _) => endpoint,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Ssh { profile, .. } => {
                 return !shared.profile_known
                     || profile
@@ -202,7 +213,7 @@ impl Transport {
     fn is_remote(&self) -> bool {
         match self {
             Self::Local(..) => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Ssh { .. } => true,
         }
     }
@@ -213,7 +224,7 @@ impl Transport {
     fn validate(&self) -> Result<()> {
         match self {
             Self::Local(endpoint, _) => endpoint.validate(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Ssh { .. } => Ok(()),
         }
     }
@@ -221,7 +232,7 @@ impl Transport {
     fn matches(&self, path: &std::path::Path) -> bool {
         match self {
             Self::Local(_, root) => root.matches(path),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Ssh { root, .. } => {
                 super::ssh::checked_path(path).is_ok() && root.as_os_str() == path.as_os_str()
             }
@@ -240,7 +251,7 @@ impl Transport {
             Self::Local(endpoint, _) => {
                 endpoint.connect_mode(access, selection, launch, cancelled, write)
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Ssh {
                 profile, command, ..
             } => {
@@ -289,7 +300,11 @@ impl Session {
 
     #[cfg(all(
         feature = "ferron",
-        any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")
+        any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        )
     ))]
     pub fn ssh(ssh: HubSsh, selection: Selection) -> Result<Self> {
         ensure!(
@@ -299,6 +314,9 @@ impl Session {
         Self::with_transport(
             Transport::Ssh {
                 root: selection.canonical_root.clone(),
+                #[cfg(windows)]
+                profile: Arc::new(std::sync::OnceLock::from(ssh.profile().to_owned())),
+                #[cfg(unix)]
                 profile: Default::default(),
                 command: Arc::new(move || ssh.bridge()),
             },
@@ -335,7 +353,11 @@ impl Session {
     }
     #[cfg(all(
         feature = "ferron",
-        any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")
+        any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        )
     ))]
     pub fn replace_ssh(&mut self, ssh: HubSsh) -> Result<()> {
         ensure!(
@@ -345,15 +367,26 @@ impl Session {
         let Transport::Ssh { command, .. } = &mut self.endpoint else {
             anyhow::bail!("Not an SSH session")
         };
+        #[cfg(windows)]
+        ensure!(
+            ssh.profile()
+                == self
+                    .selection
+                    .profile
+                    .split_once(' ')
+                    .context("Missing owner")?
+                    .1,
+            "SSH profile changed"
+        );
         *command = Arc::new(move || ssh.bridge());
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn remote_access(&self) -> Option<(String, Vec<String>)> {
         None
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn remote_access(&self) -> Option<(String, Vec<String>)> {
         let Transport::Ssh { profile, .. } = &self.endpoint else {
             return None;
@@ -366,7 +399,7 @@ impl Session {
     pub fn local_endpoint(&self) -> Result<Endpoint> {
         let endpoint = match &self.endpoint {
             Transport::Local(endpoint, _) => endpoint,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Transport::Ssh { .. } => anyhow::bail!("Expected a local subscription"),
         };
         let shared = self
@@ -390,11 +423,11 @@ impl Session {
         endpoint.clone().pin_local(welcome)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn remote_endpoint(&self) -> Option<Endpoint> {
         None
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn remote_endpoint(&self) -> Option<Endpoint> {
         let Transport::Ssh {
             command, profile, ..
@@ -554,7 +587,10 @@ impl Session {
     }
 
     pub fn request_messages(&mut self, access: Access) -> Result<()> {
-        ensure!(cfg!(target_os = "linux"), "Messages unavailable");
+        ensure!(
+            cfg!(target_os = "linux") || self.endpoint.is_remote(),
+            "Messages unavailable"
+        );
         ensure!(
             !self.has_binding(),
             "Forget the old grant before requesting message access"
@@ -592,7 +628,11 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("Session unavailable"))?;
         let write = scope != AccessScope::Read;
         if write || shared.binding.is_none() {
-            shared.tasks.set_scope(scope, cfg!(target_os = "linux"));
+            shared.tasks.set_scope(
+                scope,
+                cfg!(target_os = "linux")
+                    || (self.endpoint.is_remote() && scope == AccessScope::WriteWithMessages),
+            );
         }
         // A restored binding still has a new subscriber and must pick up any
         // unacknowledged start left by the disconnected worker.
@@ -1006,11 +1046,18 @@ impl Worker {
                 return Err(failure(error));
             }
         };
+        let same_root = |reported: &str| {
+            if self.endpoint.is_remote() {
+                reported == root
+            } else {
+                matches_root(reported, &root)
+            }
+        };
         if (cards || !cfg!(target_os = "linux") || self.endpoint.is_remote())
             && (!project.confirmed
                 || project.project_id != project_id
-                || !matches_root(&project.canonical_root, &root)
-                || !matches_root(&project.actual_root, &root))
+                || !same_root(&project.canonical_root)
+                || !same_root(&project.actual_root))
         {
             if cards || (!cfg!(target_os = "linux") && !self.endpoint.is_remote()) {
                 Self::revoke(&mut connection, project_id, binding_id)
@@ -1091,7 +1138,12 @@ impl Worker {
                 if reply.state != AccessState::Granted {
                     return Err(phase(reply.state));
                 }
-                if (interactions && !reply.actions.iter().any(|action| action == "interactions"))
+                if (self.endpoint.is_remote()
+                    && (reply.actions != actions
+                        || reply.project_id.as_ref() != Some(&project_id)
+                        || reply.binding_id.as_ref() != Some(&binding_id)))
+                    || (interactions
+                        && !reply.actions.iter().any(|action| action == "interactions"))
                     || (messages && !reply.actions.iter().any(|action| action == "messages"))
                     || (write && !reply.actions.iter().any(|action| action == "tasks.write"))
                     || !reply.actions.iter().any(|action| action == "tasks.read")
@@ -1590,6 +1642,8 @@ mod tests {
     #[test]
     fn ssh_decision_scope_without_messages_does_not_expand_rights() {
         let mut queue = tasks::Queue::default();
+        queue.set_scope(AccessScope::WriteWithMessages, true);
+        assert!(queue.messages);
         queue.set_scope(AccessScope::WriteWithDecisions, true);
         assert!(queue.messages);
         queue.set_scope(AccessScope::WriteWithDecisions, false);
@@ -1605,20 +1659,25 @@ mod tests {
 
     #[test]
     fn remote_resume_same_run() -> Result<()> {
-        remote_queue_session(true, "local-check")
+        remote_queue_session(true, "local-check", false)
     }
 
     #[test]
     fn legacy_remote_does_not_send_unverified_start() -> Result<()> {
-        remote_queue_session(false, "local-check")
+        remote_queue_session(false, "local-check", false)
     }
 
     #[test]
     fn remote_rejects_replaced_workflow_even_with_matching_snapshot() -> Result<()> {
-        remote_queue_session(true, "different-check")
+        remote_queue_session(true, "different-check", false)
     }
 
-    fn remote_queue_session(effective: bool, command: &str) -> Result<()> {
+    #[test]
+    fn remote_messages_require_explicit_scope_and_survive_reconnect() -> Result<()> {
+        remote_queue_session(true, "local-check", true)
+    }
+
+    fn remote_queue_session(effective: bool, command: &str, messages: bool) -> Result<()> {
         let home = tempfile::tempdir()?;
         let socket = home.path().join("bridge");
         let listener = UnixListener::bind(&socket)?;
@@ -1657,23 +1716,30 @@ while True:
         };
         let mut session = Session::with_transport(transport, selection)?;
         let active = json!({"task_id":"task","run_token":"same","run":1,"role":"agent"});
+        let remote_id = uuid::Uuid::new_v4().simple().to_string().repeat(2);
         let subscribe = |bind: bool| -> Result<Server> {
             let mut server = Server::accept(&listener)?;
             let mut hello = super::super::git_preview::working_hello();
             hello.capabilities.retain(|name| {
                 !name.starts_with("local.profile.")
                     && !name.starts_with("acp")
-                    && name != "messages"
+                    && (messages || name != "messages")
                     && (effective || name != "context.effective")
             });
-            hello.capabilities.extend([
-                "remote".into(),
-                format!("remote.profile.{}", "a".repeat(64)),
-            ]);
+            hello
+                .capabilities
+                .extend(["remote".into(), format!("remote.profile.{remote_id}")]);
             let hello = server.reply("system.hello", serde_json::to_value(hello)?)?;
             assert_eq!(hello["client"], "ferron-remote");
-            let request=server.reply(if bind{"access.bind"}else{"access.request"},json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"}))?;
-            if bind {
+            let rights = if messages {
+                json!(["tasks.read", "tasks.write", "messages"])
+            } else {
+                json!(["tasks.read", "tasks.write"])
+            };
+            let request=server.reply(if bind{"access.bind"}else{"access.request"},json!({"request_id":"r","state":"granted","actions":rights,"project_id":"A","binding_id":"handle"}))?;
+            if !bind {
+                assert_eq!(request["actions"], rights);
+            } else {
                 assert_eq!(request["binding_id"], "handle");
             }
             server.reply("projects.resolve",json!({"project_id":"A","canonical_root":"/work/project","actual_root":"/work/project","repository_id":"repo","confirmed":true}))?;
@@ -1686,10 +1752,15 @@ while True:
             server.reply("events.subscribe", snapshot)?;
             Ok(server)
         };
-        session.request_write(grant)?;
+        if messages {
+            session.request_messages(grant)?;
+        } else {
+            session.request_write(grant)?;
+        }
         let mut first = subscribe(false)?;
         wait(&session, Phase::Ready)?;
         let snapshot = session.state().snapshot.context("snapshot")?;
+        assert_eq!(snapshot.messages, messages);
         let operation_id = operation();
         let project_id = snapshot.view.project_id.clone();
         let resume = tasks::Command::QueueResume(wire::QueueResume {

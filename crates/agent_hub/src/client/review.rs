@@ -241,6 +241,9 @@ impl Confirmation {
     }
 }
 pub(super) trait RootGuard {
+    fn same_root(&self, reported: &str, requested: &str) -> bool {
+        super::agent_hub::matches_root(reported, requested)
+    }
     fn matches(&self, path: &Path) -> bool;
 }
 impl RootGuard for Directory {
@@ -249,6 +252,12 @@ impl RootGuard for Directory {
     }
 }
 impl RootGuard for super::ssh::Location {
+    fn same_root(&self, reported: &str, requested: &str) -> bool {
+        match self {
+            Self::Host(..) => reported == requested,
+            Self::Disk(_) => super::agent_hub::matches_root(reported, requested),
+        }
+    }
     fn matches(&self, path: &Path) -> bool {
         self.matches(path)
     }
@@ -309,8 +318,8 @@ pub(super) fn grant(
         .map_err(failure)?;
     ensure!(
         resolved.confirmed
-            && super::agent_hub::matches_root(&resolved.canonical_root, &path)
-            && super::agent_hub::matches_root(&resolved.actual_root, &path)
+            && directory.same_root(&resolved.canonical_root, &path)
+            && directory.same_root(&resolved.actual_root, &path)
             && grant.project_id.as_ref() == Some(&resolved.project_id),
         "Wrong project"
     );
@@ -341,6 +350,40 @@ fn snapshot_supported(hello: &hub_protocol::Welcome, mode: &str) -> bool {
         && ["review.snapshot.read", "execution.shared"]
             .iter()
             .all(|required| hello.capabilities.iter().any(|name| name == required))
+}
+
+fn snapshot_attachment(
+    hello: &hub_protocol::Welcome,
+    summary: &wire::Summary,
+    index: usize,
+) -> bool {
+    snapshot_supported(hello, &summary.mode)
+        && hello
+            .capabilities
+            .iter()
+            .any(|name| name == "review.snapshot.file")
+        && summary.allowed_actions.is_empty()
+        && summary.attachments.get(index).is_some_and(|item| {
+            matches!(item.kind.as_str(), "old" | "new")
+                && readable(item)
+                && item.size <= 98304
+                && !item.path.is_empty()
+                && !item.path.chars().any(char::is_control)
+                && summary
+                    .attachments
+                    .iter()
+                    .filter(|other| other.id == item.id)
+                    .count()
+                    == 1
+                && summary.files.iter().any(|file| {
+                    let expected = if item.kind == "old" {
+                        file.old_path.as_ref().unwrap_or(&file.path)
+                    } else {
+                        &file.path
+                    };
+                    *expected == item.path
+                })
+        })
 }
 
 fn read_snapshot<R: std::io::BufRead, W: std::io::Write>(
@@ -825,6 +868,47 @@ impl Session {
             all,
             report,
         })
+    }
+    pub fn can_read_attachment(&self, summary: &wire::Summary, index: usize) -> bool {
+        self.summary_only()
+            && summary.project_id == self.project
+            && snapshot_attachment(self.connection.welcome(), summary, index)
+    }
+
+    pub fn snapshot_attachment(&mut self, result: &ReadOnlyResult, index: usize) -> Result<String> {
+        let ReadOnlyResult::Git(summary, Some(_)) = result else {
+            anyhow::bail!(ReviewIssue::FileUnavailable)
+        };
+        ensure!(
+            self.can_read_attachment(summary, index),
+            ReviewIssue::FileUnavailable
+        );
+        let item = summary
+            .attachments
+            .get(index)
+            .context("Unknown attachment")?;
+        let checkout = summary.checkout.as_ref().context("Missing checkout")?;
+        let copy = Path::new(&checkout.worktree);
+        let pin = crate::review::transfer::RegisteredCopy::capture(&self.root, copy)?;
+        self.recheck_summary(result)?;
+        smol::block_on(crate::review::transfer::verify_checkout(
+            &self.root,
+            copy,
+            &checkout.branch,
+            &checkout.head_sha,
+        ))?;
+        self.check()?;
+        ensure!(pin.matches(&self.root, copy), ReviewIssue::ReadAgain);
+        let bytes = self
+            .connection
+            .client
+            .snapshot_file(summary, &item.id)
+            .map_err(review_error)?;
+        self.recheck_summary(result)?;
+        ensure!(pin.matches(&self.root, copy), ReviewIssue::ReadAgain);
+        let text = String::from_utf8(bytes).map_err(|_| ReviewIssue::FileUnavailable)?;
+        ensure!(!text.contains('\0'), ReviewIssue::FileUnavailable);
+        Ok(text)
     }
     pub fn artifact(&mut self, result: &ResultView, index: usize) -> Result<Vec<u8>> {
         ensure!(!self.summary_only(), "Read-only summary");
@@ -1659,6 +1743,27 @@ fn shared_snapshot_requires_each_capability_and_exact_rights() -> Result<()> {
     let mut summary = answer("501")?;
     summary["mode"] = json!("shared");
     summary["allowed_actions"] = json!([]);
+    let mut files = summary.clone();
+    files["files"] =
+        json!([{"path":"src/new","old_path":"src/old","binary":false,"status":"renamed"}]);
+    files["attachments"] = json!([{"path":"src/old","id":"a".repeat(64),"kind":"old","size":3,"sha256":"e".repeat(64)}]);
+    let mut saved: wire::Summary = serde_json::from_value(files)?;
+    assert!(!snapshot_attachment(&hello, &saved, 0));
+    let mut with_file = hello.clone();
+    with_file.capabilities.push("review.snapshot.file".into());
+    assert!(snapshot_attachment(&with_file, &saved, 0));
+    let mut missing = with_file.clone();
+    missing
+        .capabilities
+        .retain(|name| name != "review.snapshot.read");
+    assert!(!snapshot_attachment(&missing, &saved, 0));
+    let item = saved.attachments.first_mut().context("fixture")?;
+    item.kind = "new".into();
+    assert!(!snapshot_attachment(&with_file, &saved, 0));
+    saved.attachments.first_mut().context("fixture")?.path = "src/new".into();
+    assert!(snapshot_attachment(&with_file, &saved, 0));
+    saved.attachments.first_mut().context("fixture")?.kind = "output".into();
+    assert!(!snapshot_attachment(&with_file, &saved, 0));
     let delta = answer("503")?;
     let mut all = delta.clone();
     all["scope"] = json!("all_changes");

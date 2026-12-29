@@ -165,9 +165,18 @@ pub(crate) fn enabled(cx: &App) -> bool {
 }
 
 impl Subscription {
+    fn can_request_messages(&self, cx: &App) -> bool {
+        cfg!(target_os = "linux")
+            || (cfg!(any(target_os = "macos", windows)) && self.project.read(cx).is_remote())
+    }
+
     fn can_request_write(&self, cx: &App) -> bool {
         enabled(cx)
-            && self.permission(cx).is_some()
+            && self.permission(cx).is_some_and(|(selection, _)| {
+                !cfg!(windows)
+                    || selection.machine == "local"
+                    || self.direct_ssh.as_ref() == Some(&selection)
+            })
             && self.session.as_ref().is_none_or(|session| {
                 !session.has_binding()
                     && !matches!(
@@ -285,11 +294,12 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 }
                 match key.key.as_str() {
                     "tab" => {
-                        let grants: &[&FocusHandle] = if cfg!(target_os = "linux") {
-                            &[&this.grant, &this.message_grant, &this.decision_grant]
-                        } else {
-                            &[&this.grant, &this.decision_grant]
-                        };
+                        let grants: &[&FocusHandle] =
+                            if this.source.read(cx).can_request_messages(cx) {
+                                &[&this.grant, &this.message_grant, &this.decision_grant]
+                            } else {
+                                &[&this.grant, &this.decision_grant]
+                            };
                         let current = grants.iter().position(|grant| grant.is_focused(window));
                         let next = if modifiers.shift {
                             (current.unwrap_or(0) + grants.len() - 1) % grants.len()
@@ -304,7 +314,8 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                         this.request_write(AccessScope::WriteWithDecisions, window, cx)
                     }
                     "enter"
-                        if cfg!(target_os = "linux") && this.message_grant.is_focused(window) =>
+                        if this.source.read(cx).can_request_messages(cx)
+                            && this.message_grant.is_focused(window) =>
                     {
                         this.request_write(AccessScope::WriteWithMessages, window, cx)
                     }
@@ -825,7 +836,7 @@ impl Render for HubPanel {
                                     this.request_write(AccessScope::Write, window, cx)
                                 })),
                         )
-                        .when(cfg!(target_os = "linux"), |row| {
+                        .when(source.can_request_messages(cx), |row| {
                             row.child(
                                 Button::new(
                                     "request-messages",

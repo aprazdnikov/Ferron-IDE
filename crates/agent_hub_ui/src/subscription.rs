@@ -132,6 +132,7 @@ pub(super) struct Subscription {
     pending_creation: Option<task_board::PendingCreation>,
     context_drafts:
         std::collections::HashMap<crate::context::DraftKey, crate::context::ContextDraft>,
+    direct_ssh: Option<Selection>,
     failed: bool,
     profile_error: bool,
     profile_picker: Option<Task<()>>,
@@ -290,6 +291,7 @@ impl Subscription {
             bookmarks: Default::default(),
             pending_creation: None,
             context_drafts: Default::default(),
+            direct_ssh: None,
             failed: false,
             profile_error: false,
             profile_picker: None,
@@ -309,7 +311,11 @@ impl Subscription {
             .collect()
     }
 
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    ))]
     fn ssh(&self, cx: &App) -> Option<agent_hub::client::agent_hub::HubSsh> {
         let project = self.project.read(cx);
         if !matches!(
@@ -404,13 +410,18 @@ impl Subscription {
                 canonical_root: root.to_path_buf(),
             }
         } else {
-            #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                target_os = "macos",
+                all(windows, target_arch = "x86_64")
+            ))]
             {
                 agent_hub::client::agent_hub::ssh_selection(&self.ssh(cx)?, root.to_path_buf())
             }
             #[cfg(not(any(
                 all(target_os = "linux", target_arch = "x86_64"),
-                target_os = "macos"
+                target_os = "macos",
+                all(windows, target_arch = "x86_64")
             )))]
             {
                 return None;
@@ -519,6 +530,7 @@ impl Subscription {
     }
 
     fn change_selection(&mut self) {
+        self.direct_ssh = None;
         self.pending_creation = None;
         self.context_drafts.clear();
         if let Some(session) = self.session.take() {
@@ -528,7 +540,11 @@ impl Subscription {
     }
 
     fn invalidate_access(&mut self, _cx: &App) {
-        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        ))]
         if self.project.read(_cx).is_via_remote_server()
             && !matches!(
                 self.project.read(_cx).remote_connection_state(_cx),
@@ -549,6 +565,7 @@ impl Subscription {
     }
 
     fn clear_access(&mut self) {
+        self.direct_ssh = None;
         self.pending_creation = None;
         self.context_drafts.clear();
         if let Some(session) = self.session.take() {
@@ -624,7 +641,9 @@ impl Subscription {
             select(&selection.profile, &roots, Some(&selection.canonical_root))?
         } else {
             anyhow::ensure!(
-                !start && roots.contains(&selection.canonical_root),
+                !start
+                    && roots.contains(&selection.canonical_root)
+                    && (!cfg!(windows) || self.direct_ssh.as_ref() == Some(&selection)),
                 "SSH access changed"
             );
             selection
@@ -658,7 +677,11 @@ impl Subscription {
                 }
                 Session::new(self.initial_endpoint(&selection, cx)?, selection)?
             } else {
-                #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+                #[cfg(any(
+                    all(target_os = "linux", target_arch = "x86_64"),
+                    target_os = "macos",
+                    all(windows, target_arch = "x86_64")
+                ))]
                 {
                     Session::ssh(
                         self.ssh(cx)
@@ -668,14 +691,19 @@ impl Subscription {
                 }
                 #[cfg(not(any(
                     all(target_os = "linux", target_arch = "x86_64"),
-                    target_os = "macos"
+                    target_os = "macos",
+                    all(windows, target_arch = "x86_64")
                 )))]
                 {
                     anyhow::bail!("SSH unavailable")
                 }
             });
         }
-        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        ))]
         if let Some(ssh) = self.ssh(cx)
             && let Some(session) = self.session.as_mut()
         {
@@ -757,7 +785,7 @@ impl Render for Subscription {
             phase_label(phase)
         };
         let instructions = label(if remote && cfg!(windows) {
-            "SSH requires a verified ControlMaster connection, unavailable on Windows."
+            "Windows requires pinned OpenSSH and a private known_hosts file. Verify the host key and remote profile before allowing separate connections."
         } else if !remote && !cfg!(target_os = "linux") {
             "Select a local project and approve access in Agent Hub Desktop. Only the current system profile is supported."
         } else if remote {
@@ -810,7 +838,7 @@ impl Render for Subscription {
                 ),
             );
         }
-        if !cfg!(target_os = "linux") && (!remote || !cfg!(target_os = "macos")) {
+        if !cfg!(target_os = "linux") && (!remote || !cfg!(any(target_os = "macos", windows))) {
             if remote {
                 body = body.child(
                     Label::new(label(
@@ -832,9 +860,9 @@ impl Render for Subscription {
             body = body.child(Label::new(label(
                 "ACP, MCP and Desktop are unavailable over SSH. There is no local fallback.",
             )));
-            if cfg!(target_os = "macos") {
+            if cfg!(any(target_os = "macos", windows)) {
                 body = body.child(Label::new(label(
-                    "SSH on macOS supports task access without message permissions.",
+                    "Request message access separately over SSH.",
                 )));
             }
             if let Some((selection, _)) = self.permission(cx) {
@@ -914,7 +942,27 @@ impl Render for Subscription {
                     })),
             );
         } else if remote {
-            if allowed && phase != Phase::Forgetting {
+            if cfg!(windows)
+                && let Some((selection, _)) = self.permission(cx)
+                && self.direct_ssh.as_ref() != Some(&selection)
+            {
+                actions = actions.child(
+                    Button::new(
+                        "direct-ssh",
+                        label("Allow separate pinned SSH connections for this project"),
+                    )
+                    .track_focus(&self.connect_focus)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this
+                            .permission(cx)
+                            .is_some_and(|(current, _)| current == selection)
+                        {
+                            this.direct_ssh = Some(selection.clone());
+                            cx.notify();
+                        }
+                    })),
+                );
+            } else if allowed && phase != Phase::Forgetting {
                 let prior = self.session.as_ref().and_then(Session::remote_access);
                 let focus = if prior.is_some() {
                     &self.restore_focus

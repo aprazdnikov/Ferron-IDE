@@ -104,11 +104,11 @@ pub(super) fn spawn_stdio(
 #[derive(Clone)]
 pub(super) enum Wire {
     External,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Hub(std::sync::Arc<agent_hub::client::acp::Chat>),
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) fn spawn_hub(
     chat: std::sync::Arc<agent_hub::client::acp::Chat>,
 ) -> Result<StdioProcess> {
@@ -125,6 +125,10 @@ fn spawn_command(
 ) -> Result<StdioProcess> {
     let mut child = Child::spawn(command, Stdio::piped(), Stdio::piped(), Stdio::piped())?;
 
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Wire::Hub(chat) = &wire {
+        chat.bind_adapter(child.id())?;
+    }
     let stdout = child.stdout.take().context("Failed to take stdout")?;
     let stdin = child.stdin.take().context("Failed to take stdin")?;
     let stderr = child.stderr.take().context("Failed to take stderr")?;
@@ -142,7 +146,7 @@ fn spawn_command(
                     Wire::External => {
                         debug_log.record_line(AcpDebugMessageDirection::Incoming, &line)
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                     Wire::Hub(chat) => return chat.presented(&line).map_err(io::Error::other),
                 }
                 Ok(line)
@@ -166,7 +170,7 @@ fn spawn_command(
                     debug_log.record_line(AcpDebugMessageDirection::Outgoing, &line);
                     line
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Wire::Hub(chat) => chat.outgoing(&line).map_err(io::Error::other)?,
             };
             if line.is_empty() && !matches!(wire, Wire::External) {

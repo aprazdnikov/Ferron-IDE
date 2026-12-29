@@ -436,13 +436,13 @@ mod tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub struct HubAgentServer {
     pub id: AgentId,
     pub chat: Arc<agent_hub::client::acp::Chat>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl AgentServer for HubAgentServer {
     fn agent_id(&self) -> AgentId {
         self.id.clone()
@@ -497,7 +497,7 @@ impl AgentServer for HubAgentServer {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use agent_hub::client::acp::OpenChat;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use agent_hub::client::acp::ShowTask;

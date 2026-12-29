@@ -234,6 +234,7 @@ enum Action {
     Grant,
     Load(Run),
     Recheck(Arc<ReadOnlyResult>),
+    Attachment(Arc<ReadOnlyResult>, usize),
     File(usize),
     Preview,
     Rework,
@@ -245,6 +246,7 @@ enum Response {
     Stage(Option<Stage>, String),
     Connected,
     Summary(Arc<ReadOnlyResult>),
+    Attachment(Arc<ReadOnlyResult>, String),
     Loaded(Arc<ResultView>, Option<RegisteredCopy>),
     File(String),
     Plan(Confirmation),
@@ -351,7 +353,15 @@ impl Live {
         {
             return;
         }
-        if matches!(action, Action::File(_)) {
+        if let Action::Attachment(displayed, _) = &action
+            && !self
+                .summary
+                .as_ref()
+                .is_some_and(|summary| Arc::ptr_eq(displayed, summary))
+        {
+            return;
+        }
+        if !matches!(action, Action::Recheck(_)) {
             self.artifact = None;
         }
         self.transfer = None;
@@ -460,6 +470,10 @@ impl Live {
                     let (next, details) =
                         client.stage(stage, sample, current.as_deref(), registration.as_ref())?;
                     return Ok(Response::Stage(next, details));
+                }
+                if let Action::Attachment(summary, index) = action {
+                    let text = client.snapshot_attachment(&summary, index)?;
+                    return Ok(Response::Attachment(summary, text));
                 }
                 if let Action::Recheck(summary) = action {
                     client.recheck_summary(&summary)?;
@@ -571,6 +585,10 @@ if this.runs.is_empty()
                         {
                             this.stage = Some(Stage::Inspect);
                         }
+                    }
+                    Ok(Response::Attachment(summary,text)) => {
+                        this.artifact=Some(text);
+                        this.show_summary(summary,cx);
                     }
                     Ok(Response::Summary(summary)) => this.show_summary(summary, cx),
                     Ok(Response::Loaded(view, registration)) => {
@@ -823,6 +841,34 @@ impl Render for Live {
                     )));
                 }
                 view = view.child(div().text_sm().child(details.report.review.clone()));
+                if let (Some(session), Some(displayed)) = (&self.session, &self.summary) {
+                    for (index, item) in summary.attachments.iter().enumerate() {
+                        if !session.can_read_attachment(summary, index) {
+                            continue;
+                        }
+                        let displayed = displayed.clone();
+                        let version = label(if item.kind == "old" {
+                            "Before this attempt"
+                        } else {
+                            "After this attempt"
+                        });
+                        view = view.child(
+                            Button::new(
+                                ("snapshot-attachment", index),
+                                format!("{version} · {} · {} B", item.path, item.size),
+                            )
+                            .disabled(self.busy)
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.dispatch(Action::Attachment(displayed.clone(), index), cx)
+                                },
+                            )),
+                        );
+                    }
+                }
+                if let Some(text) = &self.artifact {
+                    view = view.children(text.lines().map(|line| Label::new(line.to_owned())));
+                }
             }
             return view;
         }

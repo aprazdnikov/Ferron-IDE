@@ -1,4 +1,8 @@
-#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    target_os = "macos",
+    all(windows, target_arch = "x86_64")
+))]
 pub(crate) mod ferron;
 
 use crate::{
@@ -46,7 +50,11 @@ use util::{
 const SSH_CONNECTION_PROMPT_TIMEOUT: Duration = Duration::from_secs(17);
 
 pub(crate) struct SshRemoteConnection {
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    ))]
     hub_ssh: Option<ferron::HubSsh>,
     socket: SshSocket,
     master_process: Mutex<Option<MasterProcess>>,
@@ -307,6 +315,8 @@ impl RemoteEnvironment {
 
 struct MasterProcess {
     process: Child,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pin: Option<std::sync::Arc<ferron::Direct>>,
 }
 
 #[cfg(not(windows))]
@@ -327,7 +337,11 @@ impl MasterProcess {
         ];
 
         let mut master_process = util::command::new_command("ssh");
-        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        ))]
         master_process.arg(concat!(
             "-oLogVerbose=sshconnect.c:verify_host_key():*,",
             "sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*"
@@ -378,7 +392,19 @@ impl MasterProcess {
         // -N doesn't work with JumpHosts as windows openssh never closes stdin in that case
         let remote_command = format!("echo '{}'; exec $0", Self::CONNECTION_ESTABLISHED_MAGIC);
 
-        let mut master_process = util::command::new_command("ssh");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let pin =
+            ferron::Direct::capture(&additional_args, &destination_args).map(std::sync::Arc::new);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        anyhow::ensure!(
+            !direct_requested(&additional_args) || pin.is_some(),
+            "Invalid pinned OpenSSH configuration"
+        );
+        let mut master_process = util::command::new_command(ssh_program(&additional_args));
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if pin.is_some() {
+            master_process.arg("-oLogVerbose=sshconnect.c:verify_host_key():*,sshconnect.c:check_host_key():*,sshconnect.c:ssh_login():*");
+        }
         master_process
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -394,7 +420,11 @@ impl MasterProcess {
 
         let process = master_process.spawn()?;
 
-        Ok(MasterProcess { process })
+        Ok(MasterProcess {
+            process,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            pin,
+        })
     }
 
     pub async fn wait_connected(&mut self) -> Result<()> {
@@ -435,7 +465,11 @@ impl AsMut<Child> for MasterProcess {
 
 #[async_trait(?Send)]
 impl RemoteConnection for SshRemoteConnection {
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    ))]
     fn hub_ssh(&self) -> Option<crate::HubSsh> {
         if self.has_been_killed() {
             return None;
@@ -490,7 +524,7 @@ impl RemoteConnection for SshRemoteConnection {
         } = self;
         let env = socket.envs.clone();
 
-        if self.ssh_platform.os.is_windows() {
+        let mut template = if self.ssh_platform.os.is_windows() {
             build_command_windows(
                 input_program,
                 input_args,
@@ -520,7 +554,9 @@ impl RemoteConnection for SshRemoteConnection {
                 socket.connection_options.ssh_destination_args(),
                 interactive,
             )
-        }
+        }?;
+        template.program = socket.program().into();
+        Ok(template)
     }
 
     fn build_stdio_command(
@@ -553,7 +589,7 @@ impl RemoteConnection for SshRemoteConnection {
             self.ssh_home_dir.as_deref(),
             &remote_binary_path.display(PathStyle::Unix),
         )?);
-        let template = ssh_command_template(
+        let mut template = ssh_command_template(
             self.socket.ssh_command_options(),
             None,
             Interactive::No,
@@ -561,6 +597,7 @@ impl RemoteConnection for SshRemoteConnection {
             exec,
             self.socket.envs.clone(),
         );
+        template.program = self.socket.program().into();
         Ok((template, command.encode()?))
     }
 
@@ -569,6 +606,10 @@ impl RemoteConnection for SshRemoteConnection {
         forwards: Vec<(u16, String, u16)>,
     ) -> Result<CommandTemplate> {
         let Self { socket, .. } = self;
+        anyhow::ensure!(
+            socket.program() == "ssh",
+            "Forwarding disabled for pinned SSH"
+        );
         let mut args = socket.ssh_command_options();
         args.push("-N".into());
         for (local_port, host, remote_port) in forwards {
@@ -946,7 +987,11 @@ impl SshRemoteConnection {
                         }
                     }
                 }
-                _ = master_process.wait_connected().fuse() => {
+                connected = master_process.wait_connected().fuse() => {
+                    #[cfg(target_arch="x86_64")]
+                    if direct_requested(&connection_options.additional_args()) {connected?;}
+                    #[cfg(not(target_arch="x86_64"))]
+                    drop(connected);
                     anyhow::Ok(())
                 }
             };
@@ -1015,9 +1060,17 @@ impl SshRemoteConnection {
             _ => (PathStyle::Unix, String::from("/bin/sh")),
         };
 
-        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        ))]
         let mut master_process_option = master_process_option;
-        #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+        #[cfg(any(
+            all(target_os = "linux", target_arch = "x86_64"),
+            target_os = "macos",
+            all(windows, target_arch = "x86_64")
+        ))]
         let hub_ssh = match master_process_option.as_mut() {
             Some(master)
                 if matches!(ssh_platform.os, RemoteOs::Linux)
@@ -1028,7 +1081,11 @@ impl SshRemoteConnection {
             _ => None,
         };
         let mut this = Self {
-            #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+            #[cfg(any(
+                all(target_os = "linux", target_arch = "x86_64"),
+                target_os = "macos",
+                all(windows, target_arch = "x86_64")
+            ))]
             hub_ssh,
             socket,
             master_process: Mutex::new(master_process_option),
@@ -1433,7 +1490,7 @@ impl SshRemoteConnection {
         /// These arguments exist for `ssh` but don't exist / don't have the same semantic for `scp`.
         const SSH_DENY_ARGS_FOR_SCP: &[&str] = &["-X", "-Y"];
 
-        let mut command = util::command::new_command("scp");
+        let mut command = self.socket.transfer_program("scp");
         self.socket
             .ssh_options(&mut command, false, Some(SSH_DENY_ARGS_FOR_SCP))
             .args(
@@ -1460,7 +1517,7 @@ impl SshRemoteConnection {
         // these arguments exist for "ssh" but don't exist / don't have the same semantic for "sftp"
         const SSH_DENY_ARGS_FOR_SFTP: &[&str] = &["-X", "-Y"];
 
-        let mut command = util::command::new_command("sftp");
+        let mut command = self.socket.transfer_program("sftp");
         self.socket
             .ssh_options(&mut command, false, Some(SSH_DENY_ARGS_FOR_SFTP))
             .args(
@@ -1538,7 +1595,37 @@ impl SshRemoteConnection {
     }
 }
 
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn direct_requested(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg.starts_with("-oUserKnownHostsFile=") && arg.ends_with("/ferron-ssh/known_hosts")
+    })
+}
+
+fn ssh_program(_args: &[String]) -> &'static str {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if direct_requested(_args) {
+        return ferron::OPENSSH;
+    }
+    "ssh"
+}
+
 impl SshSocket {
+    fn program(&self) -> &'static str {
+        ssh_program(self.connection_options.args.as_deref().unwrap_or_default())
+    }
+    fn transfer_program(&self, program: &'static str) -> util::command::Command {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.program() == ferron::OPENSSH {
+            let path =
+                std::path::Path::new(ferron::OPENSSH).with_file_name(format!("{program}.exe"));
+            let mut command = util::command::new_command(path);
+            command.args(["-S", ferron::OPENSSH]);
+            return command;
+        }
+        util::command::new_command(program)
+    }
+
     #[cfg(not(windows))]
     async fn new(options: SshConnectionOptions, socket_path: PathBuf) -> Result<Self> {
         Ok(Self {
@@ -1589,7 +1676,7 @@ impl SshSocket {
         args: &[impl AsRef<str>],
         allow_pseudo_tty: bool,
     ) -> util::command::Command {
-        let mut command = util::command::new_command("ssh");
+        let mut command = util::command::new_command(self.program());
         let program = shell_kind.prepend_command_prefix(program);
         let mut to_run = shell_kind
             .try_quote_prefix_aware(&program)
@@ -2703,6 +2790,16 @@ mod tests {
         assert_eq!(environment.shell, "/bin/bash");
         assert_eq!(environment.platform.arch.as_str(), std::env::consts::ARCH);
         Ok(())
+    }
+
+    #[test]
+    fn pinned_program_is_explicit_and_never_uses_path_on_windows() {
+        let args = vec!["-oUserKnownHostsFile=C:/example/ferron-ssh/known_hosts".to_owned()];
+        assert!(direct_requested(&args));
+        assert!(!direct_requested(&[]));
+        assert_eq!(ssh_program(&[]), "ssh");
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        assert_eq!(ssh_program(&args), ferron::OPENSSH);
     }
 
     #[cfg(unix)]

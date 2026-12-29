@@ -856,7 +856,7 @@ pub struct ConversationView {
 }
 
 impl ConversationView {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn revoke_hub_chat(&self) -> Option<ThreadId> {
         let server = self
             .agent
@@ -867,14 +867,14 @@ impl ConversationView {
     }
 
     pub(crate) fn hub_task_id(&self) -> Option<String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             self.agent
                 .clone()
                 .downcast::<agent_servers::HubAgentServer>()
                 .map(|server| server.chat.task_id().to_owned())
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         None
     }
 
@@ -3465,14 +3465,14 @@ impl ConversationView {
         };
 
         let label = |text| settings::UiLanguage::label(cx, text);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let stale_load = matches!(e, LoadError::Other(_))
             && self
                 .agent
                 .clone()
                 .downcast::<agent_servers::HubAgentServer>()
                 .is_some_and(|server| server.chat.stale_load());
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let stale_load = false;
         let (message, diagnostic) = if stale_load {
             let reason = label(

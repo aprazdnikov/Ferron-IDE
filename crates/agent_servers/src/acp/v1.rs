@@ -75,7 +75,7 @@ async fn close_session_and_drain(
 }
 
 pub struct AcpConnection {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub hub_session: Option<Arc<agent_hub::client::acp::Chat>>,
     hub_chat: bool,
     id: AgentId,
@@ -598,7 +598,7 @@ impl AcpConnection {
         .await
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) async fn hub(
         agent_id: AgentId,
         chat: Arc<agent_hub::client::acp::Chat>,
@@ -821,7 +821,7 @@ impl AcpConnection {
             .is_some()
             .then_some(auth_status);
         let result = Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             hub_session: None,
             hub_chat,
             id: agent_id,
@@ -874,7 +874,7 @@ impl AcpConnection {
         let settings_subscription = defaults.observe_settings(agent_id.clone(), cx);
 
         Self {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             hub_session: None,
             hub_chat: false,
             id: agent_id,

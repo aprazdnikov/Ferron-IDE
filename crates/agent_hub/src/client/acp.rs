@@ -33,6 +33,9 @@ struct State {
     stale_load: bool,
     owns_attempt: bool,
     initializing: Option<Value>,
+    workspace_verified: bool,
+    adapter_pid: Option<u32>,
+    input_digest: Option<String>,
     opening: Option<Value>,
     session: Option<String>,
     link: Option<Link>,
@@ -43,7 +46,7 @@ struct State {
 pub struct Bookmark {
     pub session: String,
     pub(super) link: Link,
-    operation: Option<Uuid>,
+    pub(super) operation: Option<Uuid>,
     directory: Directory,
     profile: Option<Directory>,
 }
@@ -106,7 +109,52 @@ pub fn describe_execution(
     )
 }
 
+pub(super) struct NativeChat {
+    pub pid: u32,
+    pub profile: String,
+    pub cli: String,
+    pub options: Option<hub_protocol::TaskOptions>,
+}
+
+impl NativeChat {
+    fn accepts(&self, metadata: &Value, input: Option<&str>) -> bool {
+        let plan = &metadata["execution"];
+        let expected = self.options.as_ref();
+        input.is_some_and(|digest| metadata["input_sha256"] == digest)
+            && metadata["prompt"].as_str().is_some_and(|prompt| {
+                !prompt.trim().is_empty()
+                    && metadata["prompt_sha256"] == hub_protocol::context::text_hash(prompt)
+            })
+            && hub_protocol::effective::matches_plan(metadata)
+            && plan["agent"] == "claude"
+            && plan["cli"] == self.cli
+            && plan["workspace"] == "workspace"
+            && plan["checks"].as_array().is_some_and(Vec::is_empty)
+            && plan["policy"] == "configured"
+            && plan["approval"] == "provider"
+            && plan["network"] == true
+            && plan["source_writable"] == true
+            && plan["mode"] == plan["effective"]["mode"]
+            && plan["effort"] == plan["effective"]["effort"]
+            && expected.is_none_or(|options| {
+                options
+                    .mode
+                    .as_ref()
+                    .is_none_or(|mode| plan["mode"] == *mode)
+                    && options
+                        .model
+                        .as_ref()
+                        .is_none_or(|model| plan["model"] == *model)
+                    && options
+                        .effort
+                        .as_ref()
+                        .is_none_or(|effort| plan["effort"] == *effort)
+            })
+    }
+}
+
 pub struct Chat {
+    pub(super) native: Option<NativeChat>,
     #[cfg(feature = "ferron")]
     pub language: settings::UiLanguage,
     pub(super) resume: Option<Bookmark>,
@@ -125,6 +173,7 @@ pub struct Chat {
     pub(super) workspace: String,
     valid: Arc<AtomicBool>,
     state: Mutex<State>,
+    pub(super) grant: Mutex<Option<Box<super::collaboration::Session>>>,
 }
 
 impl Chat {
@@ -142,6 +191,7 @@ impl Chat {
             "Missing chat binding"
         );
         Ok(Self {
+            native: None,
             installation,
             directory: Directory::capture(&root)?,
             root,
@@ -160,11 +210,30 @@ impl Chat {
             continuation: false,
             valid,
             state: Mutex::default(),
+            grant: Mutex::default(),
         })
+    }
+
+    pub fn bind_adapter(&self, pid: u32) -> Result<()> {
+        if self.native.is_some() {
+            let mut state = self.state()?;
+            ensure!(
+                pid > 0 && state.adapter_pid.is_none(),
+                "Unexpected ACP adapter"
+            );
+            state.adapter_pid = Some(pid);
+        }
+        Ok(())
     }
 
     pub fn revoke(&self) {
         self.valid.store(false, Ordering::Release);
+        drop(
+            self.grant
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take(),
+        );
     }
 
     pub fn check(&self) -> Result<()> {
@@ -172,6 +241,16 @@ impl Chat {
             self.valid.load(Ordering::Acquire) && self.directory.matches(&self.root),
             "Chat access expired"
         );
+        #[cfg(not(target_os = "linux"))]
+        if let Some(native) = &self.native
+            && self.profile.is_some()
+        {
+            ensure!(
+                hub_client::local::expected_profile(&hub_client::local::data_dir()?)?
+                    == native.profile,
+                "Hub profile changed"
+            );
+        }
         if let Some(profile) = &self.profile {
             ensure!(
                 super::connection::Endpoint::working_profile()
@@ -236,6 +315,7 @@ impl Chat {
         let mut state = self.state()?;
         match frame.get("method").and_then(Value::as_str) {
             Some("initialize") => {
+                state.workspace_verified = false;
                 state.initializing = Some(request_id(&frame)?);
                 frame["params"]["clientCapabilities"] = json!({});
             }
@@ -254,10 +334,18 @@ impl Chat {
                 } else {
                     None
                 };
+                ensure!(
+                    self.native.is_none() || state.workspace_verified,
+                    "Workspace ACP unavailable"
+                );
                 state.opening = Some(request_id(&frame)?);
                 state.session = session.clone();
                 // Rebuild the allowlisted request after ACP defaults have been applied.
                 frame["params"] = json!({"cwd":self.root, "mcpServers":[], "_meta":{"hub":{"binding_id":self.binding, "task_id":self.task}}});
+                if let Some(native) = &self.native {
+                    frame["params"]["_meta"]["hub"]["owner_pid"] = json!(native.pid);
+                    frame["params"]["_meta"]["hub"]["profile"] = json!(native.profile);
+                }
                 if let Some(saved) = &self.resume {
                     ensure!(
                         session.as_ref() == Some(&saved.session),
@@ -304,6 +392,7 @@ impl Chat {
                     );
                     let operation = Uuid::new_v4();
                     state.prompt = Some((request_id(&frame)?, operation));
+                    state.input_digest = Some(hub_protocol::context::text_hash(text));
                     frame["params"] = json!({"sessionId":session,"prompt":[{"type":"text","text":text}],"_meta":{"hub":{"operation_id":operation}}});
                 } else {
                     ensure!(
@@ -332,6 +421,26 @@ impl Chat {
                             )),
                     "Invalid permission decision"
                 );
+                if self.native.is_some()
+                    && outcome["outcome"] == "selected"
+                    && outcome["optionId"] == "allow_once"
+                    && state
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.run_token.is_none())
+                {
+                    let operation = state.prompt.as_ref().context("Missing operation")?.1;
+                    let session = state.session.as_deref().context("Missing session")?;
+                    let store = self.store.as_ref().context("No recovery journal")?;
+                    store
+                        .chat_store(session)
+                        .context("Unverified session")?
+                        .save_chat(
+                            &self.task,
+                            &operation.to_string(),
+                            state.link.as_ref().and_then(|link| link.run),
+                        )?;
+                }
                 state.permission = None;
             }
             _ => bail!("Unsupported Hub chat method"),
@@ -518,6 +627,18 @@ impl Chat {
                     "Execution policy changed"
                 );
             }
+            if self.native.is_some() {
+                let hub = &frame["result"]["_meta"]["hub"];
+                ensure!(
+                    frame.get("error").is_none()
+                        && state.adapter_pid.is_some_and(|pid| hub["pid"] == pid)
+                        && hub["workspace"] == true
+                        && hub["history"] == true
+                        && hub["effective"] == true,
+                    "Workspace ACP unavailable"
+                );
+                state.workspace_verified = true;
+            }
             if self
                 .resume
                 .as_ref()
@@ -559,6 +680,19 @@ impl Chat {
                 .map_or(opening, |known| known == session),
             "Wrong session"
         );
+        if opening && let Some(native) = &self.native {
+            let owner = &payload["_meta"]["hub"];
+            if let Some(operation) = self.resume.as_ref().and_then(|saved| saved.operation) {
+                ensure!(
+                    owner["operation_id"] == operation.to_string(),
+                    "ACP operation changed"
+                );
+            }
+            ensure!(
+                owner["owner_pid"] == native.pid && owner["profile"] == native.profile,
+                "ACP owner changed"
+            );
+        }
         let link: Link = serde_json::from_value(payload["_meta"]["hub"].clone())?;
         ensure!(
             link.project_id == self.project && link.task_id == self.task,
@@ -622,6 +756,9 @@ impl Chat {
                             .as_str()
                             .is_some_and(|text| !text.is_empty())
                         && metadata["execution"].is_object()
+                        && self.native.as_ref().is_none_or(
+                            |native| native.accepts(metadata, state.input_digest.as_deref())
+                        )
                         && (!self.requires_effective
                             || hub_protocol::effective::matches_plan(metadata)),
                     "Missing launch plan"
@@ -680,6 +817,7 @@ impl Chat {
         state.link = Some(link);
         if prompted {
             state.prompt = None;
+            state.input_digest = None;
         }
         Ok(())
     }
@@ -719,6 +857,127 @@ mod tests {
             Arc::new(AtomicBool::new(true)),
         )?;
         Ok((directory, chat))
+    }
+
+    #[test]
+    fn native_permission_pins_explicit_options_input_and_full_prompt() {
+        let mut native = NativeChat {
+            pid: 91,
+            profile: "local.profile.test".into(),
+            cli: "/opt/claude".into(),
+            options: Some(hub_protocol::TaskOptions {
+                mode: Some("default".into()),
+                model: Some("one".into()),
+                effort: Some("high".into()),
+            }),
+        };
+        let input = hub_protocol::context::text_hash("request");
+        let plan = json!({"input_sha256":input,"prompt":"rules\nrequest","prompt_sha256":hub_protocol::context::text_hash("rules\nrequest"),
+            "execution":{"agent":"claude","cli":native.cli,"mode":"default","model":"one","effort":"high","workspace":"workspace","network":true,"source_writable":true,"checks":[],"policy":"configured","approval":"provider","effective":{"mode":"default","approval":"default","effort":"high","network":true,"source_writable":true}}});
+        assert!(native.accepts(&plan, Some(&input)));
+        assert!(!native.accepts(&plan, Some("changed")));
+        for (key, value) in [
+            ("mode", json!("plan")),
+            ("model", json!("two")),
+            ("effort", json!("low")),
+            ("cli", json!("/other")),
+            ("checks", json!(["test"])),
+            ("workspace", json!("shared")),
+        ] {
+            let mut changed = plan.clone();
+            changed["execution"][key] = value.clone();
+            if key == "mode" {
+                changed["execution"]["effective"]["approval"] = value.clone();
+            }
+            if matches!(key, "mode" | "effort") {
+                changed["execution"]["effective"][key] = value;
+            }
+            assert!(!native.accepts(&changed, Some(&input)), "{key}");
+        }
+        native.options = None;
+        let mut changed = plan;
+        changed["execution"]["model"] = json!("two");
+        assert!(native.accepts(&changed, Some(&input)));
+        changed["prompt"] = json!("different");
+        assert!(!native.accepts(&changed, Some(&input)));
+    }
+
+    #[test]
+    fn native_chat_binds_verified_owner_on_new_and_load() -> Result<()> {
+        for method in ["session/new", "session/load"] {
+            for missing in ["workspace", "history", "effective", "pid", "none"] {
+                let (_directory, mut chat) = chat()?;
+                chat.native = Some(NativeChat {
+                    pid: 91,
+                    profile: format!("local.profile.{}", "a".repeat(64)),
+                    cli: "/opt/claude".into(),
+                    options: None,
+                });
+                chat.requires_effective = true;
+                chat.bind_adapter(34)?;
+                let params = json!({"cwd":chat.root,"sessionId":"s","_meta":{"hub":{"owner_pid":22,"profile":"substituted"}}});
+                let request = json!({"method":method,"id":2,"params":params}).to_string();
+                assert!(chat.outgoing(&request).is_err());
+                chat.outgoing(r#"{"method":"initialize","params":{},"id":1}"#)?;
+                let response = json!({"id":1,"result":{"_meta":{"hub":{"pid":if missing=="pid" {35} else {34},"workspace":missing!="workspace","history":missing!="history","effective":missing!="effective"}}}});
+                let result = chat.incoming(&response.to_string());
+                if missing != "none" {
+                    assert!(result.is_err());
+                    assert!(chat.outgoing(&request).is_err());
+                    continue;
+                }
+                result?;
+                let sent: Value = serde_json::from_str(&chat.outgoing(&request)?)?;
+                let meta = &sent["params"]["_meta"]["hub"];
+                assert_eq!(meta["owner_pid"], 91);
+                assert_eq!(meta["profile"], format!("local.profile.{}", "a".repeat(64)));
+                chat.revoke();
+                assert!(chat.incoming("{}").is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_resume_only_loads_original_operation_from_the_verified_owner() -> Result<()> {
+        for field in ["owner_pid", "profile", "operation_id", "none"] {
+            let (_directory, mut chat) = chat()?;
+            let profile = format!("local.profile.{}", "a".repeat(64));
+            chat.native = Some(NativeChat {
+                pid: 91,
+                profile: profile.clone(),
+                cli: "/opt/claude".into(),
+                options: None,
+            });
+            chat.requires_effective = true;
+            chat.bind_adapter(34)?;
+            let operation = Uuid::new_v4();
+            let mut saved = chat.restored("s".into(), Some(1), Some("one".into()));
+            saved.operation = Some(operation);
+            chat.resume = Some(saved);
+            chat.outgoing(r#"{"method":"initialize","params":{},"id":1}"#)?;
+            chat.incoming(r#"{"id":1,"result":{"_meta":{"hub":{"pid":34,"workspace":true,"history":true,"effective":true}}}}"#)?;
+            let frame = chat.outgoing(
+                &json!({"method":"session/load","id":2,"params":{"cwd":chat.root,"sessionId":"s"}})
+                    .to_string(),
+            )?;
+            let sent: Value = serde_json::from_str(&frame)?;
+            assert_eq!(sent["method"], "session/load");
+            assert_eq!(
+                sent["params"]["_meta"]["hub"]["operation_id"],
+                operation.to_string()
+            );
+            let mut metadata = json!({"project_id":"p1","task_id":"7","run":1,"run_token":"one","owner_pid":91,"profile":profile,"operation_id":operation});
+            if field != "none" {
+                metadata[field] = json!(Uuid::new_v4());
+            }
+            let result = chat.incoming(
+                &json!({"id":2,"result":{"sessionId":"s","_meta":{"hub":metadata}}}).to_string(),
+            );
+            assert_eq!(result.is_ok(), field == "none", "{field}");
+            assert!(chat.pending()?.is_none());
+        }
+        Ok(())
     }
 
     #[test]

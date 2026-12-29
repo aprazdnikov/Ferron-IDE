@@ -101,7 +101,8 @@ pub(super) fn valid_request(id: &str) -> bool {
 pub(super) fn checked_path(path: &Path) -> Result<&str> {
     let value = path.to_str().context("Invalid SSH path")?;
     ensure!(
-        path.is_absolute()
+        value.starts_with('/')
+            && !value.contains('\\')
             && !value.chars().any(char::is_control)
             && !value
                 .split('/')
@@ -135,13 +136,16 @@ pub(super) fn remote_profile(welcome: &hub_protocol::Welcome) -> Result<&str> {
     Ok(id)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) enum Stream {
     Local(hub_client::local::Stream),
+    #[cfg(windows)]
+    Bridge(pipes::Pipes),
+    #[cfg(unix)]
     Bridge(std::os::unix::net::UnixStream),
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Stream {
     pub fn peer_pid(&self) -> u32 {
         match self {
@@ -174,6 +178,9 @@ impl Stream {
     pub fn readable(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
         match self {
             Self::Local(stream) => stream.readable(timeout),
+            #[cfg(windows)]
+            Self::Bridge(stream) => stream.readable(timeout),
+            #[cfg(unix)]
             Self::Bridge(stream) => {
                 use rustix::event::{PollFd, PollFlags, poll};
                 let mut sockets = [PollFd::new(stream, PollFlags::IN)];
@@ -186,7 +193,7 @@ impl Stream {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl std::io::Read for Stream {
     fn read(&mut self, data: &mut [u8]) -> std::io::Result<usize> {
         match self {
@@ -196,7 +203,7 @@ impl std::io::Read for Stream {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl std::io::Write for Stream {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         match self {
@@ -210,4 +217,171 @@ impl std::io::Write for Stream {
             Self::Bridge(stream) => stream.flush(),
         }
     }
+}
+
+#[cfg(any(windows, all(test, target_os = "linux")))]
+mod pipes {
+    use std::{
+        io::{self, Read, Write},
+        sync::{Arc, Mutex, mpsc},
+        time::Duration,
+    };
+
+    type Packet = (Vec<u8>, mpsc::SyncSender<io::Result<()>>);
+    struct Input {
+        receiver: mpsc::Receiver<Vec<u8>>,
+        bytes: io::Cursor<Vec<u8>>,
+    }
+
+    pub(in crate::client) struct Pipes {
+        input: Arc<Mutex<Input>>,
+        output: mpsc::SyncSender<Packet>,
+        read_timeout: Mutex<Duration>,
+        write_timeout: Mutex<Duration>,
+    }
+
+    impl Pipes {
+        pub(super) fn new(
+            mut reader: impl Read + Send + 'static,
+            mut writer: impl Write + Send + 'static,
+        ) -> io::Result<Self> {
+            let (send, receiver) = mpsc::sync_channel(2);
+            let (output, requests) = mpsc::sync_channel::<Packet>(1);
+            std::thread::Builder::new().spawn(move || {
+                let mut bytes = [0; 8192];
+                while let Ok(size) = reader.read(&mut bytes) {
+                    if size == 0 || send.send(bytes[..size].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+            std::thread::Builder::new().spawn(move || {
+                for (bytes, ack) in requests {
+                    let result = writer.write_all(&bytes).and_then(|()| writer.flush());
+                    let failed = result.is_err();
+                    if ack.send(result).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
+            Ok(Self {
+                input: Arc::new(Mutex::new(Input {
+                    receiver,
+                    bytes: io::Cursor::default(),
+                })),
+                output,
+                read_timeout: Mutex::new(Duration::from_secs(5)),
+                write_timeout: Mutex::new(Duration::from_secs(5)),
+            })
+        }
+        pub(super) fn try_clone(&self) -> io::Result<Self> {
+            Ok(Self {
+                input: self.input.clone(),
+                output: self.output.clone(),
+                read_timeout: Mutex::new(
+                    *self
+                        .read_timeout
+                        .lock()
+                        .map_err(|_| io::ErrorKind::BrokenPipe)?,
+                ),
+                write_timeout: Mutex::new(
+                    *self
+                        .write_timeout
+                        .lock()
+                        .map_err(|_| io::ErrorKind::BrokenPipe)?,
+                ),
+            })
+        }
+        pub(super) fn set_read_timeout(&self, value: Option<Duration>) -> io::Result<()> {
+            *self
+                .read_timeout
+                .lock()
+                .map_err(|_| io::ErrorKind::BrokenPipe)? = value.unwrap_or(Duration::from_secs(5));
+            Ok(())
+        }
+        pub(super) fn set_write_timeout(&self, value: Option<Duration>) -> io::Result<()> {
+            *self
+                .write_timeout
+                .lock()
+                .map_err(|_| io::ErrorKind::BrokenPipe)? = value.unwrap_or(Duration::from_secs(5));
+            Ok(())
+        }
+        pub(super) fn readable(&self, timeout: Duration) -> io::Result<bool> {
+            let mut input = self.input.lock().map_err(|_| io::ErrorKind::BrokenPipe)?;
+            if input.bytes.position() < input.bytes.get_ref().len() as u64 {
+                return Ok(true);
+            }
+            match input.receiver.recv_timeout(timeout) {
+                Ok(bytes) => {
+                    input.bytes = io::Cursor::new(bytes);
+                    Ok(true)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(false),
+                Err(_) => Err(io::ErrorKind::BrokenPipe.into()),
+            }
+        }
+    }
+    impl Read for Pipes {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if bytes.is_empty() {
+                return Ok(0);
+            }
+            if !self.readable(
+                *self
+                    .read_timeout
+                    .lock()
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?,
+            )? {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.input
+                .lock()
+                .map_err(|_| io::ErrorKind::BrokenPipe)?
+                .bytes
+                .read(bytes)
+        }
+    }
+    impl Write for Pipes {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let (send, ack) = mpsc::sync_channel(1);
+            self.output
+                .try_send((bytes.to_vec(), send))
+                .map_err(|_| io::ErrorKind::BrokenPipe)?;
+            ack.recv_timeout(
+                *self
+                    .write_timeout
+                    .lock()
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?,
+            )
+            .map_err(|_| io::ErrorKind::TimedOut)??;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn cloned_pipe_preserves_prefetched_data_and_reports_disconnect() -> io::Result<()> {
+        let mut channel = Pipes::new(&b"abc"[..], io::sink())?;
+        let mut events = channel.try_clone()?;
+        events.set_read_timeout(Some(Duration::from_secs(1)))?;
+        channel.set_write_timeout(Some(Duration::from_secs(1)))?;
+        channel.write_all(b"hello")?;
+        assert!(events.readable(Duration::from_secs(1))?);
+        let mut bytes = [0; 3];
+        events.read_exact(&mut bytes)?;
+        assert_eq!(&bytes, b"abc");
+        assert!(channel.readable(Duration::from_secs(1)).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn bridge(child: &mut std::process::Child) -> Result<Stream> {
+    Ok(Stream::Bridge(pipes::Pipes::new(
+        child.stdout.take().context("Missing SSH output")?,
+        child.stdin.take().context("Missing SSH input")?,
+    )?))
 }

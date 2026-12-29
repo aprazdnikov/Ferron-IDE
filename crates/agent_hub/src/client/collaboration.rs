@@ -193,6 +193,7 @@ impl Session {
         }
         ensure!(
             !restricted_execution(connection.welcome())
+                || feature == Feature::Chat
                 || (feature == Feature::Handoff
                     && !git
                     && super::connection::NativeExecution::from_welcome(connection.welcome())
@@ -383,6 +384,20 @@ impl Session {
         Ok(reply)
     }
     pub fn chat(
+        mut self,
+        id: &str,
+        resume: Option<super::acp::Bookmark>,
+        fresh: bool,
+    ) -> Result<Chat> {
+        let mut chat = self.prepare_chat(id, resume, fresh)?;
+        if chat.native.is_some() {
+            // The native owner revokes the grant when the requesting connection closes.
+            chat.grant = std::sync::Mutex::new(Some(Box::new(self)));
+        }
+        Ok(chat)
+    }
+
+    fn prepare_chat(
         &mut self,
         id: &str,
         mut resume: Option<super::acp::Bookmark>,
@@ -397,7 +412,8 @@ impl Session {
             .view()
             .context("Missing subscription")?;
         let mut active = view.active.iter().filter(|item| item.task_id == id);
-        let current = active.next();
+        let selected_run = active.next().cloned();
+        let current = selected_run.as_ref();
         ensure!(active.next().is_none(), "Ambiguous run");
         if let Some(saved) = &resume {
             ensure!(
@@ -419,6 +435,25 @@ impl Session {
             .iter()
             .map(|attempt| attempt.run.get())
             .max();
+        let mut pending = None;
+        if self.restricted_execution() && !fresh && current.is_some() {
+            let (session, run) = recovered.as_mut().context("No saved chat")?;
+            let (operation, base) = store
+                .as_ref()
+                .and_then(|store| store.chat_store(session))
+                .context("Missing recovery journal")?
+                .read_chat(id)?
+                .context("Missing operation")?;
+            ensure!(
+                latest.is_some() && base < latest && (*run == base || *run == latest),
+                "Unexpected ACP attempt"
+            );
+            pending = Some(Uuid::parse_str(&operation)?);
+            if *run != latest {
+                *run = latest;
+                resume = None;
+            }
+        }
         if fresh {
             ensure!(current.is_none(), "Current chat must be preserved");
             resume = None;
@@ -480,6 +515,47 @@ impl Session {
                 .filter(|text| !text.is_empty())
                 .context("Missing task prompt")?
         };
+        let native = if self.restricted_execution() {
+            ensure!(
+                !self.git
+                    && detail.task.opinion_of.is_none()
+                    && detail.prepared.is_none()
+                    && detail.backend.as_deref() == Some("claude")
+                    && self.rules()?.workflow.is_none(),
+                "Native ACP requires Claude Workspace without Workflow"
+            );
+            let mut agents = self
+                .agents()?
+                .into_iter()
+                .filter(|agent| agent.backend == "claude" && agent.reason.is_none());
+            let cli = agents
+                .next()
+                .and_then(|agent| agent.cli)
+                .context("Claude unavailable")?;
+            ensure!(
+                agents.next().is_none() && Path::new(&cli).is_absolute(),
+                "Ambiguous Claude executable"
+            );
+            let confirmed = self.task(id)?;
+            ensure!(
+                confirmed.task.revision.0 == detail.task.revision.0
+                    && confirmed
+                        .task
+                        .allowed_actions
+                        .iter()
+                        .any(|name| name == action),
+                "Chat changed"
+            );
+            let (pid, profile) = self.connection.chat_owner()?;
+            Some(super::acp::NativeChat {
+                pid,
+                profile,
+                cli,
+                options: detail.options,
+            })
+        } else {
+            None
+        };
         let mut chat = Chat::new(
             self.endpoint.installation()?,
             self.root.clone(),
@@ -491,6 +567,7 @@ impl Session {
         )?;
         let profile = Endpoint::working_profile().context("Profile unavailable")?;
         ensure!(profile == self.endpoint.profile_path(), "Profile changed");
+        chat.native = native;
         chat.profile = Some(crate::memory::Directory::capture(&profile)?);
         self.check(Feature::Chat)?;
         chat.check()?;
@@ -504,7 +581,14 @@ impl Session {
             ));
         }
         if let Some(active) = current {
-            let saved = resume.as_ref().context("No active session")?;
+            let saved = resume.as_mut().context("No active session")?;
+            if let Some(operation) = pending {
+                ensure!(
+                    saved.operation.is_none_or(|old| old == operation),
+                    "ACP operation changed"
+                );
+                saved.operation = Some(operation);
+            }
             ensure!(
                 saved.link.run_token.as_ref() == Some(&active.run_token.0)
                     && active.run.map(|run| run.get()) == saved.link.run

@@ -853,7 +853,7 @@ fn permission_label(
 }
 
 impl ThreadView {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn hub_server(&self, cx: &App) -> Option<std::rc::Rc<agent_servers::HubAgentServer>> {
         self.server_view
             .read_with(cx, |view, _| {
@@ -865,14 +865,14 @@ impl ThreadView {
     }
 
     fn hub_permission(&self, tool: &ToolCall, cx: &App) -> Option<(Option<String>, String)> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             let language = self.hub_language(cx)?;
             self.hub_server(cx)?
                 .chat
                 .permission_text(tool.id.0.as_ref(), language)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (tool, cx);
             None
@@ -12218,7 +12218,7 @@ impl ThreadView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if context_ix == 0
             && let Some(language) = self.hub_language(cx)
             && let Some(original) = content.text_content(cx)

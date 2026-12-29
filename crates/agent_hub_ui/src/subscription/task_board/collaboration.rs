@@ -1,6 +1,6 @@
 use super::*;
 use agent_hub::client::{
-    acp::{Bookmark, Chat, OpenChat},
+    acp::{Chat, OpenChat},
     collaboration::{Feature, Selection, Session, TaskOptions, TemplatePlan, Version, wire as api},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -66,22 +66,9 @@ enum Job {
     Recover,
 }
 impl Job {
-    fn execute(
-        self,
-        session: &mut Session,
-        feature: Feature,
-        id: &str,
-        resume: Option<Bookmark>,
-        language: UiLanguage,
-    ) -> Result<Output> {
+    fn execute(self, session: &mut Session, feature: Feature, id: &str) -> Result<Output> {
         Ok(match self {
-            Self::Load(fresh) => {
-                if feature == Feature::Chat {
-                    let mut chat = session.chat(id, resume, fresh)?;
-                    chat.language = language;
-                    let session_id = chat.resume_session();
-                    return Ok(Output::Chat(Arc::new(chat), session_id));
-                }
+            Self::Load(_) => {
                 let mut data = Data {
                     rules: session.rules()?.rules_revision.0,
                     ..Default::default()
@@ -233,8 +220,7 @@ impl Board {
         self.editing
             && snapshot.writable
             && !snapshot.missing_policy
-            && cfg!(target_os = "linux")
-            && !snapshot.restricted_execution
+            && (!snapshot.restricted_execution || card.opinion_of.is_none())
             && !self.source.read(cx).project.read(cx).is_remote()
             && !card.archived
             && !(git && card.opinion_of.is_some())
@@ -270,6 +256,10 @@ impl Board {
                 continue;
             }
             if snapshot.restricted_execution
+                && !(feature == Feature::Chat
+                    && self
+                        .card(snapshot)
+                        .is_some_and(|card| !card.archived && card.opinion_of.is_none()))
                 && !(feature == Feature::Handoff
                     && snapshot.native_execution.second_opinion
                     && self.card(snapshot).is_some_and(|card| {
@@ -302,6 +292,9 @@ impl Board {
             if feature != Feature::Templates && (!self.editing || self.card(snapshot).is_none()) {
                 continue;
             }
+            if snapshot.restricted_execution && feature == Feature::Chat {
+                body=body.child(Label::new(tr("ACP requires Claude in Workspace without Git or Workflow. Confirm each prompt separately.")));
+            }
             let rights = match feature {
                 Feature::Templates => "templates",
                 Feature::Handoff => "handoff",
@@ -317,7 +310,7 @@ impl Board {
                     Control::Collaborate(Click::Access(feature)),
                     Button::new(
                         ("collaboration", route.stops.len()),
-                        if !snapshot.restricted_execution {
+                        if !snapshot.restricted_execution || feature == Feature::Chat {
                             label
                         } else {
                             if matches!(language, UiLanguage::Russian) {
@@ -430,7 +423,11 @@ impl Board {
         if let Click::Access(feature) | Click::GitAccess(feature) = action {
             ensure!(
                 feature != Feature::Chat
-                    || self.chat_supported(matches!(action, Click::GitAccess(_)), cx),
+                    || (self.chat_supported(matches!(action, Click::GitAccess(_)), cx)
+                        && (!snapshot.restricted_execution
+                            || self
+                                .card(snapshot)
+                                .is_some_and(|card| !card.archived && card.opinion_of.is_none()))),
                 "ACP unavailable"
             );
             let language = UiLanguage::current(cx);
@@ -723,13 +720,18 @@ impl Board {
                                 .context("Missing session")?
                                 .reconnect(&root, valid)?;
                         }
-                        job.execute(
-                            session.as_mut().context("Missing session")?,
-                            feature,
-                            &id,
-                            resume,
-                            language,
-                        )
+                        if feature == Feature::Chat
+                            && let Job::Load(fresh) = job
+                        {
+                            let mut chat = session
+                                .take()
+                                .context("Missing session")?
+                                .chat(&id, resume, fresh)?;
+                            chat.language = language;
+                            let session_id = chat.resume_session();
+                            return Ok(Output::Chat(Arc::new(chat), session_id));
+                        }
+                        job.execute(session.as_mut().context("Missing session")?, feature, &id)
                     })();
                     (session, result)
                 })

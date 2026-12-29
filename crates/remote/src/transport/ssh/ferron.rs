@@ -71,6 +71,7 @@ fn compatible_version(output: &str, version: &Version) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn ambiguous_host_key_and_changed_control_socket_are_rejected() -> Result<()> {
         use std::os::unix::{
@@ -131,15 +132,20 @@ mod tests {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
+#[cfg_attr(unix, derive(PartialEq, Eq))]
 pub struct HubSsh {
     host: String,
     address: String,
     port: u16,
     user: String,
     fingerprint: String,
+    #[cfg(unix)]
     socket: std::path::PathBuf,
+    #[cfg(unix)]
     identity: SocketIdentity,
+    #[cfg(windows)]
+    direct: std::sync::Arc<Direct>,
 }
 
 impl HubSsh {
@@ -160,11 +166,20 @@ impl HubSsh {
     ) -> Option<Self> {
         use futures::{AsyncReadExt, FutureExt};
         let options = &socket.connection_options;
+        #[cfg(windows)]
+        let direct = master.pin.clone()?;
+        #[cfg(unix)]
         let identity = socket_identity(&socket.socket_path)?;
 
         let stderr = master.as_mut().stderr.as_mut()?;
         let mut buffer = [0; 8192];
+        #[cfg(unix)]
         let count = stderr.read(&mut buffer).now_or_never()?.ok()?;
+        #[cfg(windows)]
+        let count = futures::select_biased! {
+            result=stderr.read(&mut buffer).fuse()=>result.ok()?,
+            _=smol::Timer::after(std::time::Duration::from_secs(1)).fuse()=>return None,
+        };
         if count == buffer.len() {
             return None;
         }
@@ -188,6 +203,15 @@ impl HubSsh {
         {
             return None;
         }
+        #[cfg(windows)]
+        if direct.digest != fingerprint
+            || options.host.to_string() != address
+            || options.username.as_deref() != Some(user)
+            || options.password.is_some()
+            || !direct.current()
+        {
+            return None;
+        }
         let user = user.to_owned();
         Some(Self {
             host: options.host.to_string(),
@@ -195,15 +219,47 @@ impl HubSsh {
             address: address.into(),
             user,
             fingerprint,
+            #[cfg(unix)]
             socket: socket.socket_path.clone(),
+            #[cfg(unix)]
             identity,
+            #[cfg(windows)]
+            direct,
         })
     }
 
+    #[cfg(windows)]
+    pub(super) fn is_current(&self) -> bool {
+        self.direct.current()
+    }
+    #[cfg(windows)]
+    pub fn profile(&self) -> &str {
+        &self.direct.profile
+    }
+    #[cfg(windows)]
+    pub fn bridge(&self) -> Result<std::process::Command> {
+        anyhow::ensure!(self.is_current(), "Pinned SSH connection changed");
+        let mut command = std::process::Command::new(OPENSSH);
+        command
+            .env_clear()
+            .env("SystemRoot", r"C:\Windows")
+            .arg("-T")
+            .args(&self.direct.args)
+            .args([
+                "-l",
+                &self.user,
+                "--",
+                &self.address,
+                "agent-hub --stdio-bridge",
+            ]);
+        Ok(command)
+    }
+    #[cfg(unix)]
     pub(super) fn is_current(&self) -> bool {
         socket_identity(&self.socket).as_ref() == Some(&self.identity)
     }
 
+    #[cfg(unix)]
     pub fn bridge(&self) -> Result<std::process::Command> {
         anyhow::ensure!(self.is_current(), "SSH control socket changed");
         // With a dead multiplex socket OpenSSH normally opens a new connection.
@@ -238,6 +294,7 @@ impl HubSsh {
     }
 }
 
+#[cfg(unix)]
 #[derive(Clone, PartialEq, Eq)]
 struct SocketIdentity {
     device: u64,
@@ -245,6 +302,7 @@ struct SocketIdentity {
     changed: (i64, i64),
 }
 
+#[cfg(unix)]
 fn socket_identity(path: &std::path::Path) -> Option<SocketIdentity> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let parent = path.parent()?.symlink_metadata().ok()?;
@@ -285,4 +343,134 @@ fn verified_key(log: &str) -> Option<String> {
             .count()
             == 1)
         .then(|| fingerprint.to_owned())
+}
+
+#[cfg(windows)]
+pub(super) const OPENSSH: &str = r"C:\Windows\System32\OpenSSH\ssh.exe";
+
+#[cfg(windows)]
+pub(super) struct Direct {
+    executable: hub_local::Chain,
+    hosts: hub_local::Chain,
+    path: std::path::PathBuf,
+    digest: String,
+    profile: String,
+    args: Vec<String>,
+}
+
+#[cfg(any(windows, test))]
+fn direct_entry(line: &str, host: &str) -> Option<(Vec<u8>, String)> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut fields = line.strip_suffix('\n').unwrap_or(line).split(' ');
+    if fields.next()? != host || fields.next()? != "ssh-ed25519" {
+        return None;
+    }
+    let blob = STANDARD.decode(fields.next()?).ok()?;
+    let profile = fields.next()?;
+    let id = profile.strip_prefix("remote.profile.")?;
+    (fields.next().is_none()
+        && blob.len() == 51
+        && blob.starts_with(b"\0\0\0\x0bssh-ed25519\0\0\0\x20")
+        && id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then(|| (blob, profile.to_owned()))
+}
+
+#[cfg(windows)]
+impl Direct {
+    fn current(&self) -> bool {
+        self.executable.check().is_ok()
+            && self.hosts.check().is_ok()
+            && hub_local::check_private(&self.path).is_ok()
+    }
+    pub(super) fn capture(args: &[String], destination: &[String]) -> Option<Self> {
+        use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+        use sha2::{Digest as _, Sha256};
+        use std::io::Read as _;
+        let [login, user, end, host] = destination else {
+            return None;
+        };
+        if login != "-l"
+            || end != "--"
+            || user.is_empty()
+            || user.starts_with('-')
+            || !user
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || host.parse::<std::net::Ipv4Addr>().ok()?.to_string() != *host
+        {
+            return None;
+        }
+        let path = hub_local::data_dir()
+            .ok()?
+            .join("ferron-ssh")
+            .join("known_hosts");
+        let file = path.to_str()?.replace('\\', "/");
+        if !file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b))
+        {
+            return None;
+        }
+        let expected = [
+            "-F",
+            "none",
+            "-oForwardAgent=no",
+            "-oForwardX11=no",
+            "-oBatchMode=yes",
+            "-oIdentitiesOnly=yes",
+            "-oIdentityAgent=none",
+            "-oStrictHostKeyChecking=yes",
+            "-oHostKeyAlgorithms=ssh-ed25519",
+            "-oUpdateHostKeys=no",
+            "-oGlobalKnownHostsFile=none",
+            "-oClearAllForwardings=yes",
+            "-oProxyCommand=none",
+            "-oConnectTimeout=5",
+            &format!("-oUserKnownHostsFile={file}"),
+        ];
+        if args != expected {
+            return None;
+        }
+        let executable = hub_local::Chain::open(std::path::Path::new(OPENSSH), false).ok()?;
+        hub_local::check_private_directory(path.parent()?).ok()?;
+        let hosts = hub_local::Chain::source(&path).ok()?;
+        let mut line = String::new();
+        hosts.file().take(513).read_to_string(&mut line).ok()?;
+        let (key, profile) = direct_entry(&line, host)?;
+        let direct = Self {
+            executable,
+            hosts,
+            path,
+            digest: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key))),
+            profile,
+            args: args.to_vec(),
+        };
+        direct.current().then_some(direct)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn direct_pin_rejects_aliases_multiple_keys_and_changed_profiles() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut bytes = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+    bytes.extend([1; 32]);
+    let line = format!(
+        "192.0.2.1 ssh-ed25519 {} remote.profile.{}",
+        STANDARD.encode(bytes),
+        "a".repeat(64)
+    );
+    assert!(direct_entry(&line, "192.0.2.1").is_some());
+    assert!(direct_entry(&line, "192.0.2.2").is_none());
+    for other in [
+        format!("{line}\n{line}"),
+        line.replace("remote.", "local."),
+        line.replace("aaa", "AAA"),
+        line.replace("ed25519", "rsa"),
+    ] {
+        assert!(direct_entry(&other, "192.0.2.1").is_none());
+    }
 }

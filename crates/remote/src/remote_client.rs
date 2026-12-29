@@ -1522,7 +1522,11 @@ pub struct OpenWslPath {
 
 #[async_trait(?Send)]
 pub trait RemoteConnection: Send + Sync {
-    #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos"))]
+    #[cfg(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        target_os = "macos",
+        all(windows, target_arch = "x86_64")
+    ))]
     fn hub_ssh(&self) -> Option<crate::HubSsh> {
         None
     }
