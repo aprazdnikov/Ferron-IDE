@@ -2329,7 +2329,10 @@ impl Board {
                     target.branch.as_deref(),
                     target.sha.as_deref(),
                 );
-                body = body.child(Label::new(format!("{path}\n{}", plan.plan.prompt)));
+                body = body
+                    .child(Label::new(path))
+                    .child(Label::new(UiLanguage::label(cx, EXACT_PROMPT)).color(Color::Accent))
+                    .child(Label::new(plan.plan.prompt.clone()));
                 actions.push((
                     Action::Confirm(*queue),
                     match (*queue, ru) {

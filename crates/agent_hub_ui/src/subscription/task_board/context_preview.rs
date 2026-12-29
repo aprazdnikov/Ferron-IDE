@@ -1375,6 +1375,7 @@ impl Board {
                         .child(format!("#{} · {kind} {location}", source.index))
                         .child(comparison)
                 }))
+                .child(Label::new(label(EXACT_PROMPT)).color(Color::Accent))
                 .child(div().text_sm().child(plan.prompt.clone()))
                 .when(
                     proof.is_some()

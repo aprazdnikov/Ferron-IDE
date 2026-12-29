@@ -3480,6 +3480,7 @@ impl Render for Board {
                             ))
                             .size(LabelSize::Small),
                         )
+                        .child(Label::new(label(EXACT_PROMPT)).color(Color::Accent))
                         .child(div().w_full().text_sm().child(plan.prompt.clone())),
                 );
                 if confirmation.permitted() {
@@ -3530,6 +3531,18 @@ impl Render for Board {
         self.route = route;
         body
     }
+}
+
+const EXACT_PROMPT: &str =
+    "Exact prompt. Project rules do not change the Hub actions listed above.";
+
+#[test]
+fn exact_prompt_heading_follows_the_interface_language() {
+    assert_eq!(UiLanguage::English.translate(EXACT_PROMPT), EXACT_PROMPT);
+    assert_eq!(
+        UiLanguage::Russian.translate(EXACT_PROMPT),
+        "Точный текст запроса. Правила проекта не меняют указанные выше действия Hub."
+    );
 }
 
 const WORKSPACE_RESULTS_UNAVAILABLE: &str = "Hub cannot show Workspace results in the IDE. Check review support and the availability of Git and Python on the Hub host.";

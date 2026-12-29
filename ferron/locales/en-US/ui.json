@@ -291,6 +291,7 @@
   "ui-hub-chat-bottom": "Scroll to Bottom",
   "ui-hub-chat-open-markdown": "Open Thread as Markdown",
   "ui-hub-chat-copy-markdown": "Copy as Markdown",
+  "ui-hub-exact-prompt": "Exact prompt. Project rules do not change the Hub actions listed above.",
   "ui-hub-single-check": "One check command only. No automatic fixes or review.",
   "ui-hub-chat-accepted": "The agent accepted this message, then the connection was lost.",
   "ui-hub-chat-uncertain": "The agent may already have acted on this message. Sending it again could run the same work twice.",
