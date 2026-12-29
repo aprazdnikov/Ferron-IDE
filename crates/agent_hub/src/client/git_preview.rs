@@ -12,6 +12,242 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub const MISSING_POLICY: &str = "Launch and queue are blocked. Hub must report the effective agent permissions. Task cards remain available.";
+pub const UNSUPPORTED_WORKFLOW: &str = "This Hub cannot run a Workflow check on this platform. Launch is blocked. The check will not be skipped.";
+
+pub(super) fn effective_context(hello: &hub_protocol::Welcome) -> bool {
+    hello.version == "1.9"
+        && [
+            "context",
+            "context.snapshot",
+            "context.confirm",
+            "context.effective",
+            "agents.select",
+            "tasks.read",
+            "tasks.write",
+        ]
+        .iter()
+        .all(|cap| hello.capabilities.iter().any(|name| name == cap))
+}
+
+fn consent_digest(
+    query: &ContextPreview,
+    plan: &ContextPlan,
+    queue: bool,
+    profile: Option<&RuleProfile>,
+) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    Ok(Sha256::digest(serde_json::to_vec(&(query, plan, queue, profile))?).into())
+}
+
+#[derive(Clone, Copy)]
+struct Reviewed {
+    issued: Instant,
+    digest: [u8; 32],
+}
+
+impl Reviewed {
+    fn matches(self, digest: [u8; 32]) -> bool {
+        self.issued.elapsed() < Duration::from_secs(300) && self.digest == digest
+    }
+}
+
+fn consume_consent(
+    reviewed: &mut Option<Reviewed>,
+    query: &ContextPreview,
+    plan: &ContextPlan,
+    queue: bool,
+    profile: Option<&RuleProfile>,
+) -> Result<Instant> {
+    let saved = reviewed.take().context("Review the launch plan again")?;
+    ensure!(
+        saved.matches(consent_digest(query, plan, queue, profile)?),
+        "Launch plan changed"
+    );
+    Ok(saved.issued)
+}
+
+#[cfg(test)]
+pub(super) fn working_hello() -> hub_protocol::Welcome {
+    // Hub 1.6.0 system.hello in an offline Linux profile without nested bwrap.
+    let mut capabilities = [
+        "tasks.read",
+        "tasks.write",
+        "messages",
+        "interactions",
+        "automation.read",
+        "automation.publish",
+        "automation.pages",
+        "automation.receipt",
+        "templates.receipt",
+        "access.session",
+        "teams",
+        "repositories",
+        "templates",
+        "handoff",
+        "acp",
+        "review",
+        "agents.select",
+        "review.checkout",
+        "context.profile",
+        "context.followup",
+        "acp.history",
+        "git.context",
+        "git.prepare",
+        "context.confirm",
+        "context.snapshot",
+        "context.enqueue",
+        "context",
+        "context.effective",
+    ]
+    .map(String::from)
+    .to_vec();
+    capabilities.push(format!("local.profile.{}", "a".repeat(64)));
+    hub_protocol::Welcome {
+        version: "1.9".into(),
+        app_version: "1.6.0".into(),
+        capabilities,
+        limits: hub_protocol::Limits {
+            frame_bytes: 1048576,
+            prompt_bytes: 16384,
+            title_bytes: 256,
+        },
+    }
+}
+
+#[test]
+fn working_launch_requires_all_policy_capabilities() {
+    let hello = working_hello();
+    assert!(effective_context(&hello));
+    for name in [
+        "context.effective",
+        "agents.select",
+        "context.snapshot",
+        "context.confirm",
+        "context",
+        "tasks.read",
+        "tasks.write",
+    ] {
+        let mut old = hello.clone();
+        old.capabilities.retain(|cap| cap != name);
+        assert!(!effective_context(&old), "{name}");
+    }
+    let mut old = hello;
+    old.version = "1.8".into();
+    assert!(!effective_context(&old));
+}
+
+#[test]
+fn only_the_reviewed_plan_can_reach_dispatch_once() -> Result<()> {
+    use serde_json::{Value, json};
+    let mut frames = include_str!("../../../../ferron/tests/fixtures/agent-hub/v1/context.jsonl")
+        .lines()
+        .skip(2)
+        .map(serde_json::from_str::<Value>);
+    let mut query: ContextPreview =
+        serde_json::from_value(frames.next().context("preview")??["params"].clone())?;
+    let mut plan: ContextPlan =
+        serde_json::from_value(frames.next().context("plan")??["result"].clone())?;
+    query.options.mode = None;
+    plan.context.options.mode = None;
+    plan.plan.policy = "configured".into();
+    plan.plan.preview_id = "context:confirm:cli:reviewed".into();
+    plan.context.warnings.retain(|name| name != "preview_only");
+    plan.context.rules.workflow = Some(json!({"command":"cargo test"}));
+    plan.context.verification =
+        json!({"checks":["cargo test"],"mode":"configured","reviewer":null});
+    for (agent, mode, approval) in [
+        ("pi", "max", "default"),
+        ("pi", "max", "yolo"),
+        ("codex", "workspace-write/on-request", "on-request"),
+        ("claude", "plan", "plan"),
+        ("qwen", "auto-edit", "auto-edit"),
+        ("opencode", "build", "provider"),
+        ("hermes", "dont_ask", "dont_ask"),
+        ("hermes", "yolo", "yolo"),
+    ] {
+        query.agent = agent.into();
+        plan.plan.agent = agent.into();
+        plan.context.access = json!({"profile":"configured","approval":"provider","cli":"/test/agent","mode":mode,"network":true,"effective":{"mode":mode,"approval":approval,"network":true,"source_writable":true,"effort":null}});
+        assert!(hub_protocol::effective::matches_plan(
+            &serde_json::to_value(&plan)?
+        ));
+        for queue in [true, false] {
+            let (action, method) = if queue {
+                ("queue.enqueue", ConfirmMethod::Enqueue)
+            } else {
+                ("tasks.start", ConfirmMethod::Start)
+            };
+            plan.plan.allowed_actions = Some(vec![action.into()]);
+            plan.context.confirmation = Some(hub_protocol::context::Confirmation {
+                method,
+                ttl_ms: 300_000,
+                snapshot_sha256: query
+                    .snapshot_hash_for(&plan, action)
+                    .map_err(|_| anyhow::anyhow!("snapshot"))?,
+            });
+            let operation = OperationId(uuid::Uuid::new_v4());
+            let confirm = |candidate: &ContextPlan| {
+                if queue {
+                    EnqueuePreview::new(query.clone())
+                        .confirm(candidate, operation.clone())
+                        .is_ok()
+                } else {
+                    ConfirmPreview {
+                        preview: query.clone(),
+                        confirm_method: method,
+                    }
+                    .confirm(candidate, operation.clone())
+                    .is_ok()
+                }
+            };
+            assert!(confirm(&plan), "{agent} {action}");
+            let digest = consent_digest(&query, &plan, queue, None)?;
+            let seal = Some(Reviewed {
+                issued: Instant::now(),
+                digest,
+            });
+            let mut expired = Some(Reviewed {
+                issued: Instant::now()
+                    .checked_sub(Duration::from_secs(301))
+                    .context("clock")?,
+                digest,
+            });
+            assert!(consume_consent(&mut expired, &query, &plan, queue, None).is_err());
+            let mut reviewed = seal;
+            consume_consent(&mut reviewed, &query, &plan, queue, None)?;
+            assert!(consume_consent(&mut reviewed, &query, &plan, queue, None).is_err());
+            let reject = |request: &ContextPreview, reply: &ContextPlan, enqueue| {
+                let mut reviewed = seal;
+                assert!(consume_consent(&mut reviewed, request, reply, enqueue, None).is_err());
+                assert!(reviewed.is_none());
+            };
+            reject(&query, &plan, !queue);
+            let mut altered = plan.clone();
+            altered.context.verification["checks"] = json!(["cargo clean"]);
+            assert!(!confirm(&altered));
+            reject(&query, &altered, queue);
+            let mut altered = plan.clone();
+            altered.context.access["effective"]["approval"] = json!(if approval == "yolo" {
+                "default"
+            } else {
+                "yolo"
+            });
+            reject(&query, &altered, queue);
+            let mut altered = query.clone();
+            altered.options.model = Some("different".into());
+            reject(&altered, &plan, queue);
+            let mut altered = query.clone();
+            altered.target.mode = "isolated".into();
+            reject(&altered, &plan, queue);
+            let mut altered = query.clone();
+            altered.agent = "other".into();
+            reject(&altered, &plan, queue);
+        }
+    }
+    Ok(())
+}
+
 pub const NO_SOURCE_PROTECTION: &str = "An isolated checkout alone does not protect the source. Launch blocked because Hub has not verified OS write protection for the agent and its descendants.";
 
 fn guarded_checkout(advertised: bool, access: &serde_json::Value) -> bool {
@@ -147,6 +383,7 @@ struct ExistingTask {
 pub struct Stand {
     existing: Option<ExistingTask>,
     agents: Vec<hub_protocol::AgentInfo>,
+    unavailable: Vec<(String, &'static str)>,
     selected: Option<hub_protocol::AgentInfo>,
     explicit_model: bool,
     git_access: bool,
@@ -158,6 +395,7 @@ pub struct Stand {
     connection: Connection,
     project: Resolved,
     binding: String,
+    reviewed: Option<Reviewed>,
     lost_prepare: Option<std::io::ErrorKind>,
 }
 
@@ -300,13 +538,17 @@ impl Stand {
         client
             .subscribe(project.project_id.clone())
             .map_err(failure)?;
-        let agents = if endpoint.is_working() {
-            available_agents(&mut connection, &project)?
+        let (agents, unavailable) = if endpoint.is_working() {
+            execution_offers(
+                agent_list(&mut connection, &project)?,
+                restricted_execution(connection.welcome()),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Ok(Self {
             agents,
+            unavailable,
             selected: None,
             explicit_model: false,
             git_access,
@@ -318,11 +560,15 @@ impl Stand {
             directory,
             connection,
             project,
+            reviewed: None,
             lost_prepare: None,
             binding: grant.binding_id.context("Missing Git binding")?,
         })
     }
 
+    pub fn unavailable_agents(&self) -> &[(String, &'static str)] {
+        &self.unavailable
+    }
     pub fn agents(&self) -> &[hub_protocol::AgentInfo] {
         &self.agents
     }
@@ -332,6 +578,19 @@ impl Stand {
     pub fn selected(&self) -> Option<&hub_protocol::AgentInfo> {
         self.selected.as_ref()
     }
+    pub fn launch_restriction(&self, rules: &Rules) -> Option<&'static str> {
+        if self.working() && !effective_context(self.connection.welcome()) {
+            Some(MISSING_POLICY)
+        } else if self.working()
+            && restricted_execution(self.connection.welcome())
+            && rules.workflow.is_some()
+        {
+            Some(UNSUPPORTED_WORKFLOW)
+        } else {
+            None
+        }
+    }
+
     pub fn source_protected(&self) -> bool {
         let welcome = self.connection.welcome();
         !self.endpoint.is_remote()
@@ -350,6 +609,13 @@ impl Stand {
             "Target changed"
         );
         if self.working() {
+            if let Some(reason) = self.launch_restriction(&plan.context.rules) {
+                bail!(reason);
+            }
+            ensure!(
+                hub_protocol::effective::matches_plan(&serde_json::to_value(plan)?),
+                "Invalid effective policy"
+            );
             let mode = self.task_owner(&query.task_id)?.2;
             ensure!(
                 match mode {
@@ -395,6 +661,7 @@ impl Stand {
         self.explicit_model
     }
     pub fn choose(&mut self, index: usize, explicit_model: bool) -> Result<()> {
+        self.reviewed = None;
         ensure!(
             self.creation.is_none() && self.existing.is_none(),
             "Task already submitted"
@@ -1221,7 +1488,11 @@ impl Stand {
             .client
             .subscribe(self.project.project_id.clone())
             .map_err(failure)?;
-        self.agents = available_agents(&mut self.connection, &self.project)?;
+        self.reviewed = None;
+        (self.agents, self.unavailable) = execution_offers(
+            agent_list(&mut self.connection, &self.project)?,
+            restricted_execution(self.connection.welcome()),
+        );
         let detail = self
             .connection
             .client
@@ -1394,7 +1665,13 @@ impl Stand {
         query: &ContextPreview,
         result: &ContextPlan,
         queue: bool,
+        profile: Option<&RuleProfile>,
     ) -> Result<()> {
+        let digest = consent_digest(query, result, queue, profile)?;
+        if !self.reviewed.is_some_and(|saved| saved.matches(digest)) {
+            self.reviewed = None;
+            bail!("Launch plan changed");
+        }
         self.check()?;
         self.verify_boundary(query, result)?;
         ensure!(
@@ -1409,7 +1686,7 @@ impl Stand {
             let (agent, options) = self.executor()?;
             ensure!(
                 agent == query.agent
-                    && options.model == query.options.model
+                    && serde_json::to_value(&options)? == serde_json::to_value(&query.options)?
                     && self.selected().and_then(|item| item.cli.as_deref())
                         == result.context.access["cli"].as_str(),
                 "Agent changed"
@@ -1482,10 +1759,14 @@ impl Stand {
         profile: Option<&RuleProfile>,
         validate_sources: impl FnOnce() -> Result<()>,
     ) -> Result<(ContextPreview, ContextPlan)> {
+        self.reviewed = None;
         if git.is_some_and(|copy| copy.mode == "isolated") {
             ensure!(self.source_protected(), NO_SOURCE_PROTECTION);
         }
         let rules = self.rules()?;
+        if let Some(reason) = self.launch_restriction(&rules) {
+            bail!(reason);
+        }
         ensure!(
             git.is_some() == self.git_access
                 && rules.git.is_some() == self.git_access
@@ -1513,7 +1794,7 @@ impl Stand {
             let (agent, options) = self.executor()?;
             ensure!(
                 query.agent == agent
-                    && query.options.model == options.model
+                    && serde_json::to_value(&query.options)? == serde_json::to_value(&options)?
                     && self.task_owner(&query.task_id)?.2.map(mode_name)
                         == git.map(|target| target.mode.as_str()),
                 "Agent changed"
@@ -1536,6 +1817,7 @@ impl Stand {
             self.verify_target(prepared)?;
         }
         validate_sources()?;
+        let issued = Instant::now();
         let result = if let Some(profile) = profile {
             ensure!(
                 self.supports_profiles() && profile.prefix().is_ok(),
@@ -1587,6 +1869,10 @@ impl Stand {
             "Unexpected checkout"
         );
         self.verify_boundary(&query, &result)?;
+        self.reviewed = Some(Reviewed {
+            issued,
+            digest: consent_digest(&query, &result, queue, profile)?,
+        });
         Ok((query, result))
     }
 
@@ -1633,6 +1919,8 @@ impl Stand {
         profile: Option<&RuleProfile>,
         operation: OperationId,
     ) -> Result<Receipt> {
+        let issued = consume_consent(&mut self.reviewed, &query, plan, queue, profile)
+            .context(RefreshRequired)?;
         self.check().context(RefreshRequired)?;
         self.verify_boundary(&query, plan)
             .context(RefreshRequired)?;
@@ -1702,7 +1990,13 @@ impl Stand {
         } else {
             None
         };
-        if let Err(error) = self.check() {
+        if let Err(error) = self.check().and_then(|()| {
+            ensure!(
+                issued.elapsed() < Duration::from_secs(300),
+                "Launch plan expired"
+            );
+            Ok(())
+        }) {
             if let Some(store) = &store {
                 store.finish(operation.0)?;
             }
@@ -1983,11 +2277,41 @@ pub(super) fn execution_agents(
     list: Vec<hub_protocol::AgentInfo>,
     native: bool,
 ) -> Vec<hub_protocol::AgentInfo> {
-    let mut agents = selectable(list);
-    if native {
-        agents.retain(|agent| agent.reason.is_none());
+    execution_offers(list, native).0
+}
+
+type Offers = (Vec<hub_protocol::AgentInfo>, Vec<(String, &'static str)>);
+
+fn execution_offers(list: Vec<hub_protocol::AgentInfo>, native: bool) -> Offers {
+    let mut unavailable = Vec::new();
+    let mut agents = Vec::new();
+    for agent in list {
+        let reason = if agent.reason.as_deref() == Some("card_only") {
+            "Task cards only. Hub cannot securely launch this agent."
+        } else if agent.authorization.as_deref() == Some("unauthorized") {
+            "Agent authorization is required."
+        } else if agent.state != "available" || (native && agent.reason.is_some()) {
+            "Hub reports that this agent is unavailable."
+        } else if !valid_cli(&agent) {
+            "Hub did not provide an absolute CLI path."
+        } else if !agent.supports_options(&default_options()) {
+            "This agent or model is unsupported."
+        } else {
+            agents.push(agent);
+            continue;
+        };
+        if !agent.backend.contains(char::is_control) {
+            unavailable.push((agent.backend, reason));
+        }
     }
-    agents
+    (agents, unavailable)
+}
+
+fn valid_cli(agent: &hub_protocol::AgentInfo) -> bool {
+    agent
+        .cli
+        .as_deref()
+        .is_some_and(|cli| Path::new(cli).is_absolute() && !cli.contains(char::is_control))
 }
 
 #[test]
@@ -2004,7 +2328,17 @@ fn card_agent_does_not_authorize_execution() -> Result<()> {
     let mut restricted = agent;
     restricted.reason = Some("card_only".into());
     assert_eq!(selectable(vec![restricted.clone()]).len(), 1);
-    assert!(execution_agents(vec![restricted], true).is_empty());
+    for native in [true, false] {
+        let (available, unavailable) = execution_offers(vec![restricted.clone()], native);
+        assert!(available.is_empty());
+        assert_eq!(
+            unavailable,
+            [(
+                "claude".into(),
+                "Task cards only. Hub cannot securely launch this agent."
+            )]
+        );
+    }
     Ok(())
 }
 
@@ -2036,10 +2370,7 @@ pub(super) fn selectable(agents: Vec<hub_protocol::AgentInfo>) -> Vec<hub_protoc
     agents
         .into_iter()
         .filter(|agent| {
-            agent
-                .cli
-                .as_deref()
-                .is_some_and(|cli| Path::new(cli).is_absolute() && !cli.contains(char::is_control))
+            valid_cli(agent)
                 && agent.state == "available"
                 && agent.authorization.as_deref() != Some("unauthorized")
                 && agent.supports_options(&default_options())

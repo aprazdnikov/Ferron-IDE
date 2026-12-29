@@ -320,6 +320,14 @@ impl Session {
         );
         Ok(())
     }
+    fn require_launch_policy(&self) -> Result<()> {
+        ensure!(
+            !self.endpoint.is_working()
+                || super::git_preview::effective_context(self.connection.welcome()),
+            super::git_preview::MISSING_POLICY
+        );
+        Ok(())
+    }
     fn refresh(&mut self, feature: Feature) -> Result<()> {
         self.check(feature)?;
         self.connection
@@ -374,6 +382,7 @@ impl Session {
         fresh: bool,
     ) -> Result<Chat> {
         self.check(Feature::Chat)?;
+        self.require_launch_policy()?;
         let detail = self.task(id)?;
         let view = self
             .connection
@@ -750,6 +759,10 @@ fn validate_template(rules: &Rules, required: bool) -> Result<()> {
     );
     Ok(())
 }
+pub(super) fn project_checks_match(rules: &Rules, checks: &[String]) -> bool {
+    validate_checks(rules, checks, Checks::Project).is_ok()
+}
+
 fn validate_checks(rules: &Rules, checks: &[String], policy: Checks) -> Result<()> {
     if let Checks::Template(required) = policy {
         validate_template(rules, required)?;
@@ -950,6 +963,7 @@ impl Session {
     }
 
     pub fn preview_opinion(&mut self, id: &str, revision: u64) -> Result<wire::OpinionPlan> {
+        self.require_launch_policy()?;
         self.proposal = None;
         self.opinion_launch = None;
         ensure!(self.pending.is_none(), "Reconcile first");
@@ -967,6 +981,7 @@ impl Session {
     }
 
     pub fn start_opinion(&mut self, preview_id: &str) -> Result<String> {
+        self.require_launch_policy()?;
         let (prior, plan) = self.opinion_launch.take().context("Preview required")?;
         ensure!(
             self.pending.is_none() && plan.preview_id == preview_id,
@@ -1209,6 +1224,13 @@ mod tests {
         assert!(validate_checks(&rules, &[], Checks::Template(false)).is_ok());
         rules.workflow = Some(serde_json::json!({"command":"check"}));
         let checks = ["check".into()];
+        assert!(project_checks_match(&rules, &checks));
+        assert!(!project_checks_match(&rules, &[]));
+        assert!(!project_checks_match(&rules, &["check ".into()]));
+        assert!(!project_checks_match(
+            &rules,
+            &["check".into(), "extra".into()]
+        ));
         for required in [true, false] {
             assert!(validate_checks(&rules, &checks, Checks::Template(required)).is_ok());
             assert!(validate_checks(&rules, &[], Checks::Template(required)).is_err());

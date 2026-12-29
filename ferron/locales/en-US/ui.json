@@ -3257,5 +3257,15 @@
   "ui-hub-g06-source-writable": "Source writable",
   "ui-hub-g06-policy": "Policy",
   "ui-hub-g06-checks": "Checks",
-  "ui-hub-g06-after-restarting-ferron-use-the-task-panel-to-answer-o": "After restarting Ferron, use the task panel to answer or stop a running turn."
+  "ui-hub-g06-after-restarting-ferron-use-the-task-panel-to-answer-o": "After restarting Ferron, use the task panel to answer or stop a running turn.",
+  "ui-hub-missing-policy": "Launch and queue are blocked. Hub must report the effective agent permissions. Task cards remain available.",
+  "ui-hub-workflow-blocked": "This Hub cannot run a Workflow check on this platform. Launch is blocked. The check will not be skipped.",
+  "ui-hub-workflow-check": "Launch preview includes one Workflow command. Check the command and agent permissions before confirming.",
+  "ui-hub-workflow-off": "No Workflow command is configured. Review agent permissions before confirming.",
+  "ui-hub-queue-preview": "Open the task and review its target and agent before adding it to the queue.",
+  "ui-hub-card-only": "Task cards only. Hub cannot securely launch this agent.",
+  "ui-hub-needs-auth": "Agent authorization is required.",
+  "ui-hub-agent-unavailable": "Hub reports that this agent is unavailable.",
+  "ui-hub-cli-required": "Hub did not provide an absolute CLI path.",
+  "ui-hub-unsupported-model": "This agent or model is unsupported."
 }

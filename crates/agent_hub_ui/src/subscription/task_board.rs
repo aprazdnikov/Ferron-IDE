@@ -87,6 +87,9 @@ impl Action {
     }
 
     fn can_preview(self, snapshot: &Snapshot, card: &Card) -> bool {
+        if snapshot.missing_policy {
+            return false;
+        }
         if snapshot.configured_context && self != Self::Start {
             allowed(card, self.method())
                 && match self {
@@ -3288,6 +3291,12 @@ impl Render for Board {
                                 cx,
                             ),
                         );
+                    } else if snapshot.missing_policy {
+                        body = body.child(
+                            div()
+                                .text_sm()
+                                .child(label(agent_hub::client::git_preview::MISSING_POLICY)),
+                        );
                     } else if snapshot.configured_context && self.action == Action::Start {
                         if self.git_home(cx).is_some() {
                             if card.opinion_of.is_none()
@@ -3725,6 +3734,7 @@ mod tests {
                 configured_git: false,
                 creation: None,
                 configured_context: false,
+                missing_policy: false,
                 context: false,
                 confirm_context: false,
                 enqueue_context: false,
@@ -3800,6 +3810,7 @@ fn decision_snapshot() -> anyhow::Result<Snapshot> {
         configured_git: false,
         creation: None,
         configured_context: false,
+        missing_policy: false,
         context: false,
         confirm_context: false,
         enqueue_context: false,

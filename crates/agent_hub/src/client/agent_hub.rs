@@ -50,6 +50,7 @@ pub struct Snapshot {
     pub writable: bool,
     pub context: bool,
     pub configured_context: bool,
+    pub missing_policy: bool,
     pub creation: Option<Arc<NativeCreation>>,
     pub restricted_execution: bool,
     pub native_execution: super::connection::NativeExecution,
@@ -1119,6 +1120,8 @@ impl Worker {
                 && shared.tasks.write
                 && project.confirmed
                 && connection.configured_git(),
+            missing_policy: (self.endpoint.is_working() || self.endpoint.is_remote())
+                && !super::git_preview::effective_context(connection.welcome()),
             configured_context: (self.endpoint.is_working() || self.endpoint.is_remote())
                 && shared.tasks.write
                 && project.confirmed
@@ -1557,6 +1560,20 @@ mod tests {
 
     #[test]
     fn remote_resume_same_run() -> Result<()> {
+        remote_queue_session(true, "local-check")
+    }
+
+    #[test]
+    fn legacy_remote_does_not_send_unverified_start() -> Result<()> {
+        remote_queue_session(false, "local-check")
+    }
+
+    #[test]
+    fn remote_rejects_replaced_workflow_even_with_matching_snapshot() -> Result<()> {
+        remote_queue_session(true, "different-check")
+    }
+
+    fn remote_queue_session(effective: bool, command: &str) -> Result<()> {
         let home = tempfile::tempdir()?;
         let socket = home.path().join("bridge");
         let listener = UnixListener::bind(&socket)?;
@@ -1597,7 +1614,17 @@ while True:
         let active = json!({"task_id":"task","run_token":"same","run":1,"role":"agent"});
         let subscribe = |bind: bool| -> Result<Server> {
             let mut server = Server::accept(&listener)?;
-            let hello=server.reply("system.hello",json!({"version":"1.9","app_version":"1.9","capabilities":["remote",format!("remote.profile.{}","a".repeat(64)),"tasks.read","tasks.write"],"limits":{"frame_bytes":1048576,"prompt_bytes":16384,"title_bytes":256}}))?;
+            let mut hello = super::super::git_preview::working_hello();
+            hello.capabilities.retain(|name| {
+                !name.starts_with("local.profile.")
+                    && !name.starts_with("acp")
+                    && (effective || name != "context.effective")
+            });
+            hello.capabilities.extend([
+                "remote".into(),
+                format!("remote.profile.{}", "a".repeat(64)),
+            ]);
+            let hello = server.reply("system.hello", serde_json::to_value(hello)?)?;
             assert_eq!(hello["client"], "ferron-remote");
             let request=server.reply(if bind{"access.bind"}else{"access.request"},json!({"request_id":"r","state":"granted","actions":["tasks.read","tasks.write"],"project_id":"A","binding_id":"handle"}))?;
             if bind {
@@ -1606,6 +1633,7 @@ while True:
             server.reply("projects.resolve",json!({"project_id":"A","canonical_root":"/work/project","actual_root":"/work/project","repository_id":"repo","confirmed":true}))?;
             server.reply("agents.list", json!({"project_id":"A","agents":[]}))?;
             let mut snapshot = view("one", if bind { 2 } else { 1 });
+            snapshot["tasks"][0]["allowed_actions"] = json!(["queue.resume"]);
             if bind {
                 snapshot["active"] = json!([active]);
             }
@@ -1617,19 +1645,86 @@ while True:
         wait(&session, Phase::Ready)?;
         let snapshot = session.state().snapshot.context("snapshot")?;
         let operation_id = operation();
-        let reply = session.submit(
-            snapshot.clone(),
-            tasks::Command::Start(wire::Start {
+        let project_id = snapshot.view.project_id.clone();
+        let resume = tasks::Command::QueueResume(wire::QueueResume {
+            project_id: project_id.clone(),
+            task_id: "task".into(),
+            expected_revision: wire::Counter(1),
+            operation_id: operation_id.clone(),
+            rules_revision: wire::Counter(7),
+            preview_id: "followup:test".into(),
+        });
+        if !effective {
+            assert!(snapshot.missing_policy);
+            let start = tasks::Command::Start(wire::Start {
                 project_id: snapshot.view.project_id.clone(),
-                operation_id: operation_id.clone(),
+                operation_id: operation(),
                 task_id: "task".into(),
                 expected_revision: wire::Counter(1),
-                rules_revision: wire::Counter(1),
+                rules_revision: wire::Counter(7),
                 preview_id: "preview".into(),
+            });
+            assert!(matches!(
+                smol::block_on(session.submit(snapshot.clone(), start)),
+                Err(wire::Kind::StaleRevision)
+            ));
+            let rejected = session.submit(snapshot, resume);
+            assert!(matches!(
+                smol::block_on(rejected),
+                Err(wire::Kind::Unsupported)
+            ));
+            return Ok(());
+        }
+        assert!(!snapshot.missing_policy);
+
+        let preview = session.submit(
+            snapshot.clone(),
+            tasks::Command::Preview(wire::Preview {
+                project_id: project_id.clone(),
+                task_id: "task".into(),
+                expected_revision: wire::Counter(1),
+                action: Some("queue.resume".into()),
+                index: None,
+                run: None,
+                instructions: None,
             }),
         );
+        first.reply(
+            "tasks.get",
+            json!({"project_id":"A","task":snapshot.view.tasks.first(),"git_mode":"workspace","backend":"pi","options":{"mode":"max"}}),
+        )?;
+        first.reply("projects.rules",json!({"project_id":"A","rules_revision":"7","enabled":false,"text":"","isolate_new_tasks":false,"workflow":{"command":"local-check"}}))?;
+        let frame: Value = wire::read(&mut first.0)?;
+        assert_eq!(frame["method"], "tasks.preview");
+        let request: wire::context::FollowupPreview =
+            serde_json::from_value(frame["params"].clone())?;
+        let mut plan: wire::context::FollowupPlan = serde_json::from_value(json!({
+            "project_id":"A","task_id":"task","revision":"1","rules_revision":"7","agent":"pi","prompt":"Check","base":"workspace","policy":"configured","preview_id":"followup:test","allowed_actions":["queue.resume"],"snapshot_sha256":"",
+            "execution":{"agent":"pi","cli":"/test/pi","mode":"max","policy":"configured","approval":"provider","network":true,"checks":[command],"workspace":"workspace","source_writable":true,
+                "effective":{"mode":"max","approval":"default","network":true,"source_writable":true,"effort":null}}
+        }))?;
+        plan.snapshot_sha256 = request
+            .snapshot(&plan)
+            .map_err(|_| anyhow::anyhow!("snapshot"))?;
+        writeln!(
+            first.0.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":frame["id"],"result":plan})
+        )?;
+        let result = smol::block_on(preview);
+        if command != "local-check" {
+            assert!(matches!(result, Err(wire::Kind::StaleResult)));
+            return Ok(());
+        }
+        assert!(matches!(result, Ok(tasks::Response::Plan(..))));
+        let reply = session.submit(snapshot, resume);
         let sent: Value = wire::read(&mut first.0)?;
-        assert_eq!(sent["method"], "tasks.start");
+        assert_eq!(sent["method"], "queue.resume");
+        assert_eq!(
+            sent["params"]["operation_id"],
+            serde_json::to_value(&operation_id)?
+        );
+        assert_eq!(sent["params"]["snapshot_sha256"], plan.snapshot_sha256);
         drop(first);
         let mut owner = subscribe(true)?;
         let lookup=owner.reply("operations.get",json!({"operation_id":operation_id,"project_id":"A","task":view("one",2)["tasks"][0],"active":active}))?;

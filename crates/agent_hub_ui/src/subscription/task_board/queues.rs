@@ -709,7 +709,9 @@ impl Board {
                     "messages.enqueue"
                 }
             }
-            B::Enqueue | B::ContinuationInput => {
+            B::Enqueue | B::ContinuationInput
+                if !snapshot.configured_context && !snapshot.missing_policy =>
+            {
                 if attempt_count(&snapshot, card) >= 32 {
                     return Err(LIMIT);
                 }
@@ -901,7 +903,19 @@ impl Board {
                 card.revision.0
             )));
             let attempts = attempt_count(snapshot, card);
-            let enqueue = allowed(card, "queue.enqueue") && attempts < 32;
+            let offered = allowed(card, "queue.enqueue") && attempts < 32;
+            let enqueue = offered && !snapshot.configured_context && !snapshot.missing_policy;
+            if snapshot.missing_policy {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .child(label(agent_hub::client::git_preview::MISSING_POLICY)),
+                );
+            } else if offered && snapshot.configured_context {
+                body = body.child(div().text_sm().child(label(
+                    "Open the task and review its target and agent before adding it to the queue.",
+                )));
+            }
             if let Some(draft) = self.queues.drafts.get(&(id.clone(), false))
                 && ((enqueue && attempts > 0) || !draft.editor.read(cx).text(cx).is_empty())
             {
@@ -928,7 +942,7 @@ impl Board {
             if allowed(card, "queue.dequeue") {
                 button!(B::Dequeue, "Remove from queue");
             }
-            if allowed(card, "queue.resume") {
+            if !snapshot.missing_policy && allowed(card, "queue.resume") {
                 button!(B::ResumeRun, "Resume queue");
             }
             if !snapshot.messages {

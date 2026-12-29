@@ -678,7 +678,13 @@ impl Flow {
                     anyhow::bail!("Source changed: {path}");
                 }
                 if let Err(error) = stand
-                    .check_ready(ready.git.as_ref(), query, plan, queue)
+                    .check_ready(
+                        ready.git.as_ref(),
+                        query,
+                        plan,
+                        queue,
+                        self.profile.as_ref(),
+                    )
                     .and_then(|_| validate())
                 {
                     self.stage = Stage::Ready(ready.clone());
@@ -1671,6 +1677,24 @@ impl Board {
                 if let Some(stand) = &flow.stand
                     && stand.working()
                 {
+                    if let Some(reason) = stand.launch_restriction(&flow.rules) {
+                        body = body.child(div().text_sm().child(UiLanguage::label(cx, reason)));
+                    } else if !stand.agents().is_empty() {
+                        let description = if flow.rules.workflow.is_some() {
+                            "Launch preview includes one Workflow command. Check the command and agent permissions before confirming."
+                        } else {
+                            "No Workflow command is configured. Review agent permissions before confirming."
+                        };
+                        body =
+                            body.child(div().text_sm().child(UiLanguage::label(cx, description)));
+                    }
+                    for (backend, reason) in stand.unavailable_agents() {
+                        body = body.child(
+                            div()
+                                .text_sm()
+                                .child(format!("{backend} · {}", UiLanguage::label(cx, reason))),
+                        );
+                    }
                     body = body.child(Label::new(if stand.agents().is_empty() {
                         if ru {
                             "Нет доступных исполнителей"
@@ -2201,6 +2225,12 @@ impl Board {
                             .text_sm()
                             .child(UiLanguage::label(cx, NO_SOURCE_PROTECTION)),
                     );
+                } else if let Some(reason) = flow
+                    .stand
+                    .as_ref()
+                    .and_then(|stand| stand.launch_restriction(&flow.rules))
+                {
+                    body = body.child(div().text_sm().child(UiLanguage::label(cx, reason)));
                 } else {
                     actions.push((
                         Action::Preview(false),

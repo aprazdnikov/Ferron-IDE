@@ -221,6 +221,7 @@ impl Board {
         };
         self.editing
             && snapshot.writable
+            && !snapshot.missing_policy
             && cfg!(target_os = "linux")
             && !snapshot.restricted_execution
             && !self.source.read(cx).project.read(cx).is_remote()

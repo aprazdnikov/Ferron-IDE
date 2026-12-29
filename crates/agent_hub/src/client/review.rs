@@ -842,6 +842,11 @@ impl Session {
             "Incomplete review"
         );
         ensure!(
+            !self.endpoint.is_working()
+                || super::git_preview::effective_context(self.connection.welcome()),
+            super::git_preview::MISSING_POLICY
+        );
+        ensure!(
             result.summary.mode != "isolated",
             super::git_preview::NO_SOURCE_PROTECTION
         );
@@ -871,6 +876,12 @@ impl Session {
         ensure!(!self.summary_only(), "Read-only summary");
         ensure!(pending.is_none(), "Check previous operation");
         let rework = confirmation.is_some();
+        ensure!(
+            !rework
+                || !self.endpoint.is_working()
+                || super::git_preview::effective_context(self.connection.welcome()),
+            super::git_preview::MISSING_POLICY
+        );
         ensure!(
             !rework || result.summary.mode != "isolated",
             super::git_preview::NO_SOURCE_PROTECTION

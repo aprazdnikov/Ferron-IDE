@@ -52,6 +52,49 @@ pub fn unexpired(pending: &Pending) -> bool {
     })
 }
 
+fn matches_explicit_options(options: Option<&TaskOptions>, execution: &g06::Execution) -> bool {
+    options.is_none_or(|options| {
+        [
+            (&options.mode, &execution.mode),
+            (&options.model, &execution.model),
+            (&options.effort, &execution.effort),
+        ]
+        .into_iter()
+        .all(|(requested, actual)| requested.is_none() || requested == actual)
+    })
+}
+
+#[test]
+fn followup_preserves_explicit_options_and_inherits_unset_fields() -> anyhow::Result<()> {
+    let execution: g06::Execution = serde_json::from_value(serde_json::json!({
+        "agent":"codex","cli":"/test/codex","policy":"configured","approval":"provider",
+        "model":"local","mode":"workspace-write/on-request","effort":"high",
+        "network":true,"checks":[],"workspace":"workspace","source_writable":true
+    }))?;
+    let mut options = TaskOptions {
+        mode: None,
+        model: None,
+        effort: None,
+    };
+    assert!(matches_explicit_options(None, &execution));
+    assert!(matches_explicit_options(Some(&options), &execution));
+    options.model = Some("different".into());
+    assert!(!matches_explicit_options(Some(&options), &execution));
+    options.model = execution.model.clone();
+    options.mode = Some("workspace-write/never".into());
+    assert!(!matches_explicit_options(Some(&options), &execution));
+    options.mode = execution.mode.clone();
+    assert!(matches_explicit_options(Some(&options), &execution));
+    options.effort = Some("low".into());
+    assert!(!matches_explicit_options(Some(&options), &execution));
+    options.effort = execution.effort.clone();
+    assert!(matches_explicit_options(Some(&options), &execution));
+    let mut missing = execution;
+    missing.effort = None;
+    assert!(!matches_explicit_options(Some(&options), &missing));
+    Ok(())
+}
+
 impl Command {
     fn record(&self) -> Option<Record> {
         use JournalAction as A;
@@ -555,6 +598,28 @@ impl Command {
             })
     }
 
+    fn permitted_launch(&self, hello: &hub_protocol::Welcome) -> bool {
+        match self {
+            // Working installations confirm a prepared plan through Stand::launch.
+            Self::Start(_)
+            | Self::StartSelection(_)
+            | Self::QueueSelection(_)
+            | Self::QueueEnqueue(_) => false,
+            Self::Retry(_)
+            | Self::Resume(_)
+            | Self::QueueResume(_)
+            | Self::MessagesEnqueue(_)
+            | Self::MessagesResume(_) => {
+                super::super::git_preview::effective_context(hello)
+                    && hello
+                        .capabilities
+                        .iter()
+                        .any(|name| name == "context.followup")
+            }
+            _ => true,
+        }
+    }
+
     fn accepts_followup(
         &self,
         enabled: bool,
@@ -699,6 +764,14 @@ impl Command {
                 };
                 request.validate().map_err(hub_client::Error::Protocol)?;
                 let result = client.call(request.clone())?;
+                if !super::super::collaboration::project_checks_match(
+                    &rules,
+                    &result.execution.checks,
+                ) || detail.backend.as_ref() != Some(&result.execution.agent)
+                    || !matches_explicit_options(detail.options.as_ref(), &result.execution)
+                {
+                    return Err(hub_client::Error::Protocol(Kind::StaleResult));
+                }
                 let response = Response::Plan(
                     result.plan.clone(),
                     Some(Box::new((
@@ -1152,6 +1225,11 @@ impl Worker {
             }
             self.check()?;
         }
+        if (self.endpoint.is_working() || self.endpoint.is_remote())
+            && !command.permitted_launch(connection.welcome())
+        {
+            return Ok(reply.try_send(Err(Kind::Unsupported)).is_ok());
+        }
         if !command.accepts_followup(
             connection
                 .welcome()
@@ -1184,7 +1262,7 @@ impl Worker {
         let previewing_context = matches!(
             command,
             Command::Context(_) | Command::ReviewSelection(_) | Command::ReviewQueue(_)
-        );
+        ) || matches!(&command, Command::Preview(request) if request.action.is_some() && connection.welcome().capabilities.iter().any(|name|name=="context.followup"));
         let context_request = previewing_context || matches!(command, Command::Rules(_));
         let enqueue = matches!(command, Command::QueueSelection(_));
         let task_change = matches!(
@@ -1548,6 +1626,7 @@ mod tests {
             configured_git: false,
             creation: None,
             configured_context: false,
+            missing_policy: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: true,
@@ -1633,6 +1712,7 @@ mod tests {
             configured_git: false,
             creation: None,
             configured_context: false,
+            missing_policy: false,
             session_id: uuid::Uuid::new_v4(),
             writable: true,
             context: false,
@@ -1726,6 +1806,13 @@ fn followup_requires_same_attempt_action_and_snapshot() -> anyhow::Result<()> {
         run: std::num::NonZeroU32::new(2).ok_or_else(|| anyhow::anyhow!("run"))?,
         instructions: None,
     });
+    let hello = super::super::git_preview::working_hello();
+    assert!(command.permitted_launch(&hello));
+    for missing in ["context.effective", "context.followup"] {
+        let mut old = hello.clone();
+        old.capabilities.retain(|cap| cap != missing);
+        assert!(!command.permitted_launch(&old));
+    }
     assert!(command.accepts_followup(true, Some(&saved)));
     assert!(!command.accepts_followup(true, None));
     assert!(!command.accepts_followup(false, Some(&saved)));
