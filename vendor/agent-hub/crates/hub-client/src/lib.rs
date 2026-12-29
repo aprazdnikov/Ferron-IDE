@@ -79,8 +79,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
             min_version: "1.9".into(),
             max_version: "1.9".into(),
         })?;
-        let mut profiles =
-            reply.capabilities.iter().filter_map(|s| s.strip_prefix("remote.profile."));
+        let mut profiles = reply
+            .capabilities
+            .iter()
+            .filter_map(|s| s.strip_prefix("remote.profile."));
         if reply.version != "1.9"
             || reply.limits.frame_bytes as usize != hub_protocol::MAX
             || !reply.capabilities.iter().any(|s| s == "remote")
@@ -139,7 +141,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     | ("1.3", "1.2")
                     | ("1.4", "1.1" | "1.2" | "1.3")
                     | ("1.5", "1.1" | "1.2" | "1.3" | "1.4")
-                    | ("1.9", "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8")
+                    | (
+                        "1.9",
+                        "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8"
+                    )
                     | ("1.8", "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6" | "1.7")
                     | ("1.7", "1.1" | "1.2" | "1.3" | "1.4" | "1.5" | "1.6")
                     | ("1.6", "1.1" | "1.2" | "1.3" | "1.4" | "1.5")
@@ -256,8 +261,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
         {
             return Err(Kind::Unsupported.into());
         }
-        if matches!(M::NAME, "access.session" | "templates.receipt" | "automation.receipt")
-            && (hello.version != "1.9" || !hello.capabilities.iter().any(|c| c == M::NAME))
+        if matches!(
+            M::NAME,
+            "access.session" | "templates.receipt" | "automation.receipt"
+        ) && (hello.version != "1.9" || !hello.capabilities.iter().any(|c| c == M::NAME))
         {
             return Err(Kind::Unsupported.into());
         }
@@ -296,10 +303,12 @@ impl<R: BufRead, W: Write> Client<R, W> {
             return Err(Kind::Unsupported.into());
         }
         if (M::CAPABILITY == "git.prepare"
-            && (!matches!(hello.version.as_str(), "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9")
-                || !["tasks.read", "tasks.write", "git.prepare"]
-                    .iter()
-                    .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
+            && (!matches!(
+                hello.version.as_str(),
+                "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
+            ) || !["tasks.read", "tasks.write", "git.prepare"]
+                .iter()
+                .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
             || (M::CAPABILITY == "context"
                 && !matches!(
                     hello.version.as_str(),
@@ -307,13 +316,15 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 ))
             || (matches!(M::CAPABILITY, "context.profile" | "context.followup")
                 && hello.version != "1.9")
-            || (matches!(M::CAPABILITY, "context.confirm" | "context.enqueue" | "context.profile")
-                && (!matches!(
-                    hello.version.as_str(),
-                    "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
-                ) || !["context", "context.snapshot", "context.confirm"]
-                    .iter()
-                    .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
+            || (matches!(
+                M::CAPABILITY,
+                "context.confirm" | "context.enqueue" | "context.profile"
+            ) && (!matches!(
+                hello.version.as_str(),
+                "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
+            ) || !["context", "context.snapshot", "context.confirm"]
+                .iter()
+                .all(|cap| hello.capabilities.iter().any(|c| c == cap))))
         {
             return Err(Kind::Unsupported.into());
         }
@@ -369,18 +380,20 @@ impl<R: BufRead, W: Write> Client<R, W> {
         }
         if params.prepared() {
             let hello = self.welcome.as_ref().ok_or(Kind::Unavailable)?;
-            if !matches!(hello.version.as_str(), "1.5" | "1.6" | "1.7" | "1.8" | "1.9")
-                || ![
-                    "tasks.read",
-                    "tasks.write",
-                    "git.prepare",
-                    "git.context",
-                    "context",
-                    "context.confirm",
-                    "context.snapshot",
-                ]
-                .iter()
-                .all(|cap| hello.capabilities.iter().any(|c| c == cap))
+            if !matches!(
+                hello.version.as_str(),
+                "1.5" | "1.6" | "1.7" | "1.8" | "1.9"
+            ) || ![
+                "tasks.read",
+                "tasks.write",
+                "git.prepare",
+                "git.context",
+                "context",
+                "context.confirm",
+                "context.snapshot",
+            ]
+            .iter()
+            .all(|cap| hello.capabilities.iter().any(|c| c == cap))
             {
                 return Err(Kind::Unsupported.into());
             }
@@ -432,8 +445,12 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     fn exchange<M: Method>(&mut self, params: &M) -> Result<M::Output> {
         self.id += 1;
-        let request =
-            Request { jsonrpc: Rpc::V2, id: self.id.to_string(), method: M::NAME.into(), params };
+        let request = Request {
+            jsonrpc: Rpc::V2,
+            id: self.id.to_string(),
+            method: M::NAME.into(),
+            params,
+        };
         let result = self.roundtrip(&request);
         if let Err(error) = &result {
             self.invalidate(error);
@@ -491,15 +508,21 @@ impl<R: BufRead, W: Write> Client<R, W> {
             let context = M::NAME == "tasks.preview"
                 && (M::CAPABILITY == "context" || M::CAPABILITY.starts_with("context."));
             if context
-                && msg.pointer("/result/context/target/mode").is_some_and(|v| v == "isolated")
+                && msg
+                    .pointer("/result/context/target/mode")
+                    .is_some_and(|v| v == "isolated")
                 && (!self.welcome.as_ref().is_some_and(|h| {
-                    h.capabilities.iter().any(|c| c == "context.isolated.source_readonly")
+                    h.capabilities
+                        .iter()
+                        .any(|c| c == "context.isolated.source_readonly")
                         && h.capabilities.iter().any(|c| c == "context.effective")
                         && !h.capabilities.iter().any(|c| c == "remote")
                 }) || msg
                     .pointer("/result/context/access/source_protection")
                     .is_none_or(|v| v != "os_readonly")
-                    || !msg.get("result").is_some_and(hub_protocol::effective::matches_plan))
+                    || !msg
+                        .get("result")
+                        .is_some_and(hub_protocol::effective::matches_plan))
             {
                 return Err(Kind::StaleResult.into());
             }
@@ -518,13 +541,15 @@ impl<R: BufRead, W: Write> Client<R, W> {
                     .welcome
                     .as_ref()
                     .is_some_and(|h| h.capabilities.iter().any(|c| c == "context.effective"))
-                && !msg.get("result").is_some_and(if M::NAME == "teams.preview" {
-                    hub_protocol::effective::matches_team_plan
-                } else if matches!(M::NAME, "teams.list" | "teams.plan") {
-                    hub_protocol::effective::matches_team_roster
-                } else {
-                    hub_protocol::effective::matches_plan
-                })
+                && !msg
+                    .get("result")
+                    .is_some_and(if M::NAME == "teams.preview" {
+                        hub_protocol::effective::matches_team_plan
+                    } else if matches!(M::NAME, "teams.list" | "teams.plan") {
+                        hub_protocol::effective::matches_team_roster
+                    } else {
+                        hub_protocol::effective::matches_plan
+                    })
             {
                 return Err(Kind::StaleResult.into());
             }
@@ -539,7 +564,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
     /// Returns false for a duplicate. Any error invalidates the snapshot.
     pub fn changed(&mut self) -> Result<bool> {
-        let result = read(&mut self.reader).map_err(Error::from).and_then(|msg| self.apply(msg));
+        let result = read(&mut self.reader)
+            .map_err(Error::from)
+            .and_then(|msg| self.apply(msg));
         if let Err(error) = &result {
             self.invalidate(error);
         }
@@ -580,13 +607,19 @@ impl<R: BufRead, W: Write> Client<R, W> {
         {
             return self.call(query.clone());
         }
-        let mut request = Page { project_id: query.project_id.clone(), offset: 0, snapshot: None };
+        let mut request = Page {
+            project_id: query.project_id.clone(),
+            offset: 0,
+            snapshot: None,
+        };
         let mut jobs = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
         let mut remaining = 16 * 1024 * 1024_usize;
         for _ in 0..256 {
             let page = self.call(request.clone())?;
-            let size = serde_json::to_vec(&page).map_err(|_| Kind::StaleResult)?.len();
+            let size = serde_json::to_vec(&page)
+                .map_err(|_| Kind::StaleResult)?
+                .len();
             remaining = remaining.checked_sub(size).ok_or(Kind::LimitExceeded)?;
             for job in page.jobs {
                 if !ids.insert(job.job_id.clone()) {
@@ -595,7 +628,10 @@ impl<R: BufRead, W: Write> Client<R, W> {
                 jobs.push(job);
             }
             let Some(next) = page.next_offset else {
-                return Ok(Catalog { project_id: query.project_id.clone(), jobs });
+                return Ok(Catalog {
+                    project_id: query.project_id.clone(),
+                    jobs,
+                });
             };
             request.offset = next;
             request.snapshot = Some(page.snapshot);

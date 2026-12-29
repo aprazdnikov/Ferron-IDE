@@ -66,7 +66,11 @@ impl Instance {
             let f = pin_directory(&p)?;
             Ok((p, f))
         };
-        let instance = Self { image, marker, roots: [root(data)?, root(config)?] };
+        let instance = Self {
+            image,
+            marker,
+            roots: [root(data)?, root(config)?],
+        };
         instance.validate()?;
         Ok(instance)
     }
@@ -111,7 +115,11 @@ impl Marker {
             Err(e) => return Err(e),
         };
         lock.try_lock().map_err(|_| deny())?;
-        let marker = Self { path, lock, created };
+        let marker = Self {
+            path,
+            lock,
+            created,
+        };
         check_private(&marker.path)?;
         require(file_identity(&marker.lock)? == identity(&marker.path)?)?;
         Ok(marker)

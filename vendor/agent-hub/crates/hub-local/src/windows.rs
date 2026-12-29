@@ -31,7 +31,11 @@ impl Drop for Allocation {
     }
 }
 fn ok(value: i32) -> io::Result<()> {
-    if value == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+    if value == 0 {
+        Err(Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 pub(crate) fn wide(s: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
     let mut v = s.encode_wide().collect::<Vec<_>>();
@@ -243,7 +247,10 @@ pub fn server(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
 pub async fn open_client(path: &Path) -> io::Result<Client> {
     let name = pipe_name(path)?;
     loop {
-        match ClientOptions::new().security_qos_flags(SECURITY_IDENTIFICATION).open(&name) {
+        match ClientOptions::new()
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(&name)
+        {
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                 tokio::time::sleep(Duration::from_millis(5)).await
             }
@@ -252,20 +259,33 @@ pub async fn open_client(path: &Path) -> io::Result<Client> {
     }
 }
 fn peer(socket: HANDLE, server: bool) -> io::Result<(u32, PathBuf)> {
-    let query = if server { GetNamedPipeClientProcessId } else { GetNamedPipeServerProcessId };
+    let query = if server {
+        GetNamedPipeClientProcessId
+    } else {
+        GetNamedPipeServerProcessId
+    };
     let mut pid = 0;
     // SAFETY: pipe and process handles are live during both PID queries.
     // OpenProcess pins the process object while token and image are compared.
     unsafe {
         ok(query(socket, &mut pid))?;
         require(pid > 0)?;
-        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        let raw = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
         require(!raw.is_null())?;
         let process = OwnedHandle::from_raw_handle(raw);
         require(sid(process.as_raw_handle())? == user()?)?;
         let mut buf = vec![0u16; 32768];
         let mut length = buf.len() as u32;
-        ok(QueryFullProcessImageNameW(raw, 0, buf.as_mut_ptr(), &mut length))?;
+        ok(QueryFullProcessImageNameW(
+            raw,
+            0,
+            buf.as_mut_ptr(),
+            &mut length,
+        ))?;
         let mut after = 0;
         ok(query(socket, &mut after))?;
         require(after == pid && WaitForSingleObject(raw, 0) == WAIT_TIMEOUT && length > 0)?;
@@ -304,7 +324,9 @@ impl Process {
 pub fn check_local_drive(path: &Path) -> io::Result<()> {
     use std::path::{Component, Prefix};
     let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else { return Err(deny()) };
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return Err(deny());
+    };
     let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
         return Err(deny());
     };
@@ -316,7 +338,9 @@ pub fn check_local_drive(path: &Path) -> io::Result<()> {
     current.push(r"\");
     let mut missing = false;
     for part in parts {
-        let Component::Normal(name) = part else { return Err(deny()) };
+        let Component::Normal(name) = part else {
+            return Err(deny());
+        };
         require(!name.as_encoded_bytes().contains(&b':'))?;
         current.push(name);
         if !missing {
@@ -336,7 +360,12 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_remote_and_device_names() {
-        for path in [r"\\remote\share", r"\\?\UNC\remote\share", r"\\.\pipe\name", r"C:relative"] {
+        for path in [
+            r"\\remote\share",
+            r"\\?\UNC\remote\share",
+            r"\\.\pipe\name",
+            r"C:relative",
+        ] {
             assert!(check_local_drive(Path::new(path)).is_err());
         }
     }

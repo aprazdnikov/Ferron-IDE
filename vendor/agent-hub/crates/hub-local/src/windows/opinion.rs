@@ -102,7 +102,11 @@ impl Target {
                 && !cli.starts_with(&root)
                 && !cli.starts_with(&scratch),
         )?;
-        Ok(Self { temp, source, program })
+        Ok(Self {
+            temp,
+            source,
+            program,
+        })
     }
     fn stamp(&self) -> io::Result<String> {
         let mut hash = Sha256::new();
@@ -155,7 +159,11 @@ fn channels(parent: u32) -> io::Result<[HANDLE; 3]> {
             let mut pid = 0;
             ok(GetNamedPipeServerProcessId(h, &mut pid))?;
             require(pid == parent)?;
-            ok(SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
+            ok(SetHandleInformation(
+                h,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
         }
         Ok(handles)
     }
@@ -165,10 +173,16 @@ pub fn worker(mut args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let first = args.next().ok_or_else(deny)?;
     if first == "probe" {
         let source = PathBuf::from(args.next().ok_or_else(deny)?);
-        let port = args.next().and_then(|v| v.to_str()?.parse().ok()).ok_or_else(deny)?;
+        let port = args
+            .next()
+            .and_then(|v| v.to_str()?.parse().ok())
+            .ok_or_else(deny)?;
         return probe_child(&source, port);
     }
-    let parent = first.to_str().and_then(|p| p.parse().ok()).ok_or_else(deny)?;
+    let parent = first
+        .to_str()
+        .and_then(|p| p.parse().ok())
+        .ok_or_else(deny)?;
     let handles = channels(parent)?;
     let owner = Process::pin(parent)?;
     let exe = Chain::open(&std::env::current_exe()?, false)?;
@@ -196,8 +210,12 @@ pub fn probe(temp: &Path, source: &Path) -> io::Result<()> {
     // listener distinguishes a sandbox denial from an unavailable service.
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    let args =
-        [WORKER.into(), "probe".into(), source.as_os_str().to_owned(), port.to_string().into()];
+    let args = [
+        WORKER.into(),
+        "probe".into(),
+        source.as_os_str().to_owned(),
+        port.to_string().into(),
+    ];
     launch(&target, &package, None, args.into_iter())?;
     std::fs::remove_dir(temp.join("check"))
 }
@@ -242,7 +260,10 @@ fn probe_child(source: &Path, port: u16) -> io::Result<()> {
 // pinned bytes into a fresh private RX directory. Never relax its real ACL.
 fn stage(target: &Target, package: &Package, check: bool) -> io::Result<Chain> {
     use std::io::{Seek, Write};
-    let dir = target.temp.path().join(if check { "helper" } else { "cli" });
+    let dir = target
+        .temp
+        .path()
+        .join(if check { "helper" } else { "cli" });
     package.create(&dir, false)?;
     let held = Chain::open(&dir, true)?;
     let path = dir.join("agent.exe");
@@ -277,7 +298,10 @@ pub(crate) fn quote(args: impl Iterator<Item = OsString>) -> io::Result<Vec<u16>
                 slashes += 1;
                 continue;
             }
-            line.extend(std::iter::repeat_n(92, if v == 34 { 2 * slashes + 1 } else { slashes }));
+            line.extend(std::iter::repeat_n(
+                92,
+                if v == 34 { 2 * slashes + 1 } else { slashes },
+            ));
             line.push(v);
             slashes = 0;
         }
@@ -298,7 +322,12 @@ impl Attributes {
             InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size);
             require(size > 0 && size < 65536)?;
             let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
-            ok(InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), count, 0, &mut size))?;
+            ok(InitializeProcThreadAttributeList(
+                list.as_mut_ptr().cast(),
+                count,
+                0,
+                &mut size,
+            ))?;
             Ok(Self(list))
         }
     }
@@ -387,14 +416,20 @@ fn launch(
 ) -> io::Result<()> {
     let check = stdio.is_none();
     let staged = stage(target, package, check)?;
-    let work = target.temp.path().join(if check { "check" } else { "work" });
+    let work = target
+        .temp
+        .path()
+        .join(if check { "check" } else { "work" });
     package.create(&work, true)?;
     let dir = Chain::open(&work, true)?;
     let cwd = wide(work.as_os_str())?;
     let image = staged.path();
     let program = wide(image.as_os_str())?;
     let mut line = quote(std::iter::once(image.as_os_str().to_owned()).chain(args))?;
-    let capabilities = SECURITY_CAPABILITIES { AppContainerSid: package.0, ..Default::default() };
+    let capabilities = SECURITY_CAPABILITIES {
+        AppContainerSid: package.0,
+        ..Default::default()
+    };
     let opt_out = 1u32;
     let no_children = 1u32;
     // Assign atomically at creation. A crash even before token verification
@@ -410,7 +445,10 @@ fn launch(
     let child = unsafe {
         attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         attrs.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
-        attrs.add(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &opt_out)?;
+        attrs.add(
+            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            &opt_out,
+        )?;
         attrs.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?;
         if let Some(channels) = &stdio {
             attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, channels)?;
@@ -473,8 +511,15 @@ mod tests {
     use super::*;
     #[test]
     fn exact_arguments_are_not_shell_commands() -> io::Result<()> {
-        let quoted = quote(["", "a b", "c\\", "d\"e", "&"].map(OsString::from).into_iter())?;
-        assert_eq!(String::from_utf16_lossy(&quoted), "\"\" \"a b\" \"c\\\\\" \"d\\\"e\" \"&\"\0");
+        let quoted = quote(
+            ["", "a b", "c\\", "d\"e", "&"]
+                .map(OsString::from)
+                .into_iter(),
+        )?;
+        assert_eq!(
+            String::from_utf16_lossy(&quoted),
+            "\"\" \"a b\" \"c\\\\\" \"d\\\"e\" \"&\"\0"
+        );
         assert!(quote(std::iter::once(OsString::from("a\0b"))).is_err());
         assert!(worker(std::iter::empty()).is_err());
         Ok(())

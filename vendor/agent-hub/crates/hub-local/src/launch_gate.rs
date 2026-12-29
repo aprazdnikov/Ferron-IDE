@@ -72,7 +72,9 @@ mod tests {
         let _fork = crate::FORK_TEST.lock().unwrap();
         let root = tempfile::tempdir()?;
         let mut command = Command::new("/bin/sh");
-        command.current_dir(root.path()).args(["-c", ": > executed"]);
+        command
+            .current_dir(root.path())
+            .args(["-c", ": > executed"]);
         let mut gate = LaunchGate::install(&mut command)?;
         let controller = std::thread::spawn(move || {
             gate.group()?;

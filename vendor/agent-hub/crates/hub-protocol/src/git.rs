@@ -27,8 +27,14 @@ record!(Prepare {
     expected_sha: String,
     confirmed: bool
 });
-record!(Status { project_id: ProjectId, operation_id: OperationId });
-record!(Lookup { project_id: ProjectId, operation_id: OperationId });
+record!(Status {
+    project_id: ProjectId,
+    operation_id: OperationId
+});
+record!(Lookup {
+    project_id: ProjectId,
+    operation_id: OperationId
+});
 record!(Summary{total:usize,sample:Vec<String>,partial:bool,oversized:usize});
 record!(Base{remote:String,branch:String,local_sha:Option<String>,cached_sha:String});
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -52,7 +58,8 @@ impl Response for Accepted {}
 impl Response for Outcome {}
 pub(super) fn sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64)
-        && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 impl Summary {
     fn valid(&self) -> bool {
@@ -92,7 +99,11 @@ macro_rules! method {
             fn check(&self, $r: &Self::Output) -> Result<(), Kind> {
                 self.project_id.check(&$r.project_id)?;
                 let $q = self;
-                if $check { Ok(()) } else { Err(Kind::StaleResult) }
+                if $check {
+                    Ok(())
+                } else {
+                    Err(Kind::StaleResult)
+                }
             }
         }
     };
@@ -116,7 +127,10 @@ method!(
         && sha(&r.head)
         && sha(&r.base.cached_sha)
         && r.head.len() == r.base.cached_sha.len()
-        && r.base.local_sha.as_ref().is_none_or(|v| sha(v) && v.len() == r.head.len())
+        && r.base
+            .local_sha
+            .as_ref()
+            .is_none_or(|v| sha(v) && v.len() == r.head.len())
         && r.tree.valid()
         && r.changes.valid()
         && (r.allowed_actions.is_empty() || r.allowed_actions == ["git.prepare"])
@@ -153,7 +167,14 @@ method!(
         && q.task_id == r.task.task_id
         && q.expected_revision.0.checked_add(1) == Some(r.task.revision.0)
 );
-method!(Lookup, Accepted, "operations.get", q, r, accepted(&q.operation_id, r));
+method!(
+    Lookup,
+    Accepted,
+    "operations.get",
+    q,
+    r,
+    accepted(&q.operation_id, r)
+);
 method!(
     Status,
     Outcome,

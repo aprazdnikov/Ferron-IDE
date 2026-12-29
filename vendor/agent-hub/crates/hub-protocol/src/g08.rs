@@ -10,8 +10,13 @@ macro_rules! record {
  pub struct $name {$(pub $field:$ty),*}
  };
 }
-record!(List { project_id: ProjectId });
-record!(Get { project_id: ProjectId, job_id: String });
+record!(List {
+    project_id: ProjectId
+});
+record!(Get {
+    project_id: ProjectId,
+    job_id: String
+});
 record!(Catalog {project_id:ProjectId,jobs:Vec<Job>});
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct Position {
@@ -29,7 +34,11 @@ record!(Job {
  stale:bool,verified:bool
 });
 record!(Edit {index:usize,body:String,position:Option<Position>});
-record!(Draft { prompt: String, source: String, sha: String });
+record!(Draft {
+    prompt: String,
+    source: String,
+    sha: String
+});
 record!(Receipt {project_id:ProjectId,job_id:String,operation_id:OperationId,action:String,version:String,revision:Counter,status:String,draft:Option<Draft>});
 macro_rules! mutation{
  ($name:ident,$method:literal,$cap:literal,$status:literal,$($field:ident:$ty:ty),*)=>{
@@ -52,7 +61,12 @@ macro_rules! mutation{
  };
 }
 mutation!(Stop, "automation.stop", "automation.read", "stopped",);
-mutation!(CreateTask, "automation.create_task", "automation.read", "draft",);
+mutation!(
+    CreateTask,
+    "automation.create_task",
+    "automation.read",
+    "draft",
+);
 mutation!(Publish,"automation.publish","automation.publish","accepted",author:String,findings:Vec<Edit>);
 record!(ReceiptQuery {
     project_id: ProjectId,
@@ -97,16 +111,23 @@ impl Method for ReceiptQuery {
 #[must_use]
 pub fn local_profile(w: &super::Welcome) -> Option<&str> {
     if w.version != "1.9"
-        || w.capabilities.iter().any(|c| c == "remote" || c.starts_with("remote.profile."))
+        || w.capabilities
+            .iter()
+            .any(|c| c == "remote" || c.starts_with("remote.profile."))
     {
         return None;
     }
-    let mut ids = w.capabilities.iter().filter(|c| c.starts_with("local.profile."));
+    let mut ids = w
+        .capabilities
+        .iter()
+        .filter(|c| c.starts_with("local.profile."));
     let id = ids.next()?;
     let hash = id.strip_prefix("local.profile.")?;
     (ids.next().is_none()
         && hash.len() == 64
-        && hash.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')))
     .then_some(id.as_str())
 }
 impl Response for Job {}
@@ -164,7 +185,9 @@ fn pipeline_url(s: &str) -> bool {
 fn body(s: &str) -> bool {
     !s.trim().is_empty()
         && s.len() <= 16384
-        && !s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        && !s
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 impl Position {
     #[must_use]
@@ -206,7 +229,10 @@ impl Job {
     fn valid(&self, list: bool) -> bool {
         let mr = self.kind == "merge_request";
         let kind = if mr { "merge_requests" } else { "pipelines" };
-        let expected = format!("{}/{}/-/{kind}/{}", self.host, self.repository, self.event_id);
+        let expected = format!(
+            "{}/{}/-/{kind}/{}",
+            self.host, self.repository, self.event_id
+        );
         !self.job_id.trim().is_empty()
             && (ci_status(&self.status) || self.status == "stale")
             && number(&self.event_id)
@@ -293,7 +319,10 @@ impl Method for Page {
         let end = self.offset.checked_add(count).ok_or(Kind::LimitExceeded)?;
         if r.offset != self.offset
             || r.snapshot.len() != 64
-            || !r.snapshot.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            || !r
+                .snapshot
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
             || (self.offset == 0) != self.snapshot.is_none()
             || self.snapshot.as_ref().is_some_and(|s| s != &r.snapshot)
             || (r.jobs.is_empty() && (r.offset != 0 || r.next_offset.is_some()))
@@ -338,7 +367,11 @@ impl Method for Get {
     }
     fn check(&self, r: &Job) -> Result<(), Kind> {
         self.project_id.check(&r.project_id)?;
-        if self.job_id == r.job_id && r.valid(false) { Ok(()) } else { Err(Kind::StaleResult) }
+        if self.job_id == r.job_id && r.valid(false) {
+            Ok(())
+        } else {
+            Err(Kind::StaleResult)
+        }
     }
 }
 #[must_use]

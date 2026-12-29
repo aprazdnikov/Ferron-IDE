@@ -6,8 +6,15 @@ use super::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const SCENARIOS: [&str; 7] =
-    ["tests", "review", "architecture", "dependencies", "performance", "documentation", "ci"];
+pub const SCENARIOS: [&str; 7] = [
+    "tests",
+    "review",
+    "architecture",
+    "dependencies",
+    "performance",
+    "documentation",
+    "ci",
+];
 macro_rules! record {
  ($name:ident {$($field:ident:$ty:ty),*}) => {
  #[derive(Clone,Debug,Serialize,Deserialize,JsonSchema)]
@@ -35,7 +42,9 @@ pub struct Execution {
 
 record!(Template {template_id:String,title:String,backend:String,options:TaskOptions,instruction:String,git_mode:String,verification:bool,reviewer:Option<String>});
 record!(Version {template_id:String,revision:Counter,template:Option<Template>,builtin:bool});
-record!(List { project_id: ProjectId });
+record!(List {
+    project_id: ProjectId
+});
 record!(Catalog {project_id:ProjectId,items:Vec<Version>});
 record!(Save {
     project_id: ProjectId,
@@ -50,7 +59,10 @@ record!(Delete {
     expected_revision: Counter,
     template_id: String
 });
-record!(TemplateReceipt { project_id: ProjectId, operation_id: OperationId });
+record!(TemplateReceipt {
+    project_id: ProjectId,
+    operation_id: OperationId
+});
 record!(Change {
     project_id: ProjectId,
     operation_id: OperationId,
@@ -96,7 +108,11 @@ macro_rules! confirm {
                 {
                     return Err(Kind::Unsupported);
                 }
-                Ok(Self { preview, preview_id: plan.preview_id.clone(), operation_id })
+                Ok(Self {
+                    preview,
+                    preview_id: plan.preview_id.clone(),
+                    operation_id,
+                })
             }
         }
     };
@@ -135,7 +151,10 @@ fn execution(agent: &str, options: &TaskOptions, e: &Execution, opinion: bool) -
         && e.policy == "configured"
         && e.approval == "provider"
         && (e.network || opinion)
-        && options.model.as_ref().is_none_or(|m| Some(m) == e.model.as_ref())
+        && options
+            .model
+            .as_ref()
+            .is_none_or(|m| Some(m) == e.model.as_ref())
 }
 fn template_execution(t: &Template, e: &Execution) -> bool {
     let isolated = t.git_mode == "isolated";
@@ -223,7 +242,11 @@ impl OpinionStart {
         operation_id: OperationId,
     ) -> Result<Self, Kind> {
         preview.check(plan)?;
-        Ok(Self { preview, preview_id: plan.preview_id.clone(), operation_id })
+        Ok(Self {
+            preview,
+            preview_id: plan.preview_id.clone(),
+            operation_id,
+        })
     }
 }
 
@@ -236,7 +259,10 @@ impl Method for OpinionPreview {
     }
     fn check(&self, r: &OpinionPlan) -> Result<(), Kind> {
         self.project_id.check(&r.project_id)?;
-        let task_id = |id: &str| id.parse::<u64>().is_ok_and(|v| v > 0 && v.to_string() == id);
+        let task_id = |id: &str| {
+            id.parse::<u64>()
+                .is_ok_and(|v| v > 0 && v.to_string() == id)
+        };
         let e = &r.execution;
         if r.task_id != self.task_id
             || r.opinion_of != self.opinion_of

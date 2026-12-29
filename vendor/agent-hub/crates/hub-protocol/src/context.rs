@@ -8,10 +8,12 @@ use std::collections::BTreeMap;
 #[must_use]
 pub fn text_hash(text: &str) -> String {
     use std::fmt::Write;
-    Sha256::digest(text.as_bytes()).iter().fold(String::with_capacity(64), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -128,10 +130,19 @@ impl Source {
         let blank = |s: &String| s.trim().is_empty();
         let (path, range) = match &self.origin {
             Origin::File { path } => (path, None),
-            Origin::Selection { path, start_line, end_line } => {
-                (path, Some((*start_line, *end_line)))
-            }
-            Origin::Diagnostic { path, start_line, end_line, severity, source, code } => {
+            Origin::Selection {
+                path,
+                start_line,
+                end_line,
+            } => (path, Some((*start_line, *end_line))),
+            Origin::Diagnostic {
+                path,
+                start_line,
+                end_line,
+                severity,
+                source,
+                code,
+            } => {
                 if blank(severity)
                     || source.as_ref().is_some_and(blank)
                     || code.as_ref().is_some_and(blank)
@@ -141,7 +152,13 @@ impl Source {
                 (path, Some((*start_line, *end_line)))
             }
             Origin::Test {
-                test_name, module, path, start_line, end_line, build_system, ..
+                test_name,
+                module,
+                path,
+                start_line,
+                end_line,
+                build_system,
+                ..
             } => {
                 if blank(test_name) || blank(module) || build_system.as_ref().is_some_and(blank) {
                     return Err(Kind::Unsupported);
@@ -153,7 +170,11 @@ impl Source {
                     _ => return Err(Kind::Unsupported),
                 }
             }
-            Origin::Command { command, build_system, .. } => {
+            Origin::Command {
+                command,
+                build_system,
+                ..
+            } => {
                 return if blank(command) || build_system.as_ref().is_some_and(blank) {
                     Err(Kind::Unsupported)
                 } else {
@@ -225,14 +246,17 @@ impl Response for ContextPlan {}
 
 #[must_use]
 pub fn configured(agent: &str, options: &super::TaskOptions) -> bool {
-    matches!(agent, "codex" | "claude" | "qwen" | "opencode" | "hermes" | "pi")
-        && options.mode.is_none()
+    matches!(
+        agent,
+        "codex" | "claude" | "qwen" | "opencode" | "hermes" | "pi"
+    ) && options.mode.is_none()
         && options.effort.is_none()
         && options.model.as_ref().is_none_or(|m| {
             !m.is_empty()
                 && m.len() <= 128
                 && !m.starts_with('-')
-                && m.bytes().all(|b| b.is_ascii_alphanumeric() || b"./_:-".contains(&b))
+                && m.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"./_:-".contains(&b))
         })
 }
 
@@ -242,7 +266,11 @@ pub fn supports_options(agent: &str, model: Option<&str>, options: &super::TaskO
         && options.model.as_deref().is_none_or(|m| Some(m) == model)
         && configured(
             agent,
-            &super::TaskOptions { model: model.map(str::to_owned), mode: None, effort: None },
+            &super::TaskOptions {
+                model: model.map(str::to_owned),
+                mode: None,
+                effort: None,
+            },
         )
 }
 
@@ -399,8 +427,11 @@ impl ContextPreview {
     /// The method is part of the immutable intent, even for equal prompt bytes.
     pub fn snapshot_hash_for(&self, r: &ContextPlan, method: &str) -> Result<String, Kind> {
         let ctx = &r.context;
-        let sources =
-            ctx.sources.iter().map(|m| (m.index, &m.kind, &m.sha256, &m.disk)).collect::<Vec<_>>();
+        let sources = ctx
+            .sources
+            .iter()
+            .map(|m| (m.index, &m.kind, &m.sha256, &m.disk))
+            .collect::<Vec<_>>();
         let mut tuple = serde_json::json!([
             "hub.snapshot.v1",
             r.plan.preview_id,
@@ -411,7 +442,11 @@ impl ContextPreview {
             self.rules_revision,
             self.action,
             self.agent,
-            if self.fixture_options() { &self.options.model } else { &r.plan.model },
+            if self.fixture_options() {
+                &self.options.model
+            } else {
+                &r.plan.model
+            },
             self.options.mode,
             self.options.effort,
             self.target.repository_id,
@@ -422,17 +457,22 @@ impl ContextPreview {
             sources
         ]);
         if self.target.base == "prepared" {
-            tuple
-                .as_array_mut()
-                .ok_or(Kind::Unsupported)?
-                .extend([serde_json::json!(ctx.target.branch), serde_json::json!(ctx.target.sha)]);
+            tuple.as_array_mut().ok_or(Kind::Unsupported)?.extend([
+                serde_json::json!(ctx.target.branch),
+                serde_json::json!(ctx.target.sha),
+            ]);
         }
         if !self.fixture_options() {
             let mut execution = serde_json::json!({"access":ctx.access,"verification":ctx.verification,"rules":ctx.rules,"options":ctx.options,"policy":r.plan.policy,"model":r.plan.model,"provider":r.plan.provider});
             execution.sort_all_objects();
-            tuple.as_array_mut().ok_or(Kind::Unsupported)?.push(execution);
+            tuple
+                .as_array_mut()
+                .ok_or(Kind::Unsupported)?
+                .push(execution);
         }
-        Ok(text_hash(&serde_json::to_string(&tuple).map_err(|_| Kind::Unsupported)?))
+        Ok(text_hash(
+            &serde_json::to_string(&tuple).map_err(|_| Kind::Unsupported)?,
+        ))
     }
 
     fn check_plan(&self, r: &ContextPlan, intent: Option<ConfirmMethod>) -> Result<(), Kind> {
@@ -489,7 +529,9 @@ impl ContextPreview {
         if !self.matches_profile(r)
             || p.prompt.trim().is_empty()
             || p.prompt.len() > 16_384
-            || !self.source_suffix().is_ok_and(|suffix| p.prompt.ends_with(&suffix))
+            || !self
+                .source_suffix()
+                .is_ok_and(|suffix| p.prompt.ends_with(&suffix))
             || !r.valid_intent(intent)
             || p.agent != self.agent
             || self.target.repository_id != ctx.target.target.repository_id
@@ -513,7 +555,10 @@ impl ContextPreview {
 }
 
 fn set(schema: &mut serde_json::Value, path: &str, key: &str, value: serde_json::Value) {
-    if let Some(fields) = schema.pointer_mut(path).and_then(serde_json::Value::as_object_mut) {
+    if let Some(fields) = schema
+        .pointer_mut(path)
+        .and_then(serde_json::Value::as_object_mut)
+    {
         fields.insert(key.into(), value);
     }
 }
@@ -561,15 +606,28 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
         );
     }
     if queue || method.pointer("/request/$defs/ConfirmPreview").is_some() {
-        let intent = if queue { "queue.enqueue" } else { "tasks.start" };
-        let def = if queue { "EnqueuePreview" } else { "ConfirmPreview" };
+        let intent = if queue {
+            "queue.enqueue"
+        } else {
+            "tasks.start"
+        };
+        let def = if queue {
+            "EnqueuePreview"
+        } else {
+            "ConfirmPreview"
+        };
         set(
             method,
             &format!("/request/$defs/{def}/properties"),
             "confirm_method",
             json!({"const":intent}),
         );
-        set(method, "/response/$defs/Confirmation/properties", "method", json!({"const":intent}));
+        set(
+            method,
+            "/response/$defs/Confirmation/properties",
+            "method",
+            json!({"const":intent}),
+        );
         set(
             method,
             "/response/$defs/ContextPlan/properties/preview_id",
@@ -594,8 +652,16 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
             "enum",
             json!(["matches", "differs", "missing", "unknown", "not_applicable"]),
         );
-        set(method, "/response/$defs/Confirmation/properties", "ttl_ms", json!({"const":300_000}));
-        for (def, key) in [("Context", "confirmation"), ("ContextPlan", "allowed_actions")] {
+        set(
+            method,
+            "/response/$defs/Confirmation/properties",
+            "ttl_ms",
+            json!({"const":300_000}),
+        );
+        for (def, key) in [
+            ("Context", "confirmation"),
+            ("ContextPlan", "allowed_actions"),
+        ] {
             if let Some(fields) = method
                 .pointer_mut(&format!("/response/$defs/{def}/required"))
                 .and_then(Value::as_array_mut)
@@ -604,8 +670,18 @@ pub(crate) fn constrain_schema(method: &mut serde_json::Value) {
             }
         }
     }
-    set(method, "/response/$defs/Context/properties", "prompt_sha256", hash.clone());
-    set(method, "/response/$defs/SourceInfo/properties", "sha256", hash.clone());
+    set(
+        method,
+        "/response/$defs/Context/properties",
+        "prompt_sha256",
+        hash.clone(),
+    );
+    set(
+        method,
+        "/response/$defs/SourceInfo/properties",
+        "sha256",
+        hash.clone(),
+    );
     let Some(source) = method.pointer_mut("/request/$defs/Source") else {
         return;
     };
@@ -618,7 +694,10 @@ fn constrain_sources(source: &mut serde_json::Value) {
     use serde_json::{Value, json};
     if let Some(branches) = source.get_mut("oneOf").and_then(Value::as_array_mut) {
         for branch in branches {
-            match branch.pointer("/properties/kind/const").and_then(Value::as_str) {
+            match branch
+                .pointer("/properties/kind/const")
+                .and_then(Value::as_str)
+            {
                 Some("command") => {
                     if let Some(fields) = branch.get_mut("required").and_then(Value::as_array_mut) {
                         fields.push(json!("exit_code"));
@@ -703,8 +782,16 @@ impl ContextPlan {
         let rules = &self.context.rules;
         !only
             && actions == &[method.name()]
-            && self.plan.preview_id.strip_prefix("context:confirm:").is_some_and(|s| !s.is_empty())
-            && self.context.confirmation.as_ref().is_some_and(|c| c.ttl_ms == 300_000)
+            && self
+                .plan
+                .preview_id
+                .strip_prefix("context:confirm:")
+                .is_some_and(|s| !s.is_empty())
+            && self
+                .context
+                .confirmation
+                .as_ref()
+                .is_some_and(|c| c.ttl_ms == 300_000)
             && !rules.isolate_new_tasks
             && (self.plan.policy == "configured" || (!rules.enabled && rules.workflow.is_none()))
             && if self.context.target.target.base == "prepared" {
@@ -785,7 +872,10 @@ pub struct ConfirmEnqueue {
 impl EnqueuePreview {
     #[must_use]
     pub fn new(preview: ContextPreview) -> Self {
-        Self { preview, confirm_method: ConfirmMethod::Enqueue }
+        Self {
+            preview,
+            confirm_method: ConfirmMethod::Enqueue,
+        }
     }
     pub fn confirm(
         &self,
@@ -871,7 +961,10 @@ impl RuleProfile {
         {
             return Err(Kind::Unsupported);
         }
-        Ok(format!("Дополнение к правилам проекта «{}»\n{}\n\n", self.name, self.text))
+        Ok(format!(
+            "Дополнение к правилам проекта «{}»\n{}\n\n",
+            self.name, self.text
+        ))
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -906,8 +999,11 @@ impl ProfilePreview {
         id: super::OperationId,
     ) -> Result<ConfirmStart, Kind> {
         self.check(plan)?;
-        ConfirmPreview { preview: self.preview.clone(), confirm_method: self.confirm_method }
-            .confirm(plan, id)
+        ConfirmPreview {
+            preview: self.preview.clone(),
+            confirm_method: self.confirm_method,
+        }
+        .confirm(plan, id)
     }
     pub fn enqueue(
         &self,

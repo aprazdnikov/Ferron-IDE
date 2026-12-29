@@ -28,7 +28,10 @@ mod windows;
 pub use windows::*;
 
 fn deny() -> Error {
-    Error::new(ErrorKind::PermissionDenied, "untrusted Agent Hub endpoint or peer")
+    Error::new(
+        ErrorKind::PermissionDenied,
+        "untrusted Agent Hub endpoint or peer",
+    )
 }
 fn require(ok: bool) -> io::Result<()> {
     if ok { Ok(()) } else { Err(deny()) }
@@ -53,7 +56,11 @@ fn mac_program(home: &Path) -> io::Result<PathBuf> {
     if present(&applications)? {
         require(applications.symlink_metadata()?.is_dir())?;
         if present(&bundle)? {
-            for dir in [&bundle, &bundle.join("Contents"), &bundle.join("Contents/MacOS")] {
+            for dir in [
+                &bundle,
+                &bundle.join("Contents"),
+                &bundle.join("Contents/MacOS"),
+            ] {
                 require(dir.symlink_metadata().map_err(|_| deny())?.is_dir())?;
             }
             let program = bundle.join(executable);
@@ -124,7 +131,10 @@ pub fn connect_verified(
             .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()));
         let _ = tx.send(result);
     });
-    let socket = match rx.recv_timeout(timeout).map_err(|_| Error::from(ErrorKind::TimedOut))? {
+    let socket = match rx
+        .recv_timeout(timeout)
+        .map_err(|_| Error::from(ErrorKind::TimedOut))?
+    {
         Ok(socket) => socket,
         Err(e)
             if (cfg!(windows) && e.kind() == ErrorKind::NotFound)
@@ -215,8 +225,10 @@ impl Stream {
     }
     pub fn readable(&self, timeout: Duration) -> io::Result<bool> {
         match wait(Some(timeout), || {
-            let mut pending =
-                self.pending.try_lock().map_err(|_| Error::from(ErrorKind::WouldBlock))?;
+            let mut pending = self
+                .pending
+                .try_lock()
+                .map_err(|_| Error::from(ErrorKind::WouldBlock))?;
             if pending.is_none() {
                 let mut b = [0];
                 if self.socket.try_read(&mut b)? == 0 {
@@ -238,8 +250,10 @@ impl Read for Stream {
         }
         let timeout = *self.read.lock().unwrap();
         wait(timeout, || {
-            let mut pending =
-                self.pending.try_lock().map_err(|_| Error::from(ErrorKind::WouldBlock))?;
+            let mut pending = self
+                .pending
+                .try_lock()
+                .map_err(|_| Error::from(ErrorKind::WouldBlock))?;
             if let Some(byte) = pending.take() {
                 b[0] = byte;
                 return Ok(1);

@@ -25,7 +25,11 @@ use windows_sys::Win32::{
 };
 
 fn checked(value: i32) -> io::Result<()> {
-    if value == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+    if value == 0 {
+        Err(Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 // Shared by backend launches and Git capture, even across Tokio runtimes.
@@ -75,7 +79,9 @@ impl Job {
     /// Reject an existing object, never attach to or terminate a previous owner's job.
     pub fn bind_profile(data: &Path) -> io::Result<()> {
         let profile = super::expected_profile(data)?;
-        let name: Vec<_> = format!("Global\\agent-hub-{profile}\0").encode_utf16().collect();
+        let name: Vec<_> = format!("Global\\agent-hub-{profile}\0")
+            .encode_utf16()
+            .collect();
         PROFILE
             .set(Self::new(Some(&name))?)
             .map_err(|_| Error::other("Foreground profile already bound"))
@@ -105,8 +111,13 @@ impl Job {
             return Ok(());
         }
         // SAFETY: only the owned per-command job is passed, never a recovered process ID.
-        unsafe { checked(TerminateJobObject(self.0.as_raw_handle(), 1)) }
-            .or_else(|error| if self.active()? == 0 { Ok(()) } else { Err(error) })
+        unsafe { checked(TerminateJobObject(self.0.as_raw_handle(), 1)) }.or_else(|error| {
+            if self.active()? == 0 {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
     }
 
     pub async fn drain(&self) -> io::Result<()> {
@@ -134,8 +145,9 @@ mod tests {
     use super::*;
     #[test]
     fn refuses_existing_job_without_changing_it() -> io::Result<()> {
-        let name: Vec<_> =
-            format!("Local\\hub-test-{}\0", std::process::id()).encode_utf16().collect();
+        let name: Vec<_> = format!("Local\\hub-test-{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
         let original = Job::new(Some(&name))?;
         assert!(Job::new(Some(&name)).is_err());
         assert_eq!(original.active()?, 0);

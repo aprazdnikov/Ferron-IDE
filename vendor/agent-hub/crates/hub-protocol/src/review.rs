@@ -38,8 +38,18 @@ pub enum State {
     Truncated,
     Legacy,
 }
-record!(Get { project_id: ProjectId, task_id: String, run: NonZeroU32 });
-record!(Artifact { id: String, path: String, size: u32, sha256: String, kind: String });
+record!(Get {
+    project_id: ProjectId,
+    task_id: String,
+    run: NonZeroU32
+});
+record!(Artifact {
+    id: String,
+    path: String,
+    size: u32,
+    sha256: String,
+    kind: String
+});
 record!(Change {path:String,old_path:Option<String>,binary:bool,status:String});
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +61,11 @@ pub struct Comment {
     pub text: String,
 }
 record!(Check {command:Option<String>,passed:bool,output:String});
-record!(RootIdentity { device: Counter, inode: Counter, birth_ns: Counter });
+record!(RootIdentity {
+    device: Counter,
+    inode: Counter,
+    birth_ns: Counter
+});
 record!(Checkout {
     project_root: String,
     worktree: String,
@@ -93,8 +107,17 @@ scoped!(Diff { scope: Scope });
 scoped!(Patch {scope:Scope,state:State,text:String,files:Vec<Change>});
 scoped!(Checks {});
 scoped!(Report {checks:Vec<Check>,review:String});
-scoped!(File { artifact_id: String, offset: u32, limit: NonZeroU32 });
-scoped!(Chunk { artifact_id: String, offset: u32, total: u32, hex: String });
+scoped!(File {
+    artifact_id: String,
+    offset: u32,
+    limit: NonZeroU32
+});
+scoped!(Chunk {
+    artifact_id: String,
+    offset: u32,
+    total: u32,
+    hex: String
+});
 scoped!(Preview {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>});
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Execution {
@@ -113,7 +136,11 @@ pub struct Execution {
 
 scoped!(Plan {execution:Option<Execution>,expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,prompt:String,allowed_actions:Vec<String>});
 scoped!(Rework {expected_revision:Counter,rules_revision:Counter,comments:Vec<Comment>,preview_id:String,operation_id:OperationId});
-scoped!(Accept { expected_revision: Counter, rules_revision: Counter, operation_id: OperationId });
+scoped!(Accept {
+    expected_revision: Counter,
+    rules_revision: Counter,
+    operation_id: OperationId
+});
 impl Response for Summary {}
 impl Response for Patch {}
 impl Response for Report {}
@@ -162,8 +189,15 @@ impl Rework {
     pub fn verify_receipt(&self, r: &Receipt) -> Result<(), Kind> {
         self.project_id.check(&r.project_id)?;
         r.verify(&self.operation_id, Some(&self.task_id), None)?;
-        let run = r.active.as_ref().and_then(|a| a.run).ok_or(Kind::StaleRun)?;
-        correlate(self.run.get().checked_add(1) == Some(run.get()), Kind::StaleRun)?;
+        let run = r
+            .active
+            .as_ref()
+            .and_then(|a| a.run)
+            .ok_or(Kind::StaleRun)?;
+        correlate(
+            self.run.get().checked_add(1) == Some(run.get()),
+            Kind::StaleRun,
+        )?;
         correlate(
             self.expected_revision.0.checked_add(1) == Some(r.task.revision.0),
             Kind::StaleRevision,
@@ -183,8 +217,13 @@ calls! {
 impl Checkout {
     fn matches(&self, summary: &Summary) -> bool {
         summary.root_identity.is_some()
-            && summary.repository_id.as_ref().is_some_and(|id| !id.is_empty())
-            && [&self.project_root, &self.worktree].iter().all(|p| checkout_path(p))
+            && summary
+                .repository_id
+                .as_ref()
+                .is_some_and(|id| !id.is_empty())
+            && [&self.project_root, &self.worktree]
+                .iter()
+                .all(|p| checkout_path(p))
             && !self.branch.trim().is_empty()
             && summary.actual_root.as_ref() == Some(&self.worktree)
             && summary.branch.as_ref() == Some(&self.branch)
@@ -203,11 +242,21 @@ pub(crate) fn checkout_path(p: &str) -> bool {
         return !p.contains("//") && !p.split('/').any(|v| matches!(v, "." | ".."));
     }
     let raw = p.strip_prefix(r"\\?\").unwrap_or(p);
-    let Some((drive, tail)) = raw.split_once(":\\") else { return false };
+    let Some((drive, tail)) = raw.split_once(":\\") else {
+        return false;
+    };
     drive.len() == 1
-        && drive.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && drive
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
         && tail.split('\\').all(|c| {
-            let stem = c.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+            let stem = c
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_ascii_uppercase();
             let device = matches!(
                 stem.as_str(),
                 "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"

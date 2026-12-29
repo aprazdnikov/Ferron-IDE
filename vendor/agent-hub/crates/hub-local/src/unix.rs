@@ -7,7 +7,10 @@ pub fn uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 pub fn open_path(path: &Path) -> io::Result<File> {
-    File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
 }
 pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
     let m = file.metadata()?;
@@ -44,7 +47,11 @@ pub fn run_dir(data: &Path) -> io::Result<PathBuf> {
     if data.as_os_str().as_encoded_bytes().len() + 18 >= 104 {
         use sha2::{Digest, Sha256};
         let key = Sha256::digest(format!("{:?}", identity(data)?));
-        return Ok(PathBuf::from(format!("/private/tmp/ah-{}-{}", uid(), hex::encode(&key[..24]))));
+        return Ok(PathBuf::from(format!(
+            "/private/tmp/ah-{}-{}",
+            uid(),
+            hex::encode(&key[..24])
+        )));
     }
     Ok(data.join("run"))
 }
@@ -69,7 +76,10 @@ pub async fn open_client(path: &Path) -> io::Result<Client> {
 pub fn client_peer(stream: &Client) -> io::Result<(u32, PathBuf)> {
     let cred = stream.peer_cred()?;
     require(cred.uid() == uid())?;
-    let pid = cred.pid().and_then(|p| u32::try_from(p).ok()).ok_or_else(deny)?;
+    let pid = cred
+        .pid()
+        .and_then(|p| u32::try_from(p).ok())
+        .ok_or_else(deny)?;
     Ok((pid, fs::read_link(format!("/proc/{pid}/exe"))?))
 }
 #[cfg(target_os = "macos")]

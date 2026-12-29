@@ -193,7 +193,11 @@ impl Hello {
 pub struct ProjectId(pub String);
 impl ProjectId {
     pub fn check(&self, other: &Self) -> Result<(), Kind> {
-        if self == other && !self.0.is_empty() { Ok(()) } else { Err(Kind::WrongProject) }
+        if self == other && !self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(Kind::WrongProject)
+        }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -232,7 +236,14 @@ pub struct Cursor {
     pub seq: Counter,
 }
 
-states!(AccessState { Pending, Granted, Denied, Expired, Revoked, DesktopRequired });
+states!(AccessState {
+    Pending,
+    Granted,
+    Denied,
+    Expired,
+    Revoked,
+    DesktopRequired
+});
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AccessRequest {
@@ -303,8 +314,18 @@ pub struct Subscribe {
     pub project_id: ProjectId,
 }
 
-states!(TaskStatus { Planned, NeedsReview, Accepted, Deferred });
-states!(RunState { Running, Completed, Failed, Interrupted });
+states!(TaskStatus {
+    Planned,
+    NeedsReview,
+    Accepted,
+    Deferred
+});
+states!(RunState {
+    Running,
+    Completed,
+    Failed,
+    Interrupted
+});
 states!(Decision { Question, Approval });
 states!(QueueState { Waiting, Paused });
 
@@ -695,7 +716,10 @@ fn schema<M: Method>() -> serde_json::Value {
         && let Some(map) = method.as_object_mut()
     {
         map.insert("min_version".into(), serde_json::json!("1.2"));
-        map.insert("grants".into(), serde_json::json!(["tasks.read", "tasks.write"]));
+        map.insert(
+            "grants".into(),
+            serde_json::json!(["tasks.read", "tasks.write"]),
+        );
     }
     if M::NAME == "tasks.preview"
         && M::CAPABILITY == "tasks.write"
@@ -733,7 +757,10 @@ fn schema<M: Method>() -> serde_json::Value {
         && let Some(map) = method.as_object_mut()
     {
         map.insert("min_version".into(), serde_json::json!("1.3"));
-        map.insert("grants".into(), serde_json::json!(["tasks.read", "tasks.write"]));
+        map.insert(
+            "grants".into(),
+            serde_json::json!(["tasks.read", "tasks.write"]),
+        );
         if M::CAPABILITY == "context.enqueue" {
             map.insert(
                 "requires".into(),
@@ -761,13 +788,19 @@ fn schema<M: Method>() -> serde_json::Value {
             .pointer_mut("/response/$defs/Receipt/properties")
             .and_then(serde_json::Value::as_object_mut)
         {
-            fields.insert("active".into(), serde_json::json!({"type":"null","default":null}));
+            fields.insert(
+                "active".into(),
+                serde_json::json!({"type":"null","default":null}),
+            );
         }
     }
     if M::NAME == "operations.get"
         && let Some(map) = method.as_object_mut()
     {
-        map.insert("capability_any_of".into(), serde_json::json!(["tasks.write", "interactions"]));
+        map.insert(
+            "capability_any_of".into(),
+            serde_json::json!(["tasks.write", "interactions"]),
+        );
         map.insert(
             "receipt_grants".into(),
             serde_json::json!({
@@ -1008,14 +1041,20 @@ impl Response for MessagesReply {}
 impl MessagesList {
     fn verify_page(&self, r: &MessagesReply) -> Result<(), Kind> {
         correlate(self.task_id == r.task_id, Kind::WrongProject)?;
-        correlate(self.expected_revision.is_none_or(|v| v.0 == r.revision.0), Kind::StaleRevision)?;
+        correlate(
+            self.expected_revision.is_none_or(|v| v.0 == r.revision.0),
+            Kind::StaleRevision,
+        )?;
         let offset = self.offset.unwrap_or_default();
-        let end = offset.checked_add(r.messages.len()).ok_or(Kind::LimitExceeded)?;
+        let end = offset
+            .checked_add(r.messages.len())
+            .ok_or(Kind::LimitExceeded)?;
         correlate(
             r.offset.unwrap_or_default() == offset
                 && end <= 32
                 && r.messages.len() <= self.limit.unwrap_or(32)
-                && r.next_offset.is_none_or(|next| next == end && next > offset && next < 32),
+                && r.next_offset
+                    .is_none_or(|next| next == end && next > offset && next < 32),
             Kind::Unavailable,
         )
     }

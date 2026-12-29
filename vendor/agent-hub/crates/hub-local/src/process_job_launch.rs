@@ -107,12 +107,21 @@ fn launch(
 ) -> io::Result<(Job, Process)> {
     let path = Path::new(cmd.get_program());
     crate::require(
-        path.is_absolute() && path.extension().is_some_and(|s| s.eq_ignore_ascii_case("exe")),
+        path.is_absolute()
+            && path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("exe")),
     )?;
     let program = wide(cmd.get_program())?;
-    let mut line =
-        quote(std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(ToOwned::to_owned))?;
-    let cwd = cmd.get_current_dir().map(|p| wide(p.as_os_str())).transpose()?;
+    let mut line = quote(
+        std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(ToOwned::to_owned),
+    )?;
+    let cwd = cmd
+        .get_current_dir()
+        .map(|p| wide(p.as_os_str()))
+        .transpose()?;
     let mut env = environment(&cmd, clean)?;
     let job = Job::anonymous()?;
     let jobs = [job.handle()];
@@ -120,7 +129,11 @@ fn launch(
     let (input, writer) = io::pipe()?;
     let (reader, output) = io::pipe()?;
     let (errors, err) = io::pipe()?;
-    let handles = [input.as_raw_handle(), output.as_raw_handle(), err.as_raw_handle()];
+    let handles = [
+        input.as_raw_handle(),
+        output.as_raw_handle(),
+        err.as_raw_handle(),
+    ];
     let mut attrs = Attributes::new(2)?;
     let mut start = STARTUPINFOEXW::default();
     start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -141,7 +154,11 @@ fn launch(
         attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
         start.lpAttributeList = attrs.ptr();
         for h in handles {
-            checked(SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))?;
+            checked(SetHandleInformation(
+                h,
+                HANDLE_FLAG_INHERIT,
+                HANDLE_FLAG_INHERIT,
+            ))?;
         }
         checked(CreateProcessW(
             program.as_ptr(),
@@ -158,7 +175,10 @@ fn launch(
             &start.StartupInfo,
             &mut info,
         ))?;
-        (OwnedHandle::from_raw_handle(info.hProcess), OwnedHandle::from_raw_handle(info.hThread))
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
     };
     drop(attrs);
     drop((input, output, err));
@@ -166,7 +186,11 @@ fn launch(
         let mut member = 0;
         // SAFETY: both handles remain live until after the membership check.
         unsafe {
-            checked(IsProcessInJob(process.as_raw_handle(), owner.handle(), &mut member))?;
+            checked(IsProcessInJob(
+                process.as_raw_handle(),
+                owner.handle(),
+                &mut member,
+            ))?;
         }
         crate::require(member != 0)?;
     }
@@ -192,14 +216,18 @@ mod tests {
     const ROLE: &str = "HUB_TEST_JOB_BEFORE_RESUME";
     fn helper(role: &str) -> io::Result<process::Command> {
         let mut cmd = process::Command::new(std::env::current_exe()?);
-        cmd.args(["--exact", "process_job::launch::tests::pre_resume_fixture"]).env(ROLE, role);
+        cmd.args(["--exact", "process_job::launch::tests::pre_resume_fixture"])
+            .env(ROLE, role);
         Ok(cmd)
     }
 
     #[test]
     fn clean_environment_preserves_only_explicit_entries() -> io::Result<()> {
         let mut cmd = process::Command::new("unused.exe");
-        cmd.env_clear().env("B", "value").env("A", "á").env_remove("PATH");
+        cmd.env_clear()
+            .env("B", "value")
+            .env("A", "á")
+            .env_remove("PATH");
         let block = environment(&cmd, true)?;
         assert_eq!(String::from_utf16_lossy(&block), "A=á\0B=value\0\0");
         cmd.env("BAD", "x\0injected=true");
@@ -228,21 +256,24 @@ mod tests {
 
     #[test]
     fn drain_timeout_cancels_only_its_job() -> io::Result<()> {
-        tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-            let profile = Job::anonymous()?;
-            let (a, mut first) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
-            let (b, mut other) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
-            let result = a.drain_for(Duration::from_millis(50)).await;
-            assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
-            a.drain().await?;
-            assert!(first.try_wait()?.is_some());
-            assert!(other.try_wait()?.is_none());
-            assert_eq!(profile.active()?, 1);
-            b.cancel()?;
-            b.drain().await?;
-            assert_eq!(profile.active()?, 0);
-            Ok(())
-        })
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let profile = Job::anonymous()?;
+                let (a, mut first) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
+                let (b, mut other) = launch(helper("sleep")?, Some(&profile), false, |_| Ok(()))?;
+                let result = a.drain_for(Duration::from_millis(50)).await;
+                assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+                a.drain().await?;
+                assert!(first.try_wait()?.is_some());
+                assert!(other.try_wait()?.is_none());
+                assert_eq!(profile.active()?, 1);
+                b.cancel()?;
+                b.drain().await?;
+                assert_eq!(profile.active()?, 0);
+                Ok(())
+            })
     }
 
     #[test]
@@ -293,7 +324,10 @@ mod tests {
         owner.wait()?;
         let process = result?;
         // SAFETY: the original child is still pinned by our wait handle.
-        assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) }, WAIT_OBJECT_0);
+        assert_eq!(
+            unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) },
+            WAIT_OBJECT_0
+        );
         assert!(!dir.path().join("executed").exists());
         Ok(())
     }

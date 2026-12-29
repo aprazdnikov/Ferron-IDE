@@ -8,7 +8,9 @@ macro_rules! record {
  pub struct $name {$(pub $field:$ty),*}
  };
 }
-record!(Teams { project_id: ProjectId });
+record!(Teams {
+    project_id: ProjectId
+});
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Role {
     pub role: String,
@@ -24,7 +26,10 @@ pub struct Role {
 }
 record!(Team {group:String,name:String,specialty:String,available:bool,reason:Option<String>,roles:Vec<Role>});
 record!(Office {project_id:ProjectId,enabled:bool,teams:Vec<Team>,allowed_actions:Vec<String>});
-record!(PlanQuery { project_id: ProjectId, task_id: String });
+record!(PlanQuery {
+    project_id: ProjectId,
+    task_id: String
+});
 record!(Step {title:String,instruction:String,expected_result:String,repository_id:Option<String>,group:String,depends_on:Vec<usize>});
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Progress {
@@ -68,14 +73,27 @@ record!(Change {
     source: String,
     observed_at: Counter
 });
-record!(Check { command: String, passed: bool });
+record!(Check {
+    command: String,
+    passed: bool
+});
 record!(Repository {repository_id:String,root:String,worktree:Option<String>,branch:Option<String>,base_sha:Option<String>,read_only:bool,complete:bool,checks:Vec<Check>,changes:Vec<Change>});
 record!(Catalog {project_id:ProjectId,observed_at_ms:Option<Counter>,task_id:Option<String>,revision:Option<Counter>,rules_revision:Counter,mode:Option<String>,repositories:Vec<Repository>,allowed_actions:Vec<String>});
-record!(Item { repository_id: String, read_only: bool });
+record!(Item {
+    repository_id: String,
+    read_only: bool
+});
 record!(RepositoryPreview {project_id:ProjectId,task_id:String,expected_revision:Counter,rules_revision:Counter,mode:String,items:Vec<Item>});
 record!(Preview {project_id:ProjectId,task_id:String,revision:Counter,rules_revision:Counter,preview_id:String,action:String,prompt:String,teams:Vec<Team>,steps:Vec<Step>,repositories:Vec<Repository>,checks:Vec<String>,limitations:Vec<String>,allowed_actions:Vec<String>});
-record!(Open { project_id: ProjectId, target: String });
-record!(Opened { project_id: ProjectId, target: String, opened: bool });
+record!(Open {
+    project_id: ProjectId,
+    target: String
+});
+record!(Opened {
+    project_id: ProjectId,
+    target: String,
+    opened: bool
+});
 impl Response for Opened {}
 impl Response for Office {}
 impl Response for Plan {}
@@ -101,7 +119,11 @@ macro_rules! confirm {
                 if plan.action != Self::NAME {
                     return Err(Kind::Unsupported);
                 }
-                Ok(Self { preview, preview_id: plan.preview_id.clone(), operation_id })
+                Ok(Self {
+                    preview,
+                    preview_id: plan.preview_id.clone(),
+                    operation_id,
+                })
             }
             fn verify(&self, r: &Receipt) -> Result<(), Kind> {
                 r.verify(&self.operation_id, Some(&self.preview.task_id), None)?;
@@ -131,7 +153,9 @@ fn valid(plan: &Preview, task: &str, action: &str, revision: Counter, rules: Cou
 }
 fn unique_repos(repos: &[Repository]) -> bool {
     let mut ids = std::collections::BTreeSet::new();
-    repos.iter().all(|v| !v.repository_id.is_empty() && ids.insert(&v.repository_id))
+    repos
+        .iter()
+        .all(|v| !v.repository_id.is_empty() && ids.insert(&v.repository_id))
 }
 fn valid_transfer(t: &Transfer, count: usize) -> bool {
     matches!(t.target.as_str(), "north" | "south" | "lobby")
@@ -151,8 +175,16 @@ impl Plan {
         self.run_token.is_none()
             && self.allowed_actions.iter().any(|a| a == "teams.resume")
             && self.resume_steps.first() == Some(&next)
-            && self.steps.iter().take_while(|s| s.state == "completed").count() == next
-            && self.resume_steps.windows(2).all(|pair| matches!(pair,[a,b] if a>b))
+            && self
+                .steps
+                .iter()
+                .take_while(|s| s.state == "completed")
+                .count()
+                == next
+            && self
+                .resume_steps
+                .windows(2)
+                .all(|pair| matches!(pair,[a,b] if a>b))
     }
     /// The caller must display a repeat warning for an earlier point.
     pub fn resume_preview(&self, step: usize) -> Result<TeamPreview, Kind> {
@@ -224,7 +256,9 @@ fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
         && r.teams.iter().all(|t| {
             matches!(t.group.as_str(), "north" | "south" | "lobby") && groups.insert(&t.group)
         })
-        && r.teams.first().is_some_and(|t| t.group == q.group && t.available)
+        && r.teams
+            .first()
+            .is_some_and(|t| t.group == q.group && t.available)
         && match q.action.as_str() {
             "teams.start" => {
                 serde_json::to_value(&q.steps).ok() == serde_json::to_value(&r.steps).ok()
@@ -257,7 +291,9 @@ fn team_plan(q: &TeamPreview, r: &Preview) -> bool {
             s.depends_on.iter().all(|d| *d < i)
                 && r.teams.iter().any(|t| t.group == s.group && t.available)
                 && s.repository_id.as_ref().is_none_or(|id| {
-                    r.repositories.iter().any(|v| v.repository_id == *id && !v.read_only)
+                    r.repositories
+                        .iter()
+                        .any(|v| v.repository_id == *id && !v.read_only)
                 })
         })
 }

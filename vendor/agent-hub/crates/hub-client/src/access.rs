@@ -18,7 +18,11 @@ impl Session {
         if self.reply.state != AccessState::Granted {
             return Err(Kind::AccessDenied);
         }
-        self.reply.project_id.as_ref().filter(|id| !id.0.is_empty()).ok_or(Kind::AccessDenied)
+        self.reply
+            .project_id
+            .as_ref()
+            .filter(|id| !id.0.is_empty())
+            .ok_or(Kind::AccessDenied)
     }
     pub fn require(&self, project: &ProjectId, capability: &str) -> Result<(), Kind> {
         self.grant()?.check(project)?;
@@ -61,9 +65,18 @@ impl Session {
         } else {
             None
         };
-        let state = Self { root, requested, reply: reply.clone(), pending_until };
+        let state = Self {
+            root,
+            requested,
+            reply: reply.clone(),
+            pending_until,
+        };
         if reply.state == AccessState::Granted {
-            if reply.binding_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+            if reply
+                .binding_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+            {
                 return Err(Kind::AccessDenied);
             }
             state.grant()?;
@@ -107,7 +120,10 @@ pub trait Call: Method {
         }
         if matches!(Self::CAPABILITY, "teams" | "repositories") {
             grant.require(id, "tasks.read")?;
-            if !matches!(Self::NAME, "teams.list" | "teams.plan" | "repositories.list") {
+            if !matches!(
+                Self::NAME,
+                "teams.list" | "teams.plan" | "repositories.list"
+            ) {
                 grant.require(id, "tasks.write")?;
                 if !matches!(Self::NAME, "desktop.open" | "teams.handoff") {
                     grant.require(id, "git.prepare")?;
@@ -122,7 +138,10 @@ pub trait Call: Method {
         if Self::REVIEW_V1_6 && matches!(Self::NAME, "tasks.rework" | "review.preview") {
             grant.require(id, "git.prepare")?;
         }
-        if matches!(Self::CAPABILITY, "context" | "context.confirm" | "context.enqueue") {
+        if matches!(
+            Self::CAPABILITY,
+            "context" | "context.confirm" | "context.enqueue"
+        ) {
             grant.require(id, "tasks.read")?;
             grant.require(id, "tasks.write")
         } else {
@@ -268,10 +287,17 @@ impl Call for AccessStatus {
             return Err(Kind::AccessDenied);
         }
         if previous.reply.state == AccessState::Granted && reply.state == AccessState::Granted {
-            previous.grant()?.check(reply.project_id.as_ref().ok_or(Kind::AccessDenied)?)?;
+            previous
+                .grant()?
+                .check(reply.project_id.as_ref().ok_or(Kind::AccessDenied)?)?;
         }
-        *session =
-            Session::new(previous.root, previous.requested, reply, now, previous.pending_until)?;
+        *session = Session::new(
+            previous.root,
+            previous.requested,
+            reply,
+            now,
+            previous.pending_until,
+        )?;
         Ok(())
     }
 }
@@ -299,7 +325,11 @@ impl Call for Resolve {
         session: &mut Option<Session>,
         _now: Timestamp,
     ) -> Result<(), Kind> {
-        session.as_ref().ok_or(Kind::AccessDenied)?.grant()?.check(&reply.project_id)
+        session
+            .as_ref()
+            .ok_or(Kind::AccessDenied)?
+            .grant()?
+            .check(&reply.project_id)
     }
 }
 
@@ -426,7 +456,10 @@ impl Call for hub_protocol::git::Preview {
         session: &mut Option<Session>,
         _: Timestamp,
     ) -> Result<(), Kind> {
-        if session.as_ref().is_some_and(|s| s.root == reply.actual_root) {
+        if session
+            .as_ref()
+            .is_some_and(|s| s.root == reply.actual_root)
+        {
             Ok(())
         } else {
             Err(Kind::WrongProject)
@@ -575,9 +608,15 @@ pub(crate) fn check_native_request(caps: &[String], actions: &[String]) -> Resul
     if !has("execution.workspace") || !(git || review) {
         return Ok(());
     }
-    let base = ["tasks.read", "tasks.write", "access.session", "git.prepare", "git.context"]
-        .into_iter()
-        .all(has);
+    let base = [
+        "tasks.read",
+        "tasks.write",
+        "access.session",
+        "git.prepare",
+        "git.context",
+    ]
+    .into_iter()
+    .all(has);
     let supported = if review {
         git && has("review") && has("review.checkout")
     } else {
@@ -608,7 +647,10 @@ fn no_native_review_request_without_tools() {
     for mode in ["execution.shared", "execution.isolated"] {
         caps.retain(|c| c != mode);
         assert!(check_native_request(&caps, &actions).is_ok());
-        assert_eq!(check_native_request(&caps, &actions[..3]).is_ok(), mode == "execution.shared");
+        assert_eq!(
+            check_native_request(&caps, &actions[..3]).is_ok(),
+            mode == "execution.shared"
+        );
     }
     for name in ["git.prepare", "review", "review.checkout", "git.context"] {
         let mut partial = caps.clone();

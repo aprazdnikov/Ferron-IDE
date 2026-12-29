@@ -1,12 +1,12 @@
 mod build;
 mod editor;
-mod new_project;
-mod modules;
-mod packages;
-mod structure;
-mod sdk;
 mod formatting;
 mod from_code;
+mod modules;
+mod new_project;
+mod packages;
+mod sdk;
+mod structure;
 mod templates;
 
 use crate::debugger_panel::DebugPanel;

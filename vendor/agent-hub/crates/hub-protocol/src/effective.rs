@@ -19,7 +19,10 @@ impl Effective {
         let same = approval == mode;
         let policy = match agent {
             "claude" => {
-                same && matches!(mode, "default" | "acceptEdits" | "plan" | "bypassPermissions")
+                same && matches!(
+                    mode,
+                    "default" | "acceptEdits" | "plan" | "bypassPermissions"
+                )
             }
             "qwen" => same && matches!(mode, "plan" | "default" | "auto-edit" | "auto" | "yolo"),
             "hermes" => same && matches!(mode, "default" | "accept_edits" | "dont_ask" | "yolo"),
@@ -32,8 +35,10 @@ impl Effective {
                     )
             }
             "codex" => mode.split_once('/').is_some_and(|(sandbox, ask)| {
-                matches!(sandbox, "read-only" | "workspace-write" | "danger-full-access")
-                    && matches!(ask, "untrusted" | "on-request" | "never")
+                matches!(
+                    sandbox,
+                    "read-only" | "workspace-write" | "danger-full-access"
+                ) && matches!(ask, "untrusted" | "on-request" | "never")
                     && approval == ask
             }),
             _ => false,
@@ -53,13 +58,19 @@ impl Effective {
 pub fn matches_plan(plan: &Value) -> bool {
     let context = &plan["context"];
     let (access, agent, writable) = if context.is_object() {
-        (&context["access"], &plan["agent"], context.pointer("/target/mode").map(|m| m == "shared"))
+        (
+            &context["access"],
+            &plan["agent"],
+            context.pointer("/target/mode").map(|m| m == "shared"),
+        )
     } else {
         let e = &plan["execution"];
         (e, &e["agent"], e["source_writable"].as_bool())
     };
     let raw = &access["effective"];
-    let Ok(value) = serde_json::from_value::<Effective>(raw.clone()) else { return false };
+    let Ok(value) = serde_json::from_value::<Effective>(raw.clone()) else {
+        return false;
+    };
     raw.get("effort").is_some()
         && agent.as_str().is_some_and(|a| value.valid(a))
         && access["network"] == value.network

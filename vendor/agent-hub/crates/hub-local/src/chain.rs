@@ -33,7 +33,10 @@ impl Chain {
         )?;
         #[cfg(windows)]
         super::check_local_drive(path)?;
-        let mut names = path.ancestors().filter(|p| p.is_absolute()).collect::<Vec<_>>();
+        let mut names = path
+            .ancestors()
+            .filter(|p| p.is_absolute())
+            .collect::<Vec<_>>();
         let mut parents = Vec::new();
         let mut parent = None;
         while let Some(p) = names.pop() {
@@ -133,7 +136,9 @@ fn open(path: &Path, parent: Option<&File>, dir: bool) -> io::Result<File> {
         ffi::CString,
         os::fd::{AsRawFd, FromRawFd},
     };
-    let Some(parent) = parent else { return File::open("/") };
+    let Some(parent) = parent else {
+        return File::open("/");
+    };
     let name = CString::new(path.file_name().ok_or_else(deny)?.as_encoded_bytes())?;
     let flags = libc::O_RDONLY
         | libc::O_NONBLOCK
@@ -155,7 +160,8 @@ fn open(path: &Path, _parent: Option<&File>, dir: bool) -> io::Result<File> {
     let mut opts = File::options();
     opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     if dir {
-        opts.access_mode(FILE_READ_ATTRIBUTES).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        opts.access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     } else {
         opts.read(true).share_mode(FILE_SHARE_READ);
     }
@@ -222,8 +228,10 @@ mod tests {
         check_acl(&file)?;
         // A read-only grant must not mask a later grant of write access.
         for rule in ["everyone allow read", "everyone allow write"] {
-            let status =
-                std::process::Command::new("/bin/chmod").args(["+a", rule]).arg(&path).status()?;
+            let status = std::process::Command::new("/bin/chmod")
+                .args(["+a", rule])
+                .arg(&path)
+                .status()?;
             assert!(status.success());
             assert_eq!(check_acl(&file).is_ok(), rule == "everyone allow read");
         }
@@ -261,7 +269,10 @@ mod tests {
             std::fs::create_dir(&sub)?;
             assert!(pin.check().is_err());
             let out = command.output()?;
-            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), moved.to_string_lossy());
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                moved.to_string_lossy()
+            );
             let alias = root.join("alias");
             std::os::unix::fs::symlink(&moved, &alias)?;
             assert!(Chain::open(&alias, true).is_err());

@@ -38,7 +38,11 @@ impl FollowupPreview {
             "messages.resume" => self.run > 0 && self.instructions.is_none(),
             _ => false,
         };
-        if valid { Ok(()) } else { Err(Kind::Unsupported) }
+        if valid {
+            Ok(())
+        } else {
+            Err(Kind::Unsupported)
+        }
     }
     pub fn snapshot(&self, r: &FollowupPlan) -> Result<String, Kind> {
         let mut data = serde_json::json!(["followup.v1", self, r.plan, r.execution]);
@@ -49,7 +53,9 @@ impl FollowupPreview {
             .ok_or(Kind::Unsupported)?
             .remove("effective");
         data.sort_all_objects();
-        Ok(text_hash(&serde_json::to_string(&data).map_err(|_| Kind::Unsupported)?))
+        Ok(text_hash(
+            &serde_json::to_string(&data).map_err(|_| Kind::Unsupported)?,
+        ))
     }
 }
 impl Method for FollowupPreview {
