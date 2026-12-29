@@ -70,7 +70,6 @@ activity_indicator.workspace = true
 agent-client-protocol.workspace = true
 agent.workspace = true
 agent_servers = { workspace = true, optional = true }
-agent_hub = { workspace = true, features = ["ferron"] }
 agent_hub_ui.workspace = true
 agent_settings.workspace = true
 agent_skills.workspace = true

@@ -23198,7 +23198,6 @@ dependencies = [
  "activity_indicator",
  "agent",
  "agent-client-protocol",
- "agent_hub",
  "agent_hub_ui",
  "agent_servers",
  "agent_settings",
