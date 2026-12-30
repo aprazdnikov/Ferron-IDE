@@ -292,71 +292,58 @@ diff --git a/crates/gpui_wgpu/src/wgpu_context.rs b/crates/gpui_wgpu/src/wgpu_co
 index b78fab51..456cd158 100644
 --- a/crates/gpui_wgpu/src/wgpu_context.rs
 +++ b/crates/gpui_wgpu/src/wgpu_context.rs
-@@ -136,7 +136,7 @@ impl WgpuContext {
-         config: &WgpuSurfaceConfig,
+@@ -137,5 +137,5 @@ impl WgpuContext {
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
 -        Self::new_with_options(instance, surface, config, compositor_gpu, false)
 +        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
      }
- 
-     #[cfg(not(target_family = "wasm"))]
-@@ -146,16 +146,17 @@ impl WgpuContext {
-         config: &WgpuSurfaceConfig,
+
+@@ -147,9 +147,9 @@ impl WgpuContext {
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
 -        Self::new_with_options(instance, surface, config, compositor_gpu, true)
 +        Self::new_with_options(instance, surface, config, compositor_gpu, true, false)
      }
- 
+
      #[cfg(not(target_family = "wasm"))]
 -    fn new_with_options(
 +    pub(crate) fn new_with_options(
          instance: wgpu::Instance,
          surface: &wgpu::Surface<'_>,
-         config: &WgpuSurfaceConfig,
+@@ -157,4 +157,5 @@ impl WgpuContext {
          compositor_gpu: Option<CompositorGpuHint>,
          reject_software: bool,
 +        is_x11: bool,
      ) -> anyhow::Result<Self> {
          let device_id_filter = Self::device_id_filter();
- 
-@@ -169,6 +170,7 @@ impl WgpuContext {
-                 config,
+@@ -170,4 +171,5 @@ impl WgpuContext {
                  compositor_gpu.as_ref(),
                  reject_software,
 +                is_x11,
              ))?;
- 
-         Ok(Self::from_native_adapter_and_device(
-@@ -213,7 +215,7 @@ impl WgpuContext {
-         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
+
+@@ -214,5 +216,5 @@ impl WgpuContext {
              gpui::block_on(async {
                  let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
 -                Self::sort_adapters(&mut adapters, device_id_filter, None);
 +                Self::sort_adapters(&mut adapters, device_id_filter, None, false);
- 
+
                  for adapter in adapters {
-                     let adapter_info = adapter.get_info();
-@@ -527,6 +529,7 @@ impl WgpuContext {
-         config: &WgpuSurfaceConfig,
+@@ -528,4 +530,5 @@ impl WgpuContext {
          compositor_gpu: Option<&CompositorGpuHint>,
          reject_software: bool,
 +        is_x11: bool,
      ) -> anyhow::Result<(
          wgpu::Adapter,
-         wgpu::Device,
-@@ -544,7 +547,7 @@ impl WgpuContext {
-             log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
+@@ -545,5 +548,5 @@ impl WgpuContext {
          }
- 
+
 -        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
 +        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu, is_x11);
- 
+
          // Log all available adapters (in sorted order)
-         log::info!("Found {} GPU adapter(s):", adapters.len());
-@@ -616,7 +619,12 @@ impl WgpuContext {
-         adapters: &mut [wgpu::Adapter],
+@@ -617,5 +620,10 @@ impl WgpuContext {
          device_id_filter: Option<u32>,
          compositor_gpu: Option<&CompositorGpuHint>,
 +        is_x11: bool,
@@ -367,9 +354,7 @@ index b78fab51..456cd158 100644
 +                .any(|adapter| adapter.get_info().backend == wgpu::Backend::Gl);
          adapters.sort_by_key(|adapter| {
              let info = adapter.get_info();
-             // Backends like OpenGL report device=0 for all adapters, so
-@@ -643,10 +651,13 @@ impl WgpuContext {
-                 wgpu::DeviceType::VirtualGpu => 3,
+@@ -644,8 +652,11 @@ impl WgpuContext {
                  wgpu::DeviceType::Cpu => 4,
              };
 -            let backend_priority: u8 = match info.backend {
@@ -383,13 +368,11 @@ index b78fab51..456cd158 100644
 +                &info.driver_info,
 +                has_gl,
 +            );
- 
+
              (
-                 user_override,
-@@ -791,10 +802,58 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
-     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
+@@ -792,8 +803,56 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
  }
- 
+
 +#[cfg(not(target_family = "wasm"))]
 +fn backend_priority(
 +    backend: wgpu::Backend,
@@ -419,7 +402,7 @@ index b78fab51..456cd158 100644
  #[cfg(test)]
  mod tests {
      use super::{DeviceErrorState, parse_pci_id};
- 
+
 +    #[test]
 +    fn x11_prefers_gl_only_for_affected_llvmpipe() {
 +        use super::backend_priority;
@@ -444,13 +427,11 @@ index b78fab51..456cd158 100644
 +
      #[test]
      fn device_errors_are_observed_independently() {
-         let errors = DeviceErrorState::default();
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
 index e2adb850..35903181 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -340,11 +340,17 @@ impl WgpuRenderer {
-                 context.check_compatible_with_surface(&surface)?;
+@@ -341,9 +341,15 @@ impl WgpuRenderer {
                  context
              }
 -            None => ctx_ref.insert(WgpuContext::new(
@@ -467,4 +448,3 @@ index e2adb850..35903181 100644
 +                ),
              )?),
          };
- 
