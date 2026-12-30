@@ -340,11 +340,17 @@ impl WgpuRenderer {
                 context.check_compatible_with_surface(&surface)?;
                 context
             }
-            None => ctx_ref.insert(WgpuContext::new(
+            None => ctx_ref.insert(WgpuContext::new_with_options(
                 instance,
                 &surface,
                 &config,
                 compositor_gpu,
+                false,
+                matches!(
+                    window_handle.as_raw(),
+                    raw_window_handle::RawWindowHandle::Xcb(_)
+                        | raw_window_handle::RawWindowHandle::Xlib(_)
+                ),
             )?),
         };
 

@@ -732,13 +732,13 @@ fn show_software_emulation_warning_if_needed(
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
         let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
             (
-                "DirectX",
+                "DirectX · ",
                 "https://zed.dev/docs/windows",
                 "https://zed.dev/docs/windows",
             )
         } else {
             (
-                "Vulkan",
+                "",
                 "https://zed.dev/docs/linux",
                 "https://zed.dev/docs/linux#zed-fails-to-open-windows",
             )
@@ -746,7 +746,7 @@ fn show_software_emulation_warning_if_needed(
         let language = settings::UiLanguage::current(cx);
         let hint = language.translate("Ferron is using software rendering. Performance may be reduced. Check your graphics driver.");
         let message = format!(
-            "{hint}\n\n{graphics_api} · {}\n{docs_url}",
+            "{hint}\n\n{graphics_api}{}\n{docs_url}",
             specs.device_name
         );
         let prompt = window.prompt(

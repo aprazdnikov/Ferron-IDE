@@ -136,7 +136,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -146,16 +146,17 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
+        Self::new_with_options(instance, surface, config, compositor_gpu, true, false)
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn new_with_options(
+    pub(crate) fn new_with_options(
         instance: wgpu::Instance,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        is_x11: bool,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -169,6 +170,7 @@ impl WgpuContext {
                 config,
                 compositor_gpu.as_ref(),
                 reject_software,
+                is_x11,
             ))?;
 
         Ok(Self::from_native_adapter_and_device(
@@ -213,7 +215,7 @@ impl WgpuContext {
         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
             gpui::block_on(async {
                 let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
-                Self::sort_adapters(&mut adapters, device_id_filter, None);
+                Self::sort_adapters(&mut adapters, device_id_filter, None, false);
 
                 for adapter in adapters {
                     let adapter_info = adapter.get_info();
@@ -527,6 +529,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
         reject_software: bool,
+        is_x11: bool,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -544,7 +547,7 @@ impl WgpuContext {
             log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
         }
 
-        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
+        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu, is_x11);
 
         // Log all available adapters (in sorted order)
         log::info!("Found {} GPU adapter(s):", adapters.len());
@@ -616,7 +619,12 @@ impl WgpuContext {
         adapters: &mut [wgpu::Adapter],
         device_id_filter: Option<u32>,
         compositor_gpu: Option<&CompositorGpuHint>,
+        is_x11: bool,
     ) {
+        let has_gl = is_x11
+            && adapters
+                .iter()
+                .any(|adapter| adapter.get_info().backend == wgpu::Backend::Gl);
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
             // Backends like OpenGL report device=0 for all adapters, so
@@ -643,10 +651,13 @@ impl WgpuContext {
                 wgpu::DeviceType::VirtualGpu => 3,
                 wgpu::DeviceType::Cpu => 4,
             };
-            let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
-            };
+            let backend_priority = backend_priority(
+                info.backend,
+                info.device_type,
+                &info.driver,
+                &info.driver_info,
+                has_gl,
+            );
 
             (
                 user_override,
@@ -791,9 +802,57 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn backend_priority(
+    backend: wgpu::Backend,
+    device_type: wgpu::DeviceType,
+    driver: &str,
+    driver_info: &str,
+    x11_with_gl: bool,
+) -> u8 {
+    match backend {
+        // This llvmpipe version configures X11 surfaces successfully but presents black frames.
+        wgpu::Backend::Vulkan
+            if x11_with_gl
+                && device_type == wgpu::DeviceType::Cpu
+                && driver == "llvmpipe"
+                && driver_info
+                    .strip_prefix("Mesa 23.2.1")
+                    .is_some_and(|suffix| suffix.starts_with(['-', ' ']))
+                && driver_info.contains("(LLVM 15.") =>
+        {
+            2
+        }
+        wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+        _ => 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DeviceErrorState, parse_pci_id};
+
+    #[test]
+    fn x11_prefers_gl_only_for_affected_llvmpipe() {
+        use super::backend_priority;
+        use wgpu::{
+            Backend::{Gl, Vulkan},
+            DeviceType::{Cpu, IntegratedGpu},
+        };
+        let affected = "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)";
+        let gl = backend_priority(Gl, Cpu, "llvmpipe", affected, true);
+        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, true) > gl);
+        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, false) < gl);
+        assert!(backend_priority(Vulkan, IntegratedGpu, "llvmpipe", affected, true) < gl);
+        assert!(backend_priority(Vulkan, Cpu, "other", affected, true) < gl);
+        for version in [
+            "Mesa 23.2.10 (LLVM 15.0.7)",
+            "Mesa 24.0.0 (LLVM 15.0.7)",
+            "Mesa 23.2.1 (LLVM 16.0.0)",
+        ] {
+            assert!(backend_priority(Vulkan, Cpu, "llvmpipe", version, true) < gl);
+        }
+    }
 
     #[test]
     fn device_errors_are_observed_independently() {
