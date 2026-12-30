@@ -6,9 +6,9 @@
 
 | Выпуск | Коммит тега | SHA-256 DEB |
 |---|---|---|
-| [agent-hub-rs v1.6.1](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.6.1) | `cc86b2f79df7dc0ab0e3a3f526ea5c62e82c0695` | `8d927c353d2f50b9f02293ec3433d51274ab3eb08aaddb4e8e78ceeea4cbd763` |
-| [agent-hub-rs v1.6.0](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.6.0) | `5fc281f34a5a4d92104156f09871855418a4078e` | `ece2988750e154ef7e2423f3add2701d5049fe5330ab810df478749a9cf66090` |
-| [agent-hub-rs v1.5.3](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.5.3) | `2d44a25ab58d37b43146df3b71b52ca5eda69c46` | `1864921df600f44536d495db90ad0a4f049e4c5f1a2c124df62bc6be43377ff7` |
+| [agent-hub-rs v1.6.1](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.6.1) | [`407883817490bb2eb3a92bf63bea7cf17c2237e1`](https://github.com/aprazdnikov/agent-hub-rs/commit/407883817490bb2eb3a92bf63bea7cf17c2237e1) | `8d927c353d2f50b9f02293ec3433d51274ab3eb08aaddb4e8e78ceeea4cbd763` |
+| [agent-hub-rs v1.6.0](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.6.0) | [`1bc7cfad1ae40587cc2500ee6ad052c8cbb2d44a`](https://github.com/aprazdnikov/agent-hub-rs/commit/1bc7cfad1ae40587cc2500ee6ad052c8cbb2d44a) | `ece2988750e154ef7e2423f3add2701d5049fe5330ab810df478749a9cf66090` |
+| [agent-hub-rs v1.5.3](https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.5.3) | [`71d0ad6f7577c7bceecad3492b8b5371c3e8d57b`](https://github.com/aprazdnikov/agent-hub-rs/commit/71d0ad6f7577c7bceecad3492b8b5371c3e8d57b) | `1864921df600f44536d495db90ad0a4f049e4c5f1a2c124df62bc6be43377ff7` |
 | [Ferron-IDE v1.33.0-2](https://github.com/aprazdnikov/Ferron-IDE/releases/tag/v1.33.0-2) | `1daba4d4ab6145529438a31b4fdf1821ce737ee4` | `b1d4dd8d5b5ee0bd5a37b8ee01c197e3859d287987a6a7a2b87e1f06ba16a5c9` |
 | [Ferron-IDE v1.33.0-1](https://github.com/aprazdnikov/Ferron-IDE/releases/tag/v1.33.0-1) | `f1807a975b79149902073b1ed9c54ec2e21f0d78` | `ff3ee35ddfbae5a9ba53f0340ed5a48fbaa1779c37a7ec459caaa1ae35c34c93` |
 
