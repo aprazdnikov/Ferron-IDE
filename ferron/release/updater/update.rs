@@ -1,4 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
+use async_process::Command;
+use futures_lite::future::block_on;
 use ring::{digest, signature};
 use serde::Deserialize;
 use std::{
@@ -6,7 +8,6 @@ use std::{
     env, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 const RELEASES: &str = "https://github.com/aprazdnikov/Ferron-IDE/releases";
@@ -68,29 +69,31 @@ fn authenticate(key: &[u8], message: &[u8], signed: &[u8]) -> Result<Manifest> {
 
 fn download(relative: &str, path: &Path, limit: u64) -> Result<()> {
     ensure!(limit > 0 && limit <= MAX_BYTES, "Invalid download size");
-    let status = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-        .args([
-            "-q",
-            "--fail",
-            "--show-error",
-            "--silent",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "600",
-            "--max-filesize",
-        ])
-        .arg(limit.to_string())
-        .arg("--output")
-        .arg(path)
-        .arg(format!("{RELEASES}/{relative}"))
-        .status()
-        .context("Cannot start curl")?;
+    let status = block_on(
+        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
+            .args([
+                "-q",
+                "--fail",
+                "--show-error",
+                "--silent",
+                "--location",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "600",
+                "--max-filesize",
+            ])
+            .arg(limit.to_string())
+            .arg("--output")
+            .arg(path)
+            .arg(format!("{RELEASES}/{relative}"))
+            .status(),
+    )
+    .context("Cannot start curl")?;
     ensure!(
         status.success() && path.metadata()?.len() <= limit,
         "Cannot download {relative}"
@@ -212,17 +215,19 @@ fn main() -> Result<()> {
             }
             "pkg" => {
                 ensure!(
-                    Command::new("/usr/bin/open").arg(path).status()?.success(),
+                    block_on(Command::new("/usr/bin/open").arg(path).status())?.success(),
                     "Cannot open Installer"
                 );
             }
             "deb" => {
                 ensure!(
-                    Command::new("sudo")
-                        .args(["apt", "install"])
-                        .arg(path)
-                        .status()?
-                        .success(),
+                    block_on(
+                        Command::new("sudo")
+                            .args(["apt", "install"])
+                            .arg(path)
+                            .status()
+                    )?
+                    .success(),
                     "Installation failed"
                 );
             }
