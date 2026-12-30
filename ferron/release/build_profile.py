@@ -47,8 +47,8 @@ def acceptance():
 def package_version(ref):
     version = (DIRECTORY / "VERSION").read_text().strip()
     version_number(version)
-    if ref == "refs/heads/ferron/fer33-native":
-        version = acceptance()["candidate"]
+    if version != acceptance()["candidate"]:
+        raise ValueError("Acceptance candidate does not match release version")
     if ref.startswith("refs/tags/") and ref != f"refs/tags/v{version}":
         raise ValueError("Tag does not match release version")
     manifest = (DIRECTORY.parents[1] / "crates/zed/Cargo.toml").read_text(

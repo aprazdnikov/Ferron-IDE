@@ -167,7 +167,10 @@ class LocalBuildTests(unittest.TestCase):
         manifest = build.ROOT / "crates/zed/Cargo.toml"
         manifest.parent.mkdir(parents=True)
         manifest.write_text('[package]\nversion = "1.2.3"\n')
-        branch = "refs/heads/ferron/fer33-native"
+        (directory / "acceptance.json").write_text(
+            json.dumps({"previous": "1.2.3-6", "candidate": "1.2.3-7"})
+        )
+        branch = "refs/heads/g17/integration"
         with patch.object(profile, "DIRECTORY", directory):
             self.assertEqual(profile.package_version("refs/tags/v1.2.3-7"), "1.2.3-7")
             with self.assertRaisesRegex(ValueError, "Tag"):
@@ -182,6 +185,7 @@ class LocalBuildTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "RELEASE_VERSION"),
             ):
                 profile.main()
+            (directory / "VERSION").write_text("1.2.3-8")
             for candidate in ("1.2.3-6", "1.2.3-7", "1.2.3-8", "1.2.4-1"):
                 (directory / "acceptance.json").write_text(
                     json.dumps({"previous": "1.2.3-7", "candidate": candidate})

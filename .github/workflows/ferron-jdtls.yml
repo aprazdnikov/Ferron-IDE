@@ -3,15 +3,7 @@ name: Ferron JDT LS
 on:
   workflow_dispatch:
   push:
-    paths:
-      - ".github/workflows/ferron-jdtls.yml"
-      - "ferron/tests/jdtls_native.py"
-      - "crates/**"
-      - "Cargo.*"
-      - "rust-toolchain.toml"
-      - "vendor/gpui/**"
-      - ".cargo/**"
-    branches: [main, ferron/native-jdtls-ci]
+    branches: [g17/integration, main, ferron/native-jdtls-ci]
   pull_request:
 
 permissions:

@@ -1,0 +1,65 @@
+import hashlib
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import collect
+
+
+class ArtifactTests(unittest.TestCase):
+    def test_only_successful_attempt_for_expected_revision(self):
+        repository = {"full_name": collect.publish.REPO}
+        run = dict(
+            id=10, run_attempt=2, head_repository=repository, repository=repository,
+            head_sha="abc", head_branch="g17/integration", event="workflow_dispatch",
+            path=".github/workflows/ferron-release.yml",
+        )
+        job = dict(name="package (windows-2022)", conclusion="success", head_sha="abc")
+        artifact = dict(name="ferron-windows-2022-attempt-2", expired=False)
+        responses = {
+            "runs/10/attempts/2": run,
+            "runs/10/attempts/2/jobs?per_page=100": {"jobs": [job]},
+            "runs/10/artifacts?per_page=100": {"artifacts": [artifact]},
+        }
+
+        def selected():
+            return list(collect.artifacts("10:2", "abc", "1.33.0-3"))
+
+        with patch.object(collect, "api", responses.__getitem__):
+            self.assertEqual(selected(), [("windows-2022", artifact)])
+            for key, value in (
+                ("head_sha", "xyz"), ("head_branch", "main-extra"),
+                ("run_attempt", 1), ("event", "pull_request"),
+                ("path", "other.yml"), ("head_repository", {"full_name": "fork"}),
+            ):
+                with patch.dict(run, {key: value}), self.assertRaises(ValueError):
+                    selected()
+            for item, change in (
+                (job, {"conclusion": "failure"}), (job, {"name": "package (macos-26)"}),
+                (artifact, {"expired": True}), (artifact, {"name": "ferron-windows-2022-attempt-1"}),
+            ):
+                with patch.dict(item, change):
+                    self.assertEqual(selected(), [])
+
+    def test_archive_and_installer_integrity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            archive = root / "1.zip"
+            digest = hashlib.sha256(b"installer").hexdigest()
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("REVISION", "abc")
+                package.writestr("VERSION", "1.33.0-3")
+                package.writestr("SHA256SUMS", f"{digest}  ./trial.exe")
+                package.writestr("trial.exe", b"modified")
+            for revision, version in (("bad", "1.33.0-3"), ("abc", "bad"), ("abc", "1.33.0-3")):
+                with self.assertRaises(ValueError):
+                    collect.extract(archive, revision, version, ["trial.exe"], root)
+            artifact = dict(id=1, digest="sha256:" + digest, expired=False)
+            with patch.object(collect.subprocess, "run"), self.assertRaisesRegex(ValueError, "digest"):
+                collect.download(artifact, root)
+
+
+if __name__ == "__main__":
+    unittest.main()

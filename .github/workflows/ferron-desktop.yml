@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: Native build run ID, or empty for the published baseline
+        description: Native build RUN_ID:ATTEMPT at this exact revision, or empty for the published baseline
         type: string
       platform:
         description: Native runner
@@ -46,26 +46,19 @@ jobs:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$COMMIT_MESSAGE" =~ ^\[desktop\ (all|macos-26|macos-15|macos-15-intel|windows-2022)\ ([0-9]+)\] ]]
+            [[ "$COMMIT_MESSAGE" =~ ^\[desktop\ (all|macos-26|macos-15|macos-15-intel|windows-2022)\ ([0-9]+:[0-9]+)\] ]]
             CANDIDATE="${BASH_REMATCH[2]}"
           fi
-          [[ "$CANDIDATE" =~ ^[0-9]+$ ]]
-          revision=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE" --jq 'select(.head_branch=="ferron/fer33-native" and .event=="push" and .path==".github/workflows/ferron-release.yml") | .head_sha')
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           case "$RUNNER_OS:$RUNNER_ARCH" in
             Windows:X64) platform=windows-2022 ;;
             macOS:X64) platform=macos-15-intel ;;
             macOS:ARM64) platform="${{ matrix.os }}" ;;
             *) exit 1 ;;
           esac
-          gh run download "$CANDIDATE" -n "ferron-$platform" -D dist
-          cd dist
-          [[ "$(cat REVISION)" == "$revision" ]]
-          if [[ "$RUNNER_OS" == Windows ]]; then sha256sum -c SHA256SUMS; else shasum -a 256 -c SHA256SUMS; fi
-          echo "FERRON_TRIAL=1" >> "$GITHUB_ENV"
-          cd ..
           interpreter=python3
           if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+          "$interpreter" ferron/release/collect.py dist "$CANDIDATE" --desktop "$platform"
+          echo "FERRON_TRIAL=1" >> "$GITHUB_ENV"
           version=$("$interpreter" ferron/release/build_profile.py version | tr -d '\r')
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; else arch=x86_64; fi

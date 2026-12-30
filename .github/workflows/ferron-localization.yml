@@ -2,16 +2,10 @@ name: Ferron workspace and localization
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
-    branches: [ferron/f2-localization, ferron/f3-workspace, main]
-    paths:
-      - ".github/workflows/ferron-localization.yml"
-      - "crates/**"
-      - "assets/keymaps/**"
-      - "assets/settings/**"
-      - "assets/themes/ferron/**"
-      - "ferron/locales/**"
-      - "ferron/tests/check_localization.py"
+    branches: [g17/integration, ferron/f2-localization, ferron/f3-workspace, main]
+
 
 permissions:
   contents: read

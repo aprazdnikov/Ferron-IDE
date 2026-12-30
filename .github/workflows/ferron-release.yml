@@ -6,13 +6,13 @@ on:
         description: Build one platform or the full matrix
         type: choice
         default: all
-        options: [all, ubuntu-24.04, windows-2022, macos-15-intel, macos-26]
+        options: [all, ubuntu-24.04, windows-2022, macos-15-intel, macos-26, macos-15]
       native_only:
         description: Run Windows x64, macOS Intel and Apple Silicon only
         type: boolean
         default: false
   push:
-    branches: [ferron/f7-release, ferron/fer33-native]
+    branches: [g17/integration, ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**"]
     tags: ['v*.*.*-*']
 
@@ -214,14 +214,8 @@ jobs:
             mv ../SHA256SUMS .
             shasum -a 256 -c SHA256SUMS
           fi
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: ferron-${{ matrix.os }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
       - name: Verify upgrade from published installer and rollback
-        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        if: runner.os != 'Linux'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -231,7 +225,7 @@ jobs:
             python3 ferron/release/native_cycle.py
           fi
       - name: Exercise installed trial alongside Zed
-        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        if: runner.os != 'Linux'
         env:
           FERRON_TRIAL: "1"
         shell: bash
@@ -246,3 +240,14 @@ jobs:
           fi
           "$python" -m pip install pyautogui==0.9.54 psutil==7.1.3
           "$python" ferron/tests/f33-install.py
+      - name: Record accepted build
+        shell: bash
+        run: |
+          git rev-parse HEAD > dist/REVISION
+          echo "$RELEASE_VERSION" > dist/VERSION
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ferron-${{ matrix.os }}-attempt-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
