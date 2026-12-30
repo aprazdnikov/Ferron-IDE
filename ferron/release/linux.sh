@@ -91,13 +91,26 @@ chmod 0755 "$prefix/bin/ferron" "$prefix/bin/ferron-update" "$prefix/libexec/fer
 cp -r "$doc" "$dist/notices"
 tarball "$app" usr "$dist/$name.tar.gz"
 install -m0644 /dev/null "$doc/installed-by-dpkg"
+binaries=("$prefix/bin/ferron" "$prefix/bin/ferron-update" "$prefix/libexec/ferron-editor" "$stage/remote-server")
+for binary in "${binaries[@]}"; do
+    # Older glibc can report missing symbol versions on stderr and still return zero.
+    if ! /lib64/ld-linux-x86-64.so.2 --inhibit-cache --list "$binary" 2>"$stage/loader.err" ||
+        [[ -s "$stage/loader.err" ]]; then
+        cat "$stage/loader.err" >&2
+        echo "Cannot load $binary on the build system" >&2
+        exit 1
+    fi
+done
 glibc_minimum=$(
-    LC_ALL=C readelf --version-info --wide "$prefix/bin/ferron" "$prefix/bin/ferron-update" \
-        "$prefix/libexec/ferron-editor" "$stage/remote-server" |
+    LC_ALL=C readelf --version-info --wide "${binaries[@]}" |
         sed -nE 's/.*Name: GLIBC_([0-9]+(\.[0-9]+)+)[[:space:]].*/\1/p' |
         sort -V | tail -n 1
 )
 [[ -n $glibc_minimum ]] || { echo "Cannot determine required GLIBC version" >&2; exit 1; }
+if [[ -n ${FERRON_MAX_GLIBC:-} ]] && ! dpkg --compare-versions "$glibc_minimum" le "$FERRON_MAX_GLIBC"; then
+    echo "Package requires glibc $glibc_minimum, above the release baseline $FERRON_MAX_GLIBC" >&2
+    exit 1
+fi
 mkdir -m0755 "$app/DEBIAN"
 cat >"$app/DEBIAN/control" <<EOF
 Package: ferron
@@ -106,7 +119,7 @@ Architecture: amd64
 Maintainer: Ferron IDE <aprazdnikov@users.noreply.github.com>
 Section: devel
 Priority: optional
-Depends: curl, ca-certificates, libc6 (>= $glibc_minimum), libgcc-s1, libstdc++6, libasound2t64, libglib2.0-0t64, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libfontconfig1
+Depends: curl, ca-certificates, libc6 (>= $glibc_minimum), libgcc-s1, libstdc++6 (>= 11), libasound2t64 | libasound2, libglib2.0-0t64 | libglib2.0-0, libx11-xcb1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, libfontconfig1
 Recommends: mesa-vulkan-drivers, git
 Description: Ferron IDE based on Zed
 EOF
