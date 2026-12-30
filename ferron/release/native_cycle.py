@@ -27,10 +27,6 @@ def cycle(directory, verify_credentials):
         os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
         "Disposable runner required",
     )
-    require(
-        os.environ.get("GITHUB_REF") == "refs/heads/ferron/fer33-native",
-        "Trial branch only",
-    )
     candidate = os.environ["RELEASE_VERSION"]
     require(candidate == VERSIONS["candidate"], candidate)
     windows = sys.platform == "win32"

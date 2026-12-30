@@ -71,7 +71,7 @@ def main():
         raise SystemExit("Expected no arguments or version")
     env = {**os.environ, **environment()}
     ref = env.get("GITHUB_REF", "")
-    if ref.startswith("refs/tags/") or ref == "refs/heads/ferron/fer33-native":
+    if ref:
         expected = package_version(ref)
         if env.setdefault("RELEASE_VERSION", expected) != expected:
             raise ValueError("RELEASE_VERSION disagrees with the build reference")

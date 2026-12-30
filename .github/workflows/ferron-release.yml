@@ -245,6 +245,8 @@ jobs:
         run: |
           git rev-parse HEAD > dist/REVISION
           echo "$RELEASE_VERSION" > dist/VERSION
+          cd dist
+          if [[ "$RUNNER_OS" == macOS ]]; then shasum -a 256 -c SHA256SUMS; else sha256sum -c SHA256SUMS; fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: ferron-${{ matrix.os }}-attempt-${{ github.run_attempt }}
