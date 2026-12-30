@@ -113,6 +113,7 @@ jobs:
           FERRON_HUB_PUBLIC_KEY_HEX: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
         if: runner.os == 'Linux'
         run: |
+          python3 ferron/release/test_linux.py
           docker build -t ferron-build - < ferron/release/Dockerfile
           # Create parent directories as the runner before Docker creates nested mount points as root.
           mkdir -p "$RUNNER_TEMP/work"/{src,cache,out/build/release} "$RUNNER_TEMP/tools"
