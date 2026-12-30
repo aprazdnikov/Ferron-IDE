@@ -665,11 +665,6 @@ impl Builds {
         let (mut tx, rx) = futures::channel::mpsc::channel(256);
         let executor = cx.background_executor().clone();
         cx.background_spawn(async move {
-            if let Some(python) = python
-                && let Some(toolchain) = python.await
-            {
-                spec.selected = Some(std::path::PathBuf::from(toolchain.path.to_string()));
-            }
             let result = runner::run(&executor, spec, tx.clone(), stop).await;
             tx.send(Message::Done(result)).await.log_err();
         })
