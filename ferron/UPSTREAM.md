@@ -10,6 +10,7 @@
 | Релиз | [v1.33.0, 16 декабря 2026](https://github.com/zed-industries/zed/releases/tag/v1.33.0) |
 | Исходный коммит | [3b41dc26161f439597e42a189131869c46775d8c](https://github.com/zed-industries/zed/commit/3b41dc26161f439597e42a189131869c46775d8c) |
 | Исходное дерево Git | `683069a081798400b2446c40c25aa31a317ee1f4` |
+| Исходное дерево GPUI | `f00c2ba69b47bb9f760daf68223ad4c93bff9318` |
 | Импорт Ferron | `fd51d94ef2266b30e602d8d1bf2ed8de413f0c4b`, локальный тег `ferron-base/zed-v1.33.0` |
 | Инструменты | [rust-toolchain.toml](../rust-toolchain.toml) закрепляет Rust 1.100.0 |
 | Лицензии | [Приложение](../crates/zed/Cargo.toml) — GPL-3.0-or-later, [GPUI](../vendor/gpui/crates/gpui/Cargo.toml) — Apache-2.0. Сверять также файлы конкретных компонентов. |
@@ -867,7 +868,7 @@ FER-31 использует временный HOME и программный р
     export GIT_INDEX_FILE="$scratch/index"
     git read-tree 72729192efec27c9f1072f5fba3c272dc38ee2fa
     git apply --cached "$FERRON_ROOT/ferron/gpui-1.33.patch"
-    test "$(git write-tree)" = 1f6d0efa15f181a95a14270cc0443c02b181b296
+    test "$(git write-tree)" = 8cf840dcfbdfd9818aec251dab1fe411a3b2e05b
 )
 ```
 
@@ -1038,3 +1039,7 @@ PROTOC="$(command -v protoc)" ./ferron/tests/f33-ssh.sh
 - Прогнать `./script/clippy --locked --offline --no-deps -p settings_ui -p agent_hub_ui -p agent_hub -p agent_ui --tests`, тесты пакетов, `python3 ferron/tests/check_localization.py` и `python3 ferron/test_build.py`. При изменении упаковки дополнительно выполнить package и verify.
 - В F5 запустить через `./ferron/tests/f5-desktop.sh` сценарии `ferron/tests/{agent-hub,f5-agent,f5-git,f3-run}.py` по одному. Повторить f5-agent с `-e F10_DISABLE_HUB=1`. При использовании предварительно собранных клиентских тестов смонтировать бинарник из той же ревизии в `/repo/target/debug/agent-hub-tests` только для чтения и передать его SHA-256 через `-e FERRON_HUB_LIB_TESTS_SHA256=…`. Проверить отдельно четыре сценария с изолированным владельцем.
 - Проверить выключенный ИИ, отсутствие Hub, несовместимый major, обе пары с предыдущей версией клиента или Hub, новую пару и отдельный Desktop. Проверить отключение с открытым чатом, сохранение обычного ACP и повторный запрос прав в обеих локалях.
+
+При обновлении Ferron закройте старые экземпляры перед запуском новой версии. На macOS Ferron использует базовый порт 33737 и идентификатор приложения своего канала. Пути профилей сохраняются. Windows использует ключи `ferron:url=`, macOS добавляет `ferron:` к имени сервера. Прежние общие записи нельзя отличить от записей Zed. Не читайте, не переносите и не удаляйте их автоматически. Может потребоваться повторный вход. При откате старая версия снова использует общую схему.
+
+Проверяйте патч во временном индексе командой `python3 ferron/tests/f71-upstream.py --previous 7d0fbc8b --main 7d0fbc8b`. Для следующих сверок замените обе ревизии на соответствующие исходные коммиты.

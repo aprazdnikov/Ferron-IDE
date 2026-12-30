@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-18 under Apache-2.0.
+
 use crate::{
     AppleActivity, AppleDispatcher, BoolExt, MacDisplay, MacKeyboardLayout, MacKeyboardMapper,
     MacWindow, events::key_to_menu_equivalent, main_thread_marker, ns_string,
@@ -1285,7 +1287,7 @@ impl Platform for MacPlatform {
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
-        let url = url.to_string();
+        let url = format!("ferron:{url}");
         let username = username.to_string();
         let password = password.to_vec();
         self.background_executor()
@@ -1298,7 +1300,7 @@ impl Platform for MacPlatform {
         username: &str,
         password: &[u8],
     ) -> Task<Result<bool>> {
-        let url = url.to_string();
+        let url = format!("ferron:{url}");
         let username = username.to_string();
         let password = password.to_vec();
         self.background_executor().spawn(async move {
@@ -1309,13 +1311,13 @@ impl Platform for MacPlatform {
     }
 
     fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        let url = url.to_string();
+        let url = format!("ferron:{url}");
         self.background_executor()
             .spawn(async move { Ok(keychain::read_credentials(&url)?) })
     }
 
     fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
-        let url = url.to_string();
+        let url = format!("ferron:{url}");
         self.background_executor()
             .spawn(async move { Ok(keychain::delete_credentials(&url)?) })
     }

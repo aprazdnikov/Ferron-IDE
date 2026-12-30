@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-18 under Apache-2.0.
+
 use std::sync::OnceLock;
 
 use gpui_util::ResultExt;
@@ -86,7 +88,7 @@ pub(crate) unsafe fn set_window_long(
 }
 
 pub(crate) fn windows_credentials_target_name(url: &str) -> String {
-    format!("zed:url={}", url)
+    format!("ferron:url={url}")
 }
 
 pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
