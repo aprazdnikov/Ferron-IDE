@@ -6051,6 +6051,29 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_multi_workspace_flush_with_foreground_blocked(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+
+        multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.set_random_database_id(cx);
+            let workspace_id = multi_workspace.workspace().read(cx).database_id();
+            assert!(workspace_id.is_some());
+            let flush = multi_workspace.flush_serialization(cx);
+            cx.background_executor().set_block_on_ticks(1000..=1000);
+            assert!(
+                cx.foreground_executor()
+                    .block_with_timeout(gpui::SHUTDOWN_TIMEOUT, flush)
+                    .is_ok()
+            );
+            let state = read_multi_workspace_state(window.window_handle().window_id(), cx);
+            assert_eq!(state.active_workspace_id, workspace_id);
+        });
+    }
+
+    #[gpui::test]
     async fn test_pending_serialization_flushed_on_shutdown(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
 
