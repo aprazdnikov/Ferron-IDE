@@ -1,0 +1,31 @@
+name: Ferron desktop
+description: Run native Ferron desktop checks
+runs:
+  using: composite
+  steps:
+    - name: Verify upgrade from published installer and rollback
+      if: runner.os != 'Linux'
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python -m pip install pywin32==311
+          python ferron/release/native_cycle.py
+        else
+          python3 ferron/release/native_cycle.py
+        fi
+    - name: Exercise installed trial alongside Zed
+      if: runner.os != 'Linux'
+      env:
+        FERRON_TRIAL: "1"
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python -m venv .acceptance
+          python=.acceptance/Scripts/python.exe
+          "$python" -m pip install pywin32==311
+        else
+          python3 -m venv .acceptance
+          python=.acceptance/bin/python
+        fi
+        "$python" -m pip install pyautogui==0.9.54 psutil==7.1.3
+        "$python" ferron/tests/f33-install.py

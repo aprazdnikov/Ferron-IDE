@@ -1,0 +1,71 @@
+name: Ferron disposable native acceptance
+on:
+  push:
+    branches: [g17/integration]
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      PYTHONUTF8: "1"
+      CARGO_INCREMENTAL: "0"
+      RELEASE_CHANNEL: stable
+      TRIAL_PLATFORM: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - name: Check Windows dependency against Zed before compiling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ferron/release/windows.ps1 -CheckDependency
+      - name: Generate disposable Ed25519 key
+        id: trial
+        shell: bash
+        run: |
+          python -m pip install cryptography==46.0.5
+          python ferron/release/test_collect.py
+          python ferron/release/test_trial.py
+          python ferron/release/trial.py generate
+      - uses: ./.github/actions/ferron-package
+        with:
+          platform: ${{ matrix.os }}
+          pin: ${{ steps.trial.outputs.pin }}
+      - name: Sign and verify this job's packages
+        env:
+          TRIAL_PIN: ${{ steps.trial.outputs.pin }}
+        run: python ferron/release/trial.py sign
+      - name: Exercise packaged Linux desktop offline
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm --network none --user 65534:65534 --cap-drop ALL \
+            --security-opt no-new-privileges --tmpfs /tmp:exec,size=5g \
+            -v "$PWD/dist:/dist:ro" -v "$PWD/ferron/release:/checks:ro" \
+            -e SHELL=/bin/bash -e ZED_ALLOW_EMULATED_GPU=1 \
+            -e VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+            ferron-build python3 -u /checks/check.py --trial
+      - uses: ./.github/actions/ferron-desktop
+        if: runner.os != 'Linux'
+      - name: Confirm Desktop used unchanged packages
+        env:
+          TRIAL_PIN: ${{ steps.trial.outputs.pin }}
+        run: python ferron/release/trial.py verify
+      - name: Remove disposable material
+        if: always()
+        shell: python
+        run: |
+          import os, pathlib, shutil
+          pathlib.Path(os.environ["RUNNER_TEMP"], "trial.key").unlink(missing_ok=True)
+          if pathlib.Path("dist").is_dir():
+              shutil.rmtree("dist")

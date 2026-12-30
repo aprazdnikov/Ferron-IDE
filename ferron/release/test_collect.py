@@ -1,4 +1,5 @@
 import hashlib
+import json
 import tempfile
 import unittest
 import zipfile
@@ -33,7 +34,7 @@ class ArtifactTests(unittest.TestCase):
             for key, value in (
                 ("head_sha", "xyz"), ("head_branch", "main-extra"),
                 ("run_attempt", 1), ("event", "pull_request"),
-                ("path", "other.yml"), ("head_repository", {"full_name": "fork"}),
+                ("path", ".github/workflows/ferron-trial.yml"), ("event", "push"), ("head_repository", {"full_name": "fork"}),
             ):
                 with patch.dict(run, {key: value}), self.assertRaises(ValueError):
                     selected()
@@ -50,6 +51,30 @@ class ArtifactTests(unittest.TestCase):
                 with patch.dict(item, change):
                     self.assertEqual(selected(), [])
 
+    def test_renamed_trial_cannot_replace_collected_package(self):
+        publish = collect.publish
+        version = "1.33.0-3"
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            for name in publish.names(version, False):
+                (folder / name).write_bytes(b"release")
+            receipt = folder / publish.RECEIPT
+            snapshot = publish.describe(folder, version, False)
+            with self.assertRaises(ValueError):
+                publish.require_collection(folder, snapshot, version, False)
+            receipt.write_text(json.dumps({"snapshot": json.loads(snapshot), "runs": ["10:2"]}))
+            publish.require_collection(folder, snapshot, version, False)
+            (folder / "test.exe").write_bytes(b"trial")
+            (folder / "test.exe").replace(folder / f"Ferron-{version}-windows-x86_64.exe")
+            changed = publish.describe(folder, version, False)
+            with self.assertRaises(ValueError):
+                publish.require_collection(folder, changed, version, False)
+            receipt.write_text(json.dumps({"snapshot": json.loads(changed), "runs": ["10:2"]}))
+            with patch.object(publish.subprocess, "run"), patch.object(
+                publish, "describe", return_value=snapshot
+            ), self.assertRaisesRegex(ValueError, "verified release"):
+                publish.require_collection(folder, changed, version, True)
+
     def test_archive_and_installer_integrity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -63,6 +88,10 @@ class ArtifactTests(unittest.TestCase):
             for revision, version in (("bad", "1.33.0-3"), ("abc", "bad"), ("abc", "1.33.0-3")):
                 with self.assertRaises(ValueError):
                     collect.extract(archive, revision, version, ["trial.exe"], root)
+            with zipfile.ZipFile(archive, "a") as package:
+                package.writestr("TRIAL.sig", b"stand")
+            with self.assertRaisesRegex(ValueError, "Disposable"):
+                collect.extract(archive, "abc", "1.33.0-3", ["trial.exe"], root)
             artifact = dict(id=1, digest="sha256:" + digest, expired=False)
             with patch.object(collect.subprocess, "run"), self.assertRaisesRegex(ValueError, "digest"):
                 collect.download(artifact, root)

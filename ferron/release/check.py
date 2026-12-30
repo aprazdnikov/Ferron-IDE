@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -89,6 +90,13 @@ def main():
         sentinels[data / "keep.txt"] = app
     for path, content in sentinels.items():
         path.write_text(content)
+    if sys.argv[1:] == ["--trial"]:
+        subprocess.run(["dpkg-deb", "-x", package, root], check=True)
+        exercise([root / "usr/bin/ferron", "--foreground"], file)
+        subprocess.run(["tar", "-xzf", archive, "-C", home], check=True)
+        exercise([home / "usr/bin/ferron", "--foreground"], file)
+        exercise([image], file)
+        return
     dpkg = ["dpkg", "--log=/tmp/install.log", f"--root={root}", "--force-not-root"]
     cli = root / "usr/bin/ferron"
     with subprocess.Popen(["/Zed", zed_file]) as zed:

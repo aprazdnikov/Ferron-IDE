@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "aprazdnikov/Ferron-IDE"
 PUBLIC = HERE / "updater/public.der"
 KEY = Path.home() / ".local/share/ferron-release/updates-ed25519.pem"
+RECEIPT = "collected-release.json"
 MESSAGE = "ferron-update.json"
 SIGNATURE = "ferron-update.sig"
 
@@ -106,6 +108,33 @@ def sign(folder, content, key):
         message.replace(folder / MESSAGE)
 
 
+def require_collection(folder, snapshot, version, draft):
+    receipt = folder / RECEIPT
+    if (
+        (folder / "TRIAL.sig").exists()
+        or receipt.is_symlink()
+        or not receipt.is_file()
+    ):
+        raise ValueError("Expected unchanged release packages from collect.py")
+    record = json.loads(receipt.read_bytes())
+    if record["snapshot"] != json.loads(snapshot):
+        raise ValueError("Package set changed after collection")
+    if draft:
+        runs = record["runs"]
+        if not isinstance(runs, list) or not runs or not all(
+            re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", run) for run in runs
+        ):
+            raise ValueError("Invalid collection origin")
+        # A local receipt alone cannot establish provenance for publication.
+        with tempfile.TemporaryDirectory() as temporary:
+            verified = Path(temporary) / "dist"
+            subprocess.run(
+                [sys.executable, HERE / "collect.py", verified, *runs], check=True
+            )
+            if describe(verified, version, False) != snapshot:
+                raise ValueError("Packages differ from verified release artifacts")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["sign", "verify", "draft"])
@@ -120,6 +149,8 @@ def main():
         parser.error("Invalid VERSION")
     folder = args.directory.resolve()
     snapshot = describe(folder, version, args.linux_only)
+    if args.action in {"sign", "draft"} and not args.linux_only:
+        require_collection(folder, snapshot, version, args.action == "draft")
     if args.action == "sign":
         sign(folder, snapshot, args.key)
         return

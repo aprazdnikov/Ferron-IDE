@@ -80,6 +80,7 @@ readelf() {
     def test_release_baseline(self):
         docker = (ROOT / "ferron/release/Dockerfile").read_text()
         workflow = (ROOT / ".github/workflows/ferron-release.yml").read_text()
+        workflow += (ROOT / ".github/actions/ferron-package/action.yml").read_text()
         docs = (ROOT / "ferron/RELEASE.md").read_text()
         self.assertTrue(docker.startswith("FROM ubuntu:22.04\n"))
         self.assertIn("ENV FERRON_MAX_GLIBC=2.35 CXX=clang++", docker)

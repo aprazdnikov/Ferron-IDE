@@ -56,6 +56,8 @@ def download(artifact, cache):
 def extract(archive, revision, version, names, destination):
     with zipfile.ZipFile(archive) as package:
         members = package.namelist()
+        if "TRIAL.sig" in members:
+            raise ValueError("Disposable Desktop package")
         if len(set(members)) != len(members):
             raise ValueError("Duplicate archive members")
         if (
@@ -84,9 +86,9 @@ def artifacts(spec, revision, version):
     path = f"runs/{run_id}"
     attempt_path = f"{path}/attempts/{attempt}"
     run = api(attempt_path)
-    branches = {"ferron/f7-release", "ferron/fer33-native", "g17/integration", f"v{version}"}
+    branches = {"ferron/f7-release", "ferron/fer33-native", f"v{version}"}
     if run["event"] == "workflow_dispatch":
-        branches.add("main")
+        branches.update({"main", "g17/integration"})
     if (
         run["id"] != int(run_id)
         or run["run_attempt"] != int(attempt)
@@ -176,7 +178,11 @@ def main():
             extract(archive, revision, version, packages, output)
             print(f"Verified {platform} from {archive.name}")
         if not args.desktop:
-            publish.describe(output, version, False)
+            snapshot = publish.describe(output, version, False)
+            (output / publish.RECEIPT).write_text(json.dumps({
+                "runs": args.runs,
+                "snapshot": json.loads(snapshot),
+            }), encoding="utf-8")
         output.rename(args.destination)
 
 
