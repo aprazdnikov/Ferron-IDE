@@ -31,6 +31,15 @@ impl Editor {
         self.refactoring_menu(CodeActionSource::VariableExtraction, window, cx);
     }
 
+    pub(super) fn extract_constant(
+        &mut self,
+        _: &ExtractConstant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refactoring_menu(CodeActionSource::ConstantExtraction, window, cx);
+    }
+
     fn refactoring_menu(
         &mut self,
         source: CodeActionSource,
@@ -68,7 +77,10 @@ impl CodeActionSource {
     pub(super) fn is_refactoring(&self) -> bool {
         matches!(
             self,
-            Self::Refactoring | Self::MethodExtraction | Self::VariableExtraction
+            Self::Refactoring
+                | Self::MethodExtraction
+                | Self::VariableExtraction
+                | Self::ConstantExtraction
         )
     }
 
@@ -89,6 +101,7 @@ impl CodeActionSource {
         let title = action.title.to_lowercase();
         let words = match self {
             Self::MethodExtraction => ["method", "function", "метод", "функц"],
+            Self::ConstantExtraction => ["constant", "const", "констант", "постоянн"],
             Self::VariableExtraction => ["variable", "local binding", "переменн", "binding"],
             _ => return false,
         };
@@ -98,7 +111,12 @@ impl CodeActionSource {
                     || title.contains("extract")
                     || title.contains("introduce")
                     || title.contains("извлеч"))
-                    && words.iter().any(|word| title.contains(word))
+                    && words.iter().any(|word| match *word {
+                        "const" | "constant" => title
+                            .split(|c: char| !c.is_alphanumeric())
+                            .any(|token| token == *word),
+                        _ => title.contains(word),
+                    })
             }
             _ => kind
                 .strip_prefix("refactor.extract.")
@@ -235,6 +253,23 @@ mod tests {
 
     #[test]
     fn extraction_uses_specific_kind_before_title() {
+        for item in [
+            action("refactor.extract.constant", "Extract"),
+            action("refactor.extract", "Извлечь константу"),
+        ] {
+            assert!(CodeActionSource::ConstantExtraction.accepts_refactoring(&item));
+            assert!(!MethodExtraction.accepts_refactoring(&item));
+        }
+        assert!(
+            !CodeActionSource::ConstantExtraction.accepts_refactoring(&action(
+                "refactor.extract.variable",
+                "Extract constant value"
+            ))
+        );
+        assert!(
+            !CodeActionSource::ConstantExtraction
+                .accepts_refactoring(&action("refactor.extract", "Extract constructor"))
+        );
         let item = action("refactor.extract.variable", "Extract method result");
         assert!(VariableExtraction.accepts_refactoring(&item));
         assert!(!MethodExtraction.accepts_refactoring(&item));

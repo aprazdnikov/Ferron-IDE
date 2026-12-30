@@ -55,7 +55,23 @@ pub(super) fn label_end(text: &str, end: usize) -> usize {
         return end;
     }
     let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
     for (offset, ch) in trimmed.char_indices() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(ch, '"' | '`') {
+            quote = Some(ch);
+            continue;
+        }
         match ch {
             '(' => depth += 1,
             ')' => {
@@ -160,6 +176,10 @@ mod tests {
         for suffix in ["(x: int)", " (f: (x: T) => U)"] {
             let text = format!("{name}{suffix} -> int");
             assert_eq!(label_end(&text, name.len()), name.len() + suffix.len());
+        }
+        for suffix in [r#"(x = ")")"#, r#"(x = "\"(")"#, "(x: &'a str)"] {
+            let text = format!("foo{suffix} -> int");
+            assert_eq!(label_end(&text, 3), 3 + suffix.len());
         }
         assert_eq!(label_end("foo (x", 3), 3);
         assert_eq!(label_end("foo int", 3), 3);

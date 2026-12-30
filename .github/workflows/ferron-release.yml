@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ferron-release-${{ github.ref }}${{ github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '-windows' || '' }}
+  group: ferron-release-${{ github.ref }}${{ github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '-windows' || github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[arm64]') && '-arm64' || '' }}
   cancel-in-progress: ${{ github.ref_name == 'ferron/fer33-native' }}
 
 jobs:
@@ -32,7 +32,9 @@ jobs:
           ${{ fromJSON(
             inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[windows]') && '["windows-2022"]' ||
+            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[arm64]') && '["macos-15"]' ||
             github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[macos]') && '["macos-15-intel","macos-26"]' ||
+            github.ref_name == 'ferron/fer33-native' && startsWith(github.event.head_commit.message, '[final]') && '["ubuntu-24.04","windows-2022","macos-15-intel","macos-15"]' ||
             (inputs.native_only || github.ref_name == 'ferron/fer33-native') && '["windows-2022","macos-15-intel","macos-26"]' ||
             '["ubuntu-24.04","windows-2022","macos-15-intel","macos-26"]'
           ) }}
@@ -41,10 +43,6 @@ jobs:
     env:
       PYTHONUTF8: "1"
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "256"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
       RELEASE_CHANNEL: stable
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -66,7 +64,7 @@ jobs:
       - name: Restore expensive release dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ferron-deps-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'ferron/release/Dockerfile') }}
+          key: ferron-deps-v1-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust.outputs.compiler }}-${{ hashFiles('Cargo.lock', '.cargo/config.toml', 'ferron/release/Dockerfile', 'ferron/release/build_profile.py') }}
           path: |
             target/release/build/aws-*
             target/release/build/cranelift-*
@@ -81,12 +79,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./ferron/release/windows.ps1 -CheckDependency
+      - name: Validate Hub public key
+        env:
+          FERRON_HUB_PUBLIC_KEY_HEX: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
+        shell: bash
+        run: |
+          if [[ ! $FERRON_HUB_PUBLIC_KEY_HEX =~ ^[0-9a-f]{64}$ || $FERRON_HUB_PUBLIC_KEY_HEX =~ ^0+$ ]]; then
+            echo "::error::FERRON_HUB_PUBLIC_KEY_HEX must contain a nonzero 32-byte public key in lowercase hex"
+            exit 1
+          fi
       - name: Validate release version
         shell: bash
         run: |
-          version=$(tr -d '\r\n' < ferron/release/VERSION)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[1-9][0-9]*$ ]]
-          if [[ $GITHUB_REF_TYPE == tag ]]; then test "v$version" = "$GITHUB_REF_NAME"; fi
+          interpreter=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then interpreter=python; fi
+          version=$("$interpreter" ferron/release/build_profile.py version | tr -d '\r')
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
           rustc -vV
           case "$RUNNER_OS" in
@@ -94,7 +101,7 @@ jobs:
               arch=x86_64
               if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; fi
               [[ "$(uname -m)" == "$arch" ]]
-              [[ "${{ matrix.os }}:$arch" == macos-15-intel:x86_64 || "${{ matrix.os }}:$arch" == macos-26:arm64 ]]
+              [[ "${{ matrix.os }}:$arch" == macos-15-intel:x86_64 || "${{ matrix.os }}:$arch" == macos-26:arm64 || "${{ matrix.os }}:$arch" == macos-15:arm64 ]]
               echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
               ;;
             Windows) [[ "$RUNNER_ARCH" == X64 ]] ;;
@@ -107,7 +114,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           docker build -t ferron-build - < ferron/release/Dockerfile
-          mkdir -p "$RUNNER_TEMP/work/src" "$RUNNER_TEMP/tools"
+          # Create parent directories as the runner before Docker creates nested mount points as root.
+          mkdir -p "$RUNNER_TEMP/work"/{src,cache,out/build/release} "$RUNNER_TEMP/tools"
           mkdir -p "$HOME/.cargo/git" "$HOME/.cargo/registry" "$GITHUB_WORKSPACE/target/release"
           git archive HEAD | tar -xf - -C "$RUNNER_TEMP/work/src"
           cd "$RUNNER_TEMP"
@@ -165,8 +173,11 @@ jobs:
           cargo about --version
           bash script/generate-licenses
           cargo about generate --fail -m ferron/release/updater/Cargo.toml -c script/licenses/zed-licenses.toml script/licenses/template.md.hbs > assets/updater-licenses.md
-          FERRON_HUB_PUBLIC_KEY_HEX="${FERRON_HUB_PUBLIC_KEY_HEX:-}" cargo build --locked --release -p zed -p cli --bin ferron --bin cli
-          cargo build --locked --release --manifest-path ferron/release/updater/Cargo.toml --target-dir target
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            FERRON_HUB_PUBLIC_KEY_HEX="$FERRON_HUB_PUBLIC_KEY_HEX" python ferron/release/build_profile.py
+          else
+            FERRON_HUB_PUBLIC_KEY_HEX="$FERRON_HUB_PUBLIC_KEY_HEX" python3 ferron/release/build_profile.py
+          fi
       - name: Install, upgrade and remove Windows package
         if: runner.os == 'Windows'
         shell: pwsh
@@ -208,3 +219,29 @@ jobs:
           path: dist/
           if-no-files-found: error
           compression-level: 0
+      - name: Verify upgrade from published installer and rollback
+        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m pip install pywin32==311
+            python ferron/release/native_cycle.py
+          else
+            python3 ferron/release/native_cycle.py
+          fi
+      - name: Exercise installed trial alongside Zed
+        if: runner.os != 'Linux' && github.ref == 'refs/heads/ferron/fer33-native'
+        env:
+          FERRON_TRIAL: "1"
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m venv .acceptance
+            python=.acceptance/Scripts/python.exe
+            "$python" -m pip install pywin32==311
+          else
+            python3 -m venv .acceptance
+            python=.acceptance/bin/python
+          fi
+          "$python" -m pip install pyautogui==0.9.54 psutil==7.1.3
+          "$python" ferron/tests/f33-install.py

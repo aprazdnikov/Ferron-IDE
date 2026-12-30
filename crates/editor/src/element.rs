@@ -674,6 +674,7 @@ impl EditorElement {
         register_action(editor, window, Editor::refactor_this);
         register_action(editor, window, Editor::extract_method);
         register_action(editor, window, Editor::extract_variable);
+        register_action(editor, window, Editor::extract_constant);
         register_action(editor, window, Editor::previous_method);
         register_action(editor, window, Editor::restart_language_server);
         register_action(editor, window, Editor::stop_language_server);

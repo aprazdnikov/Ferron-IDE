@@ -150,6 +150,48 @@ class LocalBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     build.check_candidate("rev")
 
+    @unittest.skipUnless(Path("/proc/self/smaps").is_file(), "Linux memory accounting")
+    def test_benchmark_counts_resident_executable_pages(self):
+        from release.benchmark import memory_sample
+
+        metrics = memory_sample(os.getpid())
+        self.assertGreater(metrics["binary_mib"], 0)
+        self.assertGreater(metrics["binary_rss_mib"], 0)
+        self.assertLessEqual(metrics["binary_rss_mib"], metrics["rss_mib"])
+
+    def test_package_version_and_upgrade_direction(self):
+        from release import build_profile as profile
+        directory = build.ROOT / "ferron/release"
+        directory.mkdir(parents=True)
+        (directory / "VERSION").write_text("1.2.3-7")
+        manifest = build.ROOT / "crates/zed/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('[package]\nversion = "1.2.3"\n')
+        branch = "refs/heads/ferron/fer33-native"
+        with patch.object(profile, "DIRECTORY", directory):
+            self.assertEqual(profile.package_version("refs/tags/v1.2.3-7"), "1.2.3-7")
+            with self.assertRaisesRegex(ValueError, "Tag"):
+                profile.package_version("refs/tags/v1.2.3-8")
+            with (
+                patch.dict(
+                    os.environ,
+                    GITHUB_REF="refs/tags/v1.2.3-7",
+                    RELEASE_VERSION="1.2.3-8",
+                ),
+                patch.object(profile.sys, "argv", ["build_profile.py"]),
+                self.assertRaisesRegex(ValueError, "RELEASE_VERSION"),
+            ):
+                profile.main()
+            for candidate in ("1.2.3-6", "1.2.3-7", "1.2.3-8", "1.2.4-1"):
+                (directory / "acceptance.json").write_text(
+                    json.dumps({"previous": "1.2.3-7", "candidate": candidate})
+                )
+                if candidate == "1.2.3-8":
+                    self.assertEqual(profile.package_version(branch), candidate)
+                else:
+                    with self.assertRaises(ValueError):
+                        profile.package_version(branch)
+
     def test_linux_prebuilt_package_tracks_effective_hub_key(self):
         for folder, names in [
             (build.BUILD / "release", [name + build.EXE for name in build.BINARIES]),
