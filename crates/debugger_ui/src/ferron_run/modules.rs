@@ -10,7 +10,7 @@ use std::{
 };
 use util::rel_path::RelPath;
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Manifest {
     name: String,
     version: String,
@@ -203,10 +203,22 @@ pub(super) struct Issue {
     pub message: String,
 }
 
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct ManifestCache(BTreeMap<String, (u64, Manifest)>);
+
 pub(super) fn discover(
     root: &Path,
     files: impl Iterator<Item = Arc<RelPath>>,
 ) -> (Vec<Module>, Vec<Issue>) {
+    discover_cached(root, files, &mut ManifestCache::default())
+}
+
+pub(super) fn discover_cached(
+    root: &Path,
+    files: impl Iterator<Item = Arc<RelPath>>,
+    cache: &mut ManifestCache,
+) -> (Vec<Module>, Vec<Issue>) {
+    let mut previous = std::mem::take(&mut cache.0);
     let mut errors = Vec::new();
     let mut manifests = BTreeMap::new();
     let canonical = match root.canonicalize() {
@@ -237,7 +249,7 @@ pub(super) fn discover(
             .unwrap_or(RelPath::empty())
             .as_unix_str()
             .to_string();
-        let load = || -> Result<Manifest> {
+        let mut load = || -> Result<Manifest> {
             let absolute = root.join(path.as_std_path());
             let meta = absolute.symlink_metadata()?;
             ensure!(
@@ -246,7 +258,18 @@ pub(super) fn discover(
                     && absolute.canonicalize()?.starts_with(&canonical),
                 "Unsupported manifest"
             );
-            parse(file, &std::fs::read_to_string(absolute)?).context("Invalid manifest")
+            use std::hash::{DefaultHasher, Hasher as _};
+            let text = std::fs::read_to_string(absolute)?;
+            let mut hash = DefaultHasher::new();
+            hash.write(text.as_bytes());
+            let stamp = hash.finish();
+            let key = path.as_unix_str();
+            let manifest = match previous.remove(key) {
+                Some((known, data)) if known == stamp => data,
+                _ => parse(file, &text).context("Invalid manifest")?,
+            };
+            cache.0.insert(key.to_owned(), (stamp, manifest.clone()));
+            Ok(manifest)
         };
         match load() {
             Ok(data) => {

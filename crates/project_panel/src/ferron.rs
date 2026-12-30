@@ -74,10 +74,22 @@ impl View {
     }
 }
 
+const GROUPS_PER_PAGE: usize = 10;
+const VISIBLE_ROWS: usize = 50;
+
+struct DependencyGroup {
+    entry: ProjectEntryId,
+    title: String,
+    items: Vec<String>,
+    total: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub view: View,
-    dependencies: Option<Vec<(ProjectEntryId, String, Vec<String>)>>,
+    dependencies: Option<Vec<DependencyGroup>>,
+    total_groups: usize,
+    suspended: bool,
     query: Option<Task<()>>,
     page: usize,
 }
@@ -342,7 +354,7 @@ impl ProjectPanel {
                     .size(LabelSize::Small),
                 );
             }
-            let pages = groups.len().div_ceil(10);
+            let pages = self.ferron.total_groups.div_ceil(GROUPS_PER_PAGE);
             let page = self.ferron.page;
             if pages > 1 {
                 list = list.child(
@@ -352,8 +364,8 @@ impl ProjectPanel {
                             Button::new("previous-manifests", "‹")
                                 .disabled(page == 0)
                                 .on_click(cx.listener(|panel, _, _, cx| {
-                                    panel.ferron.page = panel.ferron.page.saturating_sub(1);
-                                    cx.notify();
+                                    panel
+                                        .load_dependencies(panel.ferron.page.saturating_sub(1), cx);
                                 })),
                         )
                         .child(Label::new(format!("{} / {pages}", page + 1)).size(LabelSize::Small))
@@ -361,14 +373,18 @@ impl ProjectPanel {
                             Button::new("next-manifests", "›")
                                 .disabled(page + 1 >= pages)
                                 .on_click(cx.listener(move |panel, _, _, cx| {
-                                    panel.ferron.page = (page + 1).min(pages - 1);
-                                    cx.notify();
+                                    panel.load_dependencies((page + 1).min(pages - 1), cx);
                                 })),
                         ),
                 );
             }
-            for (index, (entry, title, items)) in groups.iter().enumerate().skip(page * 10).take(10)
-            {
+            for (index, group) in groups.iter().enumerate() {
+                let DependencyGroup {
+                    entry,
+                    title,
+                    items,
+                    total,
+                } = group;
                 let entry = *entry;
                 list = list.child(Button::new(("manifest", index), title.clone()).on_click(
                     cx.listener(move |panel, _, _, cx| panel.open_entry(entry, true, false, cx)),
@@ -379,10 +395,10 @@ impl ProjectPanel {
                             .size(LabelSize::Small),
                     );
                 }
-                for (row, item) in items.iter().take(50).enumerate() {
+                for (row, item) in items.iter().enumerate() {
                     list = list.child(
                         div()
-                            .id(("dependency", index * 50 + row))
+                            .id(("dependency", index * VISIBLE_ROWS + row))
                             .tooltip(Tooltip::text(item.clone()))
                             .child(
                                 Label::new(dependency_label(item))
@@ -391,9 +407,9 @@ impl ProjectPanel {
                             ),
                     );
                 }
-                if items.len() > 50 {
+                if *total > VISIBLE_ROWS {
                     list = list.child(
-                        Label::new(format!("… +{}", items.len() - 50))
+                        Label::new(format!("… +{}", total - VISIBLE_ROWS))
                             .color(Color::Muted)
                             .size(LabelSize::Small),
                     );
@@ -404,13 +420,34 @@ impl ProjectPanel {
         column
     }
 
-    fn toggle_dependencies(&mut self, cx: &mut Context<Self>) {
-        self.ferron.page = 0;
-        self.ferron.query = None;
-        if self.ferron.dependencies.take().is_some() {
-            cx.notify();
-            return;
+    pub(super) fn dependencies_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if active && self.ferron.suspended {
+            self.load_dependencies(self.ferron.page, cx);
+        } else if !active && self.ferron.dependencies.take().is_some() {
+            self.ferron.query = None;
+            self.ferron.suspended = true;
         }
+    }
+
+    pub(super) fn refresh_dependencies(&mut self, cx: &mut Context<Self>) {
+        if self.ferron.dependencies.is_some() {
+            self.load_dependencies(self.ferron.page, cx);
+        }
+    }
+
+    fn toggle_dependencies(&mut self, cx: &mut Context<Self>) {
+        if self.ferron.dependencies.take().is_some() {
+            self.ferron.query = None;
+            cx.notify();
+        } else {
+            self.load_dependencies(0, cx);
+        }
+    }
+
+    fn load_dependencies(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.ferron.suspended = false;
+        self.ferron.page = page;
+        self.ferron.total_groups = 0;
         let trees = self
             .project
             .read(cx)
@@ -430,6 +467,12 @@ impl ProjectPanel {
         self.ferron.dependencies = Some(Vec::new());
         let load = cx.background_spawn(async move {
             let mut groups = Vec::new();
+            let mut total_groups = 0;
+            let mut visible = || {
+                let current = total_groups / GROUPS_PER_PAGE;
+                total_groups += 1;
+                current == page
+            };
             for tree in trees {
                 for file in tree.entries(false, 0) {
                     if !file.kind.is_file()
@@ -458,57 +501,71 @@ impl ProjectPanel {
                     }) {
                         continue;
                     }
-                    let title = format!("{}/{}", tree.root_name_str(), file.path.as_unix_str());
                     let path = tree.absolutize(&file.path);
                     let entry = file.id;
-                    let size = file.size;
-
-                    let result = async {
-                        anyhow::ensure!(
-                            size <= 1024 * 1024,
-                            "{}",
-                            language.translate("Manifest too large")
-                        );
-                        dependencies(name, &fs.load(&path).await?)
+                    if visible() {
+                        let result = async {
+                            anyhow::ensure!(
+                                file.size <= 1024 * 1024,
+                                "{}",
+                                language.translate("Manifest too large")
+                            );
+                            dependencies(name, &fs.load(&path).await?)
+                        }
+                        .await;
+                        let items = result.unwrap_or_else(|error| vec![error.to_string()]);
+                        groups.push(DependencyGroup {
+                            entry,
+                            title: format!("{}/{}", tree.root_name_str(), file.path.as_unix_str()),
+                            total: items.len(),
+                            items: items.into_iter().take(VISIBLE_ROWS).collect(),
+                        });
                     }
-                    .await;
-                    groups.push((
-                        entry,
-                        title,
-                        result.unwrap_or_else(|error| vec![error.to_string()]),
-                    ));
                     let manifest = match name {
                         "build.gradle.kts" => "build.gradle",
                         "requirements.txt" => "pyproject.toml",
                         _ => name,
                     };
                     if let Some(parent) = path.parent()
-                        && let Some(paths) = history.remove(&(parent.to_path_buf(), manifest))
-                        && !paths.is_empty()
+                        && let Some(report) = history.remove(&(parent.to_path_buf(), manifest))
+                        && !report.paths.is_empty()
+                        && visible()
                     {
-                        let items = paths
-                            .iter()
-                            .map(|path| path.to_string())
-                            .collect::<Vec<_>>();
-                        groups.push((
+                        let paths = report.paths;
+                        groups.push(DependencyGroup {
                             entry,
-                            format!(
+                            title: format!(
                                 "{} · {} · {}",
-                                language.translate("Build"),
+                                language.translate(if report.stale {
+                                    "Stale report"
+                                } else {
+                                    "Build"
+                                }),
                                 language.translate("Dependency tree"),
                                 paths.len()
                             ),
-                            items,
-                        ));
+                            total: paths.len(),
+                            items: paths
+                                .iter()
+                                .take(VISIBLE_ROWS)
+                                .map(|path| path.to_string())
+                                .collect(),
+                        });
                     }
                 }
             }
-            groups
+            (groups, total_groups)
         });
         self.ferron.query = Some(cx.spawn(async move |panel, cx| {
-            let groups = load.await;
+            let (groups, total_groups) = load.await;
             panel
                 .update(cx, |panel, cx| {
+                    let last = total_groups.div_ceil(GROUPS_PER_PAGE).saturating_sub(1);
+                    if page > last {
+                        panel.load_dependencies(last, cx);
+                        return;
+                    }
+                    panel.ferron.total_groups = total_groups;
                     panel.ferron.dependencies = Some(groups);
                     panel.ferron.query = None;
                     cx.notify();
@@ -658,6 +715,95 @@ fn requirement(line: &str) -> Option<String> {
 mod tests {
     use super::*;
     use util::rel_path::rel_path;
+
+    #[gpui::test(iterations = 3)]
+    async fn dependency_pages_suspend_and_restore(cx: &mut gpui::TestAppContext) {
+        crate::project_panel_tests::init_test(cx);
+        let fs = project::FakeFs::new(cx.executor());
+        let packages = (0..80)
+            .map(|i| (format!("library-{i}"), "1"))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let manifest = serde_json::json!({"dependencies": packages}).to_string();
+        let tree = (0..12)
+            .map(|i| {
+                (
+                    format!("module{i}"),
+                    serde_json::json!({"package.json": manifest}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        fs.insert_tree("/root", serde_json::Value::Object(tree))
+            .await;
+        let project = Project::test(fs, ["/root".as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .expect("test window is open");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let panel = workspace.update_in(cx, ProjectPanel::new);
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| panel.toggle_dependencies(cx));
+        cx.run_until_parked();
+        panel.update(cx, |panel, _| {
+            assert_eq!(panel.ferron.total_groups, 12);
+            let first = panel.ferron.dependencies.as_deref().unwrap_or_default();
+            assert_eq!(first.len(), GROUPS_PER_PAGE);
+            assert!(
+                first
+                    .iter()
+                    .all(|group| group.items.len() == VISIBLE_ROWS && group.total == 80)
+            );
+        });
+        workspace.update(cx, |_, cx| {
+            cx.set_global(workspace::ferron::DependencyHistory(|workspace, cx| {
+                let mut reports = workspace::ferron::DependencyPaths::new();
+                for tree in workspace.visible_worktrees(cx) {
+                    reports.insert(
+                        (tree.read(cx).abs_path().join("module0"), "package.json"),
+                        workspace::ferron::DependencyReport {
+                            paths: vec![Arc::from("a → b")],
+                            stale: true,
+                        },
+                    );
+                }
+                reports
+            }));
+            cx.emit(workspace::ferron::DependencyReportsChanged);
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            assert_eq!(panel.ferron.total_groups, 13);
+            let groups = panel.ferron.dependencies.as_deref().unwrap_or_default();
+            assert!(groups.iter().any(|group| group.items == ["a → b"]));
+            panel.load_dependencies(1, cx);
+            panel.dependencies_active(false, cx);
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            assert!(panel.ferron.dependencies.is_none());
+            assert!(panel.ferron.query.is_none());
+            panel.dependencies_active(true, cx);
+        });
+        cx.run_until_parked();
+        panel.update(cx, |panel, cx| {
+            assert_eq!(panel.ferron.page, 1);
+            assert_eq!(
+                panel
+                    .ferron
+                    .dependencies
+                    .as_deref()
+                    .unwrap_or_default()
+                    .len(),
+                3
+            );
+            panel.toggle_dependencies(cx);
+            panel.dependencies_active(false, cx);
+            panel.dependencies_active(true, cx);
+            assert!(panel.ferron.dependencies.is_none());
+        });
+    }
 
     #[test]
     fn class_names_and_packages() {

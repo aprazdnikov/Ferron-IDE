@@ -5,7 +5,7 @@ use super::{
 use crate::ferron_run::new_project::tool;
 use anyhow::{Context as _, Result, ensure};
 use futures::{
-    TryStreamExt,
+    SinkExt, TryStreamExt,
     channel::mpsc,
     io::{AsyncBufReadExt, BufReader},
 };
@@ -42,6 +42,7 @@ pub(super) struct Spec {
     pub selected: Option<PathBuf>,
 }
 pub(super) enum Message {
+    TreeSystem(System),
     Line(String),
     Truncated,
     FailedCommand(String, Option<i32>),
@@ -109,7 +110,6 @@ pub(super) async fn execute(
     stop: Arc<AtomicBool>,
     siblings: Option<Arc<AtomicBool>>,
 ) -> Result<()> {
-    use futures::SinkExt;
     let cancelled = || {
         stop.load(Ordering::Acquire)
             || siblings
@@ -248,6 +248,24 @@ pub(super) async fn run(
             .ancestors()
             .nth(Path::new(&spec.module).components().count())
             .context("Invalid module")?;
+        if !spec.module.is_empty() {
+            ensure!(
+                root.canonicalize()?.starts_with(workspace.canonicalize()?),
+                "Invalid module"
+            );
+        }
+        if matches!(system, System::Npm | System::Pnpm | System::Yarn) {
+            sender.clone().send(Message::TreeSystem(system)).await?;
+        } else {
+            ensure!(
+                System::detect(|file| root
+                    .join(file)
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_file()))
+                .contains(&system),
+                "Unsupported manifest"
+            );
+        }
         super::reports::declarations(root, workspace, system, sender.clone()).await?;
     }
     let bin = spec.selected.as_deref().and_then(Path::parent);

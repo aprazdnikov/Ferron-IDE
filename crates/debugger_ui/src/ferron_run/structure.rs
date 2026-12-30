@@ -80,6 +80,7 @@ struct Structure {
     nested: Vec<modules::Module>,
     setup: setup::State,
     detection_changes: Vec<String>,
+    preview_generation: Option<u64>,
     profiles: std::collections::BTreeMap<Arc<RelPath>, detection::Profile>,
     directory: Arc<RelPath>,
     modules: Vec<Entity<Worktree>>,
@@ -178,6 +179,7 @@ fn open(
             nested: vec![],
             setup: Default::default(),
             detection_changes: Vec::new(),
+            preview_generation: None,
             profiles: Default::default(),
             directory: RelPath::empty_arc(),
             modules,
@@ -203,11 +205,14 @@ impl Structure {
         if self.busy || self.roles != self.original {
             return;
         }
+        if self.tree != tree || self.root != tree.read(cx).abs_path().as_ref() {
+            self.preview_generation = None;
+        }
         self.root = tree.read(cx).abs_path().to_path_buf();
         self.tree = tree.clone();
         self.nested.clear();
         self.profiles.clear();
-        self.detection_changes.clear();
+
         self.setup = Default::default();
         self.directory = RelPath::empty_arc();
         self.error.clear();
@@ -228,6 +233,9 @@ impl Structure {
             }
         }
         let generation = self.tracker.read(cx).generation(tree.read(cx).id());
+        if self.preview_generation != Some(generation) {
+            self.detection_changes.clear();
+        }
         let snapshot = tree.read(cx).snapshot();
         let root = self.root.clone();
         self.busy = true;
@@ -247,13 +255,6 @@ impl Structure {
                     Some((page, entry.path.clone()))
                 })
                 .collect();
-            let (nested, errors) = modules::discover(
-                &root,
-                entries
-                    .iter()
-                    .filter(|(page, _)| *page == Page::Dependencies)
-                    .map(|(_, path)| path.clone()),
-            );
             let node = if entries
                 .iter()
                 .any(|(_, path)| path.as_unix_str() == "package.json")
@@ -263,12 +264,20 @@ impl Structure {
                 None
             };
             let key = detection::cache_key(&root);
-            let previous = cache_store
+            let mut previous: detection::Cache = cache_store
                 .read_kvp(&key)
                 .log_err()
                 .flatten()
                 .and_then(|json| serde_json::from_str(&json).log_err())
                 .unwrap_or_default();
+            let (nested, errors) = modules::discover_cached(
+                &root,
+                entries
+                    .iter()
+                    .filter(|(page, _)| *page == Page::Dependencies)
+                    .map(|(_, path)| path.clone()),
+                &mut previous.manifests,
+            );
             let (profiles, cache, changes) = detection::incremental(
                 &root,
                 || {
@@ -279,21 +288,40 @@ impl Structure {
                 },
                 previous,
             );
-            if let Some(json) = serde_json::to_string(&cache).log_err() {
-                cache_store.write_kvp(key, json).await.log_err();
-            }
+            let checkpoint = serde_json::to_string(&cache)
+                .log_err()
+                .map(|json| (cache_store, key, json));
             let plan = setup
                 .map(|(roles, store)| {
                     setup::prepare(&root, &profiles, &entries, &roles, &store, generation)
                 })
                 .transpose();
-            (entries, nested, errors, node, profiles, plan, changes)
+            (
+                entries, nested, errors, node, profiles, plan, changes, checkpoint,
+            )
         });
         cx.spawn(async move |this, cx| {
-            let (entries, nested, errors, node, profiles, plan, changes) = scan.await;
+            let (entries, nested, errors, node, profiles, plan, changes, checkpoint) = scan.await;
             this.update(cx, |this, cx| {
+                if this.tracker.read(cx).generation(tree.read(cx).id()) != generation {
+                    this.busy = false;
+                    this.select(tree, cx);
+                    return;
+                }
+                // A background visit to another tab must not consume the branch preview.
+                if (changes.is_empty() || matches!(this.page, Page::Detection | Page::Setup))
+                    && let Some((store, key, json)) = checkpoint
+                {
+                    cx.background_spawn(async move {
+                        store.write_kvp(key, json).await.log_err();
+                    })
+                    .detach();
+                }
                 this.profiles = profiles;
-                this.detection_changes = changes;
+                if !changes.is_empty() || this.preview_generation != Some(generation) {
+                    this.detection_changes = changes;
+                    this.preview_generation = Some(generation);
+                }
                 this.node = node;
                 this.entries = entries;
                 this.nested = nested;
@@ -311,12 +339,6 @@ impl Structure {
                     tracker.acknowledge(tree.read(cx).id(), generation)
                 });
                 this.busy = false;
-                if this.page == Page::Detection
-                    && this.tracker.read(cx).generation(tree.read(cx).id()) != generation
-                {
-                    this.select(tree, cx);
-                    return;
-                }
                 this.choose(RelPath::empty_arc(), cx)
             })
             .log_err();
@@ -537,11 +559,11 @@ impl Render for Structure {
                             .when(!active, |row| row.hover(move |style| style.bg(hover)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.page = page;
-                                if page == Page::Setup {
+                                if matches!(page, Page::Setup | Page::Detection) {
                                     this.select(this.tree.clone(), cx);
                                 } else if page == Page::Sdks {
                                     this.choose(this.directory.clone(), cx);
-                                } else if matches!(page, Page::Sync | Page::Detection) {
+                                } else if page == Page::Sync {
                                     this.choose(RelPath::empty_arc(), cx);
                                 }
                                 this.filter.update(cx, |field, cx| field.clear(window, cx));

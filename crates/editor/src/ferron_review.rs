@@ -920,6 +920,30 @@ mod tests {
     }
 }
 
+#[derive(PartialEq)]
+struct InspectionFile {
+    inode: u64,
+    mtime: fs::MTime,
+    bytes: Vec<u8>,
+}
+
+impl InspectionFile {
+    async fn read(fs: &dyn fs::Fs, path: &std::path::Path, stale: &str) -> Result<Self> {
+        let metadata = fs.metadata(path).await?.context(stale.to_owned())?;
+        anyhow::ensure!(
+            !metadata.is_dir && !metadata.is_symlink && !metadata.is_fifo && metadata.is_writable,
+            "{stale}"
+        );
+        let bytes = fs.load_bytes(path).await?;
+        anyhow::ensure!(bytes.len() as u64 == metadata.len, "{stale}");
+        Ok(Self {
+            inode: metadata.inode,
+            mtime: metadata.mtime,
+            bytes,
+        })
+    }
+}
+
 impl Editor {
     pub async fn review_inspection_edits(
         workspace: WeakEntity<Workspace>,
@@ -932,6 +956,33 @@ impl Editor {
         )>,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<project::ProjectTransaction>> {
+        let (fs, stale) = workspace.read_with(cx, |workspace, cx| {
+            (
+                workspace.project().read(cx).fs().clone(),
+                UiLanguage::label(cx, "File changed during inspection"),
+            )
+        })?;
+        let mut disk = std::collections::BTreeMap::new();
+        for (buffer, path, snapshot, _) in &files {
+            check_version(buffer, snapshot.version(), cx)?;
+            let (mtime, dirty, encoding) = buffer.read_with(cx, |buffer, _| {
+                (
+                    buffer.saved_mtime(),
+                    buffer.has_unsaved_edits(),
+                    buffer.encoding(),
+                )
+            });
+            let original = InspectionFile::read(fs.as_ref(), path, stale).await?;
+            anyhow::ensure!(mtime == Some(original.mtime), "{stale}");
+            if !dirty {
+                let (decoded, _, invalid) = encoding.decode(&original.bytes);
+                anyhow::ensure!(
+                    !invalid && decoded.replace("\r\n", "\n") == snapshot.text(),
+                    "{stale}"
+                );
+            }
+            anyhow::ensure!(disk.insert(path.clone(), original).is_none(), "{stale}");
+        }
         let (rows, edits) = cx
             .background_spawn(async move {
                 let mut rows = Vec::new();
@@ -978,38 +1029,86 @@ impl Editor {
         let Some(selected) = show_review(workspace, title, rows, cx).await? else {
             return Ok(None);
         };
-        let mut grouped = std::collections::HashMap::<Entity<Buffer>, Vec<_>>::new();
-        for index in selected {
-            let (buffer, path, version, range, text) =
-                edits.get(index).context("Invalid selection")?;
-            check_version(buffer, version, cx)?;
-            anyhow::ensure!(
-                buffer.read_with(cx, |buffer, cx| buffer
-                    .file()
-                    .and_then(|file| file.file_system_abs_path(cx))
-                    .as_ref()
-                    == Some(path)),
-                "File moved"
-            );
-            grouped
-                .entry(buffer.clone())
-                .or_default()
-                .push((range.clone(), text.clone()));
-        }
-        let mut transaction = project::ProjectTransaction::default();
-        for (buffer, changes) in grouped {
-            let edit = buffer.update(cx, |buffer, cx| {
-                buffer.finalize_last_transaction();
-                buffer.start_transaction();
-                buffer.edit(changes, None, cx);
-                let id = buffer.end_transaction(cx)?;
-                buffer.finalize_last_transaction();
-                buffer.get_transaction(id).cloned()
-            });
-            if let Some(edit) = edit {
-                transaction.0.insert(buffer, edit);
+        // A filesystem notification may be queued behind the confirmation keystroke.
+        let mut changed = Vec::new();
+        for index in &selected {
+            let (buffer, path, version, _, _) = edits.get(*index).context("Invalid selection")?;
+            if let Some(original) = disk.remove(path) {
+                let current = InspectionFile::read(fs.as_ref(), path, stale).await;
+                if !current.as_ref().is_ok_and(|current| current == &original) {
+                    changed.push((buffer, path, version, current));
+                }
             }
         }
-        Ok(Some(transaction))
+        if !changed.is_empty() {
+            for (buffer, path, version, current) in changed {
+                let Some(current) = current.log_err() else {
+                    continue;
+                };
+                let reload = buffer.update(cx, |state, cx| {
+                    if state
+                        .file()
+                        .and_then(|file| file.file_system_abs_path(cx))
+                        .as_ref()
+                        != Some(path)
+                    {
+                        return None;
+                    }
+                    // Content can change without an mtime change. The watcher may never reload it.
+                    if state.has_unsaved_edits() {
+                        state.set_conflict();
+                        cx.notify();
+                    } else if state.version() == *version
+                        && state.saved_mtime() == Some(current.mtime)
+                    {
+                        return Some(state.reload(cx));
+                    }
+                    None
+                });
+                if let Some(reload) = reload {
+                    reload.await.log_err();
+                }
+            }
+            anyhow::bail!("{stale}");
+        }
+        // Validate the entire selection after the last await, before any mutation.
+        cx.update(|_, cx| -> Result<_> {
+            let mut grouped = std::collections::HashMap::<Entity<Buffer>, Vec<_>>::new();
+            for index in selected {
+                let (buffer, path, version, range, text) =
+                    edits.get(index).context("Invalid selection")?;
+                let state = buffer.read(cx);
+                anyhow::ensure!(
+                    !state.read_only()
+                        && !state.has_conflict()
+                        && state.version() == *version
+                        && state
+                            .file()
+                            .and_then(|file| file.file_system_abs_path(cx))
+                            .as_ref()
+                            == Some(path),
+                    "{stale}"
+                );
+                grouped
+                    .entry(buffer.clone())
+                    .or_default()
+                    .push((range.clone(), text.clone()));
+            }
+            let mut transaction = project::ProjectTransaction::default();
+            for (buffer, changes) in grouped {
+                let edit = buffer.update(cx, |buffer, cx| {
+                    buffer.finalize_last_transaction();
+                    buffer.start_transaction();
+                    buffer.edit(changes, None, cx);
+                    let id = buffer.end_transaction(cx)?;
+                    buffer.finalize_last_transaction();
+                    buffer.get_transaction(id).cloned()
+                });
+                if let Some(edit) = edit {
+                    transaction.0.insert(buffer, edit);
+                }
+            }
+            Ok(Some(transaction))
+        })?
     }
 }

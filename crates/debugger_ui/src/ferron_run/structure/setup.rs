@@ -51,35 +51,43 @@ pub(super) fn watch(
             let store = cx.update(|cx| KeyValueStore::global(cx));
             let found = cx
                 .background_spawn(async move {
+                    let mut found = None;
                     for (root, snapshot, tree) in trees {
-                        if let Some(json) = store.read_kvp(&detection::cache_key(&root))?
-                            && let Some(cache) = serde_json::from_str(&json).log_err()
-                        {
-                            let (_, _, changes) = detection::incremental(
-                                &root,
-                                || {
-                                    snapshot
-                                        .files(false, 0)
-                                        .filter(|entry| !entry.is_external)
-                                        .map(|entry| entry.path.clone())
-                                },
-                                cache,
-                            );
-                            if !changes.is_empty() {
-                                return anyhow::Ok(Some((tree, true)));
-                            }
+                        let cache_key = detection::cache_key(&root);
+                        let previous = store
+                            .read_kvp(&cache_key)?
+                            .and_then(|json| serde_json::from_str(&json).log_err());
+                        let initial = previous.is_none();
+                        let (cache, changes) = detection::scan_markers(
+                            &root,
+                            snapshot
+                                .files(false, 0)
+                                .filter(|entry| !entry.is_external)
+                                .map(|entry| entry.path.clone()),
+                            previous.unwrap_or_default(),
+                        );
+                        if initial && !cache.is_empty() {
+                            let json = serde_json::to_string(&cache)?;
+                            // A user may already have opened a newer preview while startup was scanning.
+                            store
+                                .write(move |connection| {
+                                    connection.exec_bound::<(&str, &str)>(
+                                        "INSERT OR IGNORE INTO kv_store(key,value) VALUES (?,?)",
+                                    )?((&cache_key, &json))?;
+                                    anyhow::Ok(())
+                                })
+                                .await?;
                         }
-                        if store.read_kvp(&key(&root)?)?.is_none()
-                            && snapshot.entries(false, 0).any(|entry| {
-                                !entry.is_external
-                                    && !entry.is_dir()
-                                    && entry.path.file_name().is_some_and(detection::marker)
-                            })
+                        if !changes.is_empty() {
+                            found = Some((tree, true));
+                        } else if found.is_none()
+                            && !cache.is_empty()
+                            && store.read_kvp(&key(&root)?)?.is_none()
                         {
-                            return anyhow::Ok(Some((tree, false)));
+                            found = Some((tree, false));
                         }
                     }
-                    Ok(None)
+                    anyhow::Ok(found)
                 })
                 .await?;
             let Some((tree, changed)) = found else {
@@ -271,10 +279,13 @@ pub(super) fn prepare(
                 let found = sdk::discover(root, kind)
                     .into_iter()
                     .filter(|path| !path.starts_with(root))
-                    .find_map(|path| sdk::normalize(kind, path).ok());
+                    .filter_map(|path| sdk::normalize(kind, path).ok())
+                    .collect::<Vec<_>>();
                 candidates.push((kind, found));
             }
-            if let Some((_, Some(path))) = candidates.iter().find(|(known, _)| *known == kind) {
+            if let Some((_, paths)) = candidates.iter().find(|(known, _)| *known == kind)
+                && let Some(path) = profile.preferred_sdk(kind, paths)
+            {
                 push(&mut state, Change::Sdk(kind, path.clone()), false);
             }
         }
@@ -309,6 +320,21 @@ fn commit(
                 },
             "{conflict}"
         );
+        // Check inherited choices before writing any parent and child SDKs in this plan.
+        if !undo {
+            for item in items {
+                if let Change::Sdk(kind, _) = item.change {
+                    let directory = root.join(RelPath::from_unix_str(&item.module)?.as_std_path());
+                    for folder in directory
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|path| path.starts_with(root))
+                    {
+                        ensure!(read(&kind.key(folder)?)?.is_none(), "{conflict}");
+                    }
+                }
+            }
+        }
         let mut roles: Roles = read(&roles_key)?
             .map(|value| serde_json::from_str(&value))
             .transpose()?
@@ -329,6 +355,12 @@ fn commit(
                     let name = kind.key(&directory)?;
                     let value = path.to_str().context("Invalid SDK path")?;
                     if undo {
+                        // Older root setup journals used root.join("") including the final separator.
+                        let name = if item.module.is_empty() && read(&name)?.is_none() {
+                            format!("{name}{}", std::path::MAIN_SEPARATOR)
+                        } else {
+                            name
+                        };
                         ensure!(read(&name)?.as_deref() == Some(value), "{conflict}");
                         remove(&name)?;
                     } else {
@@ -381,6 +413,18 @@ impl Structure {
         let store = KeyValueStore::global(cx);
         let root = self.root.clone();
         let conflict = UiLanguage::label(cx, "Settings changed. No changes were made.");
+        let snapshot = sdk::restart::Snapshot::capture(
+            self.project.read(cx),
+            id,
+            |kind, path| {
+                items.iter().any(|item| {
+                    matches!(item.change,Change::Sdk(candidate,_) if candidate==kind)
+                        && RelPath::from_unix_str(&item.module)
+                            .is_ok_and(|dir| path.starts_with(dir))
+                })
+            },
+            cx,
+        );
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let changes = items.clone();
@@ -395,36 +439,7 @@ impl Structure {
                         this.original = roles;
                         cx.set_global(FolderProfiles::default());
                         sdk::changed(cx);
-                        let buffers: Vec<_> = this
-                            .project
-                            .read(cx)
-                            .opened_buffers(cx)
-                            .into_iter()
-                            .filter(|buffer| {
-                                use project::ProjectItem as _;
-                                buffer.read(cx).project_path(cx).is_some_and(|path| {
-                                    path.worktree_id == id
-                                        && items.iter().any(|item| {
-                                            if let Change::Sdk(kind, _) = item.change {
-                                                kind.handles(path.path.as_unix_str())
-                                                    && RelPath::from_unix_str(&item.module)
-                                                        .is_ok_and(|dir| path.path.starts_with(dir))
-                                            } else {
-                                                false
-                                            }
-                                        })
-                                })
-                            })
-                            .collect();
-                        if !buffers.is_empty() {
-                            this.project.update(cx, |project, cx| {
-                                project.restart_language_servers_for_buffers(
-                                    buffers,
-                                    Default::default(),
-                                    cx,
-                                )
-                            });
-                        }
+                        snapshot.apply(&this.project, cx);
                         this.select(this.tree.clone(), cx);
                     }
                     Err(error) => this.error = error.to_string(),
@@ -452,6 +467,7 @@ impl Structure {
             .min_h_0()
             .overflow_y_scroll()
             .gap_1();
+        list = list.children(sdk::restart::buttons(&self.workspace, &self.root, None, cx));
         for change in &self.detection_changes {
             list = list.child(
                 Label::new(change.clone())
@@ -580,6 +596,20 @@ mod tests {
                 change: Change::Folder("app/src".into(), Role::Sources),
             },
         ])
+    }
+
+    #[test]
+    fn inherited_choice_changed_after_preview() -> Result<()> {
+        let db = database()?;
+        let root = std::env::temp_dir();
+        let key = Kind::Rust.key(&root)?;
+        db.exec_bound::<&str>("INSERT INTO kv_store VALUES(?, 'manual')")?(&key)?;
+        assert!(commit(&db, &root, &sample()?, false, "changed").is_err());
+        let mut read =
+            db.select_row_bound::<&str, String>("SELECT value FROM kv_store WHERE key=?")?;
+        assert_eq!(read(&key)?.as_deref(), Some("manual"));
+        assert_eq!(read(&Kind::Rust.key(&root.join("app"))?)?, None);
+        Ok(())
     }
 
     #[test]

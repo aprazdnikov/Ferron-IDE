@@ -8,7 +8,7 @@ use ui::Tooltip;
 use util::rel_path::RelPath;
 use workspace::{HideStatusItem, StatusBarSettings, StatusItemView, item::ItemHandle};
 
-pub(super) struct SdkChanged;
+pub(in crate::ferron_run) struct SdkChanged;
 impl Global for SdkChanged {}
 
 pub(super) struct Choice {

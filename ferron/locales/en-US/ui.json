@@ -1,4 +1,6 @@
 {
+  "ui-sdk-restart": "Restart with new SDK",
+  "ui-inspect-code-clean": "No errors or warnings reported",
   "ui-hub-runner-missing": "No trusted system runner",
   "ui-hub-source-protection-required": "An isolated checkout alone does not protect the source. Launch blocked because Hub has not verified OS write protection for the agent and its descendants.",
   "ui-hub-gitlab-changed": "The review changed. Copy local edits before checking again. Nothing was sent.",
