@@ -15,24 +15,32 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(20);
 const USER_BLOCK: u16 = 100;
 
 fn address() -> SocketAddr {
-    // Zed starts at 43737. A shared listener would prevent either editor from
-    // accepting a second launch while the other one is running.
-    const BASE: u16 = 33737;
-    let port = match *release_channel::RELEASE_CHANNEL {
-        ReleaseChannel::Dev => BASE,
-        ReleaseChannel::Preview => BASE + USER_BLOCK,
-        ReleaseChannel::Stable => BASE + (2 * USER_BLOCK),
-        ReleaseChannel::Nightly => BASE + (3 * USER_BLOCK),
+    let channel = match *release_channel::RELEASE_CHANNEL {
+        ReleaseChannel::Dev => 0,
+        ReleaseChannel::Preview => 1,
+        ReleaseChannel::Stable => 2,
+        ReleaseChannel::Nightly => 3,
     };
-    let uid = getuid().as_raw();
-    // Ensure that the user ID is not too large to avoid overflow when
-    // calculating the port number. This seems unlikely but it doesn't
-    // hurt to be safe.
-    let max_uid = u32::from(u16::MAX) - u32::from(port);
-    let wrapped_uid = (uid % max_uid) as u16;
-    let user_port = port + wrapped_uid;
+    let port = instance_port(getuid().as_raw(), channel);
+    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, port))
+}
 
-    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, user_port))
+fn instance_port(uid: u32, channel: u16) -> u16 {
+    const BASE: u16 = 33737;
+    const ZED_BASE: u16 = 43737;
+    let port_for = |base: u16, index: u16| {
+        let start = base + index * USER_BLOCK;
+        start + (uid % u32::from(u16::MAX - start)) as u16
+    };
+    let port = port_for(BASE, channel);
+    // Each channel wraps at a different UID. Keep the first Ferron claimant
+    // unless Zed owns the port, then use a range below both original ranges.
+    if (0..4).any(|index| port_for(ZED_BASE, index) == port)
+        || (0..channel).any(|index| port_for(BASE, index) == port)
+    {
+        return 20000 + (uid % 3000) as u16 * 4 + channel;
+    }
+    port
 }
 
 fn instance_handshake() -> &'static str {
@@ -107,5 +115,21 @@ fn check_got_handshake() -> bool {
         }
 
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instance_port;
+
+    #[test]
+    fn port_selection_preserves_uncontested_ports() {
+        let ports = |uid| [0, 1, 2, 3].map(|channel| instance_port(uid, channel));
+        assert_eq!(ports(501), [34238, 34338, 34438, 34538]);
+        assert_eq!(ports(38_364_480), [49829, 21921, 38445, 65451]);
+        let shared_uid = 31798 * 31698 - 1;
+        let [dev, preview, ..] = ports(shared_uid);
+        assert_eq!(dev, 65534);
+        assert_ne!(dev, preview);
     }
 }
