@@ -93,7 +93,6 @@ jobs:
           platform: ${{ matrix.os }}
           pin: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
       - uses: ./.github/actions/ferron-desktop
-        if: runner.os != 'Linux'
       - name: Record accepted build
         shell: bash
         run: |

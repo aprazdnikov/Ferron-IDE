@@ -7,7 +7,22 @@ permissions:
   contents: read
 
 jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - run: |
+          python -m pip install cryptography==46.0.5
+          python ferron/release/test_collect.py
+          python ferron/release/test_trial.py
+          python ferron/release/test_linux.py
   acceptance:
+    if: vars.FERRON_HUB_PUBLIC_KEY_HEX == ''
     strategy:
       fail-fast: false
       matrix:
@@ -46,17 +61,7 @@ jobs:
         env:
           TRIAL_PIN: ${{ steps.trial.outputs.pin }}
         run: python ferron/release/trial.py sign
-      - name: Exercise packaged Linux desktop offline
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm --network none --user 65534:65534 --cap-drop ALL \
-            --security-opt no-new-privileges --tmpfs /tmp:exec,size=5g \
-            -v "$PWD/dist:/dist:ro" -v "$PWD/ferron/release:/checks:ro" \
-            -e SHELL=/bin/bash -e ZED_ALLOW_EMULATED_GPU=1 \
-            -e VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
-            ferron-build python3 -u /checks/check.py --trial
       - uses: ./.github/actions/ferron-desktop
-        if: runner.os != 'Linux'
       - name: Confirm Desktop used unchanged packages
         env:
           TRIAL_PIN: ${{ steps.trial.outputs.pin }}

@@ -14,7 +14,7 @@ jobs:
   native:
     name: Workspace on ${{ matrix.os }}
     concurrency:
-      group: ferron-localization-${{ github.ref }}-${{ matrix.os }}
+      group: ferron-localization-v2-${{ github.ref }}-${{ matrix.os }}
       cancel-in-progress: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
