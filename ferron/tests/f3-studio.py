@@ -39,6 +39,18 @@ def warning_visible(*, error=False):
     return False
 
 
+def first_error_row():
+    # The incomplete-diagnostics banner can move the first result down one row.
+    data = screen.read_bytes()[-1400 * 960 * 4:]
+    for y in range(709, 755):
+        for x in range(526, 545):
+            offset = 4 * (y * 1400 + x)
+            blue, green, red = data[offset:offset + 3]
+            if red > green + 90 and abs(blue - green) < 10:
+                return y + 4
+    return None
+
+
 def check_editor_inspection(expected, *, underline_only=False):
     if not os.getenv("FER_EDITOR_INSPECTIONS"):
         return
@@ -481,7 +493,8 @@ Path("checked").touch()
                         click(711, 672)
                         wait_for(lambda: opens.read_text() == "xx", "return to first batch")
                         capture("returned")
-                        xdo("mousemove", "680", "719", "click", "--repeat", "2", "1")
+                        row = wait_for(first_error_row, "late diagnostic row")
+                        xdo("mousemove", "680", str(row), "click", "--repeat", "2", "1")
                         wait_for(lambda: b"a199.rs" in xdo("getwindowname", window), "late result navigation")
                         print("FER-65 pages passed")
                         return
