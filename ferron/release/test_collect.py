@@ -10,14 +10,15 @@ import collect
 
 class ArtifactTests(unittest.TestCase):
     def test_only_successful_attempt_for_expected_revision(self):
-        repository = {"full_name": collect.publish.REPO}
+        repository = {"full_name": collect.publish.REPO, "id": 17}
         run = dict(
             id=10, run_attempt=2, head_repository=repository, repository=repository,
             head_sha="abc", head_branch="g17/integration", event="workflow_dispatch",
             path=".github/workflows/ferron-release.yml",
         )
-        job = dict(name="package (windows-2022)", conclusion="success", head_sha="abc")
-        artifact = dict(name="ferron-windows-2022-attempt-2", expired=False)
+        job = dict(run_id=10, run_attempt=2, started_at="01", completed_at="03", name="package (windows-2022)", conclusion="success", head_sha="abc")
+        origin = dict(id=10, repository_id=17, head_repository_id=17, head_sha="abc")
+        artifact = dict(workflow_run=origin, created_at="02", name="ferron-windows-2022-attempt-2", expired=False)
         responses = {
             "runs/10/attempts/2": run,
             "runs/10/attempts/2/jobs?per_page=100": {"jobs": [job]},
@@ -36,7 +37,13 @@ class ArtifactTests(unittest.TestCase):
             ):
                 with patch.dict(run, {key: value}), self.assertRaises(ValueError):
                     selected()
+            for key in ("id", "repository_id", "head_repository_id", "head_sha"):
+                with patch.dict(origin, {key: 99}), self.assertRaises(ValueError):
+                    selected()
+            with patch.dict(artifact, created_at="00"), self.assertRaises(ValueError):
+                selected()
             for item, change in (
+                (job, {"run_attempt": 1}),
                 (job, {"conclusion": "failure"}), (job, {"name": "package (macos-26)"}),
                 (artifact, {"expired": True}), (artifact, {"name": "ferron-windows-2022-attempt-1"}),
             ):

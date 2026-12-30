@@ -30,7 +30,7 @@ def sha256(path):
 
 def download(artifact, cache):
     digest = artifact["digest"]
-    if not digest.startswith("sha256:") or artifact["expired"]:
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or artifact["expired"]:
         raise ValueError(f"Missing digest or expired artifact: {artifact['name']}")
     path = cache / f"{int(artifact['id'])}.zip"
     if path.exists() and "sha256:" + sha256(path) == digest:
@@ -92,6 +92,7 @@ def artifacts(spec, revision, version):
         or run["run_attempt"] != int(attempt)
         or run["head_repository"]["full_name"] != publish.REPO
         or run["repository"]["full_name"] != publish.REPO
+        or run["head_repository"]["id"] != run["repository"]["id"]
         or run["head_sha"] != revision
         or run["head_branch"] not in branches
         or run["event"] not in ("push", "workflow_dispatch")
@@ -99,17 +100,34 @@ def artifacts(spec, revision, version):
     ):
         raise ValueError(f"Unexpected workflow or revision for {spec}")
     passed = {
-        job["name"]
+        job["name"]: job
         for job in api(f"{attempt_path}/jobs?per_page=100")["jobs"]
-        if job["conclusion"] == "success" and job["head_sha"] == revision
+        if job["conclusion"] == "success"
+        and job["head_sha"] == revision
+        and job["run_id"] == int(run_id)
+        and job["run_attempt"] == int(attempt)
     }
     suffix = f"-attempt-{attempt}"
+    seen = set()
     for artifact in api(f"{path}/artifacts?per_page=100")["artifacts"]:
         name = artifact["name"]
         if name.startswith("ferron-") and name.endswith(suffix):
             platform = name[7:-len(suffix)]
-            if f"package ({platform})" in passed and not artifact["expired"]:
-                yield platform, artifact
+            job = passed.get(f"package ({platform})")
+            if not job or artifact["expired"]:
+                continue
+            origin = artifact["workflow_run"]
+            if (
+                origin["id"] != run["id"]
+                or origin["repository_id"] != run["repository"]["id"]
+                or origin["head_repository_id"] != run["repository"]["id"]
+                or origin["head_sha"] != revision
+                or platform in seen
+                or not job["started_at"] <= artifact["created_at"] <= job["completed_at"]
+            ):
+                raise ValueError(f"Unexpected artifact origin for {spec}: {name}")
+            seen.add(platform)
+            yield platform, artifact
 
 
 def main():
