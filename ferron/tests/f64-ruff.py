@@ -88,6 +88,8 @@ def main():
             wait_for(lambda: contents() == after, f"Ruff corrections {contents()}")
             if os.getenv("FER_PARTIAL"):
                 click(442, 140)
+            else:
+                click(442, 188)
             xdo("key", "ctrl+z")
             capture("undo")
             xdo("key", "ctrl+s")
