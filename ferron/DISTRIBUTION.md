@@ -37,8 +37,13 @@ openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in ferron-
 После локальной подписи Linux запустите в корне проекта следующие команды. В тесте используется клиент с предыдущим номером версии. Подменяется только загрузка через curl. Тест проверяет адреса, подпись, отказ при изменении манифеста и архива, а также совпадение сохранённых байтов.
 
 ```sh
-RELEASE_VERSION=1.32.0-5 cargo build --locked --manifest-path ferron/release/updater/Cargo.toml --target-dir target/update-test
-python3 ferron/release/test_update.py candidate target/update-test/debug/ferron-update
+# SHA256 пакета из проверенной ведомости выпуска 1.33.0-2
+echo "${PREVIOUS_DEB_SHA256:?}  ferron_1.33.0-2_amd64.deb" | sha256sum -c - &&
+test "$(dpkg-deb -f ferron_1.33.0-2_amd64.deb Version)" = 1.33.0-2 &&
+previous=$(mktemp -d) &&
+dpkg-deb -x ferron_1.33.0-2_amd64.deb "$previous" &&
+sha256sum "$previous/usr/bin/ferron-update" &&
+python3 ferron/release/test_update.py candidate "$previous/usr/bin/ferron-update"
 ```
 
 ## Уведомления и соответствующие исходники
