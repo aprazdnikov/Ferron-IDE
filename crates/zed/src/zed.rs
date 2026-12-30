@@ -745,10 +745,7 @@ fn show_software_emulation_warning_if_needed(
         };
         let language = settings::UiLanguage::current(cx);
         let hint = language.translate("Ferron is using software rendering. Performance may be reduced. Check your graphics driver.");
-        let message = format!(
-            "{hint}\n\n{graphics_api}{}\n{docs_url}",
-            specs.device_name
-        );
+        let message = format!("{hint}\n\n{graphics_api}{}\n{docs_url}", specs.device_name);
         let prompt = window.prompt(
             PromptLevel::Critical,
             language.translate("Hardware acceleration unavailable"),
