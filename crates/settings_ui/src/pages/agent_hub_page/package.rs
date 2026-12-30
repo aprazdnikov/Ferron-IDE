@@ -164,6 +164,14 @@ pub(super) async fn download(key: [u8; 32]) -> Result<Verified> {
     verify_package(item, package)
 }
 
+fn verify_installed(query: std::io::Result<std::process::Output>) -> Result<()> {
+    // Only a missing pkexec should trigger the UI's missing-installer prompt.
+    let output = query.map_err(|error| anyhow::anyhow!("dpkg-query failed: {error}"))?;
+    ensure!(output.status.success());
+    ensure!(output.stdout == format!("install ok installed\t{VERSION}\n").as_bytes());
+    Ok(())
+}
+
 impl Verified {
     pub(super) async fn open(self) -> Result<()> {
         // The installer inherits the sealed descriptor even if the IDE exits.
@@ -180,7 +188,19 @@ impl Verified {
             .status()
             .await?;
         ensure!(status.success());
-        Ok(())
+        // dpkg can skip a downgrade and still exit successfully.
+        let query = new_command("/usr/bin/dpkg-query")
+            .env_clear()
+            .args([
+                "--show",
+                "--showformat=${Status}\t${Version}\n",
+                "agent-hub",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .await;
+        verify_installed(query)
     }
 }
 
@@ -190,6 +210,57 @@ mod tests {
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
     use std::io::Write;
+
+    fn query_output(code: i32, stdout: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn exact_installed_release_is_accepted_on_install_and_reinstall() -> Result<()> {
+        let installed = format!("install ok installed\t{VERSION}\n");
+        verify_installed(Ok(query_output(0, &installed)))?;
+        verify_installed(Ok(query_output(0, &installed)))
+    }
+
+    #[test]
+    fn successful_exit_cannot_hide_incomplete_install_or_skipped_downgrade() {
+        for status in [
+            "install ok unpacked",
+            "install ok half-configured",
+            "install reinstreq installed",
+            "deinstall ok config-files",
+        ] {
+            assert!(
+                verify_installed(Ok(query_output(0, &format!("{status}\t{VERSION}\n")))).is_err()
+            );
+        }
+        for version in ["1.5.0", "1.7.0", "1.6.0-1", ""] {
+            assert!(
+                verify_installed(Ok(query_output(
+                    0,
+                    &format!("install ok installed\t{version}\n")
+                )))
+                .is_err()
+            );
+        }
+        let installed = format!("install ok installed\t{VERSION}\n");
+        assert!(verify_installed(Ok(query_output(0, ""))).is_err());
+        assert!(verify_installed(Ok(query_output(0, &installed.repeat(2)))).is_err());
+    }
+
+    #[test]
+    fn failed_or_missing_query_cannot_confirm_installation() {
+        let installed = format!("install ok installed\t{VERSION}\n");
+        assert!(verify_installed(Ok(query_output(1, &installed))).is_err());
+        let error =
+            verify_installed(Err(std::io::ErrorKind::NotFound.into())).expect_err("missing query");
+        assert!(error.downcast_ref::<std::io::Error>().is_none());
+    }
 
     fn seal(item: Artifact, bytes: &[u8]) -> Result<Verified> {
         let mut file = buffer()?;

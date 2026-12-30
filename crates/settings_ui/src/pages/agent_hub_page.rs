@@ -33,7 +33,7 @@ fn request_package(key: [u8; 32], window: &mut Window, cx: &mut App) {
         "pkexec is missing. Install Agent Hub manually and choose a trusted executable below.",
     );
     let unavailable = label(
-        "Installation was cancelled or failed. Check the package and its dependencies manually.",
+        "Installation was cancelled or the requested Agent Hub version could not be confirmed. Check the installed version and package status.",
     );
     let error = label("Agent Hub installation");
     let consent = window.prompt(

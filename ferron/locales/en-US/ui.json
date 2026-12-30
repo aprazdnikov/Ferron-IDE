@@ -310,7 +310,7 @@
   "ui-hub-release-install-action": "Install package",
   "ui-hub-release-verification-error": "Download or verification failed. Nothing was opened. Choose a trusted executable manually.",
   "ui-hub-release-missing-installer": "pkexec is missing. Install Agent Hub manually and choose a trusted executable below.",
-  "ui-hub-release-install-error": "Installation was cancelled or failed. Check the package and its dependencies manually.",
+  "ui-hub-release-install-error": "Installation was cancelled or the requested Agent Hub version could not be confirmed. Check the installed version and package status.",
   "ui-hub-release-installation": "Agent Hub installation",
   "ui-hub-release-update": "Install or update Agent Hub",
   "ui-hub-release-source": "Package source",
