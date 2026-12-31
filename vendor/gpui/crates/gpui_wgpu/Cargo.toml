@@ -22,7 +22,7 @@ test-support = ["gpui/test-support", "dep:image"]
 gpui.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
-cosmic-text = "0.19.0"
+cosmic-text = { git = "https://github.com/pop-os/cosmic-text", rev = "59089955e1c8698c6b83b2e6ab6ebceff825ff96" }
 etagere.workspace = true
 itertools.workspace = true
 image = { workspace = true, optional = true }
@@ -32,7 +32,7 @@ profiling.workspace = true
 raw-window-handle.workspace = true
 smallvec.workspace = true
 swash.workspace = true
-ttf-parser = "0.25"
+skrifa = "0.44"
 unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
 gpui_util.workspace = true

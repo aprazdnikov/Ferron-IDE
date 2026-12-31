@@ -886,6 +886,8 @@ features = [
 ]
 
 [patch.crates-io]
+async-dispatcher = { path = "vendor/async-dispatcher" }
+zeromq = { path = "vendor/zeromq" }
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar

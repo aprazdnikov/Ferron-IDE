@@ -739,6 +739,7 @@ impl CosmicTextSystemState {
             &attrs_list,
             cosmic_text::Shaping::Advanced,
             4,
+            cosmic_text::Direction::Auto,
         );
         let mut layout_lines = Vec::with_capacity(1);
         line.layout_to_buffer(
@@ -1185,10 +1186,10 @@ fn face_info_into_properties(
 
 fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> bool {
     db.with_face_data(id, |data, face_index| {
-        ttf_parser::Face::parse(data, face_index)
+        use skrifa::raw::TableProvider;
+        skrifa::FontRef::from_index(data, face_index)
             .map(|face| {
-                let tables = face.tables();
-                tables.colr.is_some() || tables.cbdt.is_some() || tables.sbix.is_some()
+                face.colr().is_ok() || face.cbdt().is_ok() || face.sbix().is_ok()
             })
             .unwrap_or(false)
     })

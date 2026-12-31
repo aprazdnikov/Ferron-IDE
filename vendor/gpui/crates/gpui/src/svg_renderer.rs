@@ -44,9 +44,10 @@ fn is_emoji_presentation(c: char) -> bool {
 
 fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |font_data, face_index| {
-        ttf_parser::Face::parse(font_data, face_index)
+        use skrifa::MetadataProvider;
+        skrifa::FontRef::from_index(font_data, face_index)
             .ok()
-            .and_then(|face| face.glyph_index(ch))
+            .and_then(|face| face.charmap().map(ch))
             .is_some()
     })
     .unwrap_or(false)
