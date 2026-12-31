@@ -105,3 +105,23 @@ impl CliResponseSink for ipc::IpcSender<CliResponse> {
         ipc::IpcSender::send(self, response).map_err(|error| anyhow::anyhow!("{error}"))
     }
 }
+
+#[test]
+fn ipc_handshake_transfers_request_and_response_channels() -> Result<()> {
+    let (sender, receiver) = ipc::channel::<IpcHandshake>()?;
+    let (requests, incoming) = ipc::channel()?;
+    let (outgoing, responses) = ipc::channel()?;
+    sender.send(IpcHandshake {
+        requests,
+        responses,
+    })?;
+    let handshake = receiver.recv()?;
+    handshake.requests.send(CliRequest::DebugState)?;
+    assert!(matches!(incoming.recv()?, CliRequest::DebugState));
+    outgoing.send(CliResponse::Exit { status: -1 })?;
+    assert!(matches!(
+        handshake.responses.recv()?,
+        CliResponse::Exit { status: -1 }
+    ));
+    Ok(())
+}

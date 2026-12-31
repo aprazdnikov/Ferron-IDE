@@ -93,7 +93,6 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "buffer_diff",
- "chrono",
  "collections",
  "diffy",
  "env_logger 0.11.8",
@@ -115,6 +114,7 @@ dependencies = [
  "parking_lot",
  "project",
  "rand 0.9.4",
+ "sad-chrono",
  "sandbox",
  "serde",
  "serde_json",
@@ -256,7 +256,6 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-io",
- "chrono",
  "client",
  "clock",
  "cloud_api_types",
@@ -298,6 +297,7 @@ dependencies = [
  "rand 0.9.4",
  "regex",
  "reqwest_client",
+ "sad-chrono",
  "sandbox",
  "schemars 1.2.1",
  "serde",
@@ -379,7 +379,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "chrono",
  "directories",
  "gpui",
  "hex",
@@ -389,6 +388,7 @@ dependencies = [
  "project",
  "remote",
  "rustix",
+ "sad-chrono",
  "same-file",
  "serde",
  "serde_json",
@@ -440,7 +440,6 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
- "chrono",
  "client",
  "collections",
  "env_logger 0.11.8",
@@ -457,6 +456,7 @@ dependencies = [
  "release_channel",
  "remote",
  "reqwest_client",
+ "sad-chrono",
  "serde",
  "serde_json",
  "settings",
@@ -531,7 +531,6 @@ dependencies = [
  "audio",
  "base64 0.22.1",
  "buffer_diff",
- "chrono",
  "client",
  "clock",
  "cloud_api_types",
@@ -590,6 +589,7 @@ dependencies = [
  "remote_connection",
  "reqwest_client",
  "rope",
+ "sad-chrono",
  "sandbox",
  "schemars 1.2.1",
  "search",
@@ -856,12 +856,12 @@ name = "anthropic"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "collections",
  "futures 0.3.34",
  "http_client",
  "language_model_core",
  "log",
+ "sad-chrono",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -2261,15 +2261,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bincode"
-version = "1.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f45e9417d87227c7a56d22e471c6206462cba514c7590c09aff4cf6d1ddcad"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2940,16 +2931,9 @@ dependencies = [
 
 [[package]]
 name = "chrono"
-version = "0.4.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "145052bdd345b87320e369255277e3fb5152762ad123a901ef5c262dd38fe8d2"
+version = "0.4.45"
 dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
- "serde",
- "wasm-bindgen",
- "windows-link 0.2.1",
+ "sad-chrono",
 ]
 
 [[package]]
@@ -3107,7 +3091,6 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-tungstenite",
- "chrono",
  "clock",
  "cloud_api_client",
  "cloud_api_types",
@@ -3133,6 +3116,7 @@ dependencies = [
  "release_channel",
  "rpc",
  "rustls-pki-types",
+ "sad-chrono",
  "semver",
  "serde",
  "serde_json",
@@ -3191,10 +3175,10 @@ name = "cloud_api_types"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "ciborium",
  "cloud_llm_client",
  "pretty_assertions",
+ "sad-chrono",
  "serde",
  "serde_json",
  "strum 0.28.0",
@@ -3284,7 +3268,6 @@ dependencies = [
  "buffer_diff",
  "call",
  "channel",
- "chrono",
  "client",
  "clock",
  "cloud_api_types",
@@ -3333,6 +3316,7 @@ dependencies = [
  "remote_server",
  "reqwest",
  "rpc",
+ "sad-chrono",
  "sea-orm",
  "sea-orm-macros",
  "semver",
@@ -4180,13 +4164,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "derive_more",
  "futures 0.3.34",
  "http_client",
  "itertools 0.14.0",
  "log",
  "parking_lot",
+ "sad-chrono",
  "semver",
  "serde",
  "serde_json",
@@ -5358,7 +5342,6 @@ version = "0.1.0"
 dependencies = [
  "anthropic",
  "anyhow",
- "chrono",
  "clap",
  "client",
  "cloud_llm_client",
@@ -5394,6 +5377,7 @@ dependencies = [
  "rand 0.9.4",
  "release_channel",
  "reqwest_client",
+ "sad-chrono",
  "serde",
  "serde_json",
  "settings",
@@ -5868,7 +5852,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7011,7 +6995,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7788,6 +7772,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "grovedb-bincode"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce912028682ecc5870a5ad609ea456b76b0bf4ec1ba1eb649400b64ff73a7782"
+dependencies = [
+ "serde",
+ "unty",
+]
+
+[[package]]
 name = "guppy"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8083,7 +8077,6 @@ version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c255bdf46e07fb840d120a36dcc81f385140d7191c76a7391672675c01a55d"
 dependencies = [
- "bincode",
  "byteorder",
  "heed-traits",
  "serde",
@@ -8476,7 +8469,7 @@ dependencies = [
  "libc",
  "percent-encoding",
  "pin-project-lite",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "system-configuration 0.6.1",
  "tokio",
  "tower-service",
@@ -8889,10 +8882,10 @@ dependencies = [
 name = "input_latency_ui"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "collections",
  "gpui",
  "hdrhistogram",
+ "sad-chrono",
  "serde_json",
  "sysinfo 0.39.6",
  "telemetry",
@@ -8965,7 +8958,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8991,21 +8984,21 @@ dependencies = [
 
 [[package]]
 name = "ipc-channel"
-version = "0.19.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fb8251fb7bcd9ccd3725ed8deae9fe7db8e586495c9eb5b0c52e6233e5e75ea"
+checksum = "347ef783e380784658248bdb0b87ca1293e3e3df3fc7dee061e129aa5f013d61"
 dependencies = [
- "bincode",
  "crossbeam-channel",
- "fnv",
- "lazy_static",
  "libc",
  "mio",
- "rand 0.8.6",
- "serde",
+ "postcard",
+ "rand 0.9.4",
+ "rustc-hash 2.1.3",
+ "serde_core",
  "tempfile",
+ "thiserror 2.0.21",
  "uuid",
- "windows 0.58.0",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -9241,10 +9234,10 @@ name = "journal"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "editor",
  "gpui",
  "log",
+ "sad-chrono",
  "settings",
  "shellexpand",
  "workspace",
@@ -9846,7 +9839,6 @@ dependencies = [
  "async-fs",
  "async-tar",
  "async-trait",
- "chrono",
  "collections",
  "fs",
  "futures 0.3.34",
@@ -9876,6 +9868,7 @@ dependencies = [
  "project",
  "regex",
  "rope",
+ "sad-chrono",
  "semver",
  "serde",
  "serde_json",
@@ -11711,13 +11704,13 @@ dependencies = [
  "async-compression",
  "async-tar",
  "async-trait",
- "chrono",
  "futures 0.3.34",
  "gpui",
  "http_client",
  "log",
  "managed_resources",
  "paths",
+ "sad-chrono",
  "semver",
  "serde",
  "serde_json",
@@ -11839,7 +11832,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -14560,18 +14553,19 @@ dependencies = [
  "agent_skills",
  "anyhow",
  "assets",
- "chrono",
  "collections",
  "db",
  "fs",
  "futures 0.3.34",
  "gpui",
+ "grovedb-bincode",
  "handlebars 4.5.0",
  "heed",
  "language",
  "log",
  "parking_lot",
  "paths",
+ "sad-chrono",
  "serde",
  "serde_json",
  "strum 0.28.0",
@@ -14641,7 +14635,7 @@ version = "0.14.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "itertools 0.14.0",
  "log",
  "multimap",
@@ -14903,7 +14897,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash 2.1.3",
  "rustls",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -14941,9 +14935,9 @@ dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
- "socket2 0.5.10",
+ "socket2 0.6.5",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -15257,7 +15251,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
- "chrono",
  "db",
  "dev_container",
  "editor",
@@ -15282,6 +15275,7 @@ dependencies = [
  "remote_connection",
  "remote_server",
  "rpc",
+ "sad-chrono",
  "semver",
  "serde_json",
  "settings",
@@ -15997,7 +15991,7 @@ dependencies = [
  "errno 0.3.14",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -16077,7 +16071,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -16133,6 +16127,20 @@ name = "saa"
 version = "5.6.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f38ee1614d412d25c4d210d230b039b301bd8c0d45e17a0d26327826d9d0c37a"
+
+[[package]]
+name = "sad-chrono"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b4ceca8325c0291d1f5b2cab1c1c23d096e679be0ec4a6b49f325ed81154ab5"
+dependencies = [
+ "iana-time-zone",
+ "js-sys",
+ "num-traits",
+ "serde",
+ "wasm-bindgen",
+ "windows-link 0.100.0",
+]
 
 [[package]]
 name = "same-file"
@@ -16997,7 +17005,6 @@ dependencies = [
  "agent_ui",
  "anyhow",
  "async-channel",
- "chrono",
  "client",
  "clock",
  "db",
@@ -17023,6 +17030,7 @@ dependencies = [
  "remote",
  "remote_connection",
  "remote_server",
+ "sad-chrono",
  "semver",
  "serde",
  "serde_json",
@@ -17253,7 +17261,7 @@ version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1c97747dbf44bb1ca44a561ece23508e99cb592e862f22222dcf42f51d1e451"
 dependencies = [
- "heck 0.4.1",
+ "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -18322,7 +18330,7 @@ dependencies = [
  "getrandom 0.4.1",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -18745,7 +18753,6 @@ dependencies = [
  "auto_update",
  "call",
  "channel",
- "chrono",
  "client",
  "cloud_api_types",
  "command_palette_hooks",
@@ -18762,6 +18769,7 @@ dependencies = [
  "remote",
  "remote_connection",
  "rpc",
+ "sad-chrono",
  "schemars 1.2.1",
  "semver",
  "serde",
@@ -19216,7 +19224,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fb391ac70462b3097a755618fbf9c8f95ecc1eb379a414f7b46f202ed10db1f"
 dependencies = [
  "cc",
- "windows-targets 0.48.5",
+ "windows-targets 0.52.6",
 ]
 
 [[package]]
@@ -19569,7 +19577,6 @@ dependencies = [
 name = "ui"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "component",
  "documented",
  "gpui",
@@ -19579,6 +19586,7 @@ dependencies = [
  "itertools 0.14.0",
  "log",
  "menu",
+ "sad-chrono",
  "schemars 1.2.1",
  "serde",
  "settings",
@@ -19733,6 +19741,12 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "unty"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
 name = "url"
@@ -21138,7 +21152,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -21164,16 +21178,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "12342cb4d8e3b046f3d80effd474a7a02447231330ef77d71daa6fbc40681143"
 dependencies = [
  "windows-core 0.57.0",
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd04d41d93c4992d421894c18c8b43496aa748dd4c081bac0dc93eb0489272b6"
-dependencies = [
- "windows-core 0.58.0",
  "windows-targets 0.52.6",
 ]
 
@@ -21271,19 +21275,6 @@ dependencies = [
 
 [[package]]
 name = "windows-core"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba6d44ec8c2591c134257ce647b7ea6b20335bf6379a27dac5f1641fcf59f99"
-dependencies = [
- "windows-implement 0.58.0",
- "windows-interface 0.58.0",
- "windows-result 0.2.0",
- "windows-strings 0.1.0",
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-core"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0fdd3ddb90610c7638aa2b3a3ab2904fb9e5cdbecc643ddb3647212781c4ae3"
@@ -21354,17 +21345,6 @@ dependencies = [
 
 [[package]]
 name = "windows-implement"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bbd5b46c938e506ecbce286b6628a02171d56153ba733b6c741fc627ec9579b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "windows-implement"
 version = "0.60.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
@@ -21398,17 +21378,6 @@ dependencies = [
 
 [[package]]
 name = "windows-interface"
-version = "0.58.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "053c4c462dc91d3b1504c6fe5a726dd15e216ba718e84a0e46a88fbe5ded3515"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "windows-interface"
 version = "0.59.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358"
@@ -21429,6 +21398,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-link"
+version = "0.100.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
 name = "windows-link"
@@ -21500,15 +21475,6 @@ dependencies = [
 
 [[package]]
 name = "windows-result"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d1043d8214f791817bab27572aaa8af63732e11bf84aa21a45a78d6c317ae0e"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-result"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56f42bd332cc6c8eac5af113fc0c1fd6a8fd2aa08a0119358686e5160d0586c6"
@@ -21523,16 +21489,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-strings"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cd9b125c486025df0eabcb585e62173c6c9eddcec5d117d3b6e8c30e2ee4d10"
-dependencies = [
- "windows-result 0.2.0",
- "windows-targets 0.52.6",
 ]
 
 [[package]]
@@ -22303,7 +22259,6 @@ dependencies = [
  "any_vec",
  "anyhow",
  "async-recursion",
- "chrono",
  "client",
  "clock",
  "collections",
@@ -22332,6 +22287,7 @@ dependencies = [
  "proptest-derive",
  "release_channel",
  "remote",
+ "sad-chrono",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -22908,7 +22864,6 @@ dependencies = [
  "call",
  "call_hierarchy",
  "channel",
- "chrono",
  "clap",
  "cli",
  "client",
@@ -23007,6 +22962,7 @@ dependencies = [
  "repl",
  "reqwest_client",
  "rope",
+ "sad-chrono",
  "sandbox",
  "sandbox_linux",
  "search",
@@ -23442,9 +23398,9 @@ name = "zlog"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "collections",
  "log",
+ "sad-chrono",
  "tempfile",
 ]
 
