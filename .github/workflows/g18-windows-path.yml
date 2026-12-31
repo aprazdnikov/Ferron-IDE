@@ -1,0 +1,26 @@
+name: G18 Windows native path prompt
+on:
+  push:
+    branches: [ci/g18-windows-path]
+permissions:
+  contents: read
+jobs:
+  prompt:
+    runs-on: windows-2022
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: 53e2d2d888dd4abe2902b3447ea88ce71dd5f32b
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -eo pipefail
+          test "$(git rev-parse HEAD)" = 53e2d2d888dd4abe2902b3447ea88ce71dd5f32b
+          rustc -vV
+          cargo test --locked -p open_path_prompt --lib test_open_path_prompt_on_windows -- --include-ignored | tee "$RUNNER_TEMP/path-test"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/path-test"
