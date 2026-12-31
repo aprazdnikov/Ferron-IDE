@@ -1,0 +1,59 @@
+name: Inspect clean native installers
+on:
+  push:
+    branches: [ci/clean-35e5abee]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 18
+    env:
+      RELEASE_VERSION: 1.33.0-3
+      FERRON_TRIAL: '1'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OS_LABEL: ${{ matrix.os }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, zipfile
+          from pathlib import Path
+          i, archive, name, digest = json.loads(Path("ferron/release/clean-native.json").read_text())[os.environ["OS_LABEL"]]
+          with open("data.zip","wb") as out:
+              subprocess.run(["gh","api",f"repos/aprazdnikov/Ferron-IDE/actions/artifacts/{i}/zip"],stdout=out,check=True)
+          assert hashlib.sha256(Path("data.zip").read_bytes()).hexdigest()==archive
+          with zipfile.ZipFile("data.zip") as z:
+              assert z.read("REVISION").decode().strip()=="7ad93dd369ce3d917225702dc446c90109f3d282"
+              data=z.read(name)
+              assert hashlib.sha256(data).hexdigest()==digest
+              Path("dist").mkdir()
+              (Path("dist")/name).write_bytes(data)
+              print(i,archive,name,digest)
+          PY
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then arch=arm64; else arch=x86_64; fi
+          echo "FERRON_ARCH=$arch" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $s = Get-AuthenticodeSignature (Get-Item dist/*.exe).FullName
+          $s | Format-List Status,StatusMessage
+          if ($s.Status -ne 'NotSigned') { throw 'Unexpected signature' }
+          Get-Item dist/*.exe -Stream *
+          python -m pip install pywin32==311
+      - if: runner.os == 'macOS'
+        run: |
+          spctl --status
+          if pkgutil --check-signature dist/*.pkg; then exit 1; else echo "pkgutil status $?"; fi
+          if spctl --assess --type install -vv dist/*.pkg; then exit 1; else echo "spctl status $?"; fi
+          xattr -l dist/*.pkg
+      - run: python3 ferron/release/native_cycle.py

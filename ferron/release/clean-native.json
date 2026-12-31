@@ -1,0 +1,20 @@
+{
+  "macos-15-intel": [
+    18285796981,
+    "c96cb01f8d24f35e74805ee5f9aea4db6219fd6e21c83a4e54d8de23b3e0dace",
+    "Ferron-1.33.0-3-macos-x86_64.pkg",
+    "3df43a822dac1d260c3e63f33af2a5648bf997534f2d22ee16acb31b19120c63"
+  ],
+  "macos-26": [
+    18280707133,
+    "e9fb77cdd0ffab99c86ec1dc581e8c457ae14c44ef3a05ef24ec007f5ed77b46",
+    "Ferron-1.33.0-3-macos-aarch64.pkg",
+    "6cbff0418d666562c90dfe4b25f21771796316ac8cae2376f575e6e3133c8367"
+  ],
+  "windows-2022": [
+    18279987522,
+    "7fb07996ab6203d262dd4017160c3af7c0de37af0d2c3dbbe010628ea751b5a8",
+    "Ferron-1.33.0-3-windows-x86_64.exe",
+    "dc2b8700bf73875add0d8ea8a42ec4c052ab2774131b0483d634c9af2dd23ff8"
+  ]
+}
