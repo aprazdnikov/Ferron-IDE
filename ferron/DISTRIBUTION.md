@@ -18,10 +18,10 @@ python3 ferron/release/collect.py candidate "$matrix_run"
 python3 ferron/release/publish.py sign candidate
 python3 ferron/release/publish.py verify candidate
 # Только после согласования и отправки тега
-python3 ferron/release/publish.py draft candidate
+python3 ferron/release/publish.py prerelease candidate
 ```
 
-Для локальной проверки только Linux добавьте --linux-only к sign и verify. Черновик требует все платформы. Проверьте вложения и описание вручную перед публикацией стабильного выпуска как Latest. Выполните --check-update с предыдущей версии. До первой публикации ожидается ошибка загрузки.
+Для локальной проверки только Linux добавьте --linux-only к sign и verify. Команда prerelease публикует полный предварительный выпуск после проверки вложений. До запуска проверьте описание и тег. Не меняйте Latest. Выполните --check-update с предыдущей версии. До первой публикации ожидается ошибка загрузки.
 
 ## Проверка доверия
 

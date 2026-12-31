@@ -14,7 +14,6 @@ on:
   push:
     branches: [ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**", "Cargo.lock", "Cargo.toml", "vendor/**"]
-    tags: ['v*.*.*-*']
 
 permissions:
   contents: read

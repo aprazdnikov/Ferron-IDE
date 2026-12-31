@@ -1,4 +1,4 @@
-"""Prepare and verify a release offline. Only draft contacts GitHub."""
+"""Prepare and verify a release offline. Only prerelease contacts GitHub."""
 
 import argparse
 import hashlib
@@ -137,7 +137,7 @@ def require_collection(folder, snapshot, version, draft):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["sign", "verify", "draft"])
+    parser.add_argument("action", choices=["sign", "verify", "prerelease"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--key", type=Path, default=KEY)
     parser.add_argument(
@@ -149,36 +149,27 @@ def main():
         parser.error("Invalid VERSION")
     folder = args.directory.resolve()
     snapshot = describe(folder, version, args.linux_only)
-    if args.action in {"sign", "draft"} and not args.linux_only:
-        require_collection(folder, snapshot, version, args.action == "draft")
+    if args.action in {"sign", "prerelease"} and not args.linux_only:
+        require_collection(folder, snapshot, version, args.action == "prerelease")
     if args.action == "sign":
         sign(folder, snapshot, args.key)
         return
     verify(folder / MESSAGE, folder / SIGNATURE)
     if snapshot != (folder / MESSAGE).read_bytes():
         raise ValueError("Package set differs from signed manifest")
-    if args.action == "draft":
+    if args.action == "prerelease":
         if args.linux_only:
-            parser.error("Draft requires all platforms")
-        subprocess.run(
-            [
-                "gh",
-                "release",
-                "create",
-                f"v{version}",
-                "--repo",
-                REPO,
-                "--draft",
-                "--verify-tag",
-                "--title",
-                f"Ferron IDE {version}",
-                "--generate-notes",
-                *names(version, False),
-                MESSAGE,
-                SIGNATURE,
-            ],
-            cwd=folder,
-            check=True,
+            parser.error("Prerelease requires all platforms")
+        import preview
+
+        if version != "1.33.0-3":
+            parser.error("Unexpected prerelease version")
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        preview.publish(
+            REPO, f"v{version}", revision, "v1.33.0-2",
+            f"Ferron IDE {version} — предварительный выпуск",
+            (HERE.parent / "RELEASE-NOTES.md").read_text(),
+            [folder / name for name in [*names(version, False), MESSAGE, SIGNATURE]],
         )
 
 
