@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-31. See vendor/DEPENDENCIES.md.
+
 //! Implements a codec for ZMQ, providing a way to convert from a byte-oriented
 //! io device to a protocal comprised of [`Message`] frames. See [`FramedIo`]
 

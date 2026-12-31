@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/gpui", "vendor/agent-hub"]
+exclude = ["vendor/zed-reqwest", "vendor/gh-workflow", "vendor/gpui", "vendor/agent-hub"]
 members = [
     "crates/acp_thread",
     "crates/acp_tools",
@@ -610,7 +610,7 @@ flatbuffers = "25.12"
 fork = "0.4.0"
 futures = "0.3.34"
 futures-lite = "2"
-gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37f3c0575d379c218a9c455ee67585184e40d43f" }
+gh-workflow = { path = "vendor/gh-workflow" }
 globset = "0.4"
 handlebars = "4.3"
 hdrhistogram = { version = "7", default-features = false }
@@ -736,7 +736,7 @@ rand = { version = "0.9", default-features = false, features = ["std", "std_rng"
 rayon = "1.8"
 regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
-reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
+reqwest = { path = "vendor/zed-reqwest", default-features = false, features = [
     "http2",
     "macos-system-configuration",
     "rustls-tls-native-roots",
@@ -766,8 +766,7 @@ serde_json_lenient = { version = "0.2", features = [
 ] }
 serde_path_to_error = "0.1.17"
 serde_urlencoded = "0.7"
-serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
-serde_yaml_ng = "0.10"
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "2.0"
@@ -886,6 +885,8 @@ features = [
 ]
 
 [patch.crates-io]
+merge_derive = { path = "vendor/merge_derive" }
+env_logger = { path = "vendor/env_logger" }
 async-dispatcher = { path = "vendor/async-dispatcher" }
 zeromq = { path = "vendor/zeromq" }
 sqlx-sqlite = { path = "vendor/sqlx-sqlite" }

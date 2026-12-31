@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-31. See vendor/DEPENDENCIES.md.
+
 use crate::column::ColumnIndex;
 use crate::error::Error;
 use crate::ext::ustr::UStr;

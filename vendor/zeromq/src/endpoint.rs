@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-31. See vendor/DEPENDENCIES.md.
+
 mod error;
 mod host;
 mod transport;

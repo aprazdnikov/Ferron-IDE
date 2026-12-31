@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
+
 use anyhow::{Context as _, Ok, Result};
 use cosmic_text::{
     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
@@ -1188,9 +1190,7 @@ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb:
     db.with_face_data(id, |data, face_index| {
         use skrifa::raw::TableProvider;
         skrifa::FontRef::from_index(data, face_index)
-            .map(|face| {
-                face.colr().is_ok() || face.cbdt().is_ok() || face.sbix().is_ok()
-            })
+            .map(|face| face.colr().is_ok() || face.cbdt().is_ok() || face.sbix().is_ok())
             .unwrap_or(false)
     })
     .unwrap_or(false)

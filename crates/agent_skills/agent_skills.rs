@@ -470,14 +470,14 @@ fn extract_frontmatter(content: &str) -> Result<(SkillMetadata, &str)> {
     }
 
     // Try each candidate in order: slice content up through the candidate's
-    // terminator and ask `serde_yaml_ng` to parse it as a YAML stream. If the
+    // terminator and ask `serde_yaml` to parse it as a YAML stream. If the
     // first document deserializes into `SkillMetadata`, that candidate is the
     // real closer. Otherwise an earlier candidate may have cut the YAML in the
     // middle of a scalar / quoted string; try the next one.
     let mut last_error: Option<anyhow::Error> = None;
     for end in candidates {
         let prefix = &content[..end];
-        let mut docs = serde_yaml_ng::Deserializer::from_str(prefix);
+        let mut docs = serde_yaml::Deserializer::from_str(prefix);
         let Some(first_doc) = docs.next() else {
             continue;
         };
@@ -962,7 +962,7 @@ pub fn format_skill_file(
         description: description.to_string(),
         disable_model_invocation,
     };
-    let frontmatter = serde_yaml_ng::to_string(&metadata)
+    let frontmatter = serde_yaml::to_string(&metadata)
         .context("failed to serialize skill frontmatter as YAML")?;
 
     let mut content = String::with_capacity(frontmatter.len() + body.len() + 16);
@@ -2455,7 +2455,7 @@ description: A skill with no body content
 
     #[test]
     fn format_skill_file_escapes_yaml_specials_in_description() {
-        // serde_yaml_ng must quote/escape descriptions that contain YAML
+        // serde_yaml must quote/escape descriptions that contain YAML
         // specials so the file round-trips. If we ever swap formatters,
         // this test will catch a regression.
         let tricky = "contains: a colon, # a hash, and a \"quote\"";

@@ -1,3 +1,5 @@
+// Modified by the Ferron IDE project on 2026-12-31. See vendor/DEPENDENCIES.md.
+
 use std::sync::Arc;
 
 #[cfg(all(feature = "ipc-transport", any(target_family = "unix", windows)))]

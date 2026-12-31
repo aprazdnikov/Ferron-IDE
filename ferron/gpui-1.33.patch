@@ -1,3 +1,390 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab9f9748fa 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -65,7 +65,7 @@ dependencies = [
+  "futures-lite",
+  "futures-util",
+  "serde",
+- "zbus 5.19.0",
++ "zbus 5.19.2",
+ ]
+
+ [[package]]
+@@ -314,7 +314,7 @@ dependencies = [
+  "wayland-backend",
+  "wayland-client",
+  "wayland-protocols",
+- "zbus 5.19.0",
++ "zbus 5.19.2",
+ ]
+
+ [[package]]
+@@ -327,7 +327,7 @@ dependencies = [
+  "futures-util",
+  "getrandom 0.4.4",
+  "serde",
+- "zbus 6.6.0",
++ "zbus 6.10.0",
+ ]
+
+ [[package]]
+@@ -529,7 +529,7 @@ dependencies = [
+  "enumflags2",
+  "serde",
+  "static_assertions",
+- "zbus 5.19.0",
++ "zbus 5.19.2",
+  "zbus-lockstep",
+  "zbus-lockstep-macros",
+  "zbus_names",
+@@ -544,7 +544,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
+ dependencies = [
+  "atspi-common",
+  "serde",
+- "zbus 5.19.0",
++ "zbus 5.19.2",
+ ]
+
+ [[package]]
+@@ -1159,11 +1159,10 @@ dependencies = [
+ [[package]]
+ name = "cosmic-text"
+ version = "0.19.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
++source = "git+https://github.com/pop-os/cosmic-text?rev=59089955e1c8698c6b83b2e6ab6ebceff825ff96#59089955e1c8698c6b83b2e6ab6ebceff825ff96"
+ dependencies = [
+  "bitflags",
+- "fontdb 0.23.0",
++ "fontdb",
+  "harfrust 0.5.2",
+  "linebender_resource_handle",
+  "log",
+@@ -1848,20 +1847,6 @@ dependencies = [
+  "roxmltree",
+ ]
+
+-[[package]]
+-name = "fontdb"
+-version = "0.23.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905"
+-dependencies = [
+- "fontconfig-parser",
+- "log",
+- "memmap2",
+- "slotmap",
+- "tinyvec",
+- "ttf-parser",
+-]
+-
+ [[package]]
+ name = "fontdb"
+ version = "0.24.0"
+@@ -2228,6 +2213,7 @@ dependencies = [
+  "seahash",
+  "serde",
+  "serde_json",
++ "skrifa 0.44.0",
+  "slotmap",
+  "smallvec",
+  "smol",
+@@ -2239,7 +2225,6 @@ dependencies = [
+  "taffy",
+  "thiserror 2.0.21",
+  "tiny-skia-path",
+- "ttf-parser",
+  "unicode-segmentation",
+  "url",
+  "usvg",
+@@ -2504,9 +2489,9 @@ dependencies = [
+  "parking_lot",
+  "profiling",
+  "raw-window-handle",
++ "skrifa 0.44.0",
+  "smallvec",
+  "swash",
+- "ttf-parser",
+  "unicode-bidi",
+  "unicode-segmentation",
+  "web-sys",
+@@ -3605,7 +3590,7 @@ dependencies = [
+  "mac-notification-sys",
+  "serde",
+  "tauri-winrt-notification",
+- "zbus 6.6.0",
++ "zbus 6.10.0",
+ ]
+
+ [[package]]
+@@ -4112,7 +4097,7 @@ dependencies = [
+  "serde_bytes",
+  "sha2",
+  "subtle",
+- "zbus 6.6.0",
++ "zbus 6.10.0",
+  "zeroize",
+  "zgvariant",
+ ]
+@@ -5948,15 +5933,6 @@ dependencies = [
+  "once_cell",
+ ]
+
+-[[package]]
+-name = "ttf-parser"
+-version = "0.25.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+-dependencies = [
+- "core_maths",
+-]
+-
+ [[package]]
+ name = "tungstenite"
+ version = "0.28.0"
+@@ -6072,7 +6048,7 @@ dependencies = [
+  "base64",
+  "data-url",
+  "flate2",
+- "fontdb 0.24.0",
++ "fontdb",
+  "harfrust 0.12.0",
+  "imagesize",
+  "kurbo",
+@@ -7210,9 +7186,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus"
+-version = "5.19.0"
++version = "5.19.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
++checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+ dependencies = [
+  "async-broadcast",
+  "async-executor",
+@@ -7238,16 +7214,16 @@ dependencies = [
+  "uuid",
+  "windows-sys 0.61.2",
+  "winnow 1.0.5",
+- "zbus_macros 5.19.0",
++ "zbus_macros 5.19.2",
+  "zbus_names",
+  "zvariant",
+ ]
+
+ [[package]]
+ name = "zbus"
+-version = "6.6.0"
++version = "6.10.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
++checksum = "864b30029321e952c93213b115aa6d5f66380f0ae60d2b754acabcf5917cec74"
+ dependencies = [
+  "async-trait",
+  "bitflags",
+@@ -7256,19 +7232,19 @@ dependencies = [
+  "hex",
+  "libc",
+  "ordered-stream",
+- "rustix",
+  "serde",
+  "serde_repr",
+- "socket2",
+  "tokio",
+  "tracing",
+  "uds_windows",
+  "uuid",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
+  "winnow 1.0.5",
+- "zbus_macros 6.6.0",
++ "zbus_macros 6.11.1",
+  "zbus_utils",
+  "zcheapstr",
++ "zocket 0.2.3",
++ "zoter",
+  "zruntime",
+ ]
+
+@@ -7298,9 +7274,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus_macros"
+-version = "5.19.0"
++version = "5.19.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
++checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+ dependencies = [
+  "proc-macro-crate",
+  "proc-macro2",
+@@ -7313,9 +7289,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus_macros"
+-version = "6.6.0"
++version = "6.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26"
++checksum = "681247bdd0bae41f81cf1de7e53b4560b9d561fc9e40864ddab890b4f2cf1ba4"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -7336,9 +7312,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus_utils"
+-version = "6.2.0"
++version = "6.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6"
++checksum = "c5b2310dfa134c532b09cb7449ff9ffa9eae99b4bbfb405dc65d8a9e1dce0e9b"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -7561,18 +7537,49 @@ version = "1.0.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
++[[package]]
++name = "zocket"
++version = "0.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "23027b21d353bf1a7f8cad440bd361e40c1c408d240053e94aafb6fc44a45102"
++dependencies = [
++ "libc",
++ "windows-sys 0.101.0",
++]
++
++[[package]]
++name = "zocket"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291"
++dependencies = [
++ "libc",
++ "windows-sys 0.101.0",
++]
++
++[[package]]
++name = "zoter"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b726c9307cab4f40398255f35c4fcab7388ab2a842a1833cef0c33d25c7e35b8"
++dependencies = [
++ "libc",
++ "tracing",
++ "zocket 0.3.0",
++]
++
+ [[package]]
+ name = "zruntime"
+-version = "0.2.4"
++version = "0.3.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
++checksum = "e2cd8a3fd6e3ebdf7f59450972a15f22d86fb97c6e6b07b574f9c7391ec20e4f"
+ dependencies = [
+  "futures-core",
+  "futures-io",
+- "rustix",
+- "socket2",
++ "libc",
+  "tracing",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
++ "zocket 0.3.0",
+ ]
+
+ [[package]]
+@@ -7601,9 +7608,9 @@ dependencies = [
+
+ [[package]]
+ name = "zvariant"
+-version = "5.15.1"
++version = "5.15.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
++checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
+ dependencies = [
+  "endi",
+  "enumflags2",
+@@ -7629,9 +7636,9 @@ dependencies = [
+
+ [[package]]
+ name = "zvariant_utils"
+-version = "4.2.0"
++version = "4.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
++checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+index 3616a17d748b157fd84fcbe3d37b75c5d939da30..37da6ccd31f052577e37ef4be31cad58e75fb052 100644
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -1,3 +1,5 @@
++# Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
++
+ [package]
+ name = "gpui"
+ version = "0.2.2"
+@@ -92,7 +94,7 @@ refineable.workspace = true
+ scheduler.workspace = true
+ resvg.workspace = true
+ usvg.workspace = true
+-ttf-parser = "0.25"
++skrifa = "0.44"
+ schemars = { workspace = true, features = ["derive"] }
+ seahash = "4.1"
+ serde = { workspace = true, features = ["derive"] }
+diff --git a/crates/gpui/src/app/test_context.rs b/crates/gpui/src/app/test_context.rs
+index 2a48c82887d932ea6517152502a32b46ee8f391a..a12c1ecb2e2d142f63c67ff90da2bfd9c50f39ad 100644
+--- a/crates/gpui/src/app/test_context.rs
++++ b/crates/gpui/src/app/test_context.rs
+@@ -206,6 +206,15 @@ impl TestAppContext {
+         }
+     }
+
++    /// Install application assets before creating test windows so images and SVGs
++    /// resolve through the same source.
++    pub fn set_asset_source(&mut self, asset_source: impl crate::AssetSource) {
++        let asset_source: Arc<dyn crate::AssetSource> = Arc::new(asset_source);
++        let mut app = self.app.borrow_mut();
++        app.svg_renderer = crate::SvgRenderer::new(asset_source.clone());
++        app.asset_source = asset_source;
++    }
++
+     /// Disables accessibility for subsequently created test windows.
+     pub fn disable_accessibility(&mut self) {
+         self.update(|cx| cx.accessibility_force_disabled = true);
+diff --git a/crates/gpui/src/svg_renderer.rs b/crates/gpui/src/svg_renderer.rs
+index 7d81445cdde5a7151a5157932abfd1086ab3d6c9..a7c0919af96f93db941d03c04d1e1a793788f3e4 100644
+--- a/crates/gpui/src/svg_renderer.rs
++++ b/crates/gpui/src/svg_renderer.rs
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
++
+ use crate::{
+     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
+     swap_rgba_pa_to_bgra,
+@@ -44,9 +46,10 @@ fn is_emoji_presentation(c: char) -> bool {
+
+ fn font_has_char(db: &usvg::fontdb::Database, id: usvg::fontdb::ID, ch: char) -> bool {
+     db.with_face_data(id, |font_data, face_index| {
+-        ttf_parser::Face::parse(font_data, face_index)
++        use skrifa::MetadataProvider;
++        skrifa::FontRef::from_index(font_data, face_index)
+             .ok()
+-            .and_then(|face| face.glyph_index(ch))
++            .and_then(|face| face.charmap().map(ch))
+             .is_some()
+     })
+     .unwrap_or(false)
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
 index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7febfb408e 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
@@ -182,6 +569,459 @@ index 98ab00bbcaaa2f7f13511a2ee976c309ec5c62f3..797c572cb5f9bf86589e4de7278a2b29
  #[cfg(target_family = "wasm")]
  pub use gpui_web::WebBackendPreference;
 
+diff --git a/crates/gpui_web/examples/hello_web/Cargo.lock b/crates/gpui_web/examples/hello_web/Cargo.lock
+index 8dd6d72aa26152218a33d13906b4a6c91d4837ad..b3d61a46f320542509e4c391bcf70501e4136397 100644
+--- a/crates/gpui_web/examples/hello_web/Cargo.lock
++++ b/crates/gpui_web/examples/hello_web/Cargo.lock
+@@ -818,11 +818,10 @@ dependencies = [
+ [[package]]
+ name = "cosmic-text"
+ version = "0.19.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
++source = "git+https://github.com/pop-os/cosmic-text?rev=59089955e1c8698c6b83b2e6ab6ebceff825ff96#59089955e1c8698c6b83b2e6ab6ebceff825ff96"
+ dependencies = [
+  "bitflags",
+- "fontdb 0.23.0",
++ "fontdb",
+  "harfrust 0.5.2",
+  "linebender_resource_handle",
+  "log",
+@@ -1296,20 +1295,6 @@ dependencies = [
+  "roxmltree",
+ ]
+
+-[[package]]
+-name = "fontdb"
+-version = "0.23.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "457e789b3d1202543297a350643cf459f836cade38934e7a4cf6a39e7cde2905"
+-dependencies = [
+- "fontconfig-parser",
+- "log",
+- "memmap2",
+- "slotmap",
+- "tinyvec",
+- "ttf-parser",
+-]
+-
+ [[package]]
+ name = "fontdb"
+ version = "0.24.0"
+@@ -1615,6 +1600,7 @@ dependencies = [
+  "seahash",
+  "serde",
+  "serde_json",
++ "skrifa 0.44.0",
+  "slotmap",
+  "smallvec",
+  "spin 0.10.1",
+@@ -1623,7 +1609,6 @@ dependencies = [
+  "taffy",
+  "thiserror",
+  "tiny-skia-path",
+- "ttf-parser",
+  "unicode-segmentation",
+  "url",
+  "usvg",
+@@ -1856,9 +1841,9 @@ dependencies = [
+  "parking_lot",
+  "profiling",
+  "raw-window-handle",
++ "skrifa 0.44.0",
+  "smallvec",
+  "swash",
+- "ttf-parser",
+  "unicode-bidi",
+  "unicode-segmentation",
+  "web-sys",
+@@ -4498,7 +4483,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+ dependencies = [
+  "fastrand",
+- "getrandom 0.4.4",
++ "getrandom 0.3.4",
+  "once_cell",
+  "rustix",
+  "windows-sys 0.61.2",
+@@ -4737,15 +4722,6 @@ dependencies = [
+  "once_cell",
+ ]
+
+-[[package]]
+-name = "ttf-parser"
+-version = "0.25.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+-dependencies = [
+- "core_maths",
+-]
+-
+ [[package]]
+ name = "typenum"
+ version = "1.20.1"
+@@ -4832,7 +4808,7 @@ dependencies = [
+  "base64",
+  "data-url",
+  "flate2",
+- "fontdb 0.24.0",
++ "fontdb",
+  "harfrust 0.12.0",
+  "imagesize",
+  "kurbo",
+@@ -5808,9 +5784,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus"
+-version = "6.6.0"
++version = "6.10.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
++checksum = "864b30029321e952c93213b115aa6d5f66380f0ae60d2b754acabcf5917cec74"
+ dependencies = [
+  "async-trait",
+  "bitflags",
+@@ -5819,27 +5795,27 @@ dependencies = [
+  "hex",
+  "libc",
+  "ordered-stream",
+- "rustix",
+  "serde",
+  "serde_repr",
+- "socket2",
+  "tokio",
+  "tracing",
+  "uds_windows",
+  "uuid",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
+  "winnow 1.0.5",
+  "zbus_macros",
+  "zbus_utils",
+  "zcheapstr",
++ "zocket 0.2.3",
++ "zoter",
+  "zruntime",
+ ]
+
+ [[package]]
+ name = "zbus_macros"
+-version = "6.6.0"
++version = "6.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f6101224e3a5ff01f23f19510837e30aae926060869781b79f7b230203420c26"
++checksum = "681247bdd0bae41f81cf1de7e53b4560b9d561fc9e40864ddab890b4f2cf1ba4"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -5849,9 +5825,9 @@ dependencies = [
+
+ [[package]]
+ name = "zbus_utils"
+-version = "6.2.0"
++version = "6.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b180774785a9d3ae6695dbf0d0baac91eb4facef62f7be0007d3e3965d86fc6"
++checksum = "c5b2310dfa134c532b09cb7449ff9ffa9eae99b4bbfb405dc65d8a9e1dce0e9b"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -6049,18 +6025,49 @@ version = "1.0.23"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
++[[package]]
++name = "zocket"
++version = "0.2.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "23027b21d353bf1a7f8cad440bd361e40c1c408d240053e94aafb6fc44a45102"
++dependencies = [
++ "libc",
++ "windows-sys 0.101.0",
++]
++
++[[package]]
++name = "zocket"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291"
++dependencies = [
++ "libc",
++ "windows-sys 0.101.0",
++]
++
++[[package]]
++name = "zoter"
++version = "0.3.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b726c9307cab4f40398255f35c4fcab7388ab2a842a1833cef0c33d25c7e35b8"
++dependencies = [
++ "libc",
++ "tracing",
++ "zocket 0.3.0",
++]
++
+ [[package]]
+ name = "zruntime"
+-version = "0.2.4"
++version = "0.3.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
++checksum = "e2cd8a3fd6e3ebdf7f59450972a15f22d86fb97c6e6b07b574f9c7391ec20e4f"
+ dependencies = [
+  "futures-core",
+  "futures-io",
+- "rustix",
+- "socket2",
++ "libc",
+  "tracing",
+- "windows-sys 0.61.2",
++ "windows-sys 0.101.0",
++ "zocket 0.3.0",
+ ]
+
+ [[package]]
+diff --git a/crates/gpui_wgpu/Cargo.toml b/crates/gpui_wgpu/Cargo.toml
+index 000c49d9a56d60610c09bc854f1c75789b3fe136..c759cde91b96d73ebc15948fe6c6c10841b3dd5e 100644
+--- a/crates/gpui_wgpu/Cargo.toml
++++ b/crates/gpui_wgpu/Cargo.toml
+@@ -1,3 +1,5 @@
++# Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
++
+ [package]
+ name = "gpui_wgpu"
+ version = "0.1.0"
+@@ -22,7 +24,7 @@ test-support = ["gpui/test-support", "dep:image"]
+ gpui.workspace = true
+ anyhow.workspace = true
+ bytemuck.workspace = true
+-cosmic-text = "0.19.0"
++cosmic-text = { git = "https://github.com/pop-os/cosmic-text", rev = "59089955e1c8698c6b83b2e6ab6ebceff825ff96" }
+ etagere.workspace = true
+ itertools.workspace = true
+ image = { workspace = true, optional = true }
+@@ -32,7 +34,7 @@ profiling.workspace = true
+ raw-window-handle.workspace = true
+ smallvec.workspace = true
+ swash.workspace = true
+-ttf-parser = "0.25"
++skrifa = "0.44"
+ unicode-bidi.workspace = true
+ unicode-segmentation.workspace = true
+ gpui_util.workspace = true
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index cbd64756664f1a283c73011b310d0a8082be33e1..c1d8189fe316e105ff675f5a64e4b95b7a52027d 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -1,3 +1,5 @@
++// Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
++
+ use anyhow::{Context as _, Ok, Result};
+ use cosmic_text::{
+     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
+@@ -739,6 +741,7 @@ impl CosmicTextSystemState {
+             &attrs_list,
+             cosmic_text::Shaping::Advanced,
+             4,
++            cosmic_text::Direction::Auto,
+         );
+         let mut layout_lines = Vec::with_capacity(1);
+         line.layout_to_buffer(
+@@ -1185,11 +1188,9 @@ fn face_info_into_properties(
+
+ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> bool {
+     db.with_face_data(id, |data, face_index| {
+-        ttf_parser::Face::parse(data, face_index)
+-            .map(|face| {
+-                let tables = face.tables();
+-                tables.colr.is_some() || tables.cbdt.is_some() || tables.sbix.is_some()
+-            })
++        use skrifa::raw::TableProvider;
++        skrifa::FontRef::from_index(data, face_index)
++            .map(|face| face.colr().is_ok() || face.cbdt().is_ok() || face.sbix().is_ok())
+             .unwrap_or(false)
+     })
+     .unwrap_or(false)
+diff --git a/crates/gpui_wgpu/src/wgpu_context.rs b/crates/gpui_wgpu/src/wgpu_context.rs
+index b78fab5181f685b52df205d277984a170a6bbff2..456cd1583bba1a8aea790735a6a6b0a7259ffa56 100644
+--- a/crates/gpui_wgpu/src/wgpu_context.rs
++++ b/crates/gpui_wgpu/src/wgpu_context.rs
+@@ -136,7 +136,7 @@ impl WgpuContext {
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
++        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
+     }
+
+     #[cfg(not(target_family = "wasm"))]
+@@ -146,16 +146,17 @@ impl WgpuContext {
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
++        Self::new_with_options(instance, surface, config, compositor_gpu, true, false)
+     }
+
+     #[cfg(not(target_family = "wasm"))]
+-    fn new_with_options(
++    pub(crate) fn new_with_options(
+         instance: wgpu::Instance,
+         surface: &wgpu::Surface<'_>,
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<CompositorGpuHint>,
+         reject_software: bool,
++        is_x11: bool,
+     ) -> anyhow::Result<Self> {
+         let device_id_filter = Self::device_id_filter();
+
+@@ -169,6 +170,7 @@ impl WgpuContext {
+                 config,
+                 compositor_gpu.as_ref(),
+                 reject_software,
++                is_x11,
+             ))?;
+
+         Ok(Self::from_native_adapter_and_device(
+@@ -213,7 +215,7 @@ impl WgpuContext {
+         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
+             gpui::block_on(async {
+                 let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+-                Self::sort_adapters(&mut adapters, device_id_filter, None);
++                Self::sort_adapters(&mut adapters, device_id_filter, None, false);
+
+                 for adapter in adapters {
+                     let adapter_info = adapter.get_info();
+@@ -527,6 +529,7 @@ impl WgpuContext {
+         config: &WgpuSurfaceConfig,
+         compositor_gpu: Option<&CompositorGpuHint>,
+         reject_software: bool,
++        is_x11: bool,
+     ) -> anyhow::Result<(
+         wgpu::Adapter,
+         wgpu::Device,
+@@ -544,7 +547,7 @@ impl WgpuContext {
+             log::info!("ZED_DEVICE_ID filter: {:#06x}", device_id);
+         }
+
+-        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
++        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu, is_x11);
+
+         // Log all available adapters (in sorted order)
+         log::info!("Found {} GPU adapter(s):", adapters.len());
+@@ -616,7 +619,12 @@ impl WgpuContext {
+         adapters: &mut [wgpu::Adapter],
+         device_id_filter: Option<u32>,
+         compositor_gpu: Option<&CompositorGpuHint>,
++        is_x11: bool,
+     ) {
++        let has_gl = is_x11
++            && adapters
++                .iter()
++                .any(|adapter| adapter.get_info().backend == wgpu::Backend::Gl);
+         adapters.sort_by_key(|adapter| {
+             let info = adapter.get_info();
+             // Backends like OpenGL report device=0 for all adapters, so
+@@ -643,10 +651,13 @@ impl WgpuContext {
+                 wgpu::DeviceType::VirtualGpu => 3,
+                 wgpu::DeviceType::Cpu => 4,
+             };
+-            let backend_priority: u8 = match info.backend {
+-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+-                _ => 1,
+-            };
++            let backend_priority = backend_priority(
++                info.backend,
++                info.device_type,
++                &info.driver,
++                &info.driver_info,
++                has_gl,
++            );
+
+             (
+                 user_override,
+@@ -791,10 +802,58 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
+     u32::from_str_radix(id, 16).context("parsing PCI ID as hex")
+ }
+
++#[cfg(not(target_family = "wasm"))]
++fn backend_priority(
++    backend: wgpu::Backend,
++    device_type: wgpu::DeviceType,
++    driver: &str,
++    driver_info: &str,
++    x11_with_gl: bool,
++) -> u8 {
++    match backend {
++        // This llvmpipe version configures X11 surfaces successfully but presents black frames.
++        wgpu::Backend::Vulkan
++            if x11_with_gl
++                && device_type == wgpu::DeviceType::Cpu
++                && driver == "llvmpipe"
++                && driver_info
++                    .strip_prefix("Mesa 23.2.1")
++                    .is_some_and(|suffix| suffix.starts_with(['-', ' ']))
++                && driver_info.contains("(LLVM 15.") =>
++        {
++            2
++        }
++        wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
++        _ => 1,
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::{DeviceErrorState, parse_pci_id};
+
++    #[test]
++    fn x11_prefers_gl_only_for_affected_llvmpipe() {
++        use super::backend_priority;
++        use wgpu::{
++            Backend::{Gl, Vulkan},
++            DeviceType::{Cpu, IntegratedGpu},
++        };
++        let affected = "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)";
++        let gl = backend_priority(Gl, Cpu, "llvmpipe", affected, true);
++        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, true) > gl);
++        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, false) < gl);
++        assert!(backend_priority(Vulkan, IntegratedGpu, "llvmpipe", affected, true) < gl);
++        assert!(backend_priority(Vulkan, Cpu, "other", affected, true) < gl);
++        for version in [
++            "Mesa 23.2.10 (LLVM 15.0.7)",
++            "Mesa 24.0.0 (LLVM 15.0.7)",
++            "Mesa 23.2.1 (LLVM 16.0.0)",
++        ] {
++            assert!(backend_priority(Vulkan, Cpu, "llvmpipe", version, true) < gl);
++        }
++    }
++
+     #[test]
+     fn device_errors_are_observed_independently() {
+         let errors = DeviceErrorState::default();
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index e2adb8509001514583e65b570a2d6ba00196c967..3590318128d44a7e7cc427a8d6533abd656755ef 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -340,11 +340,17 @@ impl WgpuRenderer {
+                 context.check_compatible_with_surface(&surface)?;
+                 context
+             }
+-            None => ctx_ref.insert(WgpuContext::new(
++            None => ctx_ref.insert(WgpuContext::new_with_options(
+                 instance,
+                 &surface,
+                 &config,
+                 compositor_gpu,
++                false,
++                matches!(
++                    window_handle.as_raw(),
++                    raw_window_handle::RawWindowHandle::Xcb(_)
++                        | raw_window_handle::RawWindowHandle::Xlib(_)
++                ),
+             )?),
+         };
+
 diff --git a/crates/gpui_windows/src/util.rs b/crates/gpui_windows/src/util.rs
 index 10e9034ffc7300aadf977849a86e0067823d8d18..35610e073baac18fc873b75c4638a2cb86086eef 100644
 --- a/crates/gpui_windows/src/util.rs
@@ -268,183 +1108,3 @@ index dbbb1ae01e4e5a6b7ee22705e634ce9c45f06ae9..1d8ef0ce7dc9007cf1b405753370c9ef
              client: HttpClientWithProxy {
                  client: Arc::new(Self {
                      handler: Mutex::new(Some(Arc::new(move |req| Box::pin(handler(req))))),
-diff --git a/crates/gpui/src/app/test_context.rs b/crates/gpui/src/app/test_context.rs
-index 2a48c828..a12c1ecb 100644
---- a/crates/gpui/src/app/test_context.rs
-+++ b/crates/gpui/src/app/test_context.rs
-@@ -206,6 +206,15 @@ impl TestAppContext {
-         }
-     }
-
-+    /// Install application assets before creating test windows so images and SVGs
-+    /// resolve through the same source.
-+    pub fn set_asset_source(&mut self, asset_source: impl crate::AssetSource) {
-+        let asset_source: Arc<dyn crate::AssetSource> = Arc::new(asset_source);
-+        let mut app = self.app.borrow_mut();
-+        app.svg_renderer = crate::SvgRenderer::new(asset_source.clone());
-+        app.asset_source = asset_source;
-+    }
-+
-     /// Disables accessibility for subsequently created test windows.
-     pub fn disable_accessibility(&mut self) {
-         self.update(|cx| cx.accessibility_force_disabled = true);
-diff --git a/crates/gpui_wgpu/src/wgpu_context.rs b/crates/gpui_wgpu/src/wgpu_context.rs
-index b78fab51..456cd158 100644
---- a/crates/gpui_wgpu/src/wgpu_context.rs
-+++ b/crates/gpui_wgpu/src/wgpu_context.rs
-@@ -137,5 +137,5 @@ impl WgpuContext {
-         compositor_gpu: Option<CompositorGpuHint>,
-     ) -> anyhow::Result<Self> {
--        Self::new_with_options(instance, surface, config, compositor_gpu, false)
-+        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
-     }
-
-@@ -147,9 +147,9 @@ impl WgpuContext {
-         compositor_gpu: Option<CompositorGpuHint>,
-     ) -> anyhow::Result<Self> {
--        Self::new_with_options(instance, surface, config, compositor_gpu, true)
-+        Self::new_with_options(instance, surface, config, compositor_gpu, true, false)
-     }
-
-     #[cfg(not(target_family = "wasm"))]
--    fn new_with_options(
-+    pub(crate) fn new_with_options(
-         instance: wgpu::Instance,
-         surface: &wgpu::Surface<'_>,
-@@ -157,4 +157,5 @@ impl WgpuContext {
-         compositor_gpu: Option<CompositorGpuHint>,
-         reject_software: bool,
-+        is_x11: bool,
-     ) -> anyhow::Result<Self> {
-         let device_id_filter = Self::device_id_filter();
-@@ -170,4 +171,5 @@ impl WgpuContext {
-                 compositor_gpu.as_ref(),
-                 reject_software,
-+                is_x11,
-             ))?;
-
-@@ -214,5 +216,5 @@ impl WgpuContext {
-             gpui::block_on(async {
-                 let mut adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
--                Self::sort_adapters(&mut adapters, device_id_filter, None);
-+                Self::sort_adapters(&mut adapters, device_id_filter, None, false);
-
-                 for adapter in adapters {
-@@ -528,4 +530,5 @@ impl WgpuContext {
-         compositor_gpu: Option<&CompositorGpuHint>,
-         reject_software: bool,
-+        is_x11: bool,
-     ) -> anyhow::Result<(
-         wgpu::Adapter,
-@@ -545,5 +548,5 @@ impl WgpuContext {
-         }
-
--        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu);
-+        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu, is_x11);
-
-         // Log all available adapters (in sorted order)
-@@ -617,5 +620,10 @@ impl WgpuContext {
-         device_id_filter: Option<u32>,
-         compositor_gpu: Option<&CompositorGpuHint>,
-+        is_x11: bool,
-     ) {
-+        let has_gl = is_x11
-+            && adapters
-+                .iter()
-+                .any(|adapter| adapter.get_info().backend == wgpu::Backend::Gl);
-         adapters.sort_by_key(|adapter| {
-             let info = adapter.get_info();
-@@ -644,8 +652,11 @@ impl WgpuContext {
-                 wgpu::DeviceType::Cpu => 4,
-             };
--            let backend_priority: u8 = match info.backend {
--                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
--                _ => 1,
--            };
-+            let backend_priority = backend_priority(
-+                info.backend,
-+                info.device_type,
-+                &info.driver,
-+                &info.driver_info,
-+                has_gl,
-+            );
-
-             (
-@@ -792,8 +803,56 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
- }
-
-+#[cfg(not(target_family = "wasm"))]
-+fn backend_priority(
-+    backend: wgpu::Backend,
-+    device_type: wgpu::DeviceType,
-+    driver: &str,
-+    driver_info: &str,
-+    x11_with_gl: bool,
-+) -> u8 {
-+    match backend {
-+        // This llvmpipe version configures X11 surfaces successfully but presents black frames.
-+        wgpu::Backend::Vulkan
-+            if x11_with_gl
-+                && device_type == wgpu::DeviceType::Cpu
-+                && driver == "llvmpipe"
-+                && driver_info
-+                    .strip_prefix("Mesa 23.2.1")
-+                    .is_some_and(|suffix| suffix.starts_with(['-', ' ']))
-+                && driver_info.contains("(LLVM 15.") =>
-+        {
-+            2
-+        }
-+        wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-+        _ => 1,
-+    }
-+}
-+
- #[cfg(test)]
- mod tests {
-     use super::{DeviceErrorState, parse_pci_id};
-
-+    #[test]
-+    fn x11_prefers_gl_only_for_affected_llvmpipe() {
-+        use super::backend_priority;
-+        use wgpu::{
-+            Backend::{Gl, Vulkan},
-+            DeviceType::{Cpu, IntegratedGpu},
-+        };
-+        let affected = "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)";
-+        let gl = backend_priority(Gl, Cpu, "llvmpipe", affected, true);
-+        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, true) > gl);
-+        assert!(backend_priority(Vulkan, Cpu, "llvmpipe", affected, false) < gl);
-+        assert!(backend_priority(Vulkan, IntegratedGpu, "llvmpipe", affected, true) < gl);
-+        assert!(backend_priority(Vulkan, Cpu, "other", affected, true) < gl);
-+        for version in [
-+            "Mesa 23.2.10 (LLVM 15.0.7)",
-+            "Mesa 24.0.0 (LLVM 15.0.7)",
-+            "Mesa 23.2.1 (LLVM 16.0.0)",
-+        ] {
-+            assert!(backend_priority(Vulkan, Cpu, "llvmpipe", version, true) < gl);
-+        }
-+    }
-+
-     #[test]
-     fn device_errors_are_observed_independently() {
-diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index e2adb850..35903181 100644
---- a/crates/gpui_wgpu/src/wgpu_renderer.rs
-+++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -341,9 +341,15 @@ impl WgpuRenderer {
-                 context
-             }
--            None => ctx_ref.insert(WgpuContext::new(
-+            None => ctx_ref.insert(WgpuContext::new_with_options(
-                 instance,
-                 &surface,
-                 &config,
-                 compositor_gpu,
-+                false,
-+                matches!(
-+                    window_handle.as_raw(),
-+                    raw_window_handle::RawWindowHandle::Xcb(_)
-+                        | raw_window_handle::RawWindowHandle::Xlib(_)
-+                ),
-             )?),
-         };
