@@ -20,6 +20,7 @@
     "vscode-languageserver-protocol": "3.17.5"
   },
   "overrides": {
+    "node-html-parser": "9.1.0",
     "vscode-languageserver": "9.0.1"
   }
 }
