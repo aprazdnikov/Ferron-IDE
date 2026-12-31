@@ -868,7 +868,7 @@ FER-31 использует временный HOME и программный р
     export GIT_INDEX_FILE="$scratch/index"
     git read-tree 72729192efec27c9f1072f5fba3c272dc38ee2fa
     git apply --cached "$FERRON_ROOT/ferron/gpui-1.33.patch"
-    test "$(git write-tree)" = 67496518eb7d1fe1ca23b98f1cf6bc758f23795a
+    test "$(git write-tree)" = 5cb9661240098c4643fb013c6318258aa93b476c
 )
 ```
 
