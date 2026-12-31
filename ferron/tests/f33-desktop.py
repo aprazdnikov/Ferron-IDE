@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,33 @@ from f72_isolation import markers, verify_sessions
 
 linux = sys.platform == "linux"
 windows = sys.platform == "win32"
+
+
+def dap_progress(directory):
+    stages = set()
+    for path in directory.glob("debugpy.adapter-*.log"):
+        text = path.read_text(errors="replace")
+        for marker in re.finditer(r"Client\[1\] (?:<--|-->) (?=\{)", text):
+            try:
+                message, _ = json.JSONDecoder().raw_decode(text, marker.end())
+            except json.JSONDecodeError:
+                continue  # The adapter may still be writing this record.
+            kind = message.get("type")
+            body = message.get("body") or {}
+            if kind == "event" and message.get("event") == "stopped":
+                if body.get("reason") == "breakpoint":
+                    stages.add("breakpoint")
+            if kind == "response" and message.get("success"):
+                frames = body.get("stackFrames") or []
+                if message.get("command") == "stackTrace" and frames:
+                    frame = frames[0]
+                    if frame.get("line") == 4 and Path(
+                        frame.get("source", {}).get("path", "")
+                    ).name == "probe.py":
+                        stages.add("probe:4")
+            if kind == "request" and message.get("command") == "continue":
+                stages.add("continue")
+    return stages
 
 
 def keys(*names):
@@ -165,6 +193,9 @@ def main():
     if not linux:
         subprocess.run([sdk, "-m", "pip", "install", "debugpy==1.8.22"], check=True)
     adapter = next((project / ".venv").rglob("debugpy/adapter"))
+    if sys.platform == "darwin":
+        traces = tempfile.TemporaryDirectory(dir=home)
+        env["DEBUGPY_LOG_DIR"] = traces.name
     settings = {
         "base_keymap": "JetBrains",
         "auto_update": False,
@@ -298,8 +329,20 @@ def main():
                     time.sleep(1)
                     keys("Return" if linux else "enter")
                     ready = project / "ready"
+                    deadline = time.monotonic() + 45
                     wait_for(ready.exists, "debuggee launch", 45)
-                    time.sleep(2)
+                    if sys.platform == "darwin":
+                        # ready precedes the breakpoint. Wait for the editor to
+                        # inspect the paused frame before sending a shortcut.
+                        wait_for(
+                            lambda: {"breakpoint", "probe:4"}
+                            <= dap_progress(Path(traces.name)),
+                            "breakpoint and stack trace",
+                            deadline - time.monotonic(),
+                        )
+                        print("DAP breakpoint probe.py:4", flush=True)
+                    else:
+                        time.sleep(2)
                     done = project / "done"
                     if Path("/screens").is_dir():
                         shutil.copyfile("/tmp/Xvfb_screen0", "/screens/stopped")
@@ -312,9 +355,17 @@ def main():
                         app.activateWithOptions_(
                             AppKit.NSApplicationActivateIgnoringOtherApps
                         )
-                        time.sleep(1)
+                        wait_for(
+                            lambda: AppKit.NSWorkspace.sharedWorkspace()
+                            .frontmostApplication()
+                            .processIdentifier()
+                            == process.pid,
+                            "Ferron foreground before continue",
+                        )
                     keys("ctrl", "shift", "g")
                     wait_for(done.exists, "continue", 20)
+                    if sys.platform == "darwin":
+                        assert "continue" in dap_progress(Path(traces.name))
                     assert done.read_text() == "42|" + str(sdk), done.read_text()
                     pid = int(ready.read_text())
                     if linux:
@@ -367,6 +418,7 @@ def main():
                     if sys.platform == "darwin":
                         import Quartz
 
+                        print("DAP stages", sorted(dap_progress(Path(traces.name))))
                         log = Path.home() / "Library/Logs/Ferron/Ferron.log"
                         if log.exists():
                             for line in log.read_text(errors="replace").splitlines()[
@@ -393,6 +445,8 @@ def main():
                         process.terminate()
         finally:
             neighbor.terminate()
+            if sys.platform == "darwin":
+                traces.cleanup()
     verify_sessions(profile_home, project, sibling)
     with subprocess.Popen([editor], env=env) as process:
         try:

@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [ci/g18-check, ferron/f7-release, ferron/fer33-native]
+    branches: [ci/g18-check, ci/g18-complete, ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**", "Cargo.lock", "Cargo.toml", "vendor/**"]
     tags: ['v*.*.*-*']
 
@@ -92,6 +92,10 @@ jobs:
         with:
           platform: ${{ matrix.os }}
           pin: ${{ vars.FERRON_HUB_PUBLIC_KEY_HEX }}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        if: runner.os == 'macOS'
+        with:
+          python-version: "3.13"
       - uses: ./.github/actions/ferron-desktop
       - name: Record accepted build
         shell: bash

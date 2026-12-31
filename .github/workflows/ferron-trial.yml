@@ -1,7 +1,7 @@
 name: Ferron disposable native acceptance
 on:
   push:
-    branches: [ci/g18-check, g17/integration]
+    branches: [ci/g18-check, ci/g18-complete, g17/integration]
 
 permissions:
   contents: read

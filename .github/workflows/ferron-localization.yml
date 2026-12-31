@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [ci/g18-check, g17/integration, ferron/f2-localization, ferron/f3-workspace, main]
+    branches: [ci/g18-check, ci/g18-complete, g17/integration, ferron/f2-localization, ferron/f3-workspace, main]
 
 
 permissions:

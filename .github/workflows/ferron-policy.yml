@@ -2,7 +2,7 @@ name: Ferron dependency policy
 on:
   pull_request:
   push:
-    branches: [main, ci/g18-check]
+    branches: [main, ci/g18-check, ci/g18-complete]
   workflow_dispatch:
 permissions:
   contents: read
