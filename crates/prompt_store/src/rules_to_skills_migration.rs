@@ -621,8 +621,8 @@ mod tests {
 
     #[gpui::test]
     async fn migrates_a_saved_v1_rule_from_an_existing_library(cx: &mut TestAppContext) {
+        use crate::LegacyPromptCodec;
         use crate::{PromptIdV1, PromptMetadataV1};
-        use heed::types::SerdeBincode;
 
         let directory = tempfile::tempdir().unwrap();
         let env = unsafe {
@@ -633,13 +633,13 @@ mod tests {
         .unwrap();
         let mut txn = env.write_txn().unwrap();
         let metadata = env
-            .create_database::<SerdeBincode<PromptIdV1>, SerdeBincode<PromptMetadataV1>>(
+            .create_database::<LegacyPromptCodec<PromptIdV1>, LegacyPromptCodec<PromptMetadataV1>>(
                 &mut txn,
                 Some("metadata"),
             )
             .unwrap();
         let bodies = env
-            .create_database::<SerdeBincode<PromptIdV1>, SerdeBincode<String>>(
+            .create_database::<LegacyPromptCodec<PromptIdV1>, LegacyPromptCodec<String>>(
                 &mut txn,
                 Some("bodies"),
             )

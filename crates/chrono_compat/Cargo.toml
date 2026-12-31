@@ -1,0 +1,22 @@
+[package]
+name = "chrono"
+version = "0.4.45"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "chrono.rs"
+
+[dependencies]
+sad-chrono = { version = "0.5.2", default-features = false }
+
+[features]
+default = ["sad-chrono/default"]
+alloc = ["sad-chrono/alloc"]
+std = ["sad-chrono/std"]
+clock = ["sad-chrono/clock"]
+now = ["sad-chrono/now"]
+serde = ["sad-chrono/serde"]
+wasmbind = ["sad-chrono/wasmbind"]
+oldtime = ["sad-chrono/oldtime"]

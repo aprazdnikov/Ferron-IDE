@@ -8,7 +8,7 @@ use collections::HashMap;
 use gpui::{AppContext, SharedString, Task};
 use heed::{
     Database, RoTxn,
-    types::{SerdeBincode, SerdeJson, Str},
+    types::{SerdeJson, Str},
 };
 pub use prompts::*;
 
@@ -223,7 +223,7 @@ impl PromptStore {
     ) -> Result<()> {
         let mut txn = env.write_txn()?;
         let Some(bodies_v1_db) = env
-            .open_database::<SerdeBincode<PromptIdV1>, SerdeBincode<String>>(
+            .open_database::<LegacyPromptCodec<PromptIdV1>, LegacyPromptCodec<String>>(
                 &txn,
                 Some("bodies"),
             )?
@@ -235,7 +235,7 @@ impl PromptStore {
             .collect::<heed::Result<HashMap<_, _>>>()?;
 
         let Some(metadata_v1_db) = env
-            .open_database::<SerdeBincode<PromptIdV1>, SerdeBincode<PromptMetadataV1>>(
+            .open_database::<LegacyPromptCodec<PromptIdV1>, LegacyPromptCodec<PromptMetadataV1>>(
                 &txn,
                 Some("metadata"),
             )?
@@ -365,4 +365,57 @@ mod tests {
             "Built-in prompt should always be in cache"
         );
     }
+}
+
+// V1 LMDB keys and values used bincode 1.3's fixed-width little-endian defaults.
+struct LegacyPromptCodec<T>(std::marker::PhantomData<T>);
+
+impl<'a, T: Serialize + 'a> heed::BytesEncode<'a> for LegacyPromptCodec<T> {
+    type EItem = T;
+
+    fn bytes_encode(item: &'a T) -> Result<std::borrow::Cow<'a, [u8]>, heed::BoxedError> {
+        Ok(bincode::serde::encode_to_vec(item, bincode::config::legacy())?.into())
+    }
+}
+
+impl<'a, T: serde::de::DeserializeOwned + 'a> heed::BytesDecode<'a> for LegacyPromptCodec<T> {
+    type DItem = T;
+
+    fn bytes_decode(bytes: &'a [u8]) -> Result<T, heed::BoxedError> {
+        let (item, _) = bincode::serde::decode_from_slice(bytes, bincode::config::legacy())?;
+        Ok(item)
+    }
+}
+
+#[test]
+fn legacy_prompt_bytes_preserve_utc_nanoseconds() -> Result<()> {
+    use heed::{BytesDecode, BytesEncode};
+
+    let key = b"\x10\0\0\0\0\0\0\0\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f";
+    let mut bytes = key.to_vec();
+    bytes.extend_from_slice(
+        b"\x01\x03\0\0\0\0\0\0\0Old\x01\x1e\0\0\0\0\0\0\x002024-02-29T23:59:59.123456789Z",
+    );
+    let metadata = LegacyPromptCodec::<PromptMetadataV1>::bytes_decode(&bytes)
+        .map_err(anyhow::Error::from_boxed)?;
+    assert_eq!(metadata.title.as_deref(), Some("Old"));
+    assert!(metadata.default);
+    assert_eq!(
+        metadata.saved_at,
+        "2024-03-01T06:59:59.123456789+07:00".parse::<DateTime<Utc>>()?
+    );
+    assert_eq!(
+        LegacyPromptCodec::<PromptIdV1>::bytes_encode(&metadata.id)
+            .map_err(anyhow::Error::from_boxed)?
+            .as_ref(),
+        key
+    );
+    assert_eq!(
+        LegacyPromptCodec::<PromptMetadataV1>::bytes_encode(&metadata)
+            .map_err(anyhow::Error::from_boxed)?
+            .as_ref(),
+        bytes
+    );
+    assert!(LegacyPromptCodec::<PromptMetadataV1>::bytes_decode(key).is_err());
+    Ok(())
 }

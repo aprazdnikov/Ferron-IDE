@@ -1,0 +1,64 @@
+sad-chrono
+Copyright 2026 Sadco Security Team
+
+This project is a maintained fork of the chrono crate, kept API-compatible
+with the chrono 0.4 line and carrying security and robustness fixes.
+
+Original chrono Crate
+=====================
+Copyright (c) 2014--2026, Kang Seonghoon and contributors
+
+The original chrono crate was developed by the chronotope project:
+https://github.com/chronotope/chrono
+
+chrono is dual-licensed under the MIT License and the Apache License,
+Version 2.0. sad-chrono is distributed under the same terms; see
+LICENSE.txt for both license texts.
+
+Modifications
+=============
+This fork includes the following changes relative to chrono 0.4.45:
+
+- Unreleased upstream fixes from chrono's main branch, including time
+  zone data hardening (TZif local time lookup overflow, Android and
+  OpenHarmony tzdata index bounds) and panic and correctness fixes in
+  date construction and offset formatting
+- Pending upstream fixes for chrono#1802: checked arithmetic for TZif
+  data block lengths, and a saturating, non-panicking
+  From<SystemTime> for DateTime<Utc>
+- Security and robustness fixes by the Sadco Security Team: bounds checks
+  on local time type UTC offsets (±23:59:59) in TZif and POSIX TZ
+  strings, regular-file and 1 MiB size checks when loading TZif files,
+  and an overflow fix at the earliest representable SystemTime in
+  From<SystemTime> for DateTime<Utc>
+- The crate is published as `sad-chrono` (library `sad_chrono`)
+
+In `sad-chrono` 0.5.0, the following additional modifications were made:
+
+- Ported `rkyv` support to `rkyv` 0.8 from upstream PR chrono#1779 by
+  Yuriy Yarosh (closed unmerged upstream), updated to `rkyv` 0.8.18
+- Updated `windows-link` to 0.100 (with regenerated Windows bindings) and
+  `defmt` to 1.2, and raised the MSRV to Rust 1.85.0
+- Security and robustness fixes by the Sadco Security Team: semantic
+  invariant validation whenever any `rkyv*` feature is enabled,
+  file-length allocation bounds for Android/OpenHarmony `tzdata`, and
+  saturating `From<DateTime<Tz>> for SystemTime` conversion
+
+In `sad-chrono` 0.5.1, the following additional modifications were made:
+
+- Security and robustness fixes by the Sadco Security Team: 1 MiB index
+  and entry allocation caps and regular-file guard (`is_file()`) for
+  Android/OpenHarmony `tzdata` (ported from `0.4.47`), non-blocking
+  (`O_NONBLOCK`) open (with non-regular files rejected by the post-open
+  `is_file()` check, already present for `TZ` and added here for
+  `tzdata`) for TZif (`TZ`, `/etc/localtime`, and system fallbacks) and
+  `tzdata` files on the Unix targets listed in CHANGELOG.md (other Unix
+  targets still verify `is_file()` before and after opening without
+  `O_NONBLOCK`), and `[TimeDelta::MIN, TimeDelta::MAX]` range enforcement
+  in `TimeDelta::checked_mul`
+
+The upstream fixes listed above were written by their upstream authors;
+see CHANGELOG.md for attribution of each change. The packaging changes
+and the Sadco Security Team fixes listed above were developed by the
+Sadco Security Team with assistance from AI coding tools (Anthropic
+Claude, Google Gemini).

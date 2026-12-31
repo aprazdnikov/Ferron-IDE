@@ -1,3 +1,5 @@
+# Modified by the Ferron IDE project on 2026-12-31 under Apache-2.0.
+
 [package]
 name = "gpui"
 version = "0.2.2"
@@ -92,7 +94,7 @@ refineable.workspace = true
 scheduler.workspace = true
 resvg.workspace = true
 usvg.workspace = true
-ttf-parser = "0.25"
+skrifa = "0.44"
 schemars = { workspace = true, features = ["derive"] }
 seahash = "4.1"
 serde = { workspace = true, features = ["derive"] }

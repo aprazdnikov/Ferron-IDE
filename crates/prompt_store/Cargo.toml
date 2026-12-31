@@ -24,6 +24,7 @@ fs.workspace = true
 futures.workspace = true
 gpui.workspace = true
 handlebars.workspace = true
+grovedb-bincode = { version = "2.1", default-features = false, features = ["std", "serde"] }
 heed.workspace = true
 language.workspace = true
 log.workspace = true

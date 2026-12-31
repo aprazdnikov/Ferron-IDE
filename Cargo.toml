@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/gpui", "vendor/agent-hub"]
+exclude = ["vendor/accesskit-unix", "vendor/accesskit-atspi-common", "vendor/zed-reqwest", "vendor/gh-workflow", "vendor/gpui", "vendor/agent-hub"]
 members = [
     "crates/acp_thread",
     "crates/acp_tools",
@@ -521,7 +521,7 @@ alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev 
 any_vec = "0.14"
 anyhow = "1.0.86"
 arc-swap = "1.9.0"
-ashpd = { version = "0.13", default-features = false, features = [
+ashpd = { version = "0.14.3", default-features = false, features = [
     "async-io",
     "inhibit",
     "open_uri",
@@ -574,7 +574,7 @@ bytes = "1.0"
 cargo_metadata = "0.23"
 cargo_toml = "0.21"
 chardetng = "0.1"
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+chrono = { package = "sad-chrono", version = "0.5.2", default-features = false, features = ["std", "serde"] }
 ciborium = "0.2"
 clap = { version = "4.4", features = ["derive", "wrap_help"] }
 clap_complete = "4.4"
@@ -610,13 +610,13 @@ flatbuffers = "25.12"
 fork = "0.4.0"
 futures = "0.3.34"
 futures-lite = "2"
-gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37f3c0575d379c218a9c455ee67585184e40d43f" }
+gh-workflow = { path = "vendor/gh-workflow" }
 globset = "0.4"
 handlebars = "4.3"
 hdrhistogram = { version = "7", default-features = false }
 heapless = "0.9.2"
 heck = "0.5"
-heed = { version = "0.21", default-features = false, features = ["read-txn-no-tls", "serde-bincode", "serde-json"] }
+heed = { version = "0.21", default-features = false, features = ["read-txn-no-tls", "serde-json"] }
 hex = "0.4.3"
 html5ever = "0.39"
 http = "1.1"
@@ -655,12 +655,12 @@ jsonwebtoken = { version = "10.0", default-features = false }
 jupyter-protocol = "2.0.3"
 jupyter-websocket-client = "3.0.0"
 libc = "0.2"
-libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }
+libsqlite3-sys = { version = "0.39", features = ["bundled"] }
 libwebrtc = "0.3.26"
 linkify = "0.10.0"
 livekit = { version = "0.7.32", features = ["tokio", "rustls-tls-native-roots"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
-lru = "0.16"
+lru = "0.18.5"
 lsp-types = { git = "https://github.com/zed-industries/lsp-types", rev = "82d7fc66ebdfabcfeb26ba16bbed9f3d26211fc3" }
 mach2 = "0.6"
 markup5ever_rcdom = "0.39"
@@ -736,7 +736,7 @@ rand = { version = "0.9", default-features = false, features = ["std", "std_rng"
 rayon = "1.8"
 regex = { version = "1.5", default-features = false, features = ["std", "perf"] }
 # WARNING: If you change this, you must also publish a new version of zed-reqwest to crates.io
-reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", default-features = false, features = [
+reqwest = { path = "vendor/zed-reqwest", default-features = false, features = [
     "http2",
     "macos-system-configuration",
     "rustls-tls-native-roots",
@@ -766,8 +766,7 @@ serde_json_lenient = { version = "0.2", features = [
 ] }
 serde_path_to_error = "0.1.17"
 serde_urlencoded = "0.7"
-serde_yaml = { package = "serde_yaml_ng", version = "0.10" }
-serde_yaml_ng = "0.10"
+serde_yaml = { package = "yaml_serde", version = "0.10.7" }
 sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "2.0"
@@ -886,6 +885,12 @@ features = [
 ]
 
 [patch.crates-io]
+chrono = { path = "crates/chrono_compat" }
+merge_derive = { path = "vendor/merge_derive" }
+env_logger = { path = "vendor/env_logger" }
+async-dispatcher = { path = "vendor/async-dispatcher" }
+zeromq = { path = "vendor/zeromq" }
+sqlx-sqlite = { path = "vendor/sqlx-sqlite" }
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar
 # constants type-incompatible with `tree_sitter::Language`.
