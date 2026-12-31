@@ -19,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[2]
 ATTRIBUTIONS = {
     "Agent Hub client SDK": ROOT / "vendor/agent-hub/LICENSE",
     "AccessKit Unix and AT-SPI adapters": ROOT / "vendor/accesskit-unix/LICENSE-MIT",
+    "AT-SPI": ROOT / "ferron/release/attribution/atspi-LICENSE",
+    "sad-chrono": ROOT / "ferron/release/attribution/sad-chrono-NOTICE",
+    "grovedb-bincode": ROOT / "ferron/release/attribution/grovedb-bincode-LICENSE",
     "async-dispatcher": ROOT / "vendor/async-dispatcher/LICENSE",
     "env_logger": ROOT / "vendor/env_logger/LICENSE-MIT",
     "gh-workflow": ROOT / "vendor/gh-workflow/LICENSE",
