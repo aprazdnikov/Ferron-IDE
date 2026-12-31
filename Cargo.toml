@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/zed-reqwest", "vendor/gh-workflow", "vendor/gpui", "vendor/agent-hub"]
+exclude = ["vendor/accesskit-unix", "vendor/accesskit-atspi-common", "vendor/zed-reqwest", "vendor/gh-workflow", "vendor/gpui", "vendor/agent-hub"]
 members = [
     "crates/acp_thread",
     "crates/acp_tools",
@@ -521,7 +521,7 @@ alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev 
 any_vec = "0.14"
 anyhow = "1.0.86"
 arc-swap = "1.9.0"
-ashpd = { version = "0.13", default-features = false, features = [
+ashpd = { version = "0.14.3", default-features = false, features = [
     "async-io",
     "inhibit",
     "open_uri",

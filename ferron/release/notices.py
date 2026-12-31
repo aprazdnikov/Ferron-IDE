@@ -18,6 +18,7 @@ def webrtc_license(build):
 ROOT = Path(__file__).resolve().parents[2]
 ATTRIBUTIONS = {
     "Agent Hub client SDK": ROOT / "vendor/agent-hub/LICENSE",
+    "AccessKit Unix and AT-SPI adapters": ROOT / "vendor/accesskit-unix/LICENSE-MIT",
     "async-dispatcher": ROOT / "vendor/async-dispatcher/LICENSE",
     "env_logger": ROOT / "vendor/env_logger/LICENSE-MIT",
     "gh-workflow": ROOT / "vendor/gh-workflow/LICENSE",

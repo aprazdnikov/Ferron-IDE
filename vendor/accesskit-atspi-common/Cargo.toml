@@ -1,0 +1,52 @@
+[package]
+edition = "2024"
+rust-version = "1.89"
+name = "accesskit_atspi_common"
+version = "0.19.1"
+authors = ["The AccessKit contributors"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "AccessKit UI accessibility infrastructure: core AT-SPI translation layer"
+readme = "README.md"
+keywords = [
+    "gui",
+    "ui",
+    "accessibility",
+]
+categories = ["gui"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AccessKit/accesskit"
+resolver = "2"
+
+[features]
+simplified-api = []
+
+[lib]
+name = "accesskit_atspi_common"
+path = "src/lib.rs"
+
+[dependencies.accesskit]
+version = "0.24.1"
+
+[dependencies.accesskit_consumer]
+version = "0.38.0"
+
+[dependencies.atspi-common]
+git = "https://github.com/odilia-app/atspi"
+rev = "b2204b720ce69fb1ee826fe803f95d9e1304531e"
+default-features = false
+
+[dependencies.phf]
+version = "0.13.1"
+features = ["macros"]
+
+[dependencies.serde]
+version = "1.0"
+
+[dependencies.zbus]
+version = "6.10"
+default-features = false

@@ -53,10 +53,10 @@ wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0c
 
 accesskit = { version = "0.24.0", features = ["enumn"] }
 accesskit_macos = "0.26.0"
-accesskit_unix = "0.22"
+accesskit_unix = { path = "../accesskit-unix" }
 accesskit_windows = "0.34"
 anyhow = "1.0.86"
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
 async-channel = { version = "2.5", default-features = false }
 async-task = "4.8.0"
 async-tungstenite = "0.33"
@@ -97,7 +97,7 @@ js-sys = "0.3"
 libc = "0.2"
 log = { version = "0.4", default-features = false, features = ["std"] }
 mach2 = "0.6"
-notify-rust = "4"
+notify-rust = "4.19"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDocumentController", "NSDragging", "NSDraggingItem", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScroller", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false }

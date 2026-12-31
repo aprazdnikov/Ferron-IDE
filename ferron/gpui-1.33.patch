@@ -1,53 +1,161 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab9f9748fa 100644
+index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..4484b966ba2cdd8d99174a8993229ba2c194d5c4 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -65,7 +65,7 @@ dependencies = [
+@@ -15,15 +15,13 @@ dependencies = [
+ [[package]]
+ name = "accesskit_atspi_common"
+ version = "0.19.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
+ dependencies = [
+  "accesskit",
+  "accesskit_consumer",
+  "atspi-common",
+  "phf",
+  "serde",
+- "zvariant",
++ "zbus",
+ ]
+
+ [[package]]
+@@ -53,19 +51,15 @@ dependencies = [
+ [[package]]
+ name = "accesskit_unix"
+ version = "0.22.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "03e156ed3802e35eefe894ef2671bc6c889303d8a7e110b5e1b48f504b91362f"
+ dependencies = [
+  "accesskit",
+  "accesskit_atspi_common",
+  "async-channel",
+- "async-executor",
+- "async-task",
+  "atspi",
   "futures-lite",
   "futures-util",
   "serde",
 - "zbus 5.19.0",
-+ "zbus 5.19.2",
++ "zbus",
  ]
 
  [[package]]
-@@ -314,7 +314,7 @@ dependencies = [
+@@ -301,11 +295,11 @@ dependencies = [
+
+ [[package]]
+ name = "ashpd"
+-version = "0.13.13"
++version = "0.14.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
++checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
+ dependencies = [
+- "enumflags2",
++ "bitflags",
+  "futures-channel",
+  "futures-util",
+  "getrandom 0.4.4",
+@@ -314,32 +308,7 @@ dependencies = [
   "wayland-backend",
   "wayland-client",
   "wayland-protocols",
 - "zbus 5.19.0",
-+ "zbus 5.19.2",
- ]
-
- [[package]]
-@@ -327,7 +327,7 @@ dependencies = [
-  "futures-util",
-  "getrandom 0.4.4",
-  "serde",
+-]
+-
+-[[package]]
+-name = "ashpd"
+-version = "0.14.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b60a01f4fbcba6a522ec4d285893bd0ce36f5987a8b3bf636e6aeb2d2acdf8ac"
+-dependencies = [
+- "bitflags",
+- "futures-util",
+- "getrandom 0.4.4",
+- "serde",
 - "zbus 6.6.0",
-+ "zbus 6.10.0",
+-]
+-
+-[[package]]
+-name = "async-broadcast"
+-version = "0.7.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "435a87a52755b8f27fcf321ac4f04b2802e337c8c4872923137471ec39c37532"
+-dependencies = [
+- "event-listener",
+- "event-listener-strategy",
+- "futures-core",
+- "pin-project-lite",
++ "zbus",
  ]
 
  [[package]]
-@@ -529,7 +529,7 @@ dependencies = [
+@@ -436,17 +405,6 @@ dependencies = [
+  "rustix",
+ ]
+
+-[[package]]
+-name = "async-recursion"
+-version = "1.2.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4f8abc12baad266b1c8cec146854c195b5864b4221d4b2ca7296a7ae82d9e451"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 3.0.10",
+-]
+-
+ [[package]]
+ name = "async-signal"
+ version = "0.2.15"
+@@ -512,9 +470,8 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
+
+ [[package]]
+ name = "atspi"
+-version = "0.29.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c77886257be21c9cd89a4ae7e64860c6f0eefca799bb79127913052bd0eefb3d"
++version = "0.31.0"
++source = "git+https://github.com/odilia-app/atspi?rev=b2204b720ce69fb1ee826fe803f95d9e1304531e#b2204b720ce69fb1ee826fe803f95d9e1304531e"
+ dependencies = [
+  "atspi-common",
+  "atspi-proxies",
+@@ -522,29 +479,23 @@ dependencies = [
+
+ [[package]]
+ name = "atspi-common"
+-version = "0.13.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "20c5617155740c98003016429ad13fe43ce7a77b007479350a9f8bf95a29f63d"
++version = "0.15.0"
++source = "git+https://github.com/odilia-app/atspi?rev=b2204b720ce69fb1ee826fe803f95d9e1304531e#b2204b720ce69fb1ee826fe803f95d9e1304531e"
+ dependencies = [
   "enumflags2",
   "serde",
   "static_assertions",
 - "zbus 5.19.0",
-+ "zbus 5.19.2",
-  "zbus-lockstep",
-  "zbus-lockstep-macros",
-  "zbus_names",
-@@ -544,7 +544,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
+- "zbus-lockstep",
+- "zbus-lockstep-macros",
+- "zbus_names",
+- "zvariant",
++ "zbus",
+ ]
+
+ [[package]]
+ name = "atspi-proxies"
+-version = "0.13.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
++version = "0.15.0"
++source = "git+https://github.com/odilia-app/atspi?rev=b2204b720ce69fb1ee826fe803f95d9e1304531e#b2204b720ce69fb1ee826fe803f95d9e1304531e"
  dependencies = [
   "atspi-common",
   "serde",
 - "zbus 5.19.0",
-+ "zbus 5.19.2",
++ "zbus",
  ]
 
  [[package]]
-@@ -1159,11 +1159,10 @@ dependencies = [
+@@ -1159,11 +1110,10 @@ dependencies = [
  [[package]]
  name = "cosmic-text"
  version = "0.19.0"
@@ -61,7 +169,15 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "harfrust 0.5.2",
   "linebender_resource_handle",
   "log",
-@@ -1848,20 +1847,6 @@ dependencies = [
+@@ -1592,7 +1542,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+ dependencies = [
+  "enumflags2_derive",
+- "serde",
+ ]
+
+ [[package]]
+@@ -1848,20 +1797,6 @@ dependencies = [
   "roxmltree",
  ]
 
@@ -82,7 +198,7 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
  [[package]]
  name = "fontdb"
  version = "0.24.0"
-@@ -2228,6 +2213,7 @@ dependencies = [
+@@ -2228,6 +2163,7 @@ dependencies = [
   "seahash",
   "serde",
   "serde_json",
@@ -90,7 +206,7 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "slotmap",
   "smallvec",
   "smol",
-@@ -2239,7 +2225,6 @@ dependencies = [
+@@ -2239,7 +2175,6 @@ dependencies = [
   "taffy",
   "thiserror 2.0.21",
   "tiny-skia-path",
@@ -98,7 +214,16 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "unicode-segmentation",
   "url",
   "usvg",
-@@ -2504,9 +2489,9 @@ dependencies = [
+@@ -2335,7 +2270,7 @@ dependencies = [
+  "accesskit_unix",
+  "anyhow",
+  "as-raw-xcb-connection",
+- "ashpd 0.13.13",
++ "ashpd",
+  "bytemuck",
+  "calloop",
+  "calloop-wayland-source",
+@@ -2504,9 +2439,9 @@ dependencies = [
   "parking_lot",
   "profiling",
   "raw-window-handle",
@@ -109,25 +234,34 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "unicode-bidi",
   "unicode-segmentation",
   "web-sys",
-@@ -3605,7 +3590,7 @@ dependencies = [
+@@ -3605,7 +3540,7 @@ dependencies = [
   "mac-notification-sys",
   "serde",
   "tauri-winrt-notification",
 - "zbus 6.6.0",
-+ "zbus 6.10.0",
++ "zbus",
  ]
 
  [[package]]
-@@ -4112,7 +4097,7 @@ dependencies = [
+@@ -4092,7 +4027,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3ec8290d90d67eebc9b4cbd26536f222c52a4ef99c449ee4d462057e70af2fc8"
+ dependencies = [
+  "aes",
+- "ashpd 0.14.3",
++ "ashpd",
+  "async-fs",
+  "async-io",
+  "async-lock",
+@@ -4112,7 +4047,7 @@ dependencies = [
   "serde_bytes",
   "sha2",
   "subtle",
 - "zbus 6.6.0",
-+ "zbus 6.10.0",
++ "zbus",
   "zeroize",
   "zgvariant",
  ]
-@@ -5948,15 +5933,6 @@ dependencies = [
+@@ -5948,15 +5883,6 @@ dependencies = [
   "once_cell",
  ]
 
@@ -143,7 +277,7 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
  [[package]]
  name = "tungstenite"
  version = "0.28.0"
-@@ -6072,7 +6048,7 @@ dependencies = [
+@@ -6072,7 +5998,7 @@ dependencies = [
   "base64",
   "data-url",
   "flate2",
@@ -152,39 +286,54 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "harfrust 0.12.0",
   "imagesize",
   "kurbo",
-@@ -7210,9 +7186,9 @@ dependencies = [
+@@ -7210,44 +7136,9 @@ dependencies = [
 
  [[package]]
  name = "zbus"
 -version = "5.19.0"
-+version = "5.19.2"
- source = "registry+https://github.com/rust-lang/crates.io-index"
--checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
-+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
- dependencies = [
-  "async-broadcast",
-  "async-executor",
-@@ -7238,16 +7214,16 @@ dependencies = [
-  "uuid",
-  "windows-sys 0.61.2",
-  "winnow 1.0.5",
-- "zbus_macros 5.19.0",
-+ "zbus_macros 5.19.2",
-  "zbus_names",
-  "zvariant",
- ]
-
- [[package]]
- name = "zbus"
--version = "6.6.0"
 +version = "6.10.0"
  source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+-dependencies = [
+- "async-broadcast",
+- "async-executor",
+- "async-io",
+- "async-lock",
+- "async-process",
+- "async-recursion",
+- "async-task",
+- "async-trait",
+- "blocking",
+- "enumflags2",
+- "event-listener",
+- "futures-core",
+- "futures-lite",
+- "hex",
+- "libc",
+- "ordered-stream",
+- "rustix",
+- "serde",
+- "serde_repr",
+- "tracing",
+- "uds_windows",
+- "uuid",
+- "windows-sys 0.61.2",
+- "winnow 1.0.5",
+- "zbus_macros 5.19.0",
+- "zbus_names",
+- "zvariant",
+-]
+-
+-[[package]]
+-name = "zbus"
+-version = "6.6.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
 -checksum = "1e0ea2f1a9da0558d47969ca08a4bb5397aa0a2d1e700e599c72f2064b2c0abe"
 +checksum = "864b30029321e952c93213b115aa6d5f66380f0ae60d2b754acabcf5917cec74"
  dependencies = [
   "async-trait",
   "bitflags",
-@@ -7256,19 +7232,19 @@ dependencies = [
+@@ -7256,66 +7147,27 @@ dependencies = [
   "hex",
   "libc",
   "ordered-stream",
@@ -200,7 +349,7 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
 + "windows-sys 0.101.0",
   "winnow 1.0.5",
 - "zbus_macros 6.6.0",
-+ "zbus_macros 6.11.1",
++ "zbus_macros",
   "zbus_utils",
   "zcheapstr",
 + "zocket 0.2.3",
@@ -208,20 +357,45 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
   "zruntime",
  ]
 
-@@ -7298,9 +7274,9 @@ dependencies = [
-
- [[package]]
- name = "zbus_macros"
+-[[package]]
+-name = "zbus-lockstep"
+-version = "0.5.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6998de05217a084b7578728a9443d04ea4cd80f2a0839b8d78770b76ccd45863"
+-dependencies = [
+- "zbus_xml",
+- "zvariant",
+-]
+-
+-[[package]]
+-name = "zbus-lockstep-macros"
+-version = "0.5.2"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "10da05367f3a7b7553c8cdf8fa91aee6b64afebe32b51c95177957efc47ca3a0"
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "syn 2.0.119",
+- "zbus-lockstep",
+- "zbus_xml",
+- "zvariant",
+-]
+-
+-[[package]]
+-name = "zbus_macros"
 -version = "5.19.0"
-+version = "5.19.2"
- source = "registry+https://github.com/rust-lang/crates.io-index"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
 -checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
-+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
- dependencies = [
-  "proc-macro-crate",
-  "proc-macro2",
-@@ -7313,9 +7289,9 @@ dependencies = [
-
+-dependencies = [
+- "proc-macro-crate",
+- "proc-macro2",
+- "quote",
+- "syn 3.0.10",
+- "zbus_names",
+- "zvariant",
+- "zvariant_utils",
+-]
+-
  [[package]]
  name = "zbus_macros"
 -version = "6.6.0"
@@ -232,8 +406,21 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
  dependencies = [
   "proc-macro2",
   "quote",
-@@ -7336,9 +7312,9 @@ dependencies = [
+@@ -7323,22 +7175,11 @@ dependencies = [
+  "zbus_utils",
+ ]
 
+-[[package]]
+-name = "zbus_names"
+-version = "4.3.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
+-dependencies = [
+- "serde",
+- "winnow 1.0.5",
+- "zvariant",
+-]
+-
  [[package]]
  name = "zbus_utils"
 -version = "6.2.0"
@@ -244,7 +431,26 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
  dependencies = [
   "proc-macro2",
   "quote",
-@@ -7561,18 +7537,49 @@ version = "1.0.23"
+@@ -7347,18 +7188,6 @@ dependencies = [
+  "winnow 1.0.5",
+ ]
+
+-[[package]]
+-name = "zbus_xml"
+-version = "5.2.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d1586c021a01ca0a9216dcd874e546382e156a5cbab5fab6cb5f10087e22682a"
+-dependencies = [
+- "serde",
+- "winnow 1.0.5",
+- "zbus_names",
+- "zvariant",
+-]
+-
+ [[package]]
+ name = "zcheapstr"
+ version = "1.4.0"
+@@ -7561,18 +7390,49 @@ version = "1.0.23"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
@@ -299,30 +505,77 @@ index 67bb4cbc8b72147e7a25a6b4c58d40cafb50c91c..352399f0e859f638d247bd89ec95e5ab
  ]
 
  [[package]]
-@@ -7601,9 +7608,9 @@ dependencies = [
-
- [[package]]
- name = "zvariant"
+@@ -7598,44 +7458,3 @@ checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+ dependencies = [
+  "zune-core",
+ ]
+-
+-[[package]]
+-name = "zvariant"
 -version = "5.15.1"
-+version = "5.15.2"
- source = "registry+https://github.com/rust-lang/crates.io-index"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
 -checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
-+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
- dependencies = [
-  "endi",
-  "enumflags2",
-@@ -7629,9 +7636,9 @@ dependencies = [
-
- [[package]]
- name = "zvariant_utils"
+-dependencies = [
+- "endi",
+- "enumflags2",
+- "serde",
+- "winnow 1.0.5",
+- "zcheapstr",
+- "zvariant_derive",
+- "zvariant_utils",
+-]
+-
+-[[package]]
+-name = "zvariant_derive"
+-version = "5.15.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ef2672456ba1cb54b5eaec136e63135b3c7495fb938e53b28a62e633496d486d"
+-dependencies = [
+- "proc-macro-crate",
+- "proc-macro2",
+- "quote",
+- "syn 3.0.10",
+- "zvariant_utils",
+-]
+-
+-[[package]]
+-name = "zvariant_utils"
 -version = "4.2.0"
-+version = "4.2.1"
- source = "registry+https://github.com/rust-lang/crates.io-index"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
 -checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
-+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
- dependencies = [
-  "proc-macro2",
-  "quote",
+-dependencies = [
+- "proc-macro2",
+- "quote",
+- "serde",
+- "syn 3.0.10",
+- "winnow 1.0.5",
+-]
+diff --git a/Cargo.toml b/Cargo.toml
+index e92e20570c24cbbfa498822cf3277419eaaf73bb..6c6f36231315d0fc2da35c572247088287ed5db1 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,10 +53,10 @@ wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0c
+
+ accesskit = { version = "0.24.0", features = ["enumn"] }
+ accesskit_macos = "0.26.0"
+-accesskit_unix = "0.22"
++accesskit_unix = { path = "../accesskit-unix" }
+ accesskit_windows = "0.34"
+ anyhow = "1.0.86"
+-ashpd = { version = "0.13", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
++ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "inhibit", "open_uri", "file_chooser", "settings"] }
+ async-channel = { version = "2.5", default-features = false }
+ async-task = "4.8.0"
+ async-tungstenite = "0.33"
+@@ -97,7 +97,7 @@ js-sys = "0.3"
+ libc = "0.2"
+ log = { version = "0.4", default-features = false, features = ["std"] }
+ mach2 = "0.6"
+-notify-rust = "4"
++notify-rust = "4.19"
+ objc2 = "0.6"
+ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAlert", "NSAppearance", "NSApplication", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDocumentController", "NSDragging", "NSDraggingItem", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSScroller", "NSTrackingArea", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "block2", "objc2-core-foundation"] }
+ objc2-core-foundation = { version = "=0.3.2", default-features = false }
 diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
 index 3616a17d748b157fd84fcbe3d37b75c5d939da30..37da6ccd31f052577e37ef4be31cad58e75fb052 100644
 --- a/crates/gpui/Cargo.toml
@@ -386,7 +639,7 @@ index 7d81445cdde5a7151a5157932abfd1086ab3d6c9..a7c0919af96f93db941d03c04d1e1a79
      })
      .unwrap_or(false)
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
-index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7febfb408e 100644
+index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..e4e153773f21e2cb740354f382df1f075f0f9bcf 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
 +++ b/crates/gpui_linux/src/linux/platform.rs
 @@ -1,3 +1,5 @@
@@ -395,7 +648,15 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
  use std::{
      cell::RefCell,
      env,
-@@ -50,7 +52,12 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
+@@ -19,7 +21,6 @@ use ashpd::{
+         Request,
+         inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
+     },
+-    enumflags2::BitFlags,
+ };
+ use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
+ use futures::channel::oneshot;
+@@ -50,7 +51,12 @@ pub(crate) const SCROLL_LINES: f32 = 3.0;
  pub(crate) const DOUBLE_CLICK_INTERVAL: Duration = Duration::from_millis(400);
  #[cfg(any(feature = "wayland", feature = "x11"))]
  pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
@@ -409,7 +670,7 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
 
  #[cfg(any(feature = "wayland", feature = "x11"))]
  const FILE_PICKER_PORTAL_MISSING: &str =
-@@ -1080,7 +1087,7 @@ impl Platform for LinuxPlatform {
+@@ -1080,7 +1086,7 @@ impl Platform for LinuxPlatform {
      }
 
      fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
@@ -418,7 +679,7 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
          let username = username.to_string();
          let password = password.to_vec();
          self.background_executor().spawn(async move {
-@@ -1099,7 +1106,7 @@ impl Platform for LinuxPlatform {
+@@ -1099,7 +1105,7 @@ impl Platform for LinuxPlatform {
      }
 
      fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
@@ -427,7 +688,7 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
          self.background_executor().spawn(async move {
              let keyring = oo7::Keyring::new().await?;
              keyring.unlock().await?;
-@@ -1127,7 +1134,7 @@ impl Platform for LinuxPlatform {
+@@ -1127,7 +1133,7 @@ impl Platform for LinuxPlatform {
      }
 
      fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
@@ -436,6 +697,72 @@ index c826b1c8d1ccfcca1dca575e6bd4424ca383cad3..f252d386de78eebe88632fc61fbc6d7f
          self.background_executor().spawn(async move {
              let keyring = oo7::Keyring::new().await?;
              keyring.unlock().await?;
+@@ -1718,7 +1724,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
+     let request = proxy
+         .inhibit(
+             None,
+-            BitFlags::from(InhibitFlags::Suspend),
++            InhibitFlags::SUSPEND,
+             InhibitOptions::default().set_reason(reason.as_str()),
+         )
+         .await
+diff --git a/crates/gpui_linux/src/linux/power.rs b/crates/gpui_linux/src/linux/power.rs
+index 2f0fa227a7b637b50e67ea2c6e9b3d281a72f755..6536e4c5d791df03982337216a8296e50da5cead 100644
+--- a/crates/gpui_linux/src/linux/power.rs
++++ b/crates/gpui_linux/src/linux/power.rs
+@@ -35,15 +35,15 @@ pub(super) async fn monitor_power_mode(
+     let mut changes = Vec::new();
+     for (service, path) in POWER_PROFILES_SERVICES {
+         let proxy = Builder::<Proxy<'_>>::new(connection)
+-            .destination(service)?
+-            .path(path)?
+-            .interface(service)?
++            .destination(service)
++            .path(path)
++            .interface(service)
+             .cache_properties(CacheProperties::No)
+             .build()
+             .await?;
+         let properties = PropertiesProxy::builder(connection)
+-            .destination(service)?
+-            .path(path)?
++            .destination(service)
++            .path(path)
+             .build()
+             .await?;
+         changes.push(
+@@ -183,18 +183,18 @@ mod tests {
+         let (_bus, address) = TestBus::start()?;
+         let modern_profile = Arc::new(parking_lot::Mutex::new("balanced".to_owned()));
+         let legacy_profile = Arc::new(parking_lot::Mutex::new("balanced".to_owned()));
+-        let server = ashpd::zbus::connection::Builder::address(address.as_str())?
++        let server = ashpd::zbus::connection::Builder::address(address.as_str())
+             .serve_at(
+                 POWER_PROFILES_SERVICES[0].1,
+                 ModernProfiles(modern_profile.clone()),
+-            )?
++            )
+             .serve_at(
+                 POWER_PROFILES_SERVICES[1].1,
+                 LegacyProfiles(legacy_profile.clone()),
+-            )?
++            )
+             .build()
+             .await?;
+-        let connection = ashpd::zbus::connection::Builder::address(address.as_str())?
++        let connection = ashpd::zbus::connection::Builder::address(address.as_str())
+             .build()
+             .await?;
+         let (sender, mut receiver) = mpsc::unbounded();
+@@ -233,7 +233,7 @@ mod tests {
+                             service,
+                             gpui_util::collections::FxHashMap::from_iter([(
+                                 "ActiveProfile",
+-                                ashpd::zbus::zvariant::Value::from(profile),
++                                ashpd::zbus::Variant::from(profile),
+                             )]),
+                             Vec::<&str>::new(),
+                         ),
 diff --git a/crates/gpui_macos/src/platform.rs b/crates/gpui_macos/src/platform.rs
 index 218b296d0f03627a32cd06b7a574188c600b94d6..f363f614331a0a8a385a88542f992e5b21a435b8 100644
 --- a/crates/gpui_macos/src/platform.rs

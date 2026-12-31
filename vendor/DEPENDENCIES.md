@@ -7,6 +7,7 @@ trailing blank lines. The package versions identify the upstream bases.
 
 | Directory | Source and changes |
 | --- | --- |
+| accesskit-unix, accesskit-atspi-common | [AccessKit](https://github.com/AccessKit/accesskit/tree/c88605b96d04431f9c3c792464a0f2f253480e94/platforms) 0.22.1 and 0.19.1 with the MIT license. Ferron maintains the [zbus 6 port](https://github.com/z-galaxy/zbus/blob/main/book/src/upgrading-to-6.md) against [AT-SPI](https://github.com/odilia-app/atspi/commit/b2204b720ce69fb1ee826fe803f95d9e1304531e). Connection tasks use the zbus runtime. Registration checks for a vacant interface and exchanges typed object references with the registry. Retire both local adapters together when upstream supports zbus 6 and the private registry test passes. |
 | async-dispatcher | 0.1.2 uses futures-lite 2 for the existing executor and timeout operations. |
 | zeromq | 0.7.0 uses async-net and async-fs for dispatcher TCP, Unix sockets and cleanup. The optional async-std runtime is separate from the dispatcher. |
 | sqlx-sqlite | 0.8.6 links libsqlite3-sys 0.39 alongside sqlez. Trimmed whitespace in serialize.rs. |
