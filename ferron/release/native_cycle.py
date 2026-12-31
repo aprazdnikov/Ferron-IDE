@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from build_profile import acceptance
+from notices import verify
 from native_check import check, require
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
@@ -88,6 +89,8 @@ def cycle(directory, verify_credentials):
         else:
             run("sudo", "installer", "-pkg", package, "-target", "/")
         check(root, version, arch)
+        if package == new:
+            verify(root if windows else root / "Contents/Resources")
         verify_files()
     if windows:
         run(root / "Uninstall.exe", "/S", f"_?={root}")

@@ -1,4 +1,5 @@
 [package]
+license = "GPL-3.0-or-later"
 name = "tabular_data_preview"
 version = "0.1.0"
 publish.workspace = true

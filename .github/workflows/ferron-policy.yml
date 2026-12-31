@@ -1,0 +1,18 @@
+name: Ferron dependency policy
+on:
+  pull_request:
+  push:
+    branches: [main, ci/g18-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - run: cargo install cargo-deny --locked --version 0.20.2
+      - run: python3 ferron/release/test_policy.py
+      - run: bash ferron/release/audit.sh

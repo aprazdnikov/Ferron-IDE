@@ -1,0 +1,59 @@
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MPL-2.0",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "ISC",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Zlib",
+    "BSL-1.0",
+    "bzip2-1.0.6",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+    "https://github.com/pop-os/cosmic-text",
+    "https://github.com/RustAudio/rodio",
+    "https://github.com/camdencheek/tree-sitter-go-mod",
+    "https://github.com/microsoft/python-environment-tools.git",
+    "https://github.com/rust-minidump/minidump-writer",
+    "https://github.com/tree-sitter/tree-sitter",
+    "https://github.com/tree-sitter/tree-sitter-cpp",
+    "https://github.com/zed-industries/alacritty",
+    "https://github.com/zed-industries/async-pipe-rs",
+    "https://github.com/zed-industries/async-process.git",
+    "https://github.com/zed-industries/calloop",
+    "https://github.com/zed-industries/dap-types",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/gh-workflow",
+    "https://github.com/zed-industries/khronos-egl",
+    "https://github.com/zed-industries/livekit-rust-sdks",
+    "https://github.com/zed-industries/lsp-types",
+    "https://github.com/zed-industries/notify",
+    "https://github.com/zed-industries/scap",
+    "https://github.com/zed-industries/trash-rs",
+    "https://github.com/zed-industries/tree-sitter-git-commit",
+    "https://github.com/zed-industries/tree-sitter-go",
+    "https://github.com/zed-industries/tree-sitter-go-work",
+    "https://github.com/zed-industries/tree-sitter-markdown",
+    "https://github.com/zed-industries/tree-sitter-typescript",
+    "https://github.com/zed-industries/wasm_thread",
+    "https://github.com/zed-industries/windows-capture.git",
+    "https://github.com/zed-industries/wprcontrol",
+    "https://github.com/zed-industries/xim-rs.git",
+]

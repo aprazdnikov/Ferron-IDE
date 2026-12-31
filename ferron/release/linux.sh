@@ -88,6 +88,7 @@ printf 'Ferron IDE %s\n%s\nopt-level=%s\n' "$version" "$(rustc --version)" "$CAR
 find "$app" -type d -exec chmod 0755 {} +
 find "$prefix" -type f -exec chmod 0644 {} +
 chmod 0755 "$prefix/bin/ferron" "$prefix/bin/ferron-update" "$prefix/libexec/ferron-editor"
+python3 ferron/release/notices.py --verify "$doc"
 cp -r "$doc" "$dist/notices"
 tarball "$app" usr "$dist/$name.tar.gz"
 install -m0644 /dev/null "$doc/installed-by-dpkg"
