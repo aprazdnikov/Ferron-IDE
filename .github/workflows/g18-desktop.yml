@@ -1,0 +1,54 @@
+name: G18 desktop breakpoint
+on:
+  push:
+    branches: [ci/g18-desktop]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            artifact: 18326212509
+            archive: 'fc3a5a39eb551305ae2e1de2016f3c9b4be67317a8d4342a3a636c7cf02a97b9'
+            file: Ferron-1.33.0-3-macos-aarch64.pkg
+            digest: '1c77488548c06ec67adcdc368b56023da8b091c766b2141486fa35c1e2711c50'
+          - os: macos-15-intel
+            artifact: 18323487889
+            archive: 'cff7355c832d2f722ded1d37f0ed577b8a541af2457774cc9e192a24f0f88524'
+            file: Ferron-1.33.0-3-macos-x86_64.pkg
+            digest: '21bc90991fefbe9a95cb7d661b421f927211bdb8783c05f0209cd1379fc96741'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Verify accepted package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/aprazdnikov/Ferron-IDE/actions/artifacts/${{ matrix.artifact }}/zip > package.zip
+          echo '${{ matrix.archive }}  package.zip' | shasum -a 256 -c -
+          mkdir dist
+          cd dist
+          unzip ../package.zip
+          test "$(cat REVISION)" = 39ac198b1fc8b950d779ed22b9e94d702d7598ce
+          test "$(cat VERSION)" = 1.33.0-3
+          echo '${{ matrix.digest }}  ${{ matrix.file }}' | shasum -a 256 -c -
+          shasum -a 256 -c SHA256SUMS
+      - name: Verify desktop and debugger with Zed
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RELEASE_VERSION: 1.33.0-3
+          FERRON_TRIAL: '1'
+        run: |
+          python3 -m venv .acceptance
+          .acceptance/bin/python -m pip install pyautogui==0.9.54 psutil==7.1.3
+          .acceptance/bin/python ferron/tests/f33-install.py
