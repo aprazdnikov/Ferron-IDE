@@ -6,6 +6,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr::{null, null_mut},
+    sync::Arc,
     time::Duration,
 };
 #[path = "process_job_launch.rs"]
@@ -36,10 +37,14 @@ fn checked(value: i32) -> io::Result<()> {
 // The handle only closes at process termination.
 static PROFILE: std::sync::OnceLock<Job> = std::sync::OnceLock::new();
 
-pub struct Job(OwnedHandle);
+pub struct Job {
+    handle: OwnedHandle,
+    // Job accounting can reach zero before the process handle is signaled.
+    primary: Option<Arc<OwnedHandle>>,
+}
 impl Job {
     pub(crate) fn handle(&self) -> HANDLE {
-        self.0.as_raw_handle()
+        self.handle.as_raw_handle()
     }
     fn new(name: Option<&[u16]>) -> io::Result<Self> {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -72,7 +77,10 @@ impl Job {
                 (&raw const info).cast(),
                 std::mem::size_of_val(&info) as u32,
             ))?;
-            Ok(Self(handle))
+            Ok(Self {
+                handle,
+                primary: None,
+            })
         }
     }
 
@@ -96,7 +104,7 @@ impl Job {
         // SAFETY: the job remains open and the writable buffer matches the selected class.
         unsafe {
             checked(QueryInformationJobObject(
-                self.0.as_raw_handle(),
+                self.handle.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut info).cast(),
                 std::mem::size_of_val(&info) as u32,
@@ -111,7 +119,7 @@ impl Job {
             return Ok(());
         }
         // SAFETY: only the owned per-command job is passed, never a recovered process ID.
-        unsafe { checked(TerminateJobObject(self.0.as_raw_handle(), 1)) }.or_else(|error| {
+        unsafe { checked(TerminateJobObject(self.handle.as_raw_handle(), 1)) }.or_else(|error| {
             if self.active()? == 0 {
                 Ok(())
             } else {
@@ -126,7 +134,9 @@ impl Job {
 
     async fn drain_for(&self, limit: Duration) -> io::Result<()> {
         let deadline = tokio::time::Instant::now() + limit;
-        while self.active()? != 0 {
+        while self.active()? != 0
+            || matches!(&self.primary, Some(handle) if launch::exit_status(handle)?.is_none())
+        {
             if tokio::time::Instant::now() >= deadline {
                 self.cancel()?;
                 return Err(Error::new(
