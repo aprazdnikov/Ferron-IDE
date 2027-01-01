@@ -637,6 +637,9 @@ impl Request {
         let output = command.output().await?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
+        if provider == Provider::Yarn && self.operation == Operation::Outdated {
+            return reports::yarn_outdated(output.status.code(), &stdout, &stderr);
+        }
         if lookup {
             ensure!(
                 output.status.success(),
@@ -672,7 +675,7 @@ impl Request {
         ensure!(
             output.status.success()
                 || (self.operation == Operation::Outdated
-                    && matches!(provider, Provider::Npm | Provider::Pnpm | Provider::Yarn)
+                    && matches!(provider, Provider::Npm | Provider::Pnpm)
                     && output.status.code() == Some(1)
                     && !stdout.trim().is_empty()
                     && !stderr.contains("error")),
@@ -1483,6 +1486,39 @@ mod tests {
             );
         }
         assert!(Npm.parse(List, "invalid").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn classic_outdated_report() -> Result<()> {
+        use reports::yarn_outdated;
+        let warning = "(node:200) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n";
+        let report = r#"{"type":"info","data":"Color legend : "}
+{"type":"table","data":{"head":["Package","Current","Wanted","Latest","Package Type","URL"],"body":[["is-number","6","6","7","dependencies",""]]}}"#;
+        for stderr in ["", warning] {
+            assert!(yarn_outdated(Some(0), "", stderr)?.is_empty());
+            assert_eq!(yarn_outdated(Some(1), report, stderr)?.len(), 2);
+        }
+        for code in [None, Some(0), Some(2)] {
+            assert!(yarn_outdated(code, report, warning).is_err());
+        }
+        for stderr in [
+            "unexpected",
+            "error",
+            &format!("{warning}error"),
+            &warning.replace("0169", "0000"),
+        ] {
+            assert!(yarn_outdated(Some(1), report, stderr).is_err());
+        }
+        for stdout in [
+            "",
+            "junk",
+            &format!("{report}\n{{\"type\":\"error\"}}"),
+            &report.replace("Package", "Other"),
+            &report.replace("\"6\",", ""),
+        ] {
+            assert!(yarn_outdated(Some(1), stdout, warning).is_err());
+        }
         Ok(())
     }
 

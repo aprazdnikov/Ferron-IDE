@@ -20,7 +20,7 @@ impl Provider {
             (Pnpm, true) => vec!["list", "--depth", "Infinity"],
             (Pnpm, false) => vec!["outdated"],
             (Yarn, true) => vec!["list", "--non-interactive", "--no-color"],
-            (Yarn, false) => vec!["outdated", "--non-interactive", "--no-color"],
+            (Yarn, false) => vec!["outdated", "--non-interactive", "--no-color", "--json"],
             (Cargo, true) => vec!["tree", "--locked", "--offline"],
             (Cargo, false) => vec!["update", "--dry-run", "--color", "never"],
             (Go, true) => vec!["mod", "graph"],
@@ -246,4 +246,64 @@ pub(super) async fn registry(
         .rev()
         .map(|version| (name.clone(), version))
         .collect())
+}
+
+pub(super) fn yarn_outdated(
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Vec<(String, String)>> {
+    let warning = stderr.strip_prefix("(node:").and_then(|text| text.split_once(") ")).is_some_and(|(pid, message)| {
+        pid.parse::<u32>().is_ok() && message.lines().eq([
+            "[DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.",
+            "(Use `node --trace-deprecation ...` to show where the warning was created)",
+        ])
+    });
+    ensure!(
+        stderr.is_empty() || warning,
+        "Yarn outdated ({code:?}): {}",
+        stderr.chars().take(500).collect::<String>()
+    );
+    if code == Some(0) && stdout.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    ensure!(code == Some(1), "Unexpected Yarn outdated status {code:?}");
+    let mut lines = stdout.lines();
+    let mut table: Value = serde_json::from_str(lines.next().context("Missing Yarn report")?)?;
+    if table["type"] == "info"
+        && table["data"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("Color legend :"))
+    {
+        table = serde_json::from_str(lines.next().context("Missing Yarn table")?)?;
+    }
+    let head = [
+        "Package",
+        "Current",
+        "Wanted",
+        "Latest",
+        "Package Type",
+        "URL",
+    ];
+    ensure!(
+        lines.next().is_none()
+            && table["type"] == "table"
+            && table["data"]["head"] == serde_json::json!(head),
+        "Invalid Yarn outdated table"
+    );
+    let body = table["data"]["body"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+        .context("Missing Yarn outdated rows")?;
+    let mut rows = vec![(head.join("  "), String::new())];
+    for row in body {
+        let fields: Vec<String> = serde_json::from_value(row.clone())?;
+        ensure!(
+            fields.len() == head.len()
+                && fields.iter().take(5).all(|field| !field.trim().is_empty()),
+            "Invalid Yarn outdated row"
+        );
+        rows.push((fields.join("  "), String::new()));
+    }
+    Ok(rows)
 }
