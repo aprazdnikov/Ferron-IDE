@@ -239,7 +239,7 @@ mod tests {
                 verify_installed(Ok(query_output(0, &format!("{status}\t{VERSION}\n")))).is_err()
             );
         }
-        for version in ["1.5.0", "1.6.0", "1.6.1", "1.8.0", "1.7.0-1", ""] {
+        for version in ["1.5.0", "1.6.0", "1.6.1", "1.7.0", "1.8.0", "1.7.1-1", ""] {
             assert!(
                 verify_installed(Ok(query_output(
                     0,

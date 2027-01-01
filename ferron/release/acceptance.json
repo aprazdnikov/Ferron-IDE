@@ -1,6 +1,6 @@
 {
   "previous": "1.33.0-2",
-  "candidate": "1.33.0-3",
+  "candidate": "1.33.0-4",
   "sha256": {
     "macos-aarch64.pkg": "70330854e83ca041a288669945abc2df484a9efa348f11625285d853566e558d",
     "macos-x86_64.pkg": "aba0ff8fd239c2b1653d005c10ed298d119ed59a290936a76ab62ab8233358aa",

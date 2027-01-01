@@ -162,13 +162,13 @@ def main():
             parser.error("Prerelease requires all platforms")
         import preview
 
-        if version != "1.33.0-3":
+        if version != "1.33.0-4":
             parser.error("Unexpected prerelease version")
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         preview.publish(
             REPO, f"v{version}", revision, "v1.33.0-2",
             f"Ferron IDE {version} — предварительный выпуск",
-            (HERE.parent / "RELEASE-NOTES.md").read_text(),
+            (HERE.parent / f"RELEASE-NOTES-{version}.md").read_text(),
             [folder / name for name in [*names(version, False), MESSAGE, SIGNATURE]],
         )
 

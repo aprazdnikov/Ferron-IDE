@@ -14,7 +14,7 @@ use crate::{SettingsWindow, components::SettingsInputField};
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 mod package;
 
-const VERSION: &str = "1.7.0";
+const VERSION: &str = "1.7.1";
 const SOURCE: &str = "https://github.com/aprazdnikov/agent-hub-rs";
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]

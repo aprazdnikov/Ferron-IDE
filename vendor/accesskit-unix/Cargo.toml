@@ -81,4 +81,4 @@ optional = true
 
 
 [dependencies.zbus]
-version = "6.10"
+version = "6.12"

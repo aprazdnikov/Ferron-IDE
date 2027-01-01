@@ -306,7 +306,12 @@ mod tests {
             }
             Ok(())
         };
-        for (current, install) in [("1.33.0-1", false), ("1.33.0-2", true), ("1.33.0-3", true)] {
+        for (current, install) in [
+            ("1.33.0-1", false),
+            ("1.33.0-2", true),
+            ("1.33.0-3", true),
+            ("1.33.0-4", true),
+        ] {
             assert!(update(current, mode, key, install, fetch)?.is_none());
         }
         for content in [b"bad".as_slice(), b"malicious", payload] {

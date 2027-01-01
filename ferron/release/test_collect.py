@@ -27,7 +27,7 @@ class ArtifactTests(unittest.TestCase):
         }
 
         def selected():
-            return list(collect.artifacts("10:2", "abc", "1.33.0-3"))
+            return list(collect.artifacts("10:2", "abc", "1.33.0-4"))
 
         with patch.object(collect, "api", responses.__getitem__):
             self.assertEqual(selected(), [("windows-2022", artifact)])
@@ -53,7 +53,7 @@ class ArtifactTests(unittest.TestCase):
 
     def test_renamed_trial_cannot_replace_collected_package(self):
         publish = collect.publish
-        version = "1.33.0-3"
+        version = "1.33.0-4"
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             for name in publish.names(version, False):
@@ -82,16 +82,16 @@ class ArtifactTests(unittest.TestCase):
             digest = hashlib.sha256(b"installer").hexdigest()
             with zipfile.ZipFile(archive, "w") as package:
                 package.writestr("REVISION", "abc")
-                package.writestr("VERSION", "1.33.0-3")
+                package.writestr("VERSION", "1.33.0-4")
                 package.writestr("SHA256SUMS", f"{digest}  ./trial.exe")
                 package.writestr("trial.exe", b"modified")
-            for revision, version in (("bad", "1.33.0-3"), ("abc", "bad"), ("abc", "1.33.0-3")):
+            for revision, version in (("bad", "1.33.0-4"), ("abc", "bad"), ("abc", "1.33.0-4")):
                 with self.assertRaises(ValueError):
                     collect.extract(archive, revision, version, ["trial.exe"], root)
             with zipfile.ZipFile(archive, "a") as package:
                 package.writestr("TRIAL.sig", b"stand")
             with self.assertRaisesRegex(ValueError, "Disposable"):
-                collect.extract(archive, "abc", "1.33.0-3", ["trial.exe"], root)
+                collect.extract(archive, "abc", "1.33.0-4", ["trial.exe"], root)
             artifact = dict(id=1, digest="sha256:" + digest, expired=False)
             with patch.object(collect.subprocess, "run"), self.assertRaisesRegex(ValueError, "digest"):
                 collect.download(artifact, root)

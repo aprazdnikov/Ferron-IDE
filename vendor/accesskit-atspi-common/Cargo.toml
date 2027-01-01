@@ -48,5 +48,5 @@ features = ["macros"]
 version = "1.0"
 
 [dependencies.zbus]
-version = "6.10"
+version = "6.12"
 default-features = false
