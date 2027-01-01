@@ -18,6 +18,9 @@ class PreviewTests(unittest.TestCase):
             if method == "GET":
                 if "?per_page" in path:
                     return [{"tag_name": tag}] if error == "duplicate" else []
+                if path.endswith("/latest") and "PATCH" in self.writes:
+                    return dict(id=19 if error == "wrong_latest" else 17,
+                                tag_name=tag, prerelease=False, draft=False, assets=[asset])
                 if path.endswith("/latest"):
                     return {"tag_name": "v0" if error == "latest" else "v1"}
                 if path.endswith("/v2"):
@@ -25,10 +28,10 @@ class PreviewTests(unittest.TestCase):
                 return dict(id=17, tag_name=tag, prerelease=True, draft=True,
                             assets=[dict(asset, size=0)] if error == "digest" else [asset])
             self.writes.append(method)
-            self.assertIs(body["prerelease"], True)
-            self.assertEqual(body["make_latest"], "false")
+            self.assertIs(body["prerelease"], method == "POST")
+            self.assertEqual(body["make_latest"], "false" if method == "POST" else "true")
             self.assertIs(body["draft"], method == "POST")
-            return dict(id=17, tag_name=tag, prerelease=error != "stable",
+            return dict(id=17, tag_name=tag, prerelease=(method == "POST" and error != "stable") or error == "still_preview",
                         draft=method == "POST", assets=[] if method == "POST" else [asset],
                         html_url="fixture")
 
@@ -41,9 +44,15 @@ class PreviewTests(unittest.TestCase):
             preview.publish("owner/repo", tag, "rev", "v1", "title", "notes", [file])
             self.assertNotIn("--clobber", upload.call_args.args[0])
 
-    def test_preview_only(self):
+    def test_only_verified_draft_becomes_latest(self):
         self.exercise()
         self.assertEqual(self.writes, ["POST", "PATCH"])
+
+    def test_wrong_publication_state(self):
+        for error in ("wrong_latest", "still_preview"):
+            with self.subTest(error=error), self.assertRaises(ValueError):
+                self.exercise(error)
+            self.assertEqual(self.writes, ["POST", "PATCH"])
 
     def test_stop_before_publication(self):
         for error in ("duplicate", "tag", "stable", "latest", "upload", "digest"):

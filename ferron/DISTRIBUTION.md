@@ -9,7 +9,7 @@
 ## Подготовка
 
 1. Увеличьте версию в ferron/release/VERSION. Первые три числа соответствуют Zed, последнее — ревизия Ferron с единицы. Проверьте локальные изменения по UPSTREAM.md.
-2. Запустите Ferron release candidates вручную на main, при изменениях ferron/release в ferron/fer33-native или ferron/f7-release либо для тега v<версия>. Workflow только читает репозиторий. Проверьте логи Ubuntu, Windows, macOS Intel и Apple Silicon. Для локальной сборки Linux следуйте RELEASE.md.
+2. Запустите Ferron release candidates вручную на main, при изменениях ferron/release в ferron/fer33-native или ferron/f7-release без автоматического запуска по тегу. Workflow только читает репозиторий. Проверьте логи Ubuntu, Windows, macOS Intel и Apple Silicon. Для локальной сборки Linux следуйте RELEASE.md.
 3. Для публичного выпуска подготовьте нативные подписанные пакеты из той же ревизии. На Windows задайте RELEASE_VERSION и FERRON_SIGN_THUMBPRINT для windows.ps1 с signtool в PATH. На Mac задайте APPLE_APPLICATION_IDENTITY, APPLE_INSTALLER_IDENTITY и APPLE_NOTARY_PROFILE для macos.py с Developer ID Application, Developer ID Installer и профилем notarytool. Повторите шаги сборки workflow на доверенных машинах. Проверьте подписи через Get-AuthenticodeSignature и pkgutil --check-signature, результат нотариализации и установку на чистой системе. Без этих настроек CI создаёт тестовые пакеты. publish.py не проверяет идентичность издателя ОС.
 4. Используйте `collect.py` для получения четырёх сборок, включая исходники Linux. Сохраните `collected-release.json`. Подпись полного комплекта требует совпадения с этой ведомостью, а перед созданием черновика повторно проверяются исходные артефакты GitHub. Любое изменение установщиков, включая подпись ОС, должно предшествовать сбору. Проверьте происхождение и соответствие тегу до подписи. Используйте OpenSSL 3 на доверенной машине.
 
@@ -18,10 +18,10 @@ python3 ferron/release/collect.py candidate "$matrix_run"
 python3 ferron/release/publish.py sign candidate
 python3 ferron/release/publish.py verify candidate
 # Только после согласования и отправки тега
-python3 ferron/release/publish.py prerelease candidate
+python3 ferron/release/publish.py publish-stable candidate
 ```
 
-Для локальной проверки только Linux добавьте --linux-only к sign и verify. Команда prerelease публикует полный предварительный выпуск после проверки вложений. До запуска проверьте описание и тег. Не меняйте Latest. Выполните --check-update с предыдущей версии. До первой публикации ожидается ошибка загрузки.
+Для локальной проверки только Linux добавьте --linux-only к sign и verify. Команда publish-stable делает проверенный полный выпуск Latest. До запуска проверьте тег, описание и отдельное разрешение на выпуск. Проверьте --check-update с предыдущей стабильной версии. Поверх предварительной версии с тем же номером нужна ручная переустановка.
 
 ## Проверка доверия
 

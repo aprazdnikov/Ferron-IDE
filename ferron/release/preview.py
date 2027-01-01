@@ -1,4 +1,4 @@
-"""Publish only a complete, verified prerelease. Failures leave drafts for review."""
+"""Publish a verified draft as stable only in the final request."""
 import hashlib
 import json
 from pathlib import Path
@@ -36,7 +36,7 @@ def publish(repo, tag, revision, previous, title, notes, files):
         require(api(releases + "/latest")["tag_name"] == previous)
 
     def check_release(data, draft):
-        require(data["tag_name"] == tag and data["prerelease"] is True
+        require(data["tag_name"] == tag and data["prerelease"] is draft
                 and data["draft"] is draft and data["id"] == number)
         require(len(data["assets"]) == len(expected))
         for asset in data["assets"]:
@@ -60,7 +60,10 @@ def publish(repo, tag, revision, previous, title, notes, files):
     subprocess.run(["gh", "release", "upload", tag, "--repo", repo, *files], check=True)
     check_release(api(endpoint), True)
     check_refs()
-    result = api(endpoint, "PATCH", dict(policy, draft=False))
+    result = api(endpoint, "PATCH", dict(prerelease=False, make_latest="true", draft=False))
     check_release(result, False)
-    check_refs()
+    require(api(root + "/commits/refs/tags/" + tag)["sha"] == revision)
+    latest = api(releases + "/latest")
+    require(latest["id"] == number)
+    check_release(latest, False)
     print(result["html_url"])
