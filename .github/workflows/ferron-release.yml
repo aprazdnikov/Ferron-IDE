@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [ferron/f7-release, ferron/fer33-native]
+    branches: [ci/g195-3a6e, ferron/f7-release, ferron/fer33-native]
     paths: [".github/workflows/ferron-release.yml", "ferron/release/**", "Cargo.lock", "Cargo.toml", "vendor/**"]
 
 permissions:

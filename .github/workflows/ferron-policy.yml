@@ -2,7 +2,7 @@ name: Ferron dependency policy
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [ci/g195-3a6e, main]
   workflow_dispatch:
 permissions:
   contents: read
