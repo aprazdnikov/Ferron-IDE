@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/aprazdnikov/agent-hub-rs",
-  "commit": "8e3e95546a61a68fdaeb51840339859828f75bc3",
+  "commit": "768b495be87e8870b6861002a713d2749fe11df5",
   "ipc": "1.0",
   "license": "MIT",
   "changes": "Library sources formatted with Ferron rustfmt. Minimal workspace manifest and LICENSE. Omitted hub-core dev-dependency.",
-  "manifest_sha256": "6a77f6a07229f6bef1a73818afcda556ab708284342b2ee27f549d3260bc4654",
-  "client_manifest_sha256": "815e8a4e582a02218eca12e5d8684112a4a9663319ddd0bcab70ece62d1d7d54"
+  "manifest_sha256": "ed9629058e6537d7dd1274833a436c14ebb9082a6b5885811e3be7666e94f4f2",
+  "client_manifest_sha256": "67a162aaad5884a1fc19538249cb4eb9feae2f16b8c7dd1eb1657af34db35ec4"
 }

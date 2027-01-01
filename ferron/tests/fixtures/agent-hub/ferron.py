@@ -7,7 +7,7 @@ import time
 profile = Path(os.environ["FERRON_TEST_PROFILE"]).resolve(strict=True)
 repo = profile / "repo"
 target = repo / "sample.txt"
-if (Path.cwd() != repo or profile != Path.home().resolve()
+if (Path.cwd().resolve(strict=True) != repo or profile != Path.home().resolve()
         or repo.is_symlink() or target.is_symlink()
         or target.stat().st_nlink != 1 or target.read_bytes() != b"before\n"):
     sys.exit("invalid test profile")

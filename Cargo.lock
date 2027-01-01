@@ -8272,7 +8272,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hub-client"
-version = "1.6.0"
+version = "1.7.1"
 dependencies = [
  "hub-local",
  "hub-protocol",
@@ -8282,7 +8282,7 @@ dependencies = [
 
 [[package]]
 name = "hub-local"
-version = "1.6.0"
+version = "1.7.1"
 dependencies = [
  "directories",
  "hex",
@@ -8294,7 +8294,7 @@ dependencies = [
 
 [[package]]
 name = "hub-protocol"
-version = "1.6.0"
+version = "1.7.1"
 dependencies = [
  "jiff",
  "schemars 1.2.1",

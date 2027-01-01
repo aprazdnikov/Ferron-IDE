@@ -160,7 +160,8 @@ fn open(path: &Path, _parent: Option<&File>, dir: bool) -> io::Result<File> {
     let mut opts = File::options();
     opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     if dir {
-        opts.access_mode(FILE_READ_ATTRIBUTES)
+        // Attribute-only opens do not participate in Windows share checks.
+        opts.access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
     } else {
         opts.read(true).share_mode(FILE_SHARE_READ);
@@ -222,6 +223,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_acl_change_on_a_pinned_descriptor_is_detected() -> io::Result<()> {
+        let _fork = crate::FORK_TEST.lock().unwrap();
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("cli");
         let file = File::create_new(&path)?;
@@ -258,11 +260,21 @@ mod tests {
         let moved = root.join("old");
         #[cfg(windows)]
         {
-            assert!(std::fs::rename(&sub, moved).is_err());
+            assert!(std::fs::rename(&sub, &moved).is_err());
             pin.check()?;
+            drop(pin);
+            std::fs::rename(&sub, &moved)?;
+            let child = moved.join("child");
+            std::fs::create_dir(&child)?;
+            let nested = Chain::open(&child, true)?;
+            assert!(std::fs::rename(&moved, &sub).is_err());
+            nested.check()?;
+            drop(nested);
+            std::fs::rename(&moved, &sub)?;
         }
         #[cfg(unix)]
         {
+            let _fork = crate::FORK_TEST.lock().unwrap();
             let mut command = std::process::Command::new("/bin/pwd");
             pin.set_cwd(&mut command)?;
             std::fs::rename(&sub, &moved)?;

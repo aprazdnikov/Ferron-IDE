@@ -15,9 +15,11 @@ undocumented_unsafe_blocks = "deny"
 
 [dependencies]
 directories.workspace = true
+tokio = { workspace = true, features = ["net","rt-multi-thread","time","io-util","sync"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 sha2.workspace = true
 hex.workspace = true
-tokio = { workspace = true, features = ["net","rt-multi-thread","time","io-util","sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
