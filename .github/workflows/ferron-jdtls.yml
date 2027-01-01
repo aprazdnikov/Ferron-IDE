@@ -3,7 +3,7 @@ name: Ferron JDT LS
 on:
   workflow_dispatch:
   push:
-    branches: [g17/integration, main, ferron/native-jdtls-ci]
+    branches: [ci/g195-stable-3a6e, g17/integration, main, ferron/native-jdtls-ci]
   pull_request:
 
 permissions:
