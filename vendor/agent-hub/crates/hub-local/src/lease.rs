@@ -106,7 +106,11 @@ impl Marker {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
-        let (lock, created) = match options.create_new(true).open(&path) {
+        #[cfg(windows)]
+        let opened = create_private_lock(&path);
+        #[cfg(unix)]
+        let opened = options.create_new(true).open(&path);
+        let (lock, created) = match opened {
             Ok(f) => (f, true),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 check_private(&path)?;
@@ -172,13 +176,17 @@ mod tests {
         let data = temp.path().canonicalize()?.join("profile");
         private_directory(&data)?;
         let path = data.join("agent-hub.lock");
-        let mut opts = File::options();
+        #[cfg(windows)]
+        let lock = create_private_lock(&path)?;
         #[cfg(unix)]
-        {
+        let lock = {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let lock = opts.write(true).create_new(true).open(&path)?;
+            File::options()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(&path)?
+        };
         lock.try_lock().unwrap();
         assert!(owner_present(&data)?);
         drop(lock);

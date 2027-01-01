@@ -191,6 +191,30 @@ pub fn pin_directory(path: &Path) -> io::Result<File> {
 pub fn check_private(path: &Path) -> io::Result<()> {
     checked(path, false).map(drop)
 }
+/// An elevated token can default to Administrators as owner. Specify both
+/// owner and DACL at creation, just as for the containing private directory.
+pub fn create_private_lock(path: &Path) -> io::Result<File> {
+    check_local_drive(path)?;
+    let sd = descriptor(false)?;
+    let name = wide(path.as_os_str())?;
+    // SAFETY: name and descriptor live through CreateFileW. CREATE_NEW cannot
+    // replace an existing object. Transfer the successful handle exactly once.
+    unsafe {
+        let handle = CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &attributes(&sd),
+            CREATE_NEW,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(Error::last_os_error());
+        }
+        Ok(File::from_raw_handle(handle))
+    }
+}
 pub fn private_directory(path: &Path) -> io::Result<()> {
     check_local_drive(path)?;
     if let Some(parent) = path.parent() {

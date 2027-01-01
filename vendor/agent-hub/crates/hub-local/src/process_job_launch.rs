@@ -19,22 +19,12 @@ pub struct Process {
     pub stdin: Option<process::ChildStdin>,
     pub stdout: Option<process::ChildStdout>,
     pub stderr: Option<process::ChildStderr>,
-    handle: OwnedHandle,
+    handle: Arc<OwnedHandle>,
 }
 
 impl Process {
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let handle = self.handle.as_raw_handle();
-        let mut code = 0;
-        // SAFETY: self keeps the process alive throughout both calls.
-        unsafe {
-            match WaitForSingleObject(handle, 0) {
-                WAIT_TIMEOUT => return Ok(None),
-                WAIT_OBJECT_0 => checked(GetExitCodeProcess(handle, &mut code))?,
-                _ => return Err(Error::last_os_error()),
-            }
-        }
-        Ok(Some(ExitStatus::from_raw(code)))
+        exit_status(&self.handle)
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
@@ -46,6 +36,20 @@ impl Process {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
+}
+
+pub(super) fn exit_status(process: &OwnedHandle) -> io::Result<Option<ExitStatus>> {
+    let handle = process.as_raw_handle();
+    let mut code = 0;
+    // SAFETY: the caller holds the process handle throughout both calls.
+    unsafe {
+        match WaitForSingleObject(handle, 0) {
+            WAIT_TIMEOUT => return Ok(None),
+            WAIT_OBJECT_0 => checked(GetExitCodeProcess(handle, &mut code))?,
+            _ => return Err(Error::last_os_error()),
+        }
+    }
+    Ok(Some(ExitStatus::from_raw(code)))
 }
 
 fn environment(cmd: &process::Command, clean: bool) -> io::Result<Vec<u16>> {
@@ -123,7 +127,7 @@ fn launch(
         .map(|p| wide(p.as_os_str()))
         .transpose()?;
     let mut env = environment(&cmd, clean)?;
-    let job = Job::anonymous()?;
+    let mut job = Job::anonymous()?;
     let jobs = [job.handle()];
     let nested = [profile.map_or(null_mut(), Job::handle), job.handle()];
     let (input, writer) = io::pipe()?;
@@ -194,6 +198,8 @@ fn launch(
         }
         crate::require(member != 0)?;
     }
+    let process = Arc::new(process);
+    job.primary = Some(Arc::clone(&process));
     before_resume(info.dwProcessId)?;
     // SAFETY: resume the exact primary thread returned by CreateProcessW.
     crate::require(unsafe { ResumeThread(thread.as_raw_handle()) } == 1)?;
@@ -266,11 +272,19 @@ mod tests {
                 let result = a.drain_for(Duration::from_millis(50)).await;
                 assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
                 a.drain().await?;
-                assert!(first.try_wait()?.is_some());
+                assert_eq!(first.try_wait()?.and_then(|status| status.code()), Some(1));
+                // A Windows console helper can share the surviving job. Account for
+                // every process in that job, including any descendants.
+                assert_eq!(a.active()?, 0);
                 assert!(other.try_wait()?.is_none());
-                assert_eq!(profile.active()?, 1);
-                b.cancel()?;
+                let survivors = b.active()?;
+                assert!(survivors > 0);
+                assert_eq!(profile.active()?, survivors);
+                profile.cancel()?;
                 b.drain().await?;
+                assert_eq!(other.try_wait()?.and_then(|status| status.code()), Some(1));
+                profile.drain().await?;
+                assert_eq!(a.active()? + b.active()?, 0);
                 assert_eq!(profile.active()?, 0);
                 Ok(())
             })
