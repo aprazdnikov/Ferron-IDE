@@ -20,7 +20,7 @@
 <div class="land" aria-hidden="true"></div>
 <h1>Ferron IDE</h1>
 <p>Среда разработки на базе Zed с русским интерфейсом,<br> готовыми профилями запуска и отладчиком.</p>
-<div class="actions"><a class="primary" href="#install">Скачать 1.33.0-2 <span aria-hidden="true">↓</span></a><a href="#studio">Посмотреть IDE</a></div>
+<div class="actions"><a class="primary" href="#install">Скачать 1.33.0-3 <span aria-hidden="true">↓</span></a><a href="#studio">Посмотреть IDE</a></div>
 </section>
 <section id="studio" aria-label="Интерфейс Ferron">
 <div class="views" aria-label="Выберите экран" role="group">
@@ -45,28 +45,28 @@
 </section>
 <section id="install" class="content">
 <div><h2>Скачать Ferron</h2>
-<p>Выпуск · 1.33.0-2</p>
-<p>Для стабильной версии 1.33.0-2 на Linux x86_64 требуется glibc 2.43 или новее. На штатной Ubuntu 24.04 с glibc 2.39 этот выпуск не запускается.</p>
-<p><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/tag/v1.33.0-3">Предварительный выпуск 1.33.0-3</a> · Ubuntu 22.04+ x86_64, Windows x64, macOS Intel и Apple Silicon. Установка вручную. Для интеграции сначала установите <a href="https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.7.0">Agent Hub 1.7.0</a>. Сначала проверьте подпись манифеста и SHA-256. Нет Authenticode и доверенной подписи Apple. Gatekeeper отклонил Agent Hub на обеих архитектурах Mac. Реакция SmartScreen на загрузку в браузере не проверена. При блокировке не отключайте защиту ОС.</p>
-<ul><li>Linux x86_64<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/ferron_1.33.0-2_amd64.deb" aria-label="Скачать Linux x86_64 DEB">DEB</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/ferron-1.33.0-2-linux-x86_64.AppImage" aria-label="Скачать Linux x86_64 AppImage">AppImage</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/ferron-1.33.0-2-linux-x86_64.tar.gz" aria-label="Скачать Linux x86_64 tar.gz">tar.gz</a></span></li>
-<li>Windows x64<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/Ferron-1.33.0-2-windows-x86_64.exe" aria-label="Скачать Windows x64 EXE">EXE</a></span></li>
-<li>macOS Apple Silicon<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/Ferron-1.33.0-2-macos-aarch64.pkg" aria-label="Скачать macOS Apple Silicon PKG">PKG</a></span></li>
-<li>macOS Intel<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/Ferron-1.33.0-2-macos-x86_64.pkg" aria-label="Скачать macOS Intel PKG">PKG</a></span></li>
+<p>Выпуск · 1.33.0-3</p>
+<p>Ubuntu 22.04+ x86_64. Сначала установите <a href="https://github.com/aprazdnikov/agent-hub-rs/releases/tag/v1.7.0">Agent Hub 1.7.0</a>. Обновляйте редактор и CLI вместе.</p>
+<p>Сборка заменена без изменения номера. Если у вас предварительный выпуск (f1d7d5d5), закройте приложения, сохраните копии профилей и переустановите вручную. Скачайте пакет, манифест и подпись заново в пустую папку. Автообновление пропустит равный номер. До запуска проверьте подпись доверенным ключом Ferron и сверьте SHA-256. Прежняя версия 1.33.0-2 для отката требует glibc 2.43.</p>
+<ul><li>Linux x86_64<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/ferron_1.33.0-3_amd64.deb" aria-label="Скачать Linux x86_64 DEB">DEB</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/ferron-1.33.0-3-linux-x86_64.AppImage" aria-label="Скачать Linux x86_64 AppImage">AppImage</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/ferron-1.33.0-3-linux-x86_64.tar.gz" aria-label="Скачать Linux x86_64 tar.gz">tar.gz</a></span></li>
+<li>Windows x64<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/Ferron-1.33.0-3-windows-x86_64.exe" aria-label="Скачать Windows x64 EXE">EXE</a></span></li>
+<li>macOS Apple Silicon<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/Ferron-1.33.0-3-macos-aarch64.pkg" aria-label="Скачать macOS Apple Silicon PKG">PKG</a></span></li>
+<li>macOS Intel<span><a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/Ferron-1.33.0-3-macos-x86_64.pkg" aria-label="Скачать macOS Intel PKG">PKG</a></span></li>
 </ul>
-<p>Установщики Windows и macOS без подписи издателя. Система может заблокировать запуск.</p>
-<a href="https://github.com/aprazdnikov/Ferron-IDE/releases/tag/v1.33.0-2">Что нового ↗</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-2/SHA256SUMS">SHA-256</a></div>
+<p>Windows x64 без Authenticode. Реакция SmartScreen на браузерную загрузку не проверена. На macOS Intel и Apple Silicon нет доверенной подписи Apple и нотариального заверения. Gatekeeper отклонил приложение Hub и установщик Ferron. При блокировке не отключайте защиту ОС.</p>
+<a href="https://github.com/aprazdnikov/Ferron-IDE/releases/tag/v1.33.0-3">Что нового ↗</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/ferron-update.json">Манифест с SHA-256</a> · <a href="https://github.com/aprazdnikov/Ferron-IDE/releases/download/v1.33.0-3/ferron-update.sig">Подпись Ed25519</a></div>
 <div>
 <h3>Собрать из исходников</h3>
 <p>Для этой версии нужны Git, Rust, Python 3.11+ и системные зависимости. В Windows используйте Git Bash.</p>
-<pre><code>git clone --branch v1.33.0-2 https://github.com/aprazdnikov/Ferron-IDE.git
+<pre><code>git clone --branch v1.33.0-3 https://github.com/aprazdnikov/Ferron-IDE.git
 cd Ferron-IDE
 ./ferron/build.sh dev</code></pre>
 <button id="copy" aria-live="polite">Скопировать команды</button>
-<a class="guide" href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-2/ferron/RELEASE.md">Требования и сборка пакетов ↗</a>
+<a class="guide" href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-3/ferron/RELEASE.md">Требования и сборка пакетов ↗</a>
 
 </div>
 </section>
 </main>
-<footer><a class="brand" href="./"><img src="ferron.svg" width="32" height="32" alt="">Ferron</a><p>Независимый проект на базе <a href="https://zed.dev/">Zed</a>.<br>Не выпускается Zed Industries.</p><a href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-2/ferron/NOTICE.md">Лицензии</a><a href="https://github.com/aprazdnikov/Ferron-IDE/issues">Сообщить об ошибке</a></footer>
+<footer><a class="brand" href="./"><img src="ferron.svg" width="32" height="32" alt="">Ferron</a><p>Независимый проект на базе <a href="https://zed.dev/">Zed</a>.<br>Не выпускается Zed Industries.</p><a href="https://github.com/aprazdnikov/Ferron-IDE/blob/v1.33.0-3/ferron/NOTICE.md">Лицензии</a><a href="https://github.com/aprazdnikov/Ferron-IDE/issues">Сообщить об ошибке</a></footer>
 <dialog aria-label="Снимок интерфейса"><button aria-label="Закрыть">×</button><div tabindex="0" role="region" aria-label="Снимок можно прокручивать"><img alt=""></div></dialog>
 </body></html>
